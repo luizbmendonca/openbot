@@ -92,6 +92,7 @@ export const IPC_CHANNELS = {
   workflowsRetryStep: "workflows:retry-step",
   workflowsStopStep: "workflows:stop-step",
   workflowsCloseRound: "workflows:close-round",
+  workflowsRerunSource: "workflows:rerun-source",
   workflowsSession: "workflows:session",
   emailBoard: "email:board",
   emailConnect: "email:connect",

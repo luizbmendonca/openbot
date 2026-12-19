@@ -423,6 +423,14 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
     ).toLocaleString()}`;
   }
 
+  /** Triggers one routine of an open round once, by hand; its reply counts for the round. */
+  async function rerunSource(target: WorkflowRun, input: WorkflowRunInput): Promise<void> {
+    await act(
+      () => window.openbot.workflows.rerunSource(target.id, input.routineId),
+      `Bastion could not run “${input.routineName}” again.`,
+    );
+  }
+
   /** Ends an incomplete round without its step: no step, no e-mail. */
   async function closeRound(target: WorkflowRun): Promise<void> {
     await act(
@@ -591,6 +599,7 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                     onStopStep={(target) => void stopStep(target)}
                     routineBoard={props.routineBoard ?? null}
                     onCloseRound={(target) => void closeRound(target)}
+                    onRerunSource={(target, input) => void rerunSource(target, input)}
                   />
                 )}
               </Show>

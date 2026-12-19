@@ -173,6 +173,7 @@ beforeEach(() => {
         retryStep: vi.fn(),
         stopStep: vi.fn(),
         closeRound: vi.fn(async () => ({})),
+        rerunSource: vi.fn(async () => ({})),
         session: vi.fn(),
       },
     },
@@ -1469,6 +1470,55 @@ describe("WorkflowsPanel rounds", () => {
     expect(within(view).getAllByTestId("workflow-run-input-state")[1]).toHaveTextContent(
       /^Scheduled \d{2}:\d{2}$/,
     );
+  });
+
+  it("offers Run again on a source that never arrived or failed, never on one that replied", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    runs = [round()];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    let view = await openRound();
+    expect(
+      within(view).queryByRole("button", { name: "Run “Daily survey” again for this round" }),
+    ).toBeNull();
+    const again = within(view).getByRole("button", {
+      name: "Run “Weekly digest” again for this round",
+    });
+    await fireEvent.click(again);
+    await waitFor(() =>
+      expect(window.openbot.workflows.rerunSource).toHaveBeenCalledWith("round-1", "routine-2"),
+    );
+    cleanupRender();
+
+    // A Run again that could not start says why and is offered again.
+    const failed = round();
+    failed.inputs[1].rerun = {
+      requestId: "11111111-2222-4333-8444-555555555555",
+      at: iso(0),
+      error: "Run again did not start: Routines are starting.",
+    };
+    runs = [failed];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    view = await openRound();
+    const source = within(view).getAllByTestId("workflow-run-input")[1];
+    expect(within(source).getByTestId("workflow-run-input-state")).toHaveTextContent(
+      "Run again did not start",
+    );
+    expect(source).toHaveTextContent("Routines are starting.");
+    expect(
+      within(source).getByRole("button", { name: "Run “Weekly digest” again for this round" }),
+    ).toBeEnabled();
+    cleanupRender();
+
+    // One on its way is not offered twice.
+    const asked = round();
+    asked.inputs[1].rerun = { requestId: "11111111-2222-4333-8444-555555555555", at: iso(0) };
+    runs = [asked];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    view = await openRound();
+    expect(within(view).getAllByTestId("workflow-run-input-state")[1]).toHaveTextContent(
+      "Run again requested",
+    );
+    expect(within(view).queryByRole("button", { name: /again for this round/ })).toBeNull();
   });
 
   it("shows an archived round with what arrived too late", async () => {

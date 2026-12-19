@@ -18,6 +18,7 @@ export interface WorkflowIpcDependencies {
     | "retryStep"
     | "stopStep"
     | "closeRound"
+    | "rerunSource"
   >;
   /** The chat of one step session. */
   session: (sessionId: string) => Promise<ConversationSnapshot>;
@@ -44,6 +45,9 @@ export function registerWorkflowHandlers(deps: WorkflowIpcDependencies): void {
   handle(IPC_CHANNELS.workflowsStopStep, (runId) => service.stopStep(requireId(runId, "runId")));
   handle(IPC_CHANNELS.workflowsCloseRound, (runId) =>
     service.closeRound(requireId(runId, "runId")),
+  );
+  handle(IPC_CHANNELS.workflowsRerunSource, (runId, routineId) =>
+    service.rerunSource(requireId(runId, "runId"), requireId(routineId, "routineId")),
   );
   handle(IPC_CHANNELS.workflowsSession, (sessionId) =>
     deps.session(requireId(sessionId, "sessionId")),

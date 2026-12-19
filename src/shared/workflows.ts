@@ -298,6 +298,11 @@ export interface WorkflowDesktopApi {
    * e-mail. A reply that arrives later is only recorded.
    */
   closeRound(runId: string): Promise<WorkflowRun>;
+  /**
+   * "Run again" for a source of an open round that failed or never arrived: triggers that routine
+   * once, by hand, and its reply counts for this round. The workflow never does it by itself.
+   */
+  rerunSource(runId: string, routineId: string): Promise<WorkflowRun>;
   /** The chat of one step session (same message shapes as an agent conversation). */
   session(sessionId: string): Promise<ConversationSnapshot>;
 }

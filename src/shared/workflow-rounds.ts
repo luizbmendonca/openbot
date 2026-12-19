@@ -595,5 +595,84 @@ export function roundSourceView(
   };
 }
 
-// TODO(S6): canRerunSource(run, input, routineBoard, now) — "Run again" rules (failed or
-// needs-review; or expected with its slot passed and nothing pending for that slot).
+/** Occurrence states that mean a run of the routine is still on its way. */
+const PENDING_OCCURRENCE: readonly Occurrence["state"][] = [
+  "awaiting-approval",
+  "delivering",
+  "uncertain",
+  "delivered",
+];
+
+/** Why a "Run again" did not trigger the routine when Bastion closed before it could. */
+export const RERUN_NOT_TRIGGERED =
+  "Bastion closed before the routine could be triggered. Nothing was run; use Run again.";
+
+/**
+ * Why "Run again" is refused for a source of a round, in words for the person; null when it is
+ * offered. It is offered while the round is open (past its deadline too) for a source that failed
+ * or needs review, or that never arrived although its time passed and nothing of the routine is
+ * on its way for it: no occurrence of its slot pending, no question about a missed run, no earlier
+ * "Run again" still going. The workflow never runs it by itself.
+ */
+export function rerunSourceBlock(
+  run: Pick<WorkflowRun, "round" | "inputs">,
+  routineId: string,
+  board: Pick<RoutineBoard, "routines" | "occurrences"> | null,
+  now: number,
+): string | null {
+  const round = run.round;
+  if (!round) return "Only a source of a round of several routines can be run again.";
+  if (round.status !== "open") return "This round is no longer waiting.";
+  const input = run.inputs.find((candidate) => candidate.routineId === routineId);
+  if (!input) return "This round does not wait for that routine.";
+  if (input.state === "completed") return "This source already has its reply.";
+  if (input.state === "waiting") return "The routine's agent is still working on it.";
+  if (!board) return "Bastion cannot read the routines right now. Try again.";
+  const routine = board.routines.find((candidate) => candidate.id === routineId);
+  if (!routine) return "The routine no longer exists.";
+  if (routine.ownerDeleted) return "The routine's agent was deleted. Choose another in Routines.";
+  if (input.state !== "expected") return null;
+  // An occurrence this source already took (and Run again replaced) no longer counts.
+  const taken = new Set((input.previous ?? []).map((attempt) => attempt.occurrenceId));
+  const mine = board.occurrences.filter(
+    (item) => item.routineId === routineId && !taken.has(item.id),
+  );
+  const pending = (identity: string) =>
+    mine.find((item) => item.identity === identity && PENDING_OCCURRENCE.includes(item.state));
+  if (input.rerun && !input.rerun.error) {
+    const identity = `manual.${input.rerun.requestId}`;
+    if (!mine.some((item) => item.identity === identity)) return "Run again was just asked.";
+    if (pending(identity)) return "The routine is already running again for this round.";
+    return null;
+  }
+  const slot = input.slot;
+  if (!slot) return null;
+  const at = Date.parse(slot.at);
+  if (at > now) return `The routine is scheduled at ${timeIn(at, round.zone)}. Wait for it.`;
+  const scheduled = pending(slot.identity);
+  if (scheduled?.state === "awaiting-approval") {
+    return "The routine's run waits for your approval in Routines.";
+  }
+  if (scheduled) return "The routine's run for this round is on its way.";
+  const missed = routine.missed;
+  if (missed && (missed.identity === slot.identity || (missed.from <= at && at <= missed.to))) {
+    return "The routine asks whether to run its missed run: answer in Routines.";
+  }
+  const triggered = board.occurrences.some(
+    (item) => item.routineId === routineId && item.identity === slot.identity,
+  );
+  if (!triggered && now - at < ROUND_MISSED_GRACE_MS) {
+    return "The routine is due now. Wait a moment.";
+  }
+  return null;
+}
+
+/** True when "Run again" is offered for this source (see rerunSourceBlock). */
+export function canRerunSource(
+  run: Pick<WorkflowRun, "round" | "inputs">,
+  routineId: string,
+  board: Pick<RoutineBoard, "routines" | "occurrences"> | null,
+  now: number,
+): boolean {
+  return rerunSourceBlock(run, routineId, board, now) === null;
+}

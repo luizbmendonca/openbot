@@ -3,6 +3,7 @@ import type { EmailSend } from "../../../shared/email";
 import type { RoutineBoard } from "../../../shared/routines";
 import {
   canCloseRound,
+  canRerunSource,
   gapNote,
   incompleteRoundNote,
   roundProgressLabel,
@@ -52,6 +53,8 @@ export interface WorkflowRunViewProps {
   routineBoard?: RoutineBoard | null;
   /** Closes an incomplete round without its step. */
   onCloseRound?: (run: WorkflowRun) => void;
+  /** "Run again" for one source of an open round: triggers that routine once, by hand. */
+  onRerunSource?: (run: WorkflowRun, input: WorkflowRunInput) => void;
   /** The clock, for the deadline (tests). */
   now?: () => number;
 }
@@ -304,6 +307,24 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                 >
                   Open source reply
                 </button>
+                <Show
+                  when={
+                    round() &&
+                    props.onRerunSource &&
+                    canRerunSource(run(), input.routineId, props.routineBoard ?? null, now())
+                  }
+                >
+                  <button
+                    type="button"
+                    class="mac-permission-action"
+                    aria-label={`Run “${input.routineName}” again for this round`}
+                    disabled={props.busy}
+                    title="Triggers this routine once now, as Run now does in Routines; its reply counts for this round. Its approval, conversation and e-mail apply as usual."
+                    onClick={() => props.onRerunSource?.(run(), input)}
+                  >
+                    Run again
+                  </button>
+                </Show>
               </div>
             </li>
           )}

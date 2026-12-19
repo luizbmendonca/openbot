@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ResearchBoard, ResearchRun } from "../shared/research";
 import type { Occurrence, RoutineDraft } from "../shared/routines";
+import { roundProgressLabel } from "../shared/workflow-rounds";
 import {
   runState,
   type Workflow,
@@ -129,6 +130,10 @@ class App {
       {
         routineExists: (id) => routineStore.state.routines.some((routine) => routine.id === id),
         routineOf: (id) => routineStore.state.routines.find((routine) => routine.id === id) ?? null,
+        routines: {
+          board: () => this.routines.board(),
+          fire: (routineId, requestId) => this.routines.fire(routineId, requestId),
+        },
         botExists: (botId) => this.bots.has(botId),
         steps: {
           start: async (input) => {
@@ -822,5 +827,50 @@ describe.sequential("a workflow that waits for two routines", () => {
     expect(after.workflows.completedRuns()).toHaveLength(1);
     // Each routine ran once, on its schedule: the workflow triggered nothing.
     expect(after.routines.board().occurrences).toHaveLength(2);
+  });
+
+  it("owner checks B, C and D: a source that stopped reads 1 of 2 across a restart, and Run again finishes the same round once", async () => {
+    now = Date.parse("2026-12-22T09:50:00.000Z"); // Tuesday 06:50 in São Paulo
+    const current = await open();
+    const { prices, stock, workflow } = await morning(current);
+    await current.advanceTo(Date.parse("2026-12-22T10:05:30.000Z"));
+    const a = current.slotOccurrence(prices, `daily.${zone}.2026-12-22 07:00`);
+    const b = current.slotOccurrence(stock, `daily.${zone}.2026-12-22 07:05`);
+    await current.finishTurn(current.messageOf(a), "completed", "Prices are up.");
+    // Stock's run stops without a reply.
+    await current.finishTurn(current.messageOf(b), "failed");
+    let [round] = current.runs();
+    expect(roundProgressLabel(round)).toBe("1 of 2 — missing “Stock”");
+    expect(current.started).toEqual([]);
+
+    // After a restart past the deadline it still reads 1 of 2, and nothing fills it.
+    now = Date.parse("2026-12-22T11:30:00.000Z");
+    const after = await restart(current);
+    [round] = after.runs();
+    expect(roundProgressLabel(round)).toBe("1 of 2 — missing “Stock”");
+    expect(runState(round, false, now)).toBe("incomplete");
+    expect(after.started).toEqual([]);
+
+    // Run again on the missing source: the same round goes ahead, once.
+    await after.workflows.rerunSource(round.id, stock);
+    await after.settle();
+    const rerun = after.routines
+      .board()
+      .occurrences.find((item) => item.routineId === stock && item.trigger === "manual");
+    if (!rerun) throw new Error("Run again did not trigger the routine.");
+    [round] = after.runs();
+    expect(round.inputs[1]).toMatchObject({ occurrenceId: rerun.id, state: "waiting" });
+    await after.finishTurn(after.messageOf(rerun), "completed", "Stock is low.");
+    expect(after.started).toHaveLength(1);
+    expect(after.started[0].prompt).toContain("Stock is low.");
+    await after.endStep(after.started[0].session.id, { status: "completed", text: "Combined." });
+    [round] = after.runs();
+    expect(after.runs()).toHaveLength(1);
+    expect(round.sessions).toHaveLength(1);
+    expect(round.result?.text).toBe("Combined.");
+    expect(round.emailKey).toBe(`workflow.${workflow.id}.${round.id}`);
+    expect(after.workflows.completedRuns()).toHaveLength(1);
+    // One extra occurrence of Stock: the person's Run again, nothing else.
+    expect(after.routines.board().occurrences).toHaveLength(3);
   });
 });

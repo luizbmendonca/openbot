@@ -3,8 +3,13 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DailySchedule } from "../shared/routines";
-import { ROUND_CLOSED_BY_YOU, roundProgressLabel } from "../shared/workflow-rounds";
+import type { DailySchedule, Occurrence, Routine } from "../shared/routines";
+import {
+  canRerunSource,
+  RERUN_NOT_TRIGGERED,
+  ROUND_CLOSED_BY_YOU,
+  roundProgressLabel,
+} from "../shared/workflow-rounds";
 import {
   roundProgress,
   runState,
@@ -13,6 +18,7 @@ import {
   type WorkflowStepSession,
 } from "../shared/workflows";
 import {
+  type WorkflowPorts,
   type WorkflowRunSource,
   WorkflowService,
   type WorkflowServiceOptions,
@@ -68,7 +74,9 @@ function fakeSteps() {
   };
 }
 
-async function setup(options: WorkflowServiceOptions & { start?: boolean } = {}) {
+async function setup(
+  options: WorkflowServiceOptions & { start?: boolean; routines?: WorkflowPorts["routines"] } = {},
+) {
   const store = new WorkflowStore(root);
   await store.load();
   const steps = fakeSteps();
@@ -87,6 +95,7 @@ async function setup(options: WorkflowServiceOptions & { start?: boolean } = {})
             }
           : null,
       steps: steps.runner,
+      ...(options.routines ? { routines: options.routines } : {}),
     },
     { clock: () => now, roundTickMs: 60 * 60_000, ...options },
   );
@@ -596,5 +605,247 @@ describe("WorkflowService incomplete rounds", () => {
     now = at("2026-12-22T10:00:00.000Z");
     await service.tickRounds();
     expect(rounds(service).map((run) => run.round?.date)).toEqual(["2026-12-22"]);
+  });
+});
+
+/** The routines as "Run again" sees them: their occurrences, and fire() recorded. */
+function fakeRoutines() {
+  const occurrences: Occurrence[] = [];
+  const fired: Array<{ routineId: string; requestId: string }> = [];
+  const failures: string[] = [];
+  let hold: Promise<void> | null = null;
+  const routineList = () =>
+    ["routine-a", "routine-b"].map(
+      (id) => ({ id, name: id, schedule: schedules[id], botId: "chief" }) as unknown as Routine,
+    );
+  return {
+    occurrences,
+    fired,
+    failNext: (message: string) => failures.push(message),
+    holdNext: () => {
+      let release: () => void = () => undefined;
+      hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return () => release();
+    },
+    port: {
+      board: () => ({ routines: routineList(), occurrences }),
+      fire: async (routineId: string, requestId: string) => {
+        fired.push({ routineId, requestId });
+        if (hold) {
+          const waiting = hold;
+          hold = null;
+          await waiting;
+        }
+        const failure = failures.shift();
+        if (failure) throw new Error(failure);
+        const occurrence = {
+          id: `rerun-${fired.length}`,
+          routineId,
+          identity: `manual.${requestId}`,
+          trigger: "manual",
+          state: "delivered",
+          detail: null,
+        } as Occurrence;
+        occurrences.unshift(occurrence);
+        return occurrence;
+      },
+    },
+  };
+}
+
+/** What the observer passes on when a "Run again" occurrence is delivered. */
+function rerunArrival(occurrence: Occurrence): WorkflowRunSource {
+  return {
+    routineId: occurrence.routineId,
+    routineName: occurrence.routineId === "routine-a" ? "Prices" : "Stock",
+    occurrenceId: occurrence.id,
+    identity: occurrence.identity,
+    trigger: "manual",
+    botId: "chief",
+    createdAt: new Date(now).toISOString(),
+  };
+}
+
+describe("WorkflowService Run again", () => {
+  /** Monday's round with Prices replied and Stock's run failed. */
+  async function failedStock(routinesFake = fakeRoutines()) {
+    const env = await setup({ routines: routinesFake.port });
+    await activated(env.service);
+    now = at("2026-12-21T10:00:00.000Z");
+    const a = slot("routine-a", "2026-12-21 07:00");
+    await env.service.openRuns(a);
+    await reply(env.service, a, "Prices.");
+    now = at("2026-12-21T11:00:00.000Z");
+    const b = slot("routine-b", "2026-12-21 08:00");
+    await env.service.openRuns(b);
+    await env.service.settleInput(`routine.routine-b.${b.occurrenceId}`, {
+      state: "failed",
+      reason: "The routine's turn failed.",
+      whoActs: "You",
+    });
+    routinesFake.occurrences.push({
+      id: b.occurrenceId,
+      routineId: "routine-b",
+      identity: b.identity,
+      state: "delivered",
+    } as Occurrence);
+    return { ...env, routinesFake, b, round: rounds(env.service)[0] };
+  }
+
+  it("owner check D: the source that failed runs again and the same round goes ahead once", async () => {
+    const { service, steps, routinesFake, b, round } = await failedStock();
+    const completed: WorkflowRun[] = [];
+    service.onRunCompleted((run) => {
+      completed.push(run);
+    });
+    now = at("2026-12-21T12:30:00.000Z"); // after the deadline: still allowed while open
+    expect(canRerunSource(round, "routine-b", routinesFake.port.board(), now)).toBe(true);
+    expect(canRerunSource(round, "routine-a", routinesFake.port.board(), now)).toBe(false);
+
+    const rerun = await service.rerunSource(round.id, "routine-b");
+    expect(routinesFake.fired).toHaveLength(1);
+    const { requestId } = routinesFake.fired[0];
+    expect(rerun.inputs[1]).toMatchObject({
+      state: "expected",
+      occurrenceId: null,
+      rerun: { requestId, at: "2026-12-21T12:30:00.000Z" },
+      previous: [{ occurrenceId: b.occurrenceId, state: "failed" }],
+    });
+    // Asked again while it is on its way: refused, nothing fired twice.
+    await expect(service.rerunSource(round.id, "routine-b")).rejects.toThrow(
+      "already running again",
+    );
+    // Its occurrence (manual.<requestId>) fills this source, and only this one.
+    const [occurrence] = routinesFake.occurrences;
+    await service.openRuns(rerunArrival(occurrence));
+    await service.openRuns(rerunArrival(occurrence));
+    await reply(service, rerunArrival(occurrence), "Stock, run again.");
+
+    expect(steps.started).toHaveLength(1);
+    expect(steps.started[0].prompt).toContain("Stock, run again.");
+    expect(steps.started[0].prompt).not.toContain(b.occurrenceId);
+    steps.end(steps.started[0].session.id, { status: "completed", text: "Combined." });
+    await service.idle();
+    const [done] = rounds(service);
+    expect(done.inputs[1]).toMatchObject({
+      state: "completed",
+      occurrenceId: occurrence.id,
+      trigger: "manual",
+      afterDeadline: true,
+    });
+    expect(done.sessions).toHaveLength(1);
+    expect(completed).toHaveLength(1);
+    expect(completed[0].emailKey).toBe(`workflow.${done.workflowId}.${done.id}`);
+    expect(service.board().runs).toHaveLength(1);
+    // Once the round has its replies, nothing more runs again.
+    await expect(service.rerunSource(done.id, "routine-b")).rejects.toThrow("no longer waiting");
+    expect(routinesFake.fired).toHaveLength(1);
+  });
+
+  it("records why the routine did not start, and offers Run again again", async () => {
+    const routinesFake = fakeRoutines();
+    const { service, round } = await failedStock(routinesFake);
+    routinesFake.failNext("Routines are starting.");
+    await expect(service.rerunSource(round.id, "routine-b")).rejects.toThrow(
+      "Routines are starting.",
+    );
+    let [current] = rounds(service);
+    expect(current.inputs[1].rerun?.error).toBe("Run again did not start: Routines are starting.");
+    expect(canRerunSource(current, "routine-b", routinesFake.port.board(), now)).toBe(true);
+    await service.rerunSource(round.id, "routine-b");
+    [current] = rounds(service);
+    expect(current.inputs[1].rerun?.error).toBeUndefined();
+    expect(routinesFake.fired).toHaveLength(2);
+  });
+
+  it("refuses a double click while the routine is being fired", async () => {
+    const routinesFake = fakeRoutines();
+    const { service, round } = await failedStock(routinesFake);
+    const release = routinesFake.holdNext();
+    const first = service.rerunSource(round.id, "routine-b");
+    await vi.waitFor(() => expect(routinesFake.fired).toHaveLength(1));
+    await expect(service.rerunSource(round.id, "routine-b")).rejects.toThrow("just asked");
+    release();
+    await first;
+    expect(routinesFake.fired).toHaveLength(1);
+  });
+
+  it("marks on start a Run again that never fired, and never fires it by itself", async () => {
+    const routinesFake = fakeRoutines();
+    const { service, store, round } = await failedStock(routinesFake);
+    // A crash between the intent and the fire: the intent is on disk, no occurrence exists.
+    await store.update((state) => {
+      const input = state.runs[0].inputs[1];
+      input.previous = [{ occurrenceId: input.occurrenceId ?? "", state: input.state }];
+      input.occurrenceId = null;
+      input.state = "expected";
+      input.rerun = { requestId: "11111111-2222-4333-8444-555555555555", at: "x" };
+    });
+    await service.stop();
+    const again = await setup({ routines: routinesFake.port });
+    const [current] = rounds(again.service);
+    expect(current.inputs[1].rerun?.error).toBe(RERUN_NOT_TRIGGERED);
+    expect(routinesFake.fired).toEqual([]);
+    expect(canRerunSource(current, "routine-b", routinesFake.port.board(), now)).toBe(true);
+    expect(current.id).toBe(round.id);
+  });
+
+  it("refuses Run again for a source that replied, one still running, or a round that is over", async () => {
+    const routinesFake = fakeRoutines();
+    const { service, round } = await failedStock(routinesFake);
+    await expect(service.rerunSource(round.id, "routine-a")).rejects.toThrow(
+      "already has its reply",
+    );
+    await expect(service.rerunSource(round.id, "routine-x")).rejects.toThrow("does not wait");
+    await expect(service.rerunSource("nope", "routine-b")).rejects.toThrow("Unknown run");
+    now = at("2026-12-21T12:30:00.000Z");
+    await service.closeRound(round.id);
+    await expect(service.rerunSource(round.id, "routine-b")).rejects.toThrow("no longer waiting");
+    expect(routinesFake.fired).toEqual([]);
+
+    // A source still running, or not due yet, on Tuesday's round.
+    now = at("2026-12-22T10:00:00.000Z");
+    const a = slot("routine-a", "2026-12-22 07:00");
+    await service.openRuns(a);
+    const [tuesday] = rounds(service);
+    await expect(service.rerunSource(tuesday.id, "routine-a")).rejects.toThrow("still working");
+    await expect(service.rerunSource(tuesday.id, "routine-b")).rejects.toThrow(
+      "scheduled at 08:00",
+    );
+    // Its slot just passed: the scheduler may be firing it now.
+    now = at("2026-12-22T11:01:00.000Z");
+    await expect(service.rerunSource(tuesday.id, "routine-b")).rejects.toThrow("due now");
+    routinesFake.occurrences.push({
+      id: "approval",
+      routineId: "routine-b",
+      identity: `daily.${zone}.2026-12-22 08:00`,
+      state: "awaiting-approval",
+    } as Occurrence);
+    now = at("2026-12-22T11:30:00.000Z");
+    await expect(service.rerunSource(tuesday.id, "routine-b")).rejects.toThrow("approval");
+    expect(routinesFake.fired).toEqual([]);
+  });
+
+  it("only records a Run again that arrives after the round was archived", async () => {
+    const routinesFake = fakeRoutines();
+    const { service, round } = await failedStock(routinesFake);
+    const release = routinesFake.holdNext();
+    const pending = service.rerunSource(round.id, "routine-b");
+    await vi.waitFor(() => expect(routinesFake.fired).toHaveLength(1));
+    now = at("2026-12-22T10:00:00.000Z");
+    await service.tickRounds();
+    release();
+    await pending;
+    const [occurrence] = routinesFake.occurrences;
+    await service.openRuns(rerunArrival(occurrence));
+    const monday = rounds(service).find((run) => run.id === round.id) as WorkflowRun;
+    expect(monday.round?.status).toBe("archived");
+    expect(monday.round?.extra).toMatchObject([{ occurrenceId: occurrence.id, why: "archived" }]);
+    expect(monday.inputs[1].state).toBe("expected");
+    // Tuesday's round is not filled by Monday's Run again either.
+    const tuesday = rounds(service).find((run) => run.id !== round.id) as WorkflowRun;
+    expect(tuesday.inputs[1].state).toBe("expected");
   });
 });

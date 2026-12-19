@@ -23,6 +23,7 @@ function setup() {
     retryStep: vi.fn(async () => ({ id: "run-1" })),
     stopStep: vi.fn(async () => ({ id: "run-1" })),
     closeRound: vi.fn(async () => ({ id: "run-1" })),
+    rerunSource: vi.fn(async () => ({ id: "run-1" })),
   };
   const session = vi.fn(async (sessionId: string) => ({
     botId: "writer",
@@ -59,6 +60,7 @@ describe("workflow IPC handlers", () => {
         IPC_CHANNELS.workflowsRetryStep,
         IPC_CHANNELS.workflowsStopStep,
         IPC_CHANNELS.workflowsCloseRound,
+        IPC_CHANNELS.workflowsRerunSource,
         IPC_CHANNELS.workflowsSession,
       ].sort(),
     );
@@ -126,6 +128,12 @@ describe("workflow IPC handlers", () => {
     expect(IPC_CHANNELS.workflowsCloseRound).toBe("workflows:close-round");
     await expect(call(IPC_CHANNELS.workflowsCloseRound, null)).rejects.toThrow("runId");
     expect(service.closeRound).toHaveBeenCalledTimes(1);
+    await call(IPC_CHANNELS.workflowsRerunSource, "run-1", "routine-2");
+    expect(service.rerunSource).toHaveBeenCalledWith("run-1", "routine-2");
+    expect(IPC_CHANNELS.workflowsRerunSource).toBe("workflows:rerun-source");
+    await expect(call(IPC_CHANNELS.workflowsRerunSource, "run-1")).rejects.toThrow("routineId");
+    await expect(call(IPC_CHANNELS.workflowsRerunSource, 1, "routine-2")).rejects.toThrow("runId");
+    expect(service.rerunSource).toHaveBeenCalledTimes(1);
     await expect(call(IPC_CHANNELS.workflowsSession, "session-1")).resolves.toMatchObject({
       sessionId: "session-1",
     });

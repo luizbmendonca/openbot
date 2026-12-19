@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
+import type { RoutineBoard } from "../shared/routines";
 import { minuteOfDay } from "../shared/schedule-time";
 import {
   canCloseRound,
   dueRound,
+  RERUN_NOT_TRIGGERED,
   ROUND_CLOSED_BY_YOU,
   type RoundMeeting,
   type RoundSource,
+  rerunSourceBlock,
   roundOfOccurrence,
   roundSourceIssue,
 } from "../shared/workflow-rounds";
@@ -78,6 +81,14 @@ export interface WorkflowPorts {
    * waits for several routines checks. Without it such a workflow cannot be activated.
    */
   routineOf?: (routineId: string) => WorkflowRoutineInfo | null;
+  /**
+   * The routines, for "Run again" on a source of a round: their occurrences, and firing one by
+   * hand with a request id the round recorded first. The workflow fires only on that click.
+   */
+  routines?: {
+    board(): Pick<RoutineBoard, "routines" | "occurrences">;
+    fire(routineId: string, requestId: string): Promise<unknown>;
+  };
   /** Runs the steps. Without it a step stays queued. */
   steps?: WorkflowStepRunner;
   /**
@@ -158,6 +169,8 @@ export class WorkflowService {
   #roundTimer: ReturnType<typeof setInterval> | null = null;
   /** Open rounds already announced as past their deadline (only a board event tells it). */
   readonly #pastDeadline = new Set<string>();
+  /** "Run again" requests whose routine is being fired now. */
+  readonly #firing = new Set<string>();
 
   constructor(store: WorkflowStore, ports: WorkflowPorts, options: WorkflowServiceOptions = {}) {
     this.#store = store;
@@ -243,6 +256,7 @@ export class WorkflowService {
     // The round due now opens, and rounds whose cut passed while the app was closed are archived.
     // Nothing is caught up: no routine is triggered, and no older round opens.
     await this.tickRounds();
+    await this.#reconcileReruns();
     if (!this.#roundTimer) {
       this.#roundTimer = setInterval(() => {
         void this.tickRounds().catch((error) =>
@@ -680,6 +694,121 @@ export class WorkflowService {
     });
     this.#changed();
     return run;
+  }
+
+  /**
+   * "Run again" for one source of an open round: the person's explicit trigger of that routine,
+   * which then counts for this round. The intent is written first, in one update: the attempt it
+   * replaces moves to `previous`, the source is expected again, and the request id is recorded.
+   * Only then is the routine fired, with that request id, so its occurrence (manual.<requestId>)
+   * fills this source and no other. If firing fails, the reason is recorded and Run again is
+   * offered again. Refused, with the reason, when the source cannot be run again (see
+   * rerunSourceBlock): a second click while the first is on its way is refused there.
+   */
+  async rerunSource(runId: string, routineId: string): Promise<WorkflowRun> {
+    requireId(runId, "run id");
+    requireId(routineId, "routine id");
+    const routines = this.#ports.routines;
+    if (!this.#started || !routines) {
+      throw new Error("Workflows are starting. Try again in a moment.");
+    }
+    const board = routines.board();
+    const requestId = randomUUID();
+    const stamp = this.#stamp();
+    const now = this.#clock();
+    await this.#store.update((state) => {
+      const run = state.runs.find((candidate) => candidate.id === runId);
+      if (!run) throw new Error("Unknown run.");
+      const blocked = rerunSourceBlock(run, routineId, board, now);
+      if (blocked) throw new Error(blocked);
+      const input = run.inputs.find((candidate) => candidate.routineId === routineId);
+      if (!input) throw new Error("This round does not wait for that routine.");
+      if (input.occurrenceId !== null) {
+        input.previous = [
+          ...(input.previous ?? []),
+          {
+            occurrenceId: input.occurrenceId,
+            ...(input.trigger ? { trigger: input.trigger } : {}),
+            state: input.state,
+            ...(input.reason ? { reason: input.reason } : {}),
+            ...(input.endedAt ? { endedAt: input.endedAt } : {}),
+            ...(input.replyMessageId ? { replyMessageId: input.replyMessageId } : {}),
+            ...(input.rerun ? { requestId: input.rerun.requestId } : {}),
+          },
+        ];
+      }
+      input.occurrenceId = null;
+      input.state = "expected";
+      for (const field of [
+        "trigger",
+        "reason",
+        "whoActs",
+        "triggeredAt",
+        "deliveredAt",
+        "endedAt",
+        "turnId",
+        "replyMessageId",
+        "text",
+        "afterDeadline",
+      ] as const) {
+        delete input[field];
+      }
+      input.rerun = { requestId, at: stamp };
+    });
+    this.#changed();
+    this.#firing.add(requestId);
+    try {
+      await routines.fire(routineId, requestId);
+    } catch (error) {
+      await this.#store.update(
+        (state) => {
+          for (const run of state.runs) {
+            const input = run.inputs.find((candidate) => candidate.rerun?.requestId === requestId);
+            if (!input?.rerun || input.state !== "expected") continue;
+            input.rerun.error = `Run again did not start: ${errorText(error)}`;
+            return true;
+          }
+          return false;
+        },
+        (changed) => changed,
+      );
+      this.#changed();
+      throw error;
+    } finally {
+      this.#firing.delete(requestId);
+    }
+    const run = this.getRun(runId);
+    if (!run) throw new Error("Unknown run.");
+    return run;
+  }
+
+  /**
+   * On start: a "Run again" recorded before Bastion closed whose routine has no occurrence for it
+   * was never triggered. It is marked so, and offered again; it is never fired by itself.
+   */
+  async #reconcileReruns(): Promise<void> {
+    const routines = this.#ports.routines;
+    if (!routines) return;
+    const occurrences = new Set(
+      routines.board().occurrences.map((item) => `${item.routineId} ${item.identity}`),
+    );
+    const lost = (input: WorkflowRunInput) =>
+      input.state === "expected" &&
+      input.rerun !== undefined &&
+      !input.rerun.error &&
+      !this.#firing.has(input.rerun.requestId) &&
+      !occurrences.has(`${input.routineId} manual.${input.rerun.requestId}`);
+    const open = (run: WorkflowRun) => run.round?.status === "open";
+    if (!this.#store.state.runs.some((run) => open(run) && run.inputs.some(lost))) return;
+    await this.#store.update((state) => {
+      for (const run of state.runs) {
+        if (!open(run)) continue;
+        for (const input of run.inputs) {
+          if (lost(input) && input.rerun) input.rerun.error = RERUN_NOT_TRIGGERED;
+        }
+      }
+    });
+    this.#changed();
   }
 
   /**
