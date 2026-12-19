@@ -676,6 +676,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#models.find((model) => providerOfModel(model.id) === "codex")?.id ??
         DEFAULT_CODEX_MODEL,
       onChanged: (session) => this.#emit({ type: "connection-setup", session }),
+      // The assistant opens the add dialog on a catalog entry's details.
+      onCatalogOpen: (entryId) => this.#emit({ type: "catalog-open", entryId }),
     });
     this.#setupDrafter = new CodexSetupDrafter({
       declaredServers: () => this.#connections.bridge.declaredServers(store.sharedRoot),
@@ -829,6 +831,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#connections.direct.start(target);
   }
 
+  /** Starts the add flow for a server of the catalog of known services (ids only). */
+  startCatalogConnection(
+    entryId: string,
+    serverId: string,
+    answer?: string,
+  ): Promise<DirectAddSnapshot> {
+    return this.#connections.startCatalogConnection(entryId, serverId, answer);
+  }
+
   submitDirectSecret(flowId: string, input: DirectSecretInput): Promise<DirectAddSnapshot> {
     return this.#connections.direct.submitSecret(flowId, input);
   }
@@ -844,8 +855,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#connections.direct.configure(flowId, input);
   }
 
-  confirmDirectConnection(flowId: string): Promise<DirectConfirmResult> {
-    return this.#connections.direct.confirm(flowId);
+  confirmDirectConnection(flowId: string, acceptRisk = false): Promise<DirectConfirmResult> {
+    return this.#connections.direct.confirm(flowId, { acceptRisk });
   }
 
   cancelDirectConnection(flowId: string): Promise<void> {

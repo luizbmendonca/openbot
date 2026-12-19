@@ -46,3 +46,12 @@ export function connectionLabel(connection: Pick<McpConnection, "reference">): s
 export function editableCommandText(command: { commandLine: string; envNames: string[] }): string {
   return [...command.envNames.map((name) => `${name}=`), command.commandLine].join(" ");
 }
+
+/** Bastion's public site: its client record and the hosted way back of a sign-in. */
+export const BASTION_SITE_ORIGIN = "https://bastion.oddworks.space";
+
+/** Bastion's OAuth client ID: the URL of its Client ID Metadata Document. */
+export const BASTION_CLIENT_METADATA_URL = `${BASTION_SITE_ORIGIN}/oauth/client-metadata.json`;
+
+/** The hosted callback page, which hands the answer to DIRECT_REDIRECT_URL on this computer. */
+export const BASTION_HOSTED_CALLBACK_URL = `${BASTION_SITE_ORIGIN}/oauth/callback`;

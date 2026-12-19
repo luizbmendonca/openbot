@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { DIRECT_REDIRECT_URL } from "../../shared/connections";
 import type {
   ConnectionPreviewItem,
   ConnectionSetupMessage,
@@ -9,6 +10,12 @@ import type {
   OriginSearch,
   OriginSummary,
 } from "../../shared/ipc";
+import {
+  type CatalogEntry,
+  catalogQuestion,
+  SERVICE_CATALOG,
+  searchCatalog,
+} from "../../shared/service-catalog";
 import type { AgentClient } from "../agent-client";
 import {
   type AppServerNotification,
@@ -52,7 +59,7 @@ export const BASTION_SETUP_DYNAMIC_TOOLS = {
   type: "namespace",
   name: BASTION_SETUP_NAMESPACE,
   description:
-    "Find MCP servers configured in Codex and propose one, or all of them, for the user to link in Bastion; look for MCP servers in other programs (Claude Desktop, Claude Code, Cursor, VS Code, a corporate tool's file); or open Bastion's add dialog for a server given by its address or command.",
+    "Find MCP servers configured in Codex and propose one, or all of them, for the user to link in Bastion; look for MCP servers in other programs (Claude Desktop, Claude Code, Cursor, VS Code, a corporate tool's file); look up Bastion's catalog of known services and open one in the add dialog; or open Bastion's add dialog for a server given by its address or command.",
   tools: [
     {
       type: "function",
@@ -181,6 +188,37 @@ export const BASTION_SETUP_DYNAMIC_TOOLS = {
     },
     {
       type: "function",
+      name: "list_catalog",
+      description:
+        "List Bastion's catalog of known services (Google, Slack, Notion, GitHub…): what each asks of the user before connecting (sign-in, their own app, a key, admin approval…), its servers, what to ask the company admin, and why a service cannot connect here. Reads only.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description:
+              "Optional: the service or product the user names (for example Gmail, Slack); omit to list every entry.",
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      type: "function",
+      name: "propose_catalog_service",
+      description:
+        "Open Bastion's add dialog on one catalog entry's details: its step-by-step guide (for a service that needs the user's own app, with Bastion's exact redirect URL), its servers and what it asks. The user continues there and enters any Client ID, secret or key in the dialog's secure fields. Nothing is saved until they confirm.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          entryId: { type: "string", description: "The entry's id from list_catalog." },
+        },
+        required: ["entryId"],
+        additionalProperties: false,
+      },
+    },
+    {
+      type: "function",
       name: "list_origins",
       description:
         "List the origins Bastion knows (Codex and other programs found before) and the usual places of Claude Desktop, Claude Code, Cursor and VS Code, with what each place holds. Reads only; saves nothing.",
@@ -253,6 +291,11 @@ export const SETUP_INSTRUCTIONS = [
   "You are Bastion's connection setup assistant. You help the user link an MCP server that is already configured and signed in inside another app (the origin) so every Bastion agent can use it.",
   "The main origin app is Codex: Bastion calls the server through the Codex App Server, and Codex keeps the sign-in and renews credentials. Bastion stores only a reference to the server, never credentials.",
   `The user can also add a server directly in Bastion, by its address (an https URL) or by the command that starts it on this computer. When the user gives an address or a command, or the server they want is not in Codex but they know its address or command, call ${BASTION_SETUP_NAMESPACE}.propose_direct_connection with that target. Bastion opens its add dialog prefilled; there the user signs in through the browser or enters a key in a secure field, reviews the tools and confirms. Never ask for keys, tokens or passwords in chat and never put one in target: a variable a command needs is named only (GITHUB_TOKEN= npx …) and its value goes in the dialog's secure field. If propose_direct_connection refuses a target, do not repeat the target back.`,
+  `Bastion has a catalog of known services (Google, Slack, Notion, GitHub, Linear, Atlassian, Stripe, Zapier, Home Assistant, local files, and services that cannot connect here such as Figma). When the user asks for a service by name, call ${BASTION_SETUP_NAMESPACE}.list_catalog with it too. If Codex already offers the server, linking it from Codex is fine. Otherwise, when the catalog has the service, call ${BASTION_SETUP_NAMESPACE}.propose_catalog_service with its id rather than guessing an address for propose_direct_connection: the catalog is a shortcut onto the same add dialog, with the service's guide and its read-only addresses.`,
+  "For a catalog service that needs the user's own app, the dialog shows its step-by-step guide, the console link and Bastion's exact redirect URL; explain the steps in plain words when asked. The Client ID, the client secret, tokens and keys go only in the dialog's secure fields: never ask for them in chat.",
+  "When a service depends on the company admin, tell the user exactly what to ask the admin (the entry's adminAsk). Never suggest a way around the admin or the service's rules.",
+  "A closed entry (such as Figma) only accepts clients the service approved: explain why and give its origin path (connect it in an approved origin such as Codex, then link it from that origin here). An entry being checked (such as Microsoft 365) cannot connect from Bastion yet: say so and give its origin path. propose_catalog_service opens neither.",
+  `Off the catalog: when propose_direct_connection reports that the server needs the user's own app, search the web for the service's official developer documentation (on the service's own domain) about creating an OAuth app or client, guide the user with it and cite the link. Give Bastion's exact redirect URL from the tool result (${DIRECT_REDIRECT_URL}). Never invent scopes: name only scopes the official documentation lists, or leave them empty. If you find no official documentation, say so instead of guessing.`,
   "The user does not need to know what MCP is. Explain briefly in plain words when it helps.",
   `Always call ${BASTION_SETUP_NAMESPACE}.list_codex_mcp_servers before answering a request for a server. Match the request against server names, titles, app names and tool names.`,
   "If nothing matches, say that nothing was saved, what you searched for and where: the Codex App Server and the names of the servers it listed (or that it listed none).",
@@ -341,6 +384,11 @@ export interface SetupSessionOptions {
   cwd: string;
   model: () => string;
   onChanged: (snapshot: ConnectionSetupSnapshot) => void;
+  /**
+   * Opens the add dialog on a catalog entry's details (a catalog-open event). Without it the
+   * assistant cannot open catalog entries.
+   */
+  onCatalogOpen?: (entryId: string) => void;
   /**
    * The preview shared with the Connections screen. Defaults to one of the session's own (tests).
    */
@@ -605,6 +653,10 @@ export class ConnectionSetupSession {
       if (params.tool === "propose_direct_connection") {
         return await this.#proposeDirect(params.arguments);
       }
+      if (params.tool === "list_catalog") return this.#listCatalog(params.arguments);
+      if (params.tool === "propose_catalog_service") {
+        return await this.#proposeCatalog(params.arguments);
+      }
       if (params.tool === "list_origins") return this.#forModel(await this.#listOrigins());
       if (params.tool === "find_origin") {
         return this.#forModel(await this.#findOrigin(params.arguments));
@@ -660,7 +712,106 @@ export class ConnectionSetupSession {
           : "Bastion opened the add dialog for this server.",
         `Step: ${DIRECT_STAGE_HINTS[flow.stage] ?? flow.stage}.`,
         flow.error ? `Bastion says: ${redactText(flow.error)}` : null,
+        flow.stage === "choose-method" && flow.config?.form === "login"
+          ? ownAppHint(flow.redirectUrl ?? DIRECT_REDIRECT_URL)
+          : null,
         "Tell the user to continue in the dialog. Nothing is saved until they confirm there; never ask them for keys in chat.",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  }
+
+  /** The catalog's entries for the model: what each asks, never more than the dialog shows. */
+  #listCatalog(value: unknown): DynamicToolResult {
+    const args = isRecord(value) ? value : {};
+    const query = typeof args.query === "string" ? args.query.trim().slice(0, 200) : "";
+    const entries = searchCatalog(query);
+    return textResult(
+      true,
+      JSON.stringify({
+        ...(query ? { query: mask(query) } : {}),
+        ...(entries.length
+          ? {}
+          : {
+              note: `No catalog entry matches. Entries: ${SERVICE_CATALOG.map((entry) => entry.name).join(", ")}. Offer to add the server by its address or command.`,
+            }),
+        entries: entries.map(catalogSummary),
+      }),
+    );
+  }
+
+  /**
+   * Opens the add dialog on a catalog entry (a catalog-open event); the person continues there.
+   * Closed and checking entries are explained instead, and nothing opens.
+   */
+  async #proposeCatalog(value: unknown): Promise<DynamicToolResult> {
+    const args = isRecord(value) ? value : {};
+    const entryId = typeof args.entryId === "string" ? args.entryId.trim() : "";
+    const entry = SERVICE_CATALOG.find((candidate) => candidate.id === entryId);
+    if (!entry) {
+      return textResult(
+        false,
+        `The catalog has no entry "${mask(entryId.slice(0, 200))}". Entry ids: ${SERVICE_CATALOG.map((item) => item.id).join(", ")}. Call ${BASTION_SETUP_NAMESPACE}.list_catalog to find one, or offer to add the server by its address or command.`,
+      );
+    }
+    if (entry.status !== "available" || !entry.servers.length) {
+      return textResult(
+        false,
+        [
+          entry.status === "checking"
+            ? `Nothing was opened: ${entry.name} is being checked and cannot connect from Bastion yet.`
+            : `Nothing was opened: ${entry.name} cannot connect from Bastion.`,
+          entry.closedReason ?? null,
+          entry.originPath ? `What the user can do: ${entry.originPath}` : null,
+          "Explain this to the user; do not try another way to connect it.",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      );
+    }
+    const open = this.#options.onCatalogOpen;
+    let direct: ConnectionsService["direct"];
+    let current: ReturnType<ConnectionsService["direct"]["snapshot"]>;
+    try {
+      direct = this.#options.connections.direct;
+      current = direct.snapshot();
+    } catch {
+      return textResult(
+        false,
+        "Adding a server directly is not available in this build of Bastion.",
+      );
+    }
+    if (!open) {
+      return textResult(false, "Opening the catalog is not available in this build of Bastion.");
+    }
+    if (current && current.stage !== "failed" && current.stage !== "explained") {
+      return textResult(
+        false,
+        "The user is already adding a server in the dialog. Ask them to finish or cancel it first.",
+      );
+    }
+    // A flow that ended without saving (failed, or explained) gives way to the catalog entry.
+    if (current) await direct.cancel(current.flowId).catch(() => undefined);
+    open(entry.id);
+    const question = entry.servers.map(catalogQuestion).find(Boolean);
+    return textResult(
+      true,
+      [
+        `Bastion opened the add dialog on ${entry.name}.`,
+        entry.ownApp
+          ? `${entry.name} needs the user's own app: the dialog shows the step-by-step guide, the console link and Bastion's exact redirect URL. The Client ID${entry.ownApp.secretRequired ? " and the client secret go" : " goes"} only in the dialog's secure fields.`
+          : null,
+        entry.adminAsk ? `Tell the user what to ask their admin: ${entry.adminAsk}` : null,
+        entry.loginValidity ?? null,
+        question ? `The dialog asks for ${question.label.toLowerCase()} (not a secret).` : null,
+        entry.servers.length > 1
+          ? `Servers checked by default: ${entry.servers
+              .filter((server) => server.defaultSelected)
+              .map((server) => server.name)
+              .join(", ")}; the user can change them. Each becomes its own connection.`
+          : null,
+        "Tell the user to continue in the dialog. Nothing is saved until they confirm there; never ask for a Client ID secret, token or key in chat.",
       ]
         .filter(Boolean)
         .join(" "),
@@ -1042,6 +1193,40 @@ const DIRECT_STAGE_HINTS: Partial<Record<DirectAddStage, string>> = {
     "the user reviews the command (and enters any values it needs in secure fields) before Bastion runs it",
   failed: "the dialog shows why; the user can edit the address or command",
 };
+
+/**
+ * What the assistant does when a server off the catalog needs the person's own app: the official
+ * documentation, cited; Bastion's exact redirect URL; no invented scopes; secrets in the dialog.
+ */
+export function ownAppHint(redirectUrl: string): string {
+  return [
+    "This server needs the user's own app at the service: it does not let Bastion register itself.",
+    "Search the service's official developer documentation (on the service's own domain) for how to create an OAuth app or client, guide the user with it and cite the link.",
+    `The redirect URL to register is exactly ${redirectUrl}.`,
+    "Name only scopes the official documentation lists, never invented ones (the user may leave scopes empty).",
+    "The Client ID goes in the dialog, and any client secret only in its secure field, never in chat.",
+  ].join(" ");
+}
+
+/** One catalog entry for the model: compact, with no addresses or links. */
+function catalogSummary(entry: CatalogEntry) {
+  return {
+    id: entry.id,
+    name: entry.name,
+    groups: entry.groups,
+    status: entry.status,
+    requirements: entry.requirements,
+    servers: entry.servers.map((server) => ({
+      id: server.id,
+      name: server.name,
+      defaultSelected: server.defaultSelected,
+    })),
+    ...(entry.adminAsk ? { adminAsk: entry.adminAsk } : {}),
+    ...(entry.closedReason ? { closedReason: entry.closedReason } : {}),
+    ...(entry.originPath ? { originPath: entry.originPath } : {}),
+    ...(entry.loginValidity ? { loginValidity: entry.loginValidity } : {}),
+  };
+}
 
 function originLine(origin: OriginSummary): string {
   return [
