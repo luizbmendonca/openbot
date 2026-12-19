@@ -24,7 +24,9 @@
 //   weather ("weather" or "tempo"), first reports a web search. It passes once it has already
 //   spoken since the person's last message. Control "voice": "hold" keeps the turn working until
 //   it is interrupted or the mode changes, "fail" ends it failed. Control "voiceReplies"
-//   ({ "<Name>": { say, quote, next, pass } }) replaces a voice's answer.
+//   ({ "<Name>": { say, quote, next, pass } }) replaces a voice's answer. When the question asks
+//   for an email ("e-mail" or "email"), the first voice to answer it first calls
+//   bastion_group.request_action with a send_email proposal and waits for the app's answer.
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
 // OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received.
 const fs = require("node:fs");
@@ -164,6 +166,8 @@ const stepThreads = new Set();
 const voiceThreads = new Map();
 /** turnId -> { threadId, done } for group voice turns */
 const voiceTurns = new Map();
+/** Questions a voice already proposed an email for: only the first voice proposes. */
+const proposedQuestions = new Set();
 /** turnId -> { threadId, done } for workflow step turns */
 const stepTurns = new Map();
 /** Parent turns held by control parent "hold": turnId -> true until interrupted. */
@@ -291,7 +295,8 @@ function startVoiceTurn(message) {
       });
       return;
     }
-    if (/weather|tempo/i.test(prompt.split("Open question:")[1] || "")) {
+    const question = prompt.split("Open question:")[1] || "";
+    if (/weather|tempo/i.test(question)) {
       write({
         method: "item/completed",
         params: {
@@ -301,11 +306,43 @@ function startVoiceTurn(message) {
         },
       });
     }
-    agentMessage(threadId, turnId, JSON.stringify(voiceAnswer(name, prompt)));
-    write({
-      method: "turn/completed",
-      params: { threadId, turn: { id: turnId, status: "completed" } },
-    });
+    const answer = voiceAnswer(name, prompt);
+    const finish = (extra = {}) => {
+      if (turn.interrupted || turn.ended) return;
+      turn.ended = true;
+      agentMessage(threadId, turnId, JSON.stringify({ ...answer, ...extra }));
+      write({
+        method: "turn/completed",
+        params: { threadId, turn: { id: turnId, status: "completed" } },
+      });
+    };
+    if (/e-?mail/i.test(question) && !answer.pass && !proposedQuestions.has(question)) {
+      // A proposal only: the voice waits for "Proposed" and says the person decides.
+      proposedQuestions.add(question);
+      const callId = `voice-action-${turnId}`;
+      parentCalls.set(callId, () =>
+        finish({ say: `${name}: propus enviar o plano ao time por e-mail; você decide.` }),
+      );
+      write({
+        id: callId,
+        method: "item/tool/call",
+        params: {
+          threadId,
+          turnId,
+          callId,
+          namespace: "bastion_group",
+          tool: "request_action",
+          arguments: {
+            kind: "send_email",
+            to: ["time@example.com"],
+            subject: "Plano do piloto",
+            body: "Segue o plano do piloto discutido no grupo: 4 semanas, 5 clientes.",
+          },
+        },
+      });
+      return;
+    }
+    finish();
   };
   setTimeout(poll, 50);
 }
@@ -657,7 +694,10 @@ function handle(message) {
     case "turn/interrupt": {
       write({ id, result: {} });
       const voice = voiceTurns.get(params.turnId);
-      if (voice) voice.done = true;
+      if (voice) {
+        voice.done = true;
+        voice.interrupted = true;
+      }
       const step = stepTurns.get(params.turnId);
       if (step) {
         // A stuck step never ends, whatever it is told.

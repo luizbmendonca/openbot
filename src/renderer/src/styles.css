@@ -7747,9 +7747,12 @@ textarea {
 
 .group-composer {
   display: flex;
+  flex: 0 0 auto;
+  align-self: stretch;
   align-items: flex-end;
   gap: 8px;
-  padding: 10px 16px 14px;
+  margin: 0 16px 14px;
+  padding: 7px 8px 7px 14px;
 }
 
 .group-composer > :first-child {

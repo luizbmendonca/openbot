@@ -81,7 +81,6 @@ function groupMessages(group: Group): BotMessage[] {
       body: item.state === "no-response" ? NO_RESPONSE_LABEL : item.text,
       time: formatTime(item.createdAt),
       kind: "text",
-      status: "completed",
       ...(item.state === "no-response" ? { itemType: "notice" } : {}),
     }));
 }
@@ -128,7 +127,20 @@ export function GroupPane(props: GroupPaneProps) {
 
   const round = createMemo(() => openRoundOf(props.group));
   const lastRound = createMemo(() => props.group?.rounds.at(-1) ?? null);
-  const messages = createMemo(() => (props.group ? groupMessages(props.group) : []));
+  // An unchanged message keeps its object, so the list keeps its row (and its open cards).
+  let shownMessages = new Map<string, { key: string; message: BotMessage }>();
+  const messages = createMemo(() => {
+    const next = new Map<string, { key: string; message: BotMessage }>();
+    const list = (props.group ? groupMessages(props.group) : []).map((message) => {
+      const key = JSON.stringify(message);
+      const previous = shownMessages.get(message.id);
+      const kept = previous?.key === key ? previous.message : message;
+      next.set(message.id, { key, message: kept });
+      return kept;
+    });
+    shownMessages = next;
+    return list;
+  });
   const candidates = createMemo(() => mentionCandidates(props.group, props.agents));
   const canStart = createMemo(
     () => !round() && Boolean(preview()?.participants.some((entry) => entry.available)),
@@ -200,27 +212,43 @@ export function GroupPane(props: GroupPaneProps) {
     ),
   );
 
-  function actionCard(action: PendingAction) {
+  function actionById(actionId: string): PendingAction | undefined {
+    return props.group?.actions.find((action) => action.id === actionId);
+  }
+
+  /** A card that follows its action by id: a group change updates it in place. */
+  function actionCard(actionId: string) {
     return (
-      <GroupActionCard
-        action={action}
-        blockedReason={blocked()[action.id] ?? null}
-        onDecide={async (decision) => {
-          props.onGroupChanged(
-            await api().decideAction({ groupId: props.groupId, actionId: action.id, decision }),
-          );
-        }}
-      />
+      <Show when={actionById(actionId)}>
+        {(action) => (
+          <GroupActionCard
+            action={action()}
+            blockedReason={blocked()[actionId] ?? null}
+            onDecide={async (decision) => {
+              props.onGroupChanged(
+                await api().decideAction({ groupId: props.groupId, actionId, decision }),
+              );
+            }}
+          />
+        )}
+      </Show>
     );
   }
 
+  function actionIdsOf(messageId: string): string[] {
+    return (props.group?.actions ?? [])
+      .filter((action) => action.callId === messageId)
+      .map((action) => action.id);
+  }
+
+  /** The cards a message proposed, below it. Reads the group only inside JSX (stays reactive). */
   function footerOf(message: BotMessage) {
-    const proposed = (props.group?.actions ?? []).filter((action) => action.callId === message.id);
-    if (proposed.length === 0) return null;
     return (
-      <div class="group-action-list">
-        <For each={proposed}>{(action) => actionCard(action)}</For>
-      </div>
+      <Show when={actionIdsOf(message.id).length > 0}>
+        <div class="group-action-list">
+          <For each={actionIdsOf(message.id)}>{(actionId) => actionCard(actionId)}</For>
+        </div>
+      </Show>
     );
   }
 
@@ -699,7 +727,9 @@ export function GroupPane(props: GroupPaneProps) {
               />
               <Show when={looseActions().length > 0}>
                 <div class="group-action-list">
-                  <For each={looseActions()}>{(action) => actionCard(action)}</For>
+                  <For each={looseActions().map((action) => action.id)}>
+                    {(actionId) => actionCard(actionId)}
+                  </For>
                 </div>
               </Show>
             </div>
