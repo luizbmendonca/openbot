@@ -561,7 +561,7 @@ describe("ProvidersPanel", () => {
     }
   });
 
-  it("lists a provider being checked under Checking, without connect actions", () => {
+  it("lists a provider being checked under Checking, with its steps but no connect action", async () => {
     renderPanel({
       providers: PROVIDERS.map((item) =>
         item.id === "codex" ? { ...item, state: "checking", email: undefined } : item,
@@ -570,7 +570,15 @@ describe("ProvidersPanel", () => {
     });
     const codex = card("Checking", "Codex");
     expect(codex).toHaveTextContent("Checking");
+    expect(codex).toHaveTextContent(
+      "Bastion is checking Codex. This can take up to 30 seconds. You can open the steps meanwhile.",
+    );
     expect(within(codex).queryByRole("button", { name: "Connect Codex" })).not.toBeInTheDocument();
+    // The person can read how to connect it while the check runs.
+    await fireEvent.click(within(codex).getByRole("button", { name: "How to connect Codex" }));
+    const steps = within(codex).getByRole("list", { name: "Steps to connect Codex" });
+    expect(steps).toHaveTextContent("Sign in");
+    expect(within(steps).getByRole("button", { name: "Check Codex again" })).toBeDisabled();
     expect(
       within(screen.getByRole("region", { name: "Not checked yet" })).queryByRole("listitem", {
         name: "Codex",
