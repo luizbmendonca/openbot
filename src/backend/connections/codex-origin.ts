@@ -66,10 +66,23 @@ export class OriginUnavailableError extends Error {
  * thread did not start): the tool cannot have run. Keeps the cause's message for classification.
  */
 export class OriginCallNotSentError extends Error {
+  /** The cause's JSON-RPC code when it was an AppServerError (e.g. -32601 from thread/start). */
+  readonly code: number | undefined;
+
   constructor(readonly cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause));
     this.name = "OriginCallNotSentError";
+    this.code = cause instanceof AppServerError ? cause.code : undefined;
   }
+}
+
+/** The JSON-RPC code of an origin failure, also when it was wrapped before the call was sent. */
+function rpcCode(error: unknown): number | undefined {
+  if (error instanceof AppServerError) return error.code;
+  if (error instanceof OriginCallNotSentError) {
+    return error.code ?? (error.cause instanceof AppServerError ? error.cause.code : undefined);
+  }
+  return undefined;
 }
 
 export type CodexClientResolver = () => Promise<AgentClient>;
@@ -517,15 +530,23 @@ const SETTLED_RUNTIME = new Set(["ready", "running", "connected"]);
  * fail closed: anything but disabled, or settled (ready) with no tools. A server still starting,
  * failed or with an unknown status may expose tools later, so it is reported too.
  */
-export function serversNotConfirmedOff(response: unknown): string[] {
+export function serversNotConfirmedOff(response: unknown): NativeServerStatus[] {
   return getArray(response, "data").flatMap((entry) => {
     const name = getString(entry, "name");
     const tools = Object.keys(getRecord(entry, "tools") ?? {}).length;
-    const runtime = normalizeEnum(getString(entry, "runtimeStatus"));
+    const status = getString(entry, "runtimeStatus");
+    const runtime = normalizeEnum(status);
     if (runtime === "disabled") return [];
     if (tools === 0 && runtime !== null && SETTLED_RUNTIME.has(runtime)) return [];
-    return [name ?? "(unnamed)"];
+    return [{ name: name ?? "(unnamed)", status, tools }];
   });
+}
+
+/** A Codex server as mcpServerStatus/list reported it: its name, runtime status and tool count. */
+export interface NativeServerStatus {
+  name: string;
+  status: string | null;
+  tools: number;
 }
 
 function normalizeEnum(value: string | null): string | null {
@@ -548,8 +569,9 @@ const AUTH_PATTERN =
 export function classifyCallError(error: unknown, server: string): ConnectionOutcome {
   if (error instanceof OriginUnavailableError) return error.outcome;
   const message = redactError(error);
+  const code = rpcCode(error);
   if (
-    (error instanceof AppServerError && error.code === -32601) ||
+    code === -32601 ||
     /unknown variant|method not found|unsupported method|not implemented/i.test(message)
   ) {
     return {
@@ -560,7 +582,7 @@ export function classifyCallError(error: unknown, server: string): ConnectionOut
     };
   }
   if (AUTH_PATTERN.test(message)) return needsSignIn(server);
-  if ((error instanceof AppServerError && error.code === -32602) || isInvalidArguments(message)) {
+  if (code === -32602 || isInvalidArguments(message)) {
     return invalidArguments(message);
   }
   if (/unknown (mcp )?server|server .*not found|no such server/i.test(message)) {

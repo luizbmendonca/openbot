@@ -992,6 +992,27 @@ describe("connection outcome classification", () => {
     });
   });
 
+  it("keeps the JSON-RPC code of a failure wrapped before the call was sent", () => {
+    // thread/start answers -32601 in words that match none of the usual patterns.
+    const cause = new AppServerError("thread/start: no handler registered", -32601);
+    const wrapped = new OriginCallNotSentError(cause);
+    expect(wrapped.cause).toBe(cause);
+    expect(wrapped.code).toBe(-32601);
+    expect(classifyCallError(wrapped, "drive")).toMatchObject({
+      state: "unavailable",
+      failure: "incompatible",
+    });
+    expect(
+      classifyCallError(
+        new OriginCallNotSentError(new AppServerError("bad request shape", -32602)),
+        "drive",
+      ),
+    ).toMatchObject({ failure: "invalid-arguments" });
+    expect(
+      classifyCallError(new OriginCallNotSentError(new Error("socket closed")), "drive"),
+    ).toMatchObject({ failure: "transport" });
+  });
+
   it("tells an agent that the tool rejected its arguments", async () => {
     const service = await createService([], undefined, {
       result: {

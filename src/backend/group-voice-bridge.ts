@@ -4,11 +4,12 @@ import type { AgentModelId, BotSummary, McpConnection } from "../shared/ipc";
 import { AGENT_PROVIDERS, providerOfModel } from "../shared/providers";
 import type { AgentClient, AgentProvider } from "./agent-client";
 import { BROWSER_DYNAMIC_TOOLS, OPENBOT_BROWSER_NAMESPACE } from "./browser-host";
-import { serversNotConfirmedOff } from "./connections/codex-origin";
+import { type NativeServerStatus, serversNotConfirmedOff } from "./connections/codex-origin";
 import {
   BASTION_CONNECTIONS_DYNAMIC_TOOLS,
   BASTION_CONNECTIONS_NAMESPACE,
 } from "./connections/connections-service";
+import { redactError } from "./connections/redact";
 import { SETUP_THREAD_ENVIRONMENTS } from "./connections/setup-session";
 import { toolItemText, toolLabel } from "./conversation-snapshots";
 import { GROUP_ACTION_TOOL, GROUP_TOOLS_NAMESPACE } from "./group-voice-prompt";
@@ -282,15 +283,19 @@ export class GroupVoiceBridge implements GroupVoicePort {
     if (provider === "codex") {
       // Fail closed: Codex's own apps and MCP servers run inside Codex, where Bastion cannot hold
       // their effects for the person. Any of them still exposing tools on this thread: no turn.
-      let exposed: string[];
+      let exposed: NativeServerStatus[];
       try {
         exposed = await nativeServersOnThread(client, threadId);
-      } catch {
+      } catch (error) {
         this.#forget(client, threadId);
+        console.warn(`Group voice refused: ${VOICE_NATIVE_TOOLS_UNKNOWN} (${redactError(error)})`);
         throw new Error(VOICE_NATIVE_TOOLS_UNKNOWN);
       }
       if (exposed.length > 0) {
         this.#forget(client, threadId);
+        console.warn(
+          `Group voice refused: Codex servers not confirmed off: ${describeNativeServers(exposed)}`,
+        );
         throw new Error(VOICE_NATIVE_TOOLS);
       }
     }
@@ -658,8 +663,11 @@ async function declaredCodexServers(client: AgentClient, cwd: string): Promise<s
  * Codex's own MCP servers and apps not confirmed off on the thread (thread-scoped list): exposing
  * tools, or in a status (starting, failed, unknown) that may expose them later.
  */
-async function nativeServersOnThread(client: AgentClient, threadId: string): Promise<string[]> {
-  const exposed: string[] = [];
+async function nativeServersOnThread(
+  client: AgentClient,
+  threadId: string,
+): Promise<NativeServerStatus[]> {
+  const exposed: NativeServerStatus[] = [];
   let cursor: string | null = null;
   for (let page = 0; page < 50; page += 1) {
     const response: unknown = await client.request(
@@ -673,6 +681,15 @@ async function nativeServersOnThread(client: AgentClient, threadId: string): Pro
   }
   // Pages without an end: nothing can be confirmed.
   throw new Error("Codex listed too many MCP server pages.");
+}
+
+/** For the app log: each server's name, reported runtime status and tool count (no config). */
+export function describeNativeServers(servers: readonly NativeServerStatus[]): string {
+  return servers
+    .map(
+      ({ name, status, tools }) => `${name} (status ${status ?? "not reported"}, ${tools} tools)`,
+    )
+    .join(", ");
 }
 
 /** The browser for reading, the connections (read-only calls enforced here), the group's tools. */

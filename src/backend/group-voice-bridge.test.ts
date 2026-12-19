@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { BotSummary, McpConnection } from "../shared/ipc";
 import type { AgentClient } from "./agent-client";
 import {
@@ -521,8 +521,19 @@ describe("GroupVoiceBridge", () => {
     ] as const) {
       const { client, requests } = fakeClient("codex", native);
       const { bridge } = setup(client);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       const outcome = await bridge.speak(request());
+      const logged = warn.mock.calls.map((call) => call.join(" ")).join("\n");
+      warn.mockRestore();
       expect(outcome).toMatchObject({ status: "failed", reason });
+      // The app log names each refused server and the status it reported, never its config.
+      expect(logged).toContain("Group voice refused");
+      expect(logged).not.toContain("TOKEN");
+      if (reason === VOICE_NATIVE_TOOLS) {
+        const name = "leak" in native ? native.leak[0] : "gmail";
+        const status = "status" in native ? native.status.gmail : "running";
+        expect(logged).toContain(`${name} (status ${status}`);
+      }
       expect(requests.map((item) => item.method)).not.toContain("turn/start");
       // The refused thread is no agent's, and none of its late events reach one.
       expect(bridge.isVoiceThread("voice-1")).toBe(true);
