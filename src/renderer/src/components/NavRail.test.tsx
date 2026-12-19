@@ -144,4 +144,41 @@ describe("NavRail", () => {
       expect(handler).toHaveBeenCalledTimes(1);
     }
   });
+
+  it("puts Threads right below Agents, controlling the same sidebar", async () => {
+    const [agentsOpen, setAgentsOpen] = createSignal(true);
+    const [threadsOpen, setThreadsOpen] = createSignal(false);
+    const onOpenThreads = vi.fn();
+    render(() => (
+      <NavRail
+        {...baseProps()}
+        onOpenWorkflows={vi.fn()}
+        onOpenThreads={onOpenThreads}
+        agentsSidebarOpen={agentsOpen()}
+        threadsSidebarOpen={threadsOpen()}
+      />
+    ));
+
+    expect(railButtons().map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Agents",
+      "Threads",
+      "Workflows",
+      "Routines",
+      "Connections",
+      "Providers",
+    ]);
+    const threads = screen.getByRole("button", { name: "Threads" });
+    expect(threads).toHaveAttribute("title", "Threads");
+    expect(threads).toHaveAttribute("aria-controls", "bot-sidebar");
+    expect(threads).toHaveAttribute("aria-expanded", "false");
+    setAgentsOpen(false);
+    setThreadsOpen(true);
+    expect(threads).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Agents" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await fireEvent.click(threads);
+    expect(onOpenThreads).toHaveBeenCalledTimes(1);
+  });
 });

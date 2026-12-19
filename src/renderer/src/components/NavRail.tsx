@@ -2,6 +2,7 @@ import { createUniqueId, For, type JSX, Show } from "solid-js";
 
 export type NavSection =
   | "agents"
+  | "threads"
   | "workflows"
   | "routines"
   | "results"
@@ -15,6 +16,10 @@ interface NavRailProps {
   onOpenAgents: () => void;
   /** Whether the agent sidebar the Agents item shows and hides is on screen. */
   agentsSidebarOpen?: boolean;
+  /** Shows the thread list in the same sidebar; absent hides the Threads item. */
+  onOpenThreads?: () => void;
+  /** Whether the sidebar is on screen showing the thread list. */
+  threadsSidebarOpen?: boolean;
   onOpenWorkflows?: () => void;
   /** Workflows waiting for the person; 0 shows no badge. */
   workflowsAttention?: number;
@@ -46,6 +51,16 @@ function AgentsIcon() {
       <path d="M2.8 16c.4-2.7 2.3-4.4 4.7-4.4s4.3 1.7 4.7 4.4" />
       <path d="M12.6 4.4a2.8 2.8 0 0 1 0 5.3" />
       <path d="M14.4 11.9c1.6.5 2.6 1.9 2.8 4.1" />
+    </svg>
+  );
+}
+
+/** A speech bubble: standalone threads, conversations without an agent. */
+function ThreadsIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" class="nav-rail-icon">
+      <path d="M3.5 5.2a1.7 1.7 0 0 1 1.7-1.7h9.6a1.7 1.7 0 0 1 1.7 1.7v6.6a1.7 1.7 0 0 1-1.7 1.7H9l-3.6 3v-3h-.2a1.7 1.7 0 0 1-1.7-1.7V5.2Z" />
+      <path d="M7 7.4h6M7 10h4" />
     </svg>
   );
 }
@@ -111,11 +126,17 @@ function EmailIcon() {
   );
 }
 
+/** Agents and Threads show and hide the same left sidebar, each with its own list. */
+function sidebarItem(section: NavSection): boolean {
+  return section === "agents" || section === "threads";
+}
+
 /** The always-visible column of icons at the window's left edge. */
 export function NavRail(props: NavRailProps) {
   // Accessors keep each button mounted while the props change.
   const items: NavRailItem[] = [
     { section: "agents", label: "Agents", icon: AgentsIcon, onOpen: () => props.onOpenAgents },
+    { section: "threads", label: "Threads", icon: ThreadsIcon, onOpen: () => props.onOpenThreads },
     {
       section: "workflows",
       label: "Workflows",
@@ -165,9 +186,13 @@ export function NavRail(props: NavRailProps) {
                     aria-label={item.label}
                     title={item.hint ?? item.label}
                     aria-current={props.active === item.section ? "page" : undefined}
-                    aria-controls={item.section === "agents" ? "bot-sidebar" : undefined}
+                    aria-controls={sidebarItem(item.section) ? "bot-sidebar" : undefined}
                     aria-expanded={
-                      item.section === "agents" ? Boolean(props.agentsSidebarOpen) : undefined
+                      item.section === "agents"
+                        ? Boolean(props.agentsSidebarOpen)
+                        : item.section === "threads"
+                          ? Boolean(props.threadsSidebarOpen)
+                          : undefined
                     }
                     aria-describedby={item.attention?.() ? badgeId : undefined}
                     onClick={() => onOpen()()}

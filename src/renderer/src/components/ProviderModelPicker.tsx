@@ -22,6 +22,8 @@ interface ProviderModelPickerProps {
   agentStatus: AgentStatus;
   variant?: "pill" | "field";
   ariaLabel?: string;
+  /** The model menu's name; default "Choose agent model". */
+  menuLabel?: string;
   label?: string;
   disabled?: boolean;
   disabledReason?: string;
@@ -253,7 +255,7 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
         <div
           class="provider-model-popover"
           role="dialog"
-          aria-label="Choose agent model"
+          aria-label={props.menuLabel ?? "Choose agent model"}
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;
             event.preventDefault();

@@ -67,6 +67,12 @@ export interface BotProfile {
   fallbackModel?: AgentModelId | null;
   time: string;
   preview: string;
+  /** "thread": a standalone thread (Threads), never offered as an agent. Absent: an agent. */
+  kind?: "thread";
+  /** A thread still titled "New thread": its first message names it. */
+  titlePending?: boolean;
+  /** ISO time of the last activity, for ordering threads (most recent first). */
+  updatedAt?: string | null;
 }
 
 export function accentForAvatarColor(color: BotAvatarColor): BotAccent {
