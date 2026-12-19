@@ -1,4 +1,13 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { Portal } from "solid-js/web";
 import { APP_NAME } from "../../../shared/branding";
 import type {
@@ -14,8 +23,14 @@ import type { BotProfile } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
 import { BastionMark } from "./BastionMark";
 
+/** Which list the sidebar shows: the agents, or the standalone threads. */
+export type SidebarMode = "agents" | "threads";
+
 interface SidebarProps {
+  /** The rows of the list shown: agents only, or threads only (most recent first). */
   bots: BotProfile[];
+  /** Default "agents". */
+  mode?: SidebarMode;
   activeBotId: string;
   appInfo: AppInfo | null;
   agentStatus: AgentStatus;
@@ -122,6 +137,17 @@ function SearchIcon() {
       <circle cx="8.5" cy="8.5" r="5.5" stroke-width="1.6" />
       <path d="m12.7 12.7 3.6 3.6" stroke-width="1.6" stroke-linecap="round" />
     </svg>
+  );
+}
+
+/** A thread's row mark: a speech bubble in place of an agent's avatar. */
+export function ThreadMark(props: { class?: string }) {
+  return (
+    <span class={`thread-mark ${props.class ?? ""}`} aria-hidden="true">
+      <svg aria-hidden="true" viewBox="0 0 20 20">
+        <path d="M3.5 5.2a1.7 1.7 0 0 1 1.7-1.7h9.6a1.7 1.7 0 0 1 1.7 1.7v6.6a1.7 1.7 0 0 1-1.7 1.7H9l-3.6 3v-3h-.2a1.7 1.7 0 0 1-1.7-1.7V5.2Z" />
+      </svg>
+    </span>
   );
 }
 
@@ -245,6 +271,18 @@ export function Sidebar(props: SidebarProps) {
   const [accountError, setAccountError] = createSignal<string | null>(null);
   let firstMenuItem: HTMLButtonElement | undefined;
   let botList: HTMLElement | undefined;
+  const threads = () => props.mode === "threads";
+  // Each list starts unfiltered: a search typed for agents never hides threads.
+  createEffect(
+    on(
+      () => props.mode,
+      () => {
+        setQuery("");
+        setContextMenu(null);
+      },
+      { defer: true },
+    ),
+  );
   const filteredBots = createMemo(() => {
     const normalizedQuery = query().trim().toLowerCase();
     return normalizedQuery
@@ -479,7 +517,8 @@ export function Sidebar(props: SidebarProps) {
           type="button"
           class="sidebar-icon-button sidebar-new-button no-drag"
           onClick={props.onCreateBot}
-          aria-label="New agent"
+          aria-label={threads() ? "New thread" : "New agent"}
+          title={threads() ? "New thread" : undefined}
         >
           <PlusIcon />
         </button>
@@ -501,7 +540,7 @@ export function Sidebar(props: SidebarProps) {
 
       <nav
         ref={(element) => (botList = element)}
-        aria-label="Bot list"
+        aria-label={threads() ? "Thread list" : "Bot list"}
         class="bot-list"
         classList={{
           "scroll-fade-top": fadeAtTop(),
@@ -512,7 +551,9 @@ export function Sidebar(props: SidebarProps) {
         <Show
           when={filteredBots().length > 0}
           fallback={
-            <p class="empty-search">{props.bots.length ? "No matches" : "No agents yet"}</p>
+            <p class="empty-search">
+              {props.bots.length ? "No matches" : threads() ? "No threads yet" : "No agents yet"}
+            </p>
           }
         >
           <For each={filteredBots()}>
@@ -540,7 +581,9 @@ export function Sidebar(props: SidebarProps) {
                 }}
               >
                 <span class="bot-row-avatar">
-                  <AgentAvatar bot={bot} />
+                  <Show when={threads()} fallback={<AgentAvatar bot={bot} />}>
+                    <ThreadMark />
+                  </Show>
                   <Show when={props.agentStates[bot.id]}>
                     {(state) => <SidebarAgentIndicator state={state()} />}
                   </Show>
@@ -702,7 +745,7 @@ export function Sidebar(props: SidebarProps) {
             <div
               class="bot-context-menu"
               role="menu"
-              aria-label="Agent actions"
+              aria-label={threads() ? "Thread actions" : "Agent actions"}
               style={{ left: `${menu().x}px`, top: `${menu().y}px` }}
               onPointerDown={(event) => event.stopPropagation()}
             >
@@ -717,7 +760,7 @@ export function Sidebar(props: SidebarProps) {
                 }}
               >
                 <EditIcon />
-                <span>Edit agent</span>
+                <span>{threads() ? "Rename thread" : "Edit agent"}</span>
               </button>
               <div class="bot-context-separator" />
               <button
@@ -731,7 +774,7 @@ export function Sidebar(props: SidebarProps) {
                 }}
               >
                 <DeleteIcon />
-                <span>Delete agent</span>
+                <span>{threads() ? "Delete thread" : "Delete agent"}</span>
               </button>
             </div>
           </Portal>
@@ -755,15 +798,32 @@ export function Sidebar(props: SidebarProps) {
                 aria-labelledby="bot-delete-title"
                 aria-describedby="bot-delete-description"
               >
-                <AgentAvatar
-                  bot={bot()}
-                  style={{ width: "44px", height: "44px", "margin-bottom": "15px" }}
-                />
+                <Show
+                  when={threads()}
+                  fallback={
+                    <AgentAvatar
+                      bot={bot()}
+                      style={{ width: "44px", height: "44px", "margin-bottom": "15px" }}
+                    />
+                  }
+                >
+                  <ThreadMark class="thread-mark-large" />
+                </Show>
                 <h2 id="bot-delete-title">Delete {bot().name}?</h2>
-                <p id="bot-delete-description">
-                  This removes the agent, its Bastion queue, and managed files used only by that
-                  conversation. Its workspace and CLI history stay on your Mac.
-                </p>
+                <Show
+                  when={threads()}
+                  fallback={
+                    <p id="bot-delete-description">
+                      This removes the agent, its Bastion queue, and managed files used only by that
+                      conversation. Its workspace and CLI history stay on your Mac.
+                    </p>
+                  }
+                >
+                  <p id="bot-delete-description">
+                    This stops the thread's work and removes its conversation, its research and its
+                    workspace folder.
+                  </p>
+                </Show>
                 <Show when={deleteError()}>
                   {(message) => <p class="bot-delete-error">{message()}</p>}
                 </Show>

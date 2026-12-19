@@ -7218,3 +7218,78 @@ textarea {
   border-top: 1px solid var(--openbot-line);
   border-radius: 0;
 }
+
+/* Threads: a standalone conversation shows a speech bubble where an agent shows its avatar. */
+.thread-mark {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--openbot-muted);
+}
+
+.thread-mark svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.thread-mark-large {
+  width: 44px;
+  height: 44px;
+  margin-bottom: 15px;
+}
+
+.thread-mark-large svg {
+  width: 22px;
+  height: 22px;
+}
+
+.conversation-title .thread-mark {
+  width: 20px;
+  height: 20px;
+  background: transparent;
+}
+
+.conversation-title .thread-mark svg {
+  width: 15px;
+  height: 15px;
+}
+
+.thread-title-input {
+  min-width: 160px;
+  max-width: 360px;
+  border: 1px solid var(--openbot-line-strong);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--openbot-white);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  padding: 2px 6px;
+  outline: none;
+}
+
+.thread-title-input:focus {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.thread-title-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.thread-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
