@@ -4351,6 +4351,160 @@ textarea {
   white-space: pre-line;
 }
 
+/* Agent replies rendered from Markdown. Spacing stays compact to fit a chat bubble. */
+.message-markdown {
+  white-space: normal;
+}
+
+.message-markdown > :first-child {
+  margin-top: 0;
+}
+
+.message-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.message-markdown p,
+.message-markdown ul,
+.message-markdown ol,
+.message-markdown blockquote,
+.message-markdown pre,
+.message-markdown .md-table-scroll {
+  margin: 0 0 8px;
+}
+
+.message-markdown .md-heading {
+  margin: 12px 0 6px;
+  font-weight: 650;
+  letter-spacing: -0.2px;
+}
+
+.message-markdown h1.md-heading {
+  font-size: 18px;
+  line-height: 24px;
+}
+
+.message-markdown h2.md-heading {
+  font-size: 16px;
+  line-height: 22px;
+}
+
+.message-markdown h3.md-heading {
+  font-size: 15px;
+  line-height: 21px;
+}
+
+.message-markdown h4.md-heading,
+.message-markdown h5.md-heading,
+.message-markdown h6.md-heading {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.message-markdown ul,
+.message-markdown ol {
+  padding-left: 20px;
+}
+
+.message-markdown ul {
+  list-style: disc;
+}
+
+.message-markdown ol {
+  list-style: decimal;
+}
+
+.message-markdown li {
+  margin-top: 2px;
+}
+
+.message-markdown li > p {
+  margin: 0;
+}
+
+.message-markdown li > ul,
+.message-markdown li > ol {
+  margin: 2px 0 0;
+}
+
+.message-markdown li.md-task {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  margin-left: -18px;
+  list-style: none;
+}
+
+.message-markdown li.md-task input {
+  margin: 0;
+  accent-color: currentColor;
+}
+
+.message-markdown strong {
+  font-weight: 650;
+}
+
+.message-markdown blockquote {
+  border-left: 2px solid rgba(255, 255, 255, 0.28);
+  padding-left: 10px;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.message-markdown hr {
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.message-markdown .md-code {
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.28);
+  padding: 1px 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+
+.message-markdown .md-code-block {
+  overflow-x: auto;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.32);
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 18px;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.message-markdown .md-code-block code {
+  background: none;
+  padding: 0;
+}
+
+.message-markdown .md-table-scroll {
+  overflow-x: auto;
+}
+
+.message-markdown table {
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.message-markdown th,
+.message-markdown td {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  padding: 4px 8px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+
+.message-markdown th {
+  background: rgba(255, 255, 255, 0.06);
+  font-weight: 620;
+}
+
 .message-link {
   border-radius: 3px;
   color: inherit;
