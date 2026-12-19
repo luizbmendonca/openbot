@@ -230,7 +230,15 @@ export type GroupActionRequest =
       tool: string;
       args: Record<string, unknown>;
     }
-  | { kind: "run_workflow"; workflowId: string }
+  | {
+      kind: "run_workflow";
+      workflowId: string;
+      /**
+       * The routine the workflow ran from when it was proposed, pinned by Bastion (never by the
+       * voice): Confirm refuses if the workflow's active routine changed since. Older cards: none.
+       */
+      routineId?: string;
+    }
   | { kind: "run_routine"; routineId: string };
 
 /**
@@ -262,6 +270,14 @@ export const GROUP_ACTION_LABELS: Record<GroupActionKind, string> = {
   run_workflow: "Run workflow",
   run_routine: "Run routine",
 };
+
+/**
+ * The signature Bastion adds under a group email's body; the card shows it as it will be sent.
+ * `when` is the moment the send is created (after Confirm).
+ */
+export function groupEmailFooter(groupTitle: string, proposedBy: string, when: string): string {
+  return `-- \nSent by Bastion from the group "${groupTitle}": proposed by ${proposedBy}, confirmed by you (${when}).`;
+}
 
 /** How an utterance lists a proposal among the tools it used: "Proposed: Send email". */
 export function proposedToolLabel(kind: GroupActionKind): string {

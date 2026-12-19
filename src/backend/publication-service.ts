@@ -8,6 +8,7 @@ import type {
   EmailSendTrigger,
   EmailWaitingFor,
 } from "../shared/email";
+import { groupEmailFooter } from "../shared/groups";
 import { workflowEmailKey } from "../shared/workflows";
 import {
   type SentMailboxFactory,
@@ -74,7 +75,9 @@ export interface GroupSendInput {
   body: string;
 }
 
-const ACCOUNT = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+/** local@label.label…: domain labels never start or end with a hyphen. */
+const ACCOUNT =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 const MAX_TEXT = 200_000;
 const NO_CONNECTOR = "Connect a Gmail account first.";
 const WAITING_CONNECTOR = "Waiting for a connected Gmail account.";
@@ -144,7 +147,7 @@ export function composeEmail(
   if (source.kind === "group") {
     return {
       subject: source.subject,
-      body: `${text}\n\n-- \nSent by Bastion from the group "${source.groupTitle}": proposed by ${source.proposedBy}, confirmed by you (${stamp(createdAt)}).\n`,
+      body: `${text}\n\n${groupEmailFooter(source.groupTitle, source.proposedBy, stamp(createdAt))}\n`,
     };
   }
   if (source.kind === "workflow") {
@@ -284,10 +287,12 @@ export class PublicationService {
         if (send.account === null || send.account === account) {
           send.waitingFor = "connector";
           send.proposedTo = null;
+          send.proposedFrom = null;
           send.detail = WAITING_CONNECTOR;
         } else {
-          send.proposedTo = account;
-          send.detail = confirmationDetail(send.account, account);
+          send.proposedTo = sendDestination(send, account);
+          send.proposedFrom = account;
+          send.detail = confirmationDetail(send, account);
         }
         send.updatedAt = this.#now();
       }
@@ -623,11 +628,19 @@ export class PublicationService {
 
   /**
    * The person reviewed the text and the destination `to` and accepts sending from the connected
-   * account. A review of another address than the one proposed now (the account changed since the
-   * card was shown) sends nothing.
+   * account. Two separate checks: the account connected now must be the one proposed (it changed
+   * since the review: nothing is sent), and the reviewed `to` must be where the send goes, the
+   * account itself or, for a group send, its confirmed recipients.
    */
   async confirm(sendId: string, sha256: string, to: string): Promise<EmailSend> {
-    const reviewed = typeof to === "string" ? to.trim().toLowerCase() : "";
+    const reviewed =
+      typeof to === "string"
+        ? to
+            .split(",")
+            .map((item) => item.trim().toLowerCase())
+            .filter(Boolean)
+            .join(", ")
+        : "";
     const sent = await this.#dispatch((state, connector) => {
       const send = requireSend(state, sendId);
       if (send.state !== "waiting" || send.waitingFor !== "confirmation") {
@@ -636,14 +649,18 @@ export class PublicationService {
       if (send.textSha256 !== sha256) {
         throw new Error("The text changed since you reviewed it. Review it again.");
       }
-      if (send.proposedTo !== null && send.proposedTo !== connector.account) {
+      // Stored before proposedFrom existed: a non-group send's proposedTo was the account.
+      const proposedFrom =
+        send.proposedFrom ?? (send.source.kind === "group" ? null : send.proposedTo);
+      if (proposedFrom !== null && proposedFrom !== connector.account) {
         throw new Error(
-          `Gmail is now connected as ${connector.account}, not ${send.proposedTo}. Review it again.`,
+          `Gmail is now connected as ${connector.account}, not ${proposedFrom}. Review it again.`,
         );
       }
-      if (reviewed !== send.proposedTo || reviewed !== connector.account) {
+      const destination = sendDestination(send, connector.account);
+      if (reviewed !== send.proposedTo || reviewed !== destination) {
         throw new Error(
-          `This send now goes to ${send.proposedTo ?? connector.account}, not ${reviewed || "the address you reviewed"}. Review it again.`,
+          `This send now goes to ${send.proposedTo ?? destination}, not ${reviewed || "the address you reviewed"}. Review it again.`,
         );
       }
       send.account = connector.account;
@@ -780,8 +797,9 @@ export class PublicationService {
       if (!from.includes(send.state)) return structuredClone(send);
       send.state = "waiting";
       send.waitingFor = "confirmation";
-      send.proposedTo = connected;
-      send.detail = confirmationDetail(send.account, connected);
+      send.proposedTo = sendDestination(send, connected);
+      send.proposedFrom = connected;
+      send.detail = confirmationDetail(send, connected);
       send.updatedAt = this.#now();
       return structuredClone(send);
     });
@@ -811,6 +829,7 @@ export class PublicationService {
       send.updatedAt = now;
       send.waitingFor = null;
       send.proposedTo = null;
+      send.proposedFrom = null;
       send.notFoundAt = null;
       if (secret === null) {
         send.state = "failed";
@@ -956,6 +975,7 @@ function newSend(key: string, source: EmailSendSource, botId: string, stamp: str
     account: null,
     to: null,
     proposedTo: null,
+    proposedFrom: null,
     rfcMessageId: null,
     state: "waiting",
     waitingFor: null,
@@ -969,8 +989,14 @@ function newSend(key: string, source: EmailSendSource, botId: string, stamp: str
   };
 }
 
-function confirmationDetail(account: string | null, connected: string): string {
-  return `This send was for ${account}; Gmail is now connected as ${connected}. Review it to send to ${connected}.`;
+function confirmationDetail(
+  send: Pick<EmailSend, "account" | "source">,
+  connected: string,
+): string {
+  if (send.source.kind === "group") {
+    return `This send was from ${send.account}; Gmail is now connected as ${connected}. Review it to send from ${connected} to ${sendDestination(send, connected)}.`;
+  }
+  return `This send was for ${send.account}; Gmail is now connected as ${connected}. Review it to send to ${connected}.`;
 }
 
 function isWaitingConnector(send: EmailSend): boolean {

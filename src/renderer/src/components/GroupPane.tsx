@@ -250,6 +250,7 @@ export function GroupPane(props: GroupPaneProps) {
         {(action) => (
           <GroupActionCard
             action={action()}
+            groupTitle={props.group?.title ?? ""}
             blockedReason={blocked()[actionId] ?? null}
             onDecide={async (decision) => {
               props.onGroupChanged(

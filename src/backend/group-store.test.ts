@@ -2,8 +2,8 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Group } from "../shared/groups";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Group, PendingAction } from "../shared/groups";
 import { GROUP_STATE_VERSION, GroupStore, takeSeq } from "./group-store";
 
 let root: string;
@@ -228,5 +228,56 @@ describe("GroupStore", () => {
       }),
     ).rejects.toThrow("EACCES");
     expect(await readFile(join(root, "groups.json"), "utf8")).toBe("{corrupt");
+  });
+
+  it("drops saved action cards of an unknown shape with a warning, keeping the rest", async () => {
+    const valid: PendingAction = {
+      id: "a1",
+      roundId: "r1",
+      callId: "c1",
+      participationId: "p1",
+      proposedBy: "Bia",
+      request: { kind: "send_email", to: ["team@example.com"], subject: "Plan", body: "Text" },
+      target: null,
+      state: "proposed",
+      detail: null,
+      resultRef: null,
+      createdAt: STAMP,
+      expiresAt: STAMP,
+      decidedAt: null,
+      resolvedAt: null,
+    };
+    const stored = group();
+    stored.actions = [
+      valid,
+      { ...valid, id: "a2", request: { kind: "wire_money", amount: 10 } },
+      { ...valid, id: "a3", state: "approved" },
+      { ...valid, id: "a4", createdAt: "yesterday" },
+      { ...valid, id: "a5", request: { kind: "send_email", to: "x@example.com" } },
+      { ...valid, id: "a6", decidedAt: 12 },
+      {
+        ...valid,
+        id: "a7",
+        request: { kind: "run_workflow", workflowId: "w1", routineId: "r1" },
+        state: "done",
+        decidedAt: STAMP,
+        resolvedAt: STAMP,
+      },
+    ] as unknown as PendingAction[];
+    await writeFile(
+      join(root, "groups.json"),
+      JSON.stringify({ version: GROUP_STATE_VERSION, groups: [stored] }),
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const store = new GroupStore(root);
+      await store.load();
+      expect(store.blocked).toBeNull();
+      expect(store.quarantinedPath).toBeNull();
+      expect(store.state.groups[0]?.actions.map((action) => action.id)).toEqual(["a1", "a7"]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("5 saved action card(s)"));
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

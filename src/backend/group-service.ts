@@ -574,8 +574,7 @@ export class GroupService {
     let request: PendingAction["request"];
     let target: string | null;
     try {
-      request = parseActionRequest(params.arguments);
-      target = actions.describe(request);
+      ({ target, request } = actions.prepare(parseActionRequest(params.arguments)));
     } catch (error) {
       return toolText(false, errorText(error));
     }
@@ -717,15 +716,17 @@ export class GroupService {
 
   /**
    * After a restart: an action left running is reconciled with its effect's own record (an email
-   * send, itself uncertain until Gmail is checked); without one it becomes uncertain and is never
-   * run again by itself. Also follows email sends that changed since (sent, failed, checked).
-   * Proposed actions stay proposed.
+   * send, itself uncertain until Gmail is checked; a routine's manual.<actionId> occurrence, which
+   * means it started); without one it becomes uncertain and is never run again by itself. Also
+   * follows email sends that changed since (sent, failed, checked), including a failed send the
+   * person later retries from the Email panel. Proposed actions stay proposed.
    */
   async syncActions(options: { restarted?: boolean } = {}): Promise<void> {
     const actions = this.#actions;
     const watched = (action: PendingAction) =>
       action.state === "running" ||
-      (action.state === "uncertain" && action.request.kind === "send_email");
+      (action.request.kind === "send_email" &&
+        (action.state === "uncertain" || (action.state === "failed" && action.resultRef !== null)));
     if (!this.#store.state.groups.some((group) => group.actions.some(watched))) return;
     const touched = await this.#store.update((state) => {
       const ids: string[] = [];

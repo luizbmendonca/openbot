@@ -23,7 +23,10 @@
 //   itself, quotes the newest group message it was shown and, when the question asks about the
 //   weather ("weather" or "tempo"), first reports a web search. It passes once it has already
 //   spoken since the person's last message. Control "voice": "hold" keeps the turn working until
-//   it is interrupted or the mode changes, "fail" ends it failed. Control "voiceReplies"
+//   it is interrupted or the mode changes, "fail" ends it failed. With control "voiceLate" true, a
+//   voice turn ignores turn/interrupt (no interrupted turn/completed) and, once "voice" is no
+//   longer "hold", answers late to the question it was asked, logging "fake/lateVoiceAnswer" to
+//   OPENBOT_E2E_CODEX_LOG. Control "voiceReplies"
 //   ({ "<Name>": { say, quote, next, pass } }) replaces a voice's answer. When the question asks
 //   for an email ("e-mail" or "email"), the first voice to answer it first calls
 //   bastion_group.request_action with a send_email proposal and waits for the app's answer.
@@ -341,7 +344,9 @@ function startVoiceTurn(message) {
     const finish = (extra = {}) => {
       if (turn.interrupted || turn.ended) return;
       turn.ended = true;
-      agentMessage(threadId, turnId, JSON.stringify({ ...answer, ...extra }));
+      const text = JSON.stringify({ ...answer, ...extra });
+      if (turn.late) log({ method: "fake/lateVoiceAnswer", params: { threadId, turnId, text } });
+      agentMessage(threadId, turnId, text);
       write({
         method: "turn/completed",
         params: { threadId, turn: { id: turnId, status: "completed" } },
@@ -731,6 +736,11 @@ function handle(message) {
     case "turn/interrupt": {
       write({ id, result: {} });
       const voice = voiceTurns.get(params.turnId);
+      if (voice && control().voiceLate && !voice.done) {
+        // Ignores the interrupt: keeps working and answers the old question later.
+        voice.late = true;
+        return;
+      }
       if (voice) {
         voice.done = true;
         voice.interrupted = true;

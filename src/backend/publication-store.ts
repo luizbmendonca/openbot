@@ -81,6 +81,15 @@ export class PublicationStore {
     for (const send of this.#state.sends) {
       send.lastAttemptAt ??= null;
       send.proposedTo ??= null;
+      send.proposedFrom ??= null;
+      // A group send's confirmation stored before proposedFrom: proposedTo named the account.
+      if (send.source.kind === "group" && send.proposedTo !== null) {
+        const recipients = send.source.recipients.join(", ");
+        if (send.proposedTo !== recipients) {
+          send.proposedFrom = send.proposedTo;
+          send.proposedTo = recipients;
+        }
+      }
     }
     // Whether Gmail accepted a send cut by a restart is unknown: it must be checked, not resent.
     let interrupted = false;
@@ -217,6 +226,7 @@ function isSend(value: unknown): value is EmailSend {
     isNullableString(value.account) &&
     isNullableString(value.to) &&
     (value.proposedTo === undefined || isNullableString(value.proposedTo)) &&
+    (value.proposedFrom === undefined || isNullableString(value.proposedFrom)) &&
     isNullableString(value.rfcMessageId) &&
     STATES.includes(value.state as EmailSendState) &&
     (value.waitingFor === null || WAITING.includes(value.waitingFor as EmailWaitingFor)) &&

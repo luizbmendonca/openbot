@@ -11,8 +11,11 @@
 // Bia; holds a voice and intervenes "e se forem 5 clientes?" (no reply to the old question
 // appears); asks "@caio, dá para atender?" (only Caio answers); asks about Friday's weather (the
 // utterance shows the web search); asks "manda isso por e-mail ao time" (a card; Refuse; nothing
-// is sent); pauses, closes and relaunches (the group is listed, paused, in the same order); and
-// opens Bia's and Caio's conversations (unchanged, nothing of the group in them).
+// is sent); connects Gmail (a local fake SMTP and IMAP server, nothing leaves the machine) and asks
+// again: Confirm sends exactly one email, the one on the card; pauses, closes and relaunches (the
+// group is listed, paused, in the same order); and opens Bia's and Caio's conversations
+// (unchanged, their stored records byte-identical, nothing of the group in them). While the person
+// intervenes, the held voice ignores the interrupt and answers late: that reply never appears.
 //
 // Needs Playwright. On a headless Linux host the script re-runs itself under `xvfb-run`. As
 // root, Electron runs as `nobody`. Screenshots go to OPENBOT_E2E_SHOTS, else
@@ -30,9 +33,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SMTPServer } from "smtp-server";
 
 // --- Minimal Playwright surface used here (Playwright is not a project dependency). ---
 interface Locator {
@@ -108,7 +113,13 @@ interface GroupView {
   state: string;
   participations: Array<{ id: string; kind: string; botId: string; removedAt: string | null }>;
   utterances: UtteranceView[];
-  actions: Array<{ id: string; state: string; request: { kind: string } }>;
+  actions: Array<{
+    id: string;
+    state: string;
+    request: { kind: string };
+    decidedAt: string | null;
+    resultRef: string | null;
+  }>;
   rounds: Array<{ state: string }>;
 }
 interface OpenbotWindow {
@@ -121,7 +132,9 @@ interface OpenbotWindow {
       list(): Promise<Array<{ id: string; title: string }>>;
       get(id: string): Promise<GroupView>;
     };
-    email: { board(): Promise<{ sends: unknown[] }> };
+    email: {
+      board(): Promise<{ sends: Array<{ key: string; state: string; to: string | null }> }>;
+    };
   };
 }
 
@@ -229,6 +242,158 @@ if (isRoot) {
 const screenshotDir = process.env.OPENBOT_E2E_SHOTS || join(tmpdir(), "groups-e2e-shots");
 mkdirSync(screenshotDir, { recursive: true });
 
+// --- A fake Gmail: an SMTP server that keeps what it accepts and enough IMAP to connect and to
+// find a message by Message-ID. Nothing leaves the machine. ---
+const GMAIL_ACCOUNT = "owner.e2e@gmail.com";
+const GMAIL_PASSWORD = "abcdefghijklmnop";
+interface Mail {
+  uid: number;
+  messageId: string;
+  from: string;
+  to: string[];
+  subject: string;
+  raw: string;
+}
+const mails: Mail[] = [];
+
+function headerOf(raw: string, name: string): string {
+  const head = raw.split(/\r?\n\r?\n/)[0].replace(/\r?\n[ \t]+/g, " ");
+  return new RegExp(`^${name}:\\s*(.*)$`, "im").exec(head)?.[1]?.trim() ?? "";
+}
+
+/** The text part of a message as a person reads it (quoted-printable or base64 decoded). */
+function mailText(raw: string): string {
+  const [head, ...rest] = raw.split(/\r?\n\r?\n/);
+  const body = rest.join("\n\n");
+  const encoding = /content-transfer-encoding:\s*([\w-]+)/i.exec(head)?.[1]?.toLowerCase();
+  if (encoding === "base64")
+    return Buffer.from(body.replace(/\s+/g, ""), "base64").toString("utf8");
+  if (encoding === "quoted-printable") {
+    const joined = body.replace(/=\r?\n/g, "");
+    const bytes: number[] = [];
+    for (let index = 0; index < joined.length; index += 1) {
+      const hex = joined.slice(index + 1, index + 3);
+      if (joined[index] === "=" && /^[0-9A-F]{2}$/i.test(hex)) {
+        bytes.push(Number.parseInt(hex, 16));
+        index += 2;
+      } else bytes.push(...Buffer.from(joined[index] as string, "utf8"));
+    }
+    return Buffer.from(bytes).toString("utf8");
+  }
+  return body;
+}
+
+async function startFakeGmail(): Promise<{ smtp: number; imap: number; close: () => void }> {
+  const smtp = new SMTPServer({
+    secure: false,
+    disabledCommands: ["STARTTLS"],
+    allowInsecureAuth: true,
+    authMethods: ["PLAIN", "LOGIN"],
+    logger: false,
+    onAuth(auth, _session, callback) {
+      if (auth.username === GMAIL_ACCOUNT && auth.password === GMAIL_PASSWORD) {
+        callback(null, { user: auth.username });
+      } else callback(Object.assign(new Error("Invalid credentials"), { responseCode: 535 }));
+    },
+    onData(stream, session, callback) {
+      const chunks: Buffer[] = [];
+      stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+      stream.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        mails.push({
+          uid: mails.length + 1,
+          messageId: headerOf(raw, "Message-ID"),
+          from: session.envelope.mailFrom ? session.envelope.mailFrom.address : "",
+          to: session.envelope.rcptTo.map((rcpt) => rcpt.address),
+          subject: headerOf(raw, "Subject"),
+          raw,
+        });
+        callback(null, "2.0.0 OK accepted");
+      });
+    },
+  });
+  await new Promise<void>((done) => smtp.listen(0, "127.0.0.1", done));
+  const smtpAddress = smtp.server.address();
+  const quote = (value: string) => `"${value.replace(/["\\]/g, (char) => `\\${char}`)}"`;
+  const address = (value: string) => {
+    const [user, host] = value.split("@");
+    return `((NIL NIL ${quote(user ?? "")} ${quote(host ?? "")}))`;
+  };
+  const capability = "IMAP4rev1 SPECIAL-USE X-GM-EXT-1";
+  const respond = (socket: Socket, line: string) => {
+    const [tag, rawCommand = "", ...rest] = line.split(" ");
+    const command = rawCommand.toUpperCase();
+    const args = rest.join(" ");
+    const out: string[] = [];
+    let status = "OK done";
+    if (command === "CAPABILITY") out.push(`* CAPABILITY ${capability}`);
+    else if (command === "LOGIN") {
+      status =
+        args.includes(GMAIL_ACCOUNT) && args.includes(GMAIL_PASSWORD)
+          ? `OK [CAPABILITY ${capability}] authenticated (Success)`
+          : "NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)";
+    } else if (command === "LIST") {
+      if (args === '"" ""') out.push('* LIST (\\Noselect) "/" ""');
+      else {
+        out.push('* LIST (\\HasNoChildren) "/" "INBOX"');
+        out.push('* LIST (\\HasNoChildren \\All) "/" "[Gmail]/All Mail"');
+        out.push('* LIST (\\HasNoChildren \\Sent) "/" "[Gmail]/Sent Mail"');
+      }
+    } else if (command === "SELECT" || command === "EXAMINE") {
+      out.push(`* ${mails.length} EXISTS`, "* OK [UIDVALIDITY 7] ok");
+      out.push(`* OK [UIDNEXT ${mails.length + 1}] ok`);
+      status = "OK [READ-ONLY] selected";
+    } else if (command === "UID" && (rest[0] ?? "").toUpperCase() === "SEARCH") {
+      const wanted =
+        /rfc822msgid:([^"\s]+)/i.exec(args)?.[1] ?? /MESSAGE-ID "?<?([^">\s]+)/i.exec(args)?.[1];
+      const hits = mails.filter((mail) => mail.messageId.replace(/^<|>$/g, "") === wanted);
+      out.push(`* SEARCH${hits.map((mail) => ` ${mail.uid}`).join("")}`);
+    } else if (command === "UID" && (rest[0] ?? "").toUpperCase() === "FETCH") {
+      const uids = new Set((rest[1] ?? "").split(",").map(Number));
+      for (const mail of mails.filter((item) => uids.has(item.uid))) {
+        const envelope = `(${quote(new Date().toUTCString())} ${quote(mail.subject)} ${address(mail.from)} NIL NIL ${mail.to.map(address).join("")} NIL NIL NIL ${quote(mail.messageId)})`;
+        out.push(
+          `* ${mail.uid} FETCH (UID ${mail.uid} X-GM-MSGID ${1790000000000000000n + BigInt(mail.uid)} INTERNALDATE "01-Jan-2026 00:00:00 +0000" ENVELOPE ${envelope})`,
+        );
+      }
+    } else if (command === "LOGOUT") out.push("* BYE bye");
+    socket.write([...out, `${tag} ${status}`].map((item) => `${item}\r\n`).join(""));
+    if (command === "LOGOUT") socket.end();
+  };
+  const imap = createServer((socket) => {
+    socket.write(`* OK [CAPABILITY ${capability}] fake Gmail ready\r\n`);
+    let buffer = "";
+    socket.on("error", () => undefined);
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      for (let index = buffer.indexOf("\r\n"); index >= 0; index = buffer.indexOf("\r\n")) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 2);
+        respond(socket, line);
+      }
+    });
+  });
+  await new Promise<void>((done) => imap.listen(0, "127.0.0.1", done));
+  const imapAddress = imap.address();
+  if (
+    !smtpAddress ||
+    typeof smtpAddress === "string" ||
+    !imapAddress ||
+    typeof imapAddress === "string"
+  ) {
+    throw new Error("The fake Gmail did not start.");
+  }
+  return {
+    smtp: smtpAddress.port,
+    imap: imapAddress.port,
+    close: () => {
+      smtp.close(() => undefined);
+      imap.close();
+    },
+  };
+}
+const gmail = await startFakeGmail();
+
 /** Changes what the fake answers next: parentReply for agents, voice "hold" or "reply". */
 function setControl(patch: Record<string, unknown>): void {
   control = { ...control, ...patch };
@@ -263,6 +428,9 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
     OPENBOT_CLAUDE_PATH: join(root, "no-claude-cli"),
     OPENBOT_E2E_CONTROL: controlPath,
     OPENBOT_E2E_CODEX_LOG: codexLog,
+    OPENBOT_GMAIL_SMTP: `127.0.0.1:${gmail.smtp}`,
+    OPENBOT_GMAIL_IMAP: `127.0.0.1:${gmail.imap}`,
+    OPENBOT_GMAIL_INSECURE: "1",
     // No OS keychain here: secrets (none are stored in this run) would use the basic vault.
     OPENBOT_ALLOW_BASIC_SECRET: "1",
   });
@@ -414,6 +582,25 @@ function conversationView(messages: MessageView[]): string {
   );
 }
 
+/**
+ * The agents' own stored records, raw: their bots.json entries, their conversation-log.json
+ * entries and the whole mailbox.json. The group must leave them byte-identical.
+ */
+function originRecords(botIds: string[]): string {
+  const read = (name: string): unknown => {
+    const path = join(userData, name);
+    return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
+  };
+  const bots = read("bots.json") as { bots?: Array<{ id: string }> } | null;
+  const log = read("conversation-log.json") as { bots?: Record<string, unknown> } | null;
+  const mailboxPath = join(userData, "mailbox.json");
+  return JSON.stringify({
+    bots: botIds.map((id) => bots?.bots?.find((bot) => bot.id === id) ?? null),
+    conversationLog: botIds.map((id) => log?.bots?.[id] ?? null),
+    mailbox: existsSync(mailboxPath) ? readFileSync(mailboxPath, "utf8") : null,
+  });
+}
+
 async function groupComposerSend(page: Page, text: string): Promise<void> {
   const composer = page.getByRole("textbox", { name: "Message the group" });
   await composer.click();
@@ -441,9 +628,18 @@ const CORRECTION = "e se forem 5 clientes?";
 const MENTION_TEXT = ", dá para atender?";
 const WEATHER = "alguém confere a previsão do tempo de sexta?";
 const EMAIL = "manda isso por e-mail ao time";
+const EMAIL_AGAIN = "agora sim, manda o plano por e-mail ao time";
 const BEFORE_PAUSE = "resumam o plano final";
 const WHILE_PAUSED = "e o orçamento?";
-const GROUP_ONLY = [OLD_QUESTION, CORRECTION, "dá para atender", WEATHER, EMAIL, BEFORE_PAUSE];
+const GROUP_ONLY = [
+  OLD_QUESTION,
+  CORRECTION,
+  "dá para atender",
+  WEATHER,
+  EMAIL,
+  EMAIL_AGAIN,
+  BEFORE_PAUSE,
+];
 let app: ElectronApplication | null = null;
 
 try {
@@ -462,6 +658,7 @@ try {
   await shot(page, "01-conversa-do-caio.png");
   const biaBefore = conversationView((await api.conversation(page, bia.id)).messages);
   const caioBefore = conversationView((await api.conversation(page, caio.id)).messages);
+  const recordsBefore = originRecords([bia.id, caio.id]);
   check(
     biaBefore.includes(BIA_REPLY) && caioBefore.includes(CAIO_REPLY),
     "Bia and Caio answered in their own conversations",
@@ -595,8 +792,9 @@ try {
     await pane.waitFor();
   }
 
-  // --- 6: a voice held; the person intervenes; no reply to the old question appears. ---
-  setControl({ voice: "hold" });
+  // --- 6: a voice held; the person intervenes; no reply to the old question appears, not even
+  // the one the voice sends late, after ignoring the interrupt. ---
+  setControl({ voice: "hold", voiceLate: true });
   await groupComposerSend(page, OLD_QUESTION);
   await pane
     .getByText(/is answering…/)
@@ -610,6 +808,17 @@ try {
   );
   setControl({ voice: "reply" });
   group = await waitIdle(page, groupId, "the corrected round to end");
+  const lateAnswers = await waitUntil("the held voice's late answer", async () => {
+    const late = codexMessages().filter((message) => message.method === "fake/lateVoiceAnswer");
+    return late.length > 0 ? late : undefined;
+  });
+  setControl({ voiceLate: false });
+  check(
+    lateAnswers.some((message) => String(message.params?.text ?? "").includes(OLD_QUESTION)),
+    "the held voice ignored the interrupt and answered the old question late",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  group = await api.group(page, groupId);
   const correctionSeq = shown(group).find((item) => item.text === CORRECTION)?.seq ?? 0;
   const afterCorrection = shown(group).filter((item) => item.seq > correctionSeq);
   check(
@@ -706,10 +915,78 @@ try {
     (await api.group(page, groupId)).actions.every((action) => action.state === "refused"),
   );
   await card.getByText("Refused: nothing was done.").waitFor();
+  const refused = (await api.group(page, groupId)).actions[0];
+  check(
+    refused?.state === "refused" && Boolean(refused.decidedAt) && refused.resultRef === null,
+    "the refused card is refused, with when it was decided and no result",
+  );
   check((await api.emailBoard(page)).sends.length === 0, "nothing was sent: no email send exists");
   await waitIdle(page, groupId, "the email round to end");
   await showLatest(page);
   await shot(page, "10-recusado.png");
+
+  // --- 9b: Gmail connected (the fake); asked again, Confirm sends exactly the card's email. ---
+  await navButton(page, "Email").click();
+  const emailDialog = page.getByRole("dialog", { name: "Email" });
+  await emailDialog.waitFor();
+  const connectForm = page.getByRole("form", { name: "Connect Gmail" });
+  await connectForm.getByLabel("Gmail address").fill(GMAIL_ACCOUNT);
+  await connectForm.getByLabel("App password").fill(GMAIL_PASSWORD);
+  await connectForm.getByRole("button", { name: "Connect Gmail" }).click();
+  await page.getByRole("region", { name: "Connected account" }).getByText(GMAIL_ACCOUNT).waitFor();
+  await emailDialog.getByRole("button", { name: "Close" }).click();
+  check(mails.length === 0, "connecting Gmail sent nothing");
+  await groupComposerSend(page, EMAIL_AGAIN);
+  const second = await waitUntil("the second email card", async () => {
+    const current = await api.group(page, groupId);
+    return current.actions.find(
+      (action) => action.id !== refused?.id && action.state === "proposed",
+    );
+  });
+  const secondCard = pane.locator(`section[data-action-id="${second.id}"]`);
+  await secondCard.waitFor();
+  const secondConfirm = secondCard.getByRole("button", { name: "Confirm" });
+  await waitUntil(
+    "Confirm to open once Gmail is connected",
+    async () => !(await secondConfirm.isDisabled()),
+  );
+  const secondText = await secondCard.innerText();
+  check(
+    secondText.includes("Segue o plano do piloto discutido no grupo: 4 semanas, 5 clientes.") &&
+      secondText.includes('Sent by Bastion from the group "Piloto"'),
+    "the card shows the whole body and the signature Bastion adds",
+  );
+  await showLatest(page, "section.group-action-card");
+  await shot(page, "10b-cartao-para-confirmar.png");
+  await secondConfirm.click();
+  const confirmed = await waitUntil("the confirmed email to be sent", async () => {
+    const current = await api.group(page, groupId);
+    const action = current.actions.find((item) => item.id === second.id);
+    return action?.state === "done" ? action : undefined;
+  });
+  const board = await api.emailBoard(page);
+  check(
+    mails.length === 1 &&
+      board.sends.length === 1 &&
+      board.sends[0]?.key === `group.${groupId}.${second.id}` &&
+      board.sends[0]?.state === "sent" &&
+      confirmed.resultRef !== null,
+    "Confirm sent exactly one email, for the confirmed card; the refused one sent nothing",
+  );
+  const mail = mails[0] as Mail;
+  const sentText = mailText(mail.raw);
+  check(
+    JSON.stringify(mail.to) === JSON.stringify(["time@example.com"]) &&
+      mail.from === GMAIL_ACCOUNT &&
+      mail.subject === "Plano do piloto" &&
+      sentText.includes("Segue o plano do piloto discutido no grupo: 4 semanas, 5 clientes.") &&
+      sentText.includes('Sent by Bastion from the group "Piloto": proposed by'),
+    "the email that reached Gmail is the one on the card: recipients, subject, body, signature",
+  );
+  await secondCard.getByText("Done").first().waitFor();
+  await waitIdle(page, groupId, "the second email round to end");
+  await showLatest(page, "section.group-action-card");
+  await shot(page, "10c-email-enviado.png");
 
   // --- 10: Pause, close, relaunch: listed, paused, same order. ---
   setControl({ voice: "hold" });
@@ -761,8 +1038,10 @@ try {
     "no voice spoke by itself after the relaunch",
   );
   check(
-    group.actions.every((action) => action.state === "refused"),
-    "the refused card stays refused",
+    group.actions.find((action) => action.id === refused?.id)?.state === "refused" &&
+      group.actions.find((action) => action.id === second.id)?.state === "done" &&
+      mails.length === 1,
+    "the refused card stays refused and the sent one done; nothing was sent again",
   );
   await showLatest(page);
   await shot(page, "12-apos-reinicio.png");
@@ -789,6 +1068,10 @@ try {
   check(
     stores.every((text) => GROUP_ONLY.every((needle) => !text.includes(needle))),
     "no group text was written to the agents' stores",
+  );
+  check(
+    originRecords([bia.id, caio.id]) === recordsBefore,
+    "Bia's and Caio's stored records (bots.json, conversation-log.json, mailbox.json) are byte-identical",
   );
 
   // --- 12: a native server Codex keeps on: a message while paused stays paused; on Resume the
@@ -846,6 +1129,7 @@ try {
   }
 }
 
+gmail.close();
 if (failures.length) {
   process.stderr.write(`\n${failures.join("\n")}\n`);
   process.stderr.write(`Temporary files kept in ${root}\n`);
@@ -853,7 +1137,7 @@ if (failures.length) {
 }
 process.stdout.write(
   `\n${results.length} checks passed. Screenshots in ${screenshotDir}: ${readdirSync(screenshotDir)
-    .filter((name) => /^\d\d-.*\.png$/.test(name))
+    .filter((name) => /^\d\d[a-z]?-.*\.png$/.test(name))
     .join(", ")}\n`,
 );
 rmSync(root, { recursive: true, force: true });

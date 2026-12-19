@@ -21,6 +21,7 @@ import {
   needsOriginInteraction,
   needsSignIn,
   notFound,
+  OriginUnavailableError,
   scopedTools,
   toConnectionTool,
 } from "./codex-origin";
@@ -969,6 +970,11 @@ export class ConnectionsService {
       const outcome = classifyCallError(error, server);
       if (outcome.failure === "invalid-arguments") {
         return textResult(false, rejectedArguments(redactError(error)));
+      }
+      // Codex lost the server or timed out mid-call: the tool may have run. Codex itself out of
+      // reach means the call was never made.
+      if (outcome.failure === "transport" && !(error instanceof OriginUnavailableError)) {
+        return textResult(false, `${UNCERTAIN_RESULT} (${outcome.reason ?? redactError(error)})`);
       }
       return textResult(false, outcome.reason ?? redactError(error));
     }

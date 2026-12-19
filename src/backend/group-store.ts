@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { GROUP_STATES, type Group, PARTICIPATION_KINDS } from "../shared/groups";
+import {
+  GROUP_ACTION_KINDS,
+  GROUP_ACTION_STATES,
+  GROUP_STATES,
+  type Group,
+  PARTICIPATION_KINDS,
+  type PendingAction,
+} from "../shared/groups";
 import { isNewerStateVersion } from "../shared/state-version";
 import { isRecord } from "./protocol";
 
@@ -105,6 +112,13 @@ export class GroupStore {
       return;
     }
     this.#state = structuredClone(parsed);
+    // A card whose shape this build doesn't know is dropped, never shown half or run.
+    const dropped = dropInvalidActions(this.#state);
+    if (dropped > 0) {
+      console.warn(
+        `Groups: set aside ${dropped} saved action card(s) this version of Bastion can't read.`,
+      );
+    }
     // A round cannot survive a restart: it comes back paused, in the same order, never repeated.
     if (recoverAfterRestart(this.#state)) await this.#write(this.#state);
   }
@@ -179,6 +193,76 @@ export function takeSeq(group: Group): number {
   const seq = group.nextSeq;
   group.nextSeq += 1;
   return seq;
+}
+
+/**
+ * Removes the saved actions whose shape is not one this build reads (an unknown kind or state, a
+ * missing field, a bad timestamp). Returns how many were removed.
+ */
+export function dropInvalidActions(state: GroupStoreState): number {
+  let dropped = 0;
+  for (const group of state.groups) {
+    const kept = group.actions.filter(isStoredAction);
+    dropped += group.actions.length - kept.length;
+    group.actions = kept;
+  }
+  return dropped;
+}
+
+function isTimestamp(value: unknown): value is string {
+  return typeof value === "string" && !Number.isNaN(Date.parse(value));
+}
+
+function isNullable<T>(value: unknown, check: (item: unknown) => item is T): value is T | null {
+  return value === null || check(value);
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function isStoredRequest(value: unknown): value is PendingAction["request"] {
+  if (!isRecord(value) || !(GROUP_ACTION_KINDS as readonly unknown[]).includes(value.kind)) {
+    return false;
+  }
+  switch (value.kind as PendingAction["request"]["kind"]) {
+    case "send_email":
+      return (
+        Array.isArray(value.to) &&
+        value.to.length > 0 &&
+        value.to.every(isString) &&
+        isString(value.subject) &&
+        isString(value.body)
+      );
+    case "connection_write":
+      return isString(value.connectionId) && isString(value.tool) && isRecord(value.args);
+    case "run_workflow":
+      return (
+        isString(value.workflowId) && (value.routineId === undefined || isString(value.routineId))
+      );
+    case "run_routine":
+      return isString(value.routineId);
+  }
+}
+
+function isStoredAction(value: unknown): value is PendingAction {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isNullable(value.roundId, isString) &&
+    isNullable(value.callId, isString) &&
+    isString(value.participationId) &&
+    isString(value.proposedBy) &&
+    isStoredRequest(value.request) &&
+    isNullable(value.target, isString) &&
+    (GROUP_ACTION_STATES as readonly unknown[]).includes(value.state) &&
+    isNullable(value.detail, isString) &&
+    isNullable(value.resultRef, isString) &&
+    isTimestamp(value.createdAt) &&
+    isTimestamp(value.expiresAt) &&
+    isNullable(value.decidedAt, isTimestamp) &&
+    isNullable(value.resolvedAt, isTimestamp)
+  );
 }
 
 function isCount(value: unknown): value is number {

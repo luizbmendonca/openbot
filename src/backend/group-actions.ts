@@ -6,9 +6,10 @@ import {
   type GroupActionRequest,
 } from "../shared/groups";
 import type { McpConnection } from "../shared/ipc";
-import type { Routine } from "../shared/routines";
+import type { Occurrence, Routine } from "../shared/routines";
 import type { Workflow } from "../shared/workflows";
 import { BASTION_CONNECTIONS_NAMESPACE } from "./connections/connections-service";
+import { UNCERTAIN_RESULT } from "./connections/direct-errors";
 import { GROUP_ACTION_TOOL, GROUP_TOOLS_NAMESPACE } from "./group-voice-prompt";
 import type { DynamicToolCallParams, DynamicToolResult } from "./protocol";
 import type { GroupSendInput } from "./publication-service";
@@ -24,7 +25,9 @@ const MAX_SUBJECT = 200;
 const MAX_BODY = 50_000;
 const MAX_ARGS_CHARS = 20_000;
 const MAX_ID = 200;
-const ADDRESS = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+/** local@label.label…: domain labels never start or end with a hyphen. */
+const ADDRESS =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 
 /** The group's own dynamic tool namespace, offered to every voice (Codex, Claude, Copilot). */
 export const GROUP_DYNAMIC_TOOLS = {
@@ -162,8 +165,12 @@ export interface GroupActionExecution {
 
 /** What the group service needs to resolve, check and run actions. */
 export interface GroupActionPort {
-  /** The target's name; throws when it doesn't exist (the voice is told why). */
-  describe(request: GroupActionRequest): string | null;
+  /**
+   * Resolves a voice's request before it is stored: the target's name, and the request as the
+   * card will hold it (a workflow's routine pinned). Throws when the target doesn't exist (the
+   * voice is told why).
+   */
+  prepare(request: GroupActionRequest): { target: string | null; request: GroupActionRequest };
   /** Why confirming can't run now; null when it can. Reads local state only. */
   blockedReason(request: GroupActionRequest): string | null;
   /** Runs it once. Called only after the person confirmed, and once per action. */
@@ -184,12 +191,14 @@ export interface GroupActionDependencies {
   };
   workflows: { get(id: string): Workflow | null };
   routines: {
-    board(): { routines: Routine[]; started: boolean };
+    board(): { routines: Routine[]; occurrences: Occurrence[]; started: boolean };
     fire(id: string, requestId: string): Promise<{ id: string; state: string }>;
   };
 }
 
 const NO_GMAIL = "Connect Gmail in Settings to send email.";
+const ROUTINE_STARTED = "Started.";
+const WORKFLOW_STARTED = "Started: the workflow runs after its routine.";
 const RESULT_CHARS = 300;
 
 /** The production port: email through the publication service, connections, routines. */
@@ -201,27 +210,46 @@ export function createGroupActionPort(deps: GroupActionDependencies): GroupActio
     if (!workflow.active) throw new Error(`The workflow ${workflow.name} was never activated.`);
     return { workflow, routineId: workflow.active.input.routineId };
   };
-  return {
-    describe(request) {
-      switch (request.kind) {
-        case "send_email":
-          return null;
-        case "connection_write": {
-          const connection = deps.connections.get(request.connectionId);
-          if (!connection) throw new Error(`Unknown connection: ${request.connectionId}.`);
-          if (!connection.tools.some((tool) => tool.name === request.tool)) {
-            throw new Error(`Connection ${connection.name} has no tool named ${request.tool}.`);
-          }
-          return connection.name;
+  /** Why a workflow card can't run: its routine changed since it was proposed. */
+  const changedRoutine = (
+    request: Extract<GroupActionRequest, { kind: "run_workflow" }>,
+    workflow: Workflow,
+    routineId: string,
+  ): string | null =>
+    request.routineId !== undefined && request.routineId !== routineId
+      ? `The workflow ${workflow.name} now starts from another routine than when it was proposed. Refuse this card and ask again.`
+      : null;
+  const describe = (request: GroupActionRequest): string | null => {
+    switch (request.kind) {
+      case "send_email":
+        return null;
+      case "connection_write": {
+        const connection = deps.connections.get(request.connectionId);
+        if (!connection) throw new Error(`Unknown connection: ${request.connectionId}.`);
+        if (!connection.tools.some((tool) => tool.name === request.tool)) {
+          throw new Error(`Connection ${connection.name} has no tool named ${request.tool}.`);
         }
-        case "run_workflow":
-          return workflowRoutine(request.workflowId).workflow.name;
-        case "run_routine": {
-          const routine = routineOf(request.routineId);
-          if (!routine) throw new Error(`Unknown routine: ${request.routineId}.`);
-          return routine.name;
-        }
+        return connection.name;
       }
+      case "run_workflow":
+        return workflowRoutine(request.workflowId).workflow.name;
+      case "run_routine": {
+        const routine = routineOf(request.routineId);
+        if (!routine) throw new Error(`Unknown routine: ${request.routineId}.`);
+        return routine.name;
+      }
+    }
+  };
+  return {
+    prepare(request) {
+      const target = describe(request);
+      if (request.kind !== "run_workflow") return { target, request };
+      // The routine the workflow runs from now is pinned: Confirm runs exactly that one.
+      const { routineId } = workflowRoutine(request.workflowId);
+      return {
+        target,
+        request: { kind: "run_workflow", workflowId: request.workflowId, routineId },
+      };
     },
     blockedReason(request) {
       try {
@@ -229,17 +257,19 @@ export function createGroupActionPort(deps: GroupActionDependencies): GroupActio
           case "send_email":
             return deps.publication.board().connector ? null : NO_GMAIL;
           case "connection_write":
-            this.describe(request);
+            describe(request);
             return null;
           case "run_workflow": {
             const { workflow, routineId } = workflowRoutine(request.workflowId);
+            const changed = changedRoutine(request, workflow, routineId);
+            if (changed) return changed;
             if (workflow.paused) return `The workflow ${workflow.name} is paused.`;
             if (workflow.review) return `The workflow ${workflow.name} needs review first.`;
             if (!routineOf(routineId)) return `The workflow ${workflow.name} has no routine.`;
             return deps.routines.board().started ? null : "Routines are still starting.";
           }
           case "run_routine":
-            this.describe(request);
+            describe(request);
             return deps.routines.board().started ? null : "Routines are still starting.";
         }
       } catch (error) {
@@ -287,35 +317,83 @@ export function createGroupActionPort(deps: GroupActionDependencies): GroupActio
             .map((item) => (item.type === "inputText" ? item.text : ""))
             .join(" ")
             .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, RESULT_CHARS);
-          return result.success
-            ? { state: "done", detail: text || "Done.", resultRef: null }
-            : { state: "failed", detail: text || "The connection refused it.", resultRef: null };
+            .trim();
+          if (result.success) {
+            return {
+              state: "done",
+              detail: text.slice(0, RESULT_CHARS) || "Done.",
+              resultRef: null,
+            };
+          }
+          // The connection dropped or timed out mid-call: it may have run. Only an explicit
+          // refusal (the tool's error, rejected arguments, sign-in, not called) is "not done".
+          if (text.startsWith(UNCERTAIN_RESULT)) {
+            return {
+              state: "uncertain",
+              detail: `${text.slice(0, RESULT_CHARS)} Check before trying again.`,
+              resultRef: null,
+            };
+          }
+          return {
+            state: "failed",
+            detail: text.slice(0, RESULT_CHARS) || "The connection refused it.",
+            resultRef: null,
+          };
         }
         case "run_workflow":
         case "run_routine": {
-          const routineId =
-            request.kind === "run_routine"
-              ? request.routineId
-              : workflowRoutine(request.workflowId).routineId;
+          let routineId: string;
+          if (request.kind === "run_routine") routineId = request.routineId;
+          else {
+            const current = workflowRoutine(request.workflowId);
+            const changed = changedRoutine(request, current.workflow, current.routineId);
+            if (changed) return { state: "failed", detail: changed, resultRef: null };
+            routineId = current.routineId;
+          }
           // The action id is the request id: firing twice returns the same occurrence.
           const occurrence = await deps.routines.fire(routineId, input.actionId);
           return {
             state: "done",
-            detail:
-              request.kind === "run_workflow"
-                ? "Started: the workflow runs after its routine."
-                : "Started.",
+            detail: request.kind === "run_workflow" ? WORKFLOW_STARTED : ROUTINE_STARTED,
             resultRef: occurrence.id,
           };
         }
       }
     },
     status(input) {
-      if (input.request.kind !== "send_email") return null;
-      const send = deps.publication.sendByKey(`group.${input.groupId}.${input.actionId}`);
-      return send ? emailOutcome(send) : null;
+      const request = input.request;
+      switch (request.kind) {
+        case "send_email": {
+          const send = deps.publication.sendByKey(`group.${input.groupId}.${input.actionId}`);
+          return send ? emailOutcome(send) : null;
+        }
+        case "run_routine":
+        case "run_workflow": {
+          // A fire is recorded as the occurrence manual.<actionId> of its routine: found means it
+          // started (never fired again); not found leaves the action as it stands.
+          const routineId =
+            request.kind === "run_routine"
+              ? request.routineId
+              : (request.routineId ??
+                deps.workflows.get(request.workflowId)?.active?.input.routineId);
+          const identity = `manual.${input.actionId.toLowerCase()}`;
+          const occurrence = deps.routines
+            .board()
+            .occurrences.find(
+              (item) =>
+                item.identity === identity &&
+                (routineId === undefined || item.routineId === routineId),
+            );
+          if (!occurrence) return null;
+          return {
+            state: "done",
+            detail: request.kind === "run_workflow" ? WORKFLOW_STARTED : ROUTINE_STARTED,
+            resultRef: occurrence.id,
+          };
+        }
+        default:
+          return null;
+      }
     },
   };
 }
@@ -334,7 +412,13 @@ function emailOutcome(send: EmailSend): GroupActionOutcome {
         resultRef: send.id,
       };
     default:
-      return { state: "running", detail: "Sending…", resultRef: send.id };
+      return send.state === "waiting" && send.waitingFor === "confirmation"
+        ? {
+            state: "running",
+            detail: send.detail ?? "Waiting for your confirmation in Email.",
+            resultRef: send.id,
+          }
+        : { state: "running", detail: "Sending…", resultRef: send.id };
   }
 }
 

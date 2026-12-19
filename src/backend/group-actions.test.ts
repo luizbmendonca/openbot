@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GROUP_ACTION_PROPOSED_RESULT, GROUP_ACTION_TTL_MS, type Group } from "../shared/groups";
 import type { BotSummary, ConversationMessage, McpConnection } from "../shared/ipc";
+import { UNCERTAIN_RESULT } from "./connections/direct-errors";
 import {
   createGroupActionPort,
   type GroupActionExecution,
@@ -122,7 +123,10 @@ function fakeActions(blocked: { reason: string | null } = { reason: null }) {
   const executed: GroupActionExecution[] = [];
   let release: (() => void) | null = null;
   const port: GroupActionPort & { status: ReturnType<typeof vi.fn> } = {
-    describe: (request) => (request.kind === "run_workflow" ? "Weekly report" : null),
+    prepare: (request) => ({
+      target: request.kind === "run_workflow" ? "Weekly report" : null,
+      request,
+    }),
     blockedReason: () => blocked.reason,
     execute: async (input) => {
       executed.push(input);
@@ -234,6 +238,21 @@ describe("parseActionRequest", () => {
     expect(() => parseActionRequest({ kind: "connection_write", connectionId: "crm" })).toThrow(
       "tool is required",
     );
+  });
+
+  it("refuses addresses whose domain labels start or end with a hyphen", () => {
+    for (const bad of ["a@-example.com", "a@example-.com", "a@mail.-x.com", "a@example.com-"]) {
+      expect(() => parseActionRequest({ ...EMAIL, to: [bad] })).toThrow("not an email address");
+    }
+    expect(parseActionRequest({ ...EMAIL, to: ["a@my-team.example.com"] })).toMatchObject({
+      to: ["a@my-team.example.com"],
+    });
+  });
+
+  it("never takes a workflow's routine from the voice", () => {
+    expect(
+      parseActionRequest({ kind: "run_workflow", workflowId: "w1", routineId: "evil" }),
+    ).toEqual({ kind: "run_workflow", workflowId: "w1" });
   });
 });
 
@@ -432,6 +451,61 @@ describe("GroupService proposed actions (S5)", () => {
     expect(actions.executed).toHaveLength(0);
   });
 
+  it("follows a failed email the person retries from the Email panel", async () => {
+    const { service, groupId, actions } = await proposed();
+    const action = onlyAction(service.get(groupId));
+    actions.port.execute = async () => ({
+      state: "failed",
+      detail: "Not sent: 550 mailbox unavailable",
+      resultRef: "s1",
+    });
+    await service.decideAction({ groupId, actionId: action.id, decision: "confirm" });
+    expect(onlyAction(service.get(groupId))).toMatchObject({ state: "failed", resultRef: "s1" });
+    actions.port.status.mockReturnValue({
+      state: "running",
+      detail: "Waiting for your confirmation in Email.",
+      resultRef: "s1",
+    });
+    await service.syncActions();
+    expect(onlyAction(service.get(groupId)).state).toBe("running");
+    actions.port.status.mockReturnValue({
+      state: "done",
+      detail: "Sent to team.",
+      resultRef: "s1",
+    });
+    await service.syncActions();
+    expect(onlyAction(service.get(groupId))).toMatchObject({ state: "done", resultRef: "s1" });
+    expect(actions.executed).toHaveLength(0);
+  });
+
+  it("settles a routine action cut by a restart from its occurrence, or leaves it uncertain", async () => {
+    const { service, groupId, directory } = await proposed();
+    await service.stop();
+    const store = new GroupStore(directory);
+    await store.load();
+    await store.update((state) => {
+      const stored = state.groups[0]?.actions[0];
+      if (stored) {
+        stored.request = { kind: "run_routine", routineId: "r1" };
+        stored.state = "running";
+      }
+    });
+    const restartedActions = fakeActions();
+    restartedActions.port.status.mockImplementation((input: GroupActionExecution) =>
+      input.request.kind === "run_routine"
+        ? { state: "done", detail: "Started.", resultRef: "occ-1" }
+        : null,
+    );
+    const restarted = new GroupService(store, ports(), { actions: restartedActions.port });
+    await restarted.syncActions({ restarted: true });
+    expect(onlyAction(restarted.get(groupId))).toMatchObject({
+      state: "done",
+      detail: "Started.",
+      resultRef: "occ-1",
+    });
+    expect(restartedActions.executed).toHaveLength(0);
+  });
+
   it("refuses an unknown target before any card is stored", async () => {
     let ref: GroupService | null = null;
     const results: boolean[] = [];
@@ -454,8 +528,15 @@ describe("GroupService proposed actions (S5)", () => {
 });
 
 describe("createGroupActionPort", () => {
-  function deps() {
+  function deps(
+    options: {
+      activeRoutine?: { id: string };
+      occurrences?: Array<{ id: string; routineId: string; identity: string }>;
+      connectionResult?: { success: boolean; text: string };
+    } = {},
+  ) {
     const calls: string[] = [];
+    const active = options.activeRoutine ?? { id: "r1" };
     const connection = {
       id: "crm",
       name: "CRM",
@@ -474,9 +555,10 @@ describe("createGroupActionPort", () => {
         get: (id) => (id === "crm" ? connection : null),
         handleTool: vi.fn(async (params: DynamicToolCallParams) => {
           calls.push(`${params.tool}:${JSON.stringify(params.arguments)}`);
+          const result = options.connectionResult ?? { success: true, text: "Created." };
           return {
-            success: true,
-            contentItems: [{ type: "inputText" as const, text: "Created." }],
+            success: result.success,
+            contentItems: [{ type: "inputText" as const, text: result.text }],
           };
         }),
       },
@@ -488,27 +570,34 @@ describe("createGroupActionPort", () => {
                 name: "Weekly report",
                 paused: false,
                 review: null,
-                active: { input: { routineId: "r1" } },
+                active: { input: { routineId: active.id } },
               } as never)
             : null,
       },
       routines: {
-        board: () => ({ routines: [{ id: "r1", name: "Monday" } as never], started: true }),
+        board: () => ({
+          routines: [{ id: "r1", name: "Monday" } as never, { id: "r2", name: "Friday" } as never],
+          occurrences: (options.occurrences ?? []) as never,
+          started: true,
+        }),
         fire: vi.fn(async (id: string, requestId: string) => {
           calls.push(`fire:${id}:${requestId}`);
           return { id: "occ-1", state: "delivering" };
         }),
       },
     });
-    return { port, calls };
+    return { port, calls, active };
   }
 
   it("says why Confirm is closed, resolves names and runs each kind through Bastion", async () => {
     const { port, calls } = deps();
     const email = parseActionRequest(EMAIL);
     expect(port.blockedReason(email)).toBe("Connect Gmail in Settings to send email.");
-    expect(port.describe({ kind: "run_workflow", workflowId: "w1" })).toBe("Weekly report");
-    expect(() => port.describe({ kind: "run_routine", routineId: "nope" })).toThrow("Unknown");
+    expect(port.prepare({ kind: "run_workflow", workflowId: "w1" })).toEqual({
+      target: "Weekly report",
+      request: { kind: "run_workflow", workflowId: "w1", routineId: "r1" },
+    });
+    expect(() => port.prepare({ kind: "run_routine", routineId: "nope" })).toThrow("Unknown");
     expect(port.blockedReason({ kind: "run_workflow", workflowId: "w1" })).toBeNull();
     const base = { groupId: "g", groupTitle: "Pilot", actionId: "a1", proposedBy: "Bia" };
     await expect(
@@ -529,5 +618,70 @@ describe("createGroupActionPort", () => {
       "fire:r1:a1",
       'call_connection_tool:{"connectionId":"crm","tool":"create_deal","arguments":{"a":1}}',
     ]);
+  });
+
+  it("refuses at Confirm a workflow whose routine changed since it was proposed", async () => {
+    const { port, calls, active } = deps();
+    const { request } = port.prepare({ kind: "run_workflow", workflowId: "w1" });
+    expect(port.blockedReason(request)).toBeNull();
+    active.id = "r2";
+    expect(port.blockedReason(request)).toContain("now starts from another routine");
+    const base = { groupId: "g", groupTitle: "Pilot", actionId: "a1", proposedBy: "Bia" };
+    await expect(port.execute({ ...base, request })).resolves.toMatchObject({
+      state: "failed",
+      detail: expect.stringContaining("another routine"),
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("tells a dropped or timed-out connection call (uncertain) from a refusal (failed)", async () => {
+    const base = { groupId: "g", groupTitle: "Pilot", actionId: "a1", proposedBy: "Bia" };
+    const request = {
+      kind: "connection_write" as const,
+      connectionId: "crm",
+      tool: "create_deal",
+      args: {},
+    };
+    const dropped = deps({
+      connectionResult: {
+        success: false,
+        text: `${UNCERTAIN_RESULT} (The request timed out.)`,
+      },
+    });
+    await expect(dropped.port.execute({ ...base, request })).resolves.toMatchObject({
+      state: "uncertain",
+    });
+    const refused = deps({
+      connectionResult: { success: false, text: "Deal names must be unique." },
+    });
+    await expect(refused.port.execute({ ...base, request })).resolves.toMatchObject({
+      state: "failed",
+      detail: "Deal names must be unique.",
+    });
+  });
+
+  it("finds a fired routine's manual occurrence by the action id", () => {
+    const actionId = "6F1C2B4A-0000-4000-8000-000000000001";
+    const { port } = deps({
+      occurrences: [{ id: "occ-9", routineId: "r1", identity: `manual.${actionId.toLowerCase()}` }],
+    });
+    const base = { groupId: "g", groupTitle: "Pilot", proposedBy: "Bia", resultRef: null };
+    expect(
+      port.status({ ...base, actionId, request: { kind: "run_routine", routineId: "r1" } }),
+    ).toMatchObject({ state: "done", resultRef: "occ-9" });
+    expect(
+      port.status({
+        ...base,
+        actionId,
+        request: { kind: "run_workflow", workflowId: "w1", routineId: "r1" },
+      }),
+    ).toMatchObject({ state: "done", resultRef: "occ-9" });
+    expect(
+      port.status({
+        ...base,
+        actionId: "6f1c2b4a-0000-4000-8000-000000000002",
+        request: { kind: "run_routine", routineId: "r1" },
+      }),
+    ).toBeNull();
   });
 });

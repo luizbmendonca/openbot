@@ -7732,14 +7732,28 @@ textarea {
   overflow-wrap: anywhere;
 }
 
-.group-action-body {
+/* The whole email or the whole arguments, scrolled inside the card: what is shown is what runs. */
+.group-action-body,
+.group-action-args {
+  max-height: 220px;
+  overflow: auto;
+  overscroll-behavior: contain;
   white-space: pre-wrap;
+}
+
+.group-action-body {
+  margin: 0;
+  font: inherit;
 }
 
 .group-action-args {
   margin: 0;
   font-size: 11px;
-  white-space: pre-wrap;
+}
+
+.group-action-footer {
+  color: var(--openbot-muted);
+  font-size: 11px;
 }
 
 .group-action-buttons {

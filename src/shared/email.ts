@@ -81,10 +81,16 @@ export interface EmailSend {
   account: string | null;
   to: string | null;
   /**
-   * While waiting for a confirmation: the connected account the send would go from and to once
-   * the person confirms. Null otherwise.
+   * While waiting for a confirmation: where the send would go once the person confirms. That is
+   * the connected account, except for a group send: its confirmed recipients (comma-separated,
+   * as in `to`). Null otherwise.
    */
   proposedTo: string | null;
+  /**
+   * While waiting for a confirmation: the connected account the send would go from. Null
+   * otherwise. Stored sends without it: null (proposedTo was the account).
+   */
+  proposedFrom?: string | null;
   /** Fixed once bound to an account, so Gmail can be searched for it. */
   rfcMessageId: string | null;
   state: EmailSendState;
@@ -139,7 +145,8 @@ export interface EmailDesktopApi {
   sendConversation: (input: ConversationSendInput) => Promise<EmailSend>;
   /**
    * Binds a waiting send to the connected account after the person reviewed its text and its
-   * destination `to` (the proposedTo shown); refused if that is no longer the proposed account.
+   * destination `to` (the proposedTo shown); refused if that is no longer where it goes, or if
+   * another account than the one proposed is connected now.
    */
   confirm: (sendId: string, sha256: string, to: string) => Promise<EmailSend>;
   retry: (sendId: string) => Promise<EmailSend>;
