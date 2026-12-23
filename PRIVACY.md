@@ -10,6 +10,8 @@ remote conversation store.
 - `~/OpenBot/Downloads` contains files downloaded by the embedded browser.
 - `~/Library/Application Support/OpenBot` contains agent metadata, message queues, attachment drafts,
   the shared browser profile, cookies, and application preferences.
+- `memory/` in that same folder contains the memory record of each agent and of each standalone thread.
+  See [Agent memory](#agent-memory).
 - `~/.codex` is owned by Codex CLI and contains its login and thread data. OpenBot does not copy or
   manage Codex credentials.
 - `~/.claude` is owned by Claude CLI and contains its login and session data. OpenBot does not copy
@@ -17,6 +19,27 @@ remote conversation store.
 
 Attachments copied into OpenBot remain in managed storage after their original file is moved or
 deleted. All agents share the embedded browser profile, including cookies and website sessions.
+
+## Agent memory
+
+OpenBot keeps a record of each agent's and each standalone thread's whole conversation, so that the
+agent can search it later. The record is one database file per agent or thread:
+`~/Library/Application Support/OpenBot/memory/<agent>/registro.sqlite` (on Windows,
+`%APPDATA%\OpenBot\memory\<agent>\registro.sqlite`).
+
+- It holds your messages, the agent's answers, and every tool call with its result, whole. It keeps
+  no images, only the names of attached files, and never your answer to a question the agent marked as
+  secret. Nothing else is filtered out, and the file is not encrypted.
+- **A secret that a command prints stays in the record**, and in every backup made after that. The
+  same goes for a password or key you type in a message. If that happens, change the secret.
+- It stays on your computer. What an agent finds when it searches its own record goes to its provider,
+  like the rest of its conversation.
+- A backup includes it. So do the automatic copies made before an update, unless memory is over 200 MB,
+  and the folders a restore sets aside.
+- Deleting the agent or the thread removes its record. Copies made before that still hold it: delete
+  them too if you want nothing to remain.
+
+[docs/PROFILE.md](docs/PROFILE.md) lists every file and copy.
 
 ## Network connections
 
@@ -47,12 +70,13 @@ any plugin safety hand-offs remain controlled by macOS and that plugin.
 
 ## Exports
 
-The account menu can export a local ZIP containing agent profiles, conversation snapshots, queues,
-and managed message attachments. It intentionally excludes CLI credentials, browser cookies, and
-agent workspace files.
+The account menu can save a backup: a local ZIP containing agent profiles, conversation snapshots,
+agent memory, queues, email history, managed message attachments, and agent workspace files. It is not
+encrypted. It intentionally excludes CLI credentials, browser cookies, the Gmail app password, and the
+access of servers connected directly.
 
-The diagnostics export contains application and CLI versions, capability states, and aggregate queue
-counts. It contains no conversations, visited URLs, account email, file contents, or local file paths.
+The diagnostics export contains application and CLI versions, capability states, aggregate queue
+counts, and four numbers about agent memory: records, events, bytes, and records that could not be read. It contains no conversations, visited URLs, account email, file contents, or local file paths.
 
 ## Delete your data
 

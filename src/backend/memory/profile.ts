@@ -23,9 +23,65 @@ export { MEMORY_FOLDER, MEMORY_STATE_FILE, MEMORY_STATE_VERSION, REGISTRO_FILE }
 /** What SQLite keeps beside a database while it is open; never part of a backup. */
 const SIDE_FILE_SUFFIXES = ["-wal", "-shm", "-journal"] as const;
 
-/** Whether a file name is a side file of a registro (`registro.sqlite-wal`, `-shm`, `-journal`). */
+/**
+ * The name a file system may read `name` as. macOS and Windows ignore letter case; Windows also
+ * drops the dots and spaces that end a name and takes `name:stream` for a part of the file `name`.
+ * Upper case first, then lower: the few letters a file system folds onto plain ones (ı, ſ, the
+ * Kelvin sign) are folded here too.
+ */
+function foldedFileName(name: string): string {
+  const stream = name.indexOf(":");
+  return (stream < 0 ? name : name.slice(0, stream))
+    .replace(/[. ]+$/, "")
+    .toUpperCase()
+    .toLowerCase();
+}
+
+/**
+ * Whether a file name is a side file of a registro (`registro.sqlite-wal`, `-shm`, `-journal`),
+ * under any spelling a file system would read as one: SQLite opens whatever file answers to that
+ * name and applies it to the database.
+ */
 export function isRegistroSideFile(name: string): boolean {
-  return SIDE_FILE_SUFFIXES.some((suffix) => name === `${REGISTRO_FILE}${suffix}`);
+  const folded = foldedFileName(name);
+  return SIDE_FILE_SUFFIXES.some((suffix) => folded === `${REGISTRO_FILE}${suffix}`);
+}
+
+/**
+ * Whether a name is the registro's own under another spelling (`REGISTRO.SQLITE`,
+ * `registro.sqlite.`): on a file system that ignores the difference it is the agent's database,
+ * and nothing here would know it as one.
+ */
+export function isRegistroAlias(name: string): boolean {
+  return name !== REGISTRO_FILE && foldedFileName(name) === REGISTRO_FILE;
+}
+
+/**
+ * Whether the text of a memory.json names a version some Bastion wrote: a whole number, 1 or
+ * more. With no memory.json the store writes one. With one it cannot read it refuses every
+ * agent's record and never repairs the file, so no copy of a profile should carry such a file.
+ * An older version than this build's counts: the build that raises the version reads the older.
+ */
+export function hasMemoryStateVersion(text: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
+  const version = (parsed as { version?: unknown }).version;
+  return typeof version === "number" && Number.isInteger(version) && version >= 1;
+}
+
+/**
+ * The agent whose registro a path names, or null when it names none. The path is the one below
+ * userData, with `/` between its parts: `memory/<agent>/registro.sqlite` and nothing else.
+ */
+export function registroOwner(pathInUserData: string): string | null {
+  const [folder, botId, file, ...more] = pathInUserData.split("/");
+  if (folder !== MEMORY_FOLDER || file !== REGISTRO_FILE || more.length > 0) return null;
+  return isMemoryBotId(botId) ? botId : null;
 }
 
 export interface RegistroFile {
@@ -93,6 +149,9 @@ export interface RegistroSnapshot {
  * writes are still in the write-ahead log. The source is only read. The destination appears whole
  * or not at all: nothing is left behind on failure.
  *
+ * A source file with nothing in it is an empty record, as the store reads it: the store made the
+ * file and never got to write to it. Its copy is an empty file, which opens as an empty record.
+ *
  * Rejects with a MemoryUnavailableError when the source cannot be read as a registro. `method` is
  * for tests: `vacuum` forces the path used where node:sqlite has no backup().
  */
@@ -107,7 +166,11 @@ export async function snapshotRegistro(
     await mkdir(folder, { recursive: true, mode: 0o700 });
     // Created here so that the copy is private from its first byte.
     await writeFile(partial, "", { flag: "wx", mode: 0o600 });
-    const { events } = await copyRegistro(sourcePath, partial, options.method);
+    // The file just made is already the copy of an empty record: nothing is read from the source.
+    const { events } =
+      (await fileSize(sourcePath)) === 0
+        ? { events: 0 }
+        : await copyRegistro(sourcePath, partial, options.method);
     const bytes = (await lstat(partial)).size;
     await rename(partial, destinationPath);
     return { events, bytes };
@@ -122,7 +185,11 @@ export async function snapshotRegistro(
 
 /** Numbers only: no agent id, name, text or path. */
 export interface MemoryStats {
-  /** Agents that have a registro, or something else where their registro should be. */
+  /**
+   * Records: one for each agent, and each standalone thread, that has a registro or something
+   * else where its registro should be. The field keeps the name it was given before threads had
+   * a record of their own.
+   */
   agents: number;
   /** Events in the registros that could be read. */
   events: number;
@@ -131,18 +198,22 @@ export interface MemoryStats {
   /**
    * Registros that could not be read: a damaged one, one a newer version wrote, and anything that
    * is not a file to read (a link, a folder, a FIFO, whatever is in an agent's folder that cannot
-   * be entered). Or 1 when the memory folder itself could not be listed.
+   * be entered). Or 1 when the memory folder itself could not be listed. A registro file with
+   * nothing in it is an empty record, not an unreadable one.
    */
   unreadable: number;
 }
 
 /**
- * What is where an agent's registro should be: the file to read, null when nothing is there, or
- * `blocked` for anything that cannot be read as a registro. Only looks: lstat follows no link and
- * opens nothing, so a link is never followed out of the profile and a FIFO, which would make
- * whoever opens it wait for a writer, is never opened.
+ * What is where an agent's registro should be: the file to read (`size` is the database file's
+ * own), null when nothing is there, or `blocked` for anything that cannot be read as a registro.
+ * Only looks: lstat follows no link and opens nothing, so a link is never followed out of the
+ * profile and a FIFO, which would make whoever opens it wait for a writer, is never opened.
  */
-async function registroAt(root: string, botId: string): Promise<RegistroFile | "blocked" | null> {
+async function registroAt(
+  root: string,
+  botId: string,
+): Promise<(RegistroFile & { size: number }) | "blocked" | null> {
   const folder = join(root, botId);
   const path = join(folder, REGISTRO_FILE);
   try {
@@ -150,7 +221,7 @@ async function registroAt(root: string, botId: string): Promise<RegistroFile | "
     if (!(await lstat(folder)).isDirectory()) return "blocked";
     const info = await lstat(path);
     if (!info.isFile()) return "blocked";
-    return { botId, path, bytes: await registroBytes(path, info.size) };
+    return { botId, path, bytes: await registroBytes(path, info.size), size: info.size };
   } catch (error) {
     // A folder with no registro in it is no registro; one that cannot be entered may hide one.
     return isMissing(error) ? null : "blocked";
@@ -182,6 +253,8 @@ export async function memoryStats(userDataPath: string): Promise<MemoryStats> {
       continue;
     }
     stats.bytes += found.bytes;
+    // The store made the file and never got to write to it: an empty record, with no event.
+    if (found.size === 0) continue;
     try {
       stats.events += await countRegistroEvents(found.path);
     } catch {

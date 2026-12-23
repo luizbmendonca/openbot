@@ -19,6 +19,7 @@ import {
   messageKey,
   REGISTRO_FILE,
   registroPath,
+  snapshotRegistro,
 } from "../backend/memory";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
 import { RESEARCH_STATE_VERSION } from "../backend/research-store";
@@ -577,6 +578,53 @@ describe("snapshotBeforeUpgrade with agent memory", () => {
     // The file at fault is never changed.
     expect(await readFile(broken, "utf8")).toBe("this is not a database ".repeat(20));
     expect(await listing(dirname(broken))).toEqual([REGISTRO_FILE]);
+  });
+
+  it("removes at a later launch a copy that a crash left half made", async () => {
+    const root = await profileWithMemory();
+    const backups = join(root, BACKUPS_FOLDER);
+    // What a kill during the copy leaves: backups/.before-<version>-<time>.partial, memory in it.
+    const interrupted = join(backups, ".before-0.2.0-20261201T080000000Z.partial");
+    const copied = join(interrupted, MEMORY_FOLDER, "scout", REGISTRO_FILE);
+    await snapshotRegistro(registroPath(root, "scout"), copied);
+    expect((await readFile(copied)).includes("2026/001.234-5")).toBe(true);
+    // Never touched: a complete copy, the person's own folder, a file that only has the name.
+    await mkdir(join(backups, "before-0.1.9-20260101T000000000Z"));
+    await mkdir(join(backups, "my-own-copy.partial"));
+    await writeFile(join(backups, ".before-notes.partial"), "a file, not a folder");
+
+    // The next launch takes its copy: the older version still wrote the profile last.
+    const result = await snapshotBeforeUpgrade({
+      userDataDir: root,
+      currentVersion: "0.2.0",
+      inspection: await inspectProfile(root),
+      now: new Date("2026-12-02T08:00:00.000Z"),
+    });
+    expect(result).toMatchObject({ created: true, includedMemory: true });
+    expect(await listing(backups)).toEqual([
+      ".before-notes.partial",
+      "before-0.1.9-20260101T000000000Z",
+      "before-0.2.0-20261202T080000000Z",
+      "my-own-copy.partial",
+    ]);
+
+    // A launch that takes no copy removes one too: this version already wrote the profile.
+    const again = join(backups, ".before-0.2.0-20261203T080000000Z.partial");
+    await mkdir(join(again, MEMORY_FOLDER), { recursive: true });
+    await writeProfileManifest(root, "0.2.0");
+    await expect(
+      snapshotBeforeUpgrade({
+        userDataDir: root,
+        currentVersion: "0.2.0",
+        inspection: await inspectProfile(root),
+      }),
+    ).resolves.toEqual({ created: false, reason: "same-version" });
+    expect(await listing(backups)).toEqual([
+      ".before-notes.partial",
+      "before-0.1.9-20260101T000000000Z",
+      "before-0.2.0-20261202T080000000Z",
+      "my-own-copy.partial",
+    ]);
   });
 
   it("still copies the JSON files when the memory folder cannot be read", async () => {

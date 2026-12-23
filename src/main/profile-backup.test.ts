@@ -46,6 +46,7 @@ import {
   type RegistroCopier,
   RestoreRefusal,
   readRestorePending,
+  restoreConfirmation,
   runRestoreFlow,
   SimulatedCrash,
   stageRestore,
@@ -947,6 +948,16 @@ function toolReturned(index: number): MemoryEventInput {
   };
 }
 
+/** Lists more agents in a profile's bots.json: only a listed agent's memory is restored. */
+async function addAgents(
+  userData: string,
+  ...agents: { id: string; name?: string; kind?: string }[]
+): Promise<void> {
+  const path = join(userData, "bots.json");
+  const state = await readJson(path);
+  await writeJson(path, { ...state, bots: [...(state.bots as unknown[]), ...agents] });
+}
+
 /**
  * Gives a profile the memory of two agents. `scout` was closed: one file, 3 events. `chief` is
  * open, as in the running app: its 30 events are still only in the write-ahead log.
@@ -955,6 +966,7 @@ async function seedMemory(userData: string): Promise<{ live: MemoryStore; chief:
   const closed = openMemory(userData);
   await (await closed.registro("scout")).appendMany([said(1), said(2), said(3)]);
   await closed.close();
+  await addAgents(userData, { id: "scout", name: "Scout" });
   const live = openMemory(userData);
   const chief = await live.registro("chief");
   await chief.appendMany([
@@ -1205,7 +1217,7 @@ describe("agent memory in a backup", () => {
     expect(copied).toEqual(["chief"]);
     // The dialog names them.
     expect(backupSavedDetail(summary)).toContain(
-      `Left out: ${CHIEF_REGISTRO} (larger than 16 KB), ${SCOUT_REGISTRO} (larger than 16 KB)`,
+      "\n\nAgent memory left out: “Chief original” and “Scout” (larger than 16 KB).",
     );
     // The backup was written, with everything else, and says in itself what it lacks.
     const { names: archived, manifest } = await archiveOf(join(paths.output, "backup.zip"));
@@ -1232,6 +1244,7 @@ describe("agent memory in a backup", () => {
     const paths = await layout();
     await seedProfile(paths);
     await seedMemory(paths.userData);
+    await addAgents(paths.userData, { id: "broken", name: "Edital 12", kind: "thread" });
     const broken = join(paths.userData, MEMORY_FOLDER, "broken", REGISTRO_FILE);
     await mkdir(dirname(broken));
     await writeFile(broken, "this is not a database ".repeat(20));
@@ -1259,7 +1272,7 @@ describe("agent memory in a backup", () => {
     expect(archived).not.toContain(`userData/${MEMORY_FOLDER}/broken/${REGISTRO_FILE}`);
     expect(archived).not.toContain(SCOUT_REGISTRO);
     expect(backupSavedDetail(summary)).toContain(
-      `userData/${MEMORY_FOLDER}/broken/${REGISTRO_FILE} (could not be copied, left out)`,
+      "\n\nAgent memory left out: thread “Edital 12” (could not be copied); “Scout” (removed during the backup).",
     );
     // The file at fault is never changed, and nothing is left of the attempt.
     expect(await readFile(broken, "utf8")).toBe("this is not a database ".repeat(20));
@@ -1290,9 +1303,140 @@ describe("agent memory in a backup", () => {
       `${saved}\n\nLeft out: workspace/Shared/a (link), workspace/Shared/b (link), workspace/Shared/c (link), workspace/Shared/d (link), workspace/Shared/e (link) and 1 more.`,
     );
     summary.skipped.push({ path: CHIEF_REGISTRO, reason: "larger than 1.0 GB" });
+    summary.memoryLeftOut = [{ label: "“Chief”", reason: "larger than 1.0 GB" }];
+    const rest =
+      "Left out: workspace/Shared/a (link), workspace/Shared/b (link), workspace/Shared/c (link), workspace/Shared/d (link), workspace/Shared/e (link) and 1 more.";
     expect(backupSavedDetail(summary)).toBe(
-      `${saved}\n\nLeft out: ${CHIEF_REGISTRO} (larger than 1.0 GB), workspace/Shared/a (link), workspace/Shared/b (link), workspace/Shared/c (link), workspace/Shared/d (link) and 2 more.`,
+      `${saved}\n\nAgent memory left out: “Chief” (larger than 1.0 GB).\n\n${rest}`,
     );
+    // Without a name to give, it is counted, and the id in the path is never shown.
+    summary.memoryLeftOut = undefined;
+    expect(backupSavedDetail(summary)).toBe(
+      `${saved}\n\nAgent memory left out: 1 agent or thread (larger than 1.0 GB).\n\n${rest}`,
+    );
+    // More than five are all named; past ten the rest is counted.
+    const many = (count: number) =>
+      backupSavedDetail({
+        fileCount: 12,
+        totalBytes: 3 * 1024 * 1024,
+        skipped: [],
+        memoryLeftOut: Array.from({ length: count }, (_, index) => ({
+          label: `“A${index + 1}”`,
+          reason: "could not be copied, left out",
+        })),
+      });
+    expect(many(7)).toBe(
+      `${saved}\n\nAgent memory left out: “A1”, “A2”, “A3”, “A4”, “A5”, “A6” and “A7” (could not be copied).`,
+    );
+    expect(many(12)).toContain("“A9”, “A10” and 2 more (could not be copied).");
+  });
+
+  it("leaves out the memory of an agent deleted after its copy was made", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    await seedMemory(paths.userData);
+
+    const summary = await backupWith(paths, {
+      snapshotRegistro: async (sourcePath, destinationPath) => {
+        const result = await snapshotRegistro(sourcePath, destinationPath);
+        // What deleting an agent does: its record goes first, then its entry in bots.json.
+        if (sourcePath === registroPath(paths.userData, "scout")) {
+          await rm(dirname(sourcePath), { recursive: true });
+          await seedProfile(paths);
+        }
+        return result;
+      },
+    });
+
+    const { names: archived } = await archiveOf(join(paths.output, "backup.zip"));
+    expect(archived).toContain(CHIEF_REGISTRO);
+    expect(archived).not.toContain(SCOUT_REGISTRO);
+    expect(summary.skipped).toContainEqual({
+      path: SCOUT_REGISTRO,
+      reason: "removed during the backup",
+    });
+    // The person deleted it: the dialog has nothing to say about it.
+    expect(backupSavedDetail(summary)).not.toMatch(/memory|scout/i);
+  });
+
+  it("saves an empty registro file as an empty record", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    await mkdir(dirname(registroPath(paths.userData, "chief")), { recursive: true });
+    await writeFile(registroPath(paths.userData, "chief"), "");
+
+    const summary = await backupWith(paths);
+
+    expect(summary.skipped.filter((item) => item.path.includes(MEMORY_FOLDER))).toEqual([]);
+    const staged = await stage(paths, join(paths.output, "backup.zip"));
+    expect(await memoryStats(join(staged.stagingDir, "userData"))).toEqual({
+      agents: 1,
+      events: 0,
+      bytes: 0,
+      unreadable: 0,
+    });
+  });
+
+  it("saves nothing under memory that its own restore would refuse", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    const { live } = await seedMemory(paths.userData);
+    await live.close();
+    const state = join(paths.userData, MEMORY_STATE_FILE);
+    await writeFile(state, "{}");
+    await mkdir(join(paths.userData, MEMORY_FOLDER, "odd"));
+    await writeFile(join(paths.userData, MEMORY_FOLDER, "odd", "REGISTRO.SQLITE"), "x");
+    await mkdir(join(paths.userData, MEMORY_FOLDER, "odd", `${REGISTRO_FILE}-wal`));
+
+    const summary = await backupWith(paths);
+
+    expect(summary.skipped).toEqual(
+      expect.arrayContaining([
+        { path: `userData/${MEMORY_STATE_FILE}`, reason: "unreadable, left out" },
+        { path: `userData/${MEMORY_FOLDER}/odd/REGISTRO.SQLITE`, reason: "unsupported name" },
+        { path: `userData/${MEMORY_FOLDER}/odd/${REGISTRO_FILE}-wal`, reason: "unsupported name" },
+      ]),
+    );
+    expect(await readFile(state, "utf8")).toBe("{}");
+    // It restores, and the records in it open: the store writes the version file it lacks.
+    const staged = await stage(paths, join(paths.output, "backup.zip"));
+    const memory = openMemory(join(staged.stagingDir, "userData"));
+    expect(await (await memory.registro("chief")).events()).toHaveLength(30);
+  });
+
+  it("says how large memory is when it makes the backup too large, and what helps", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    const { live } = await seedMemory(paths.userData);
+    await live.close();
+    await backupWith(paths, { name: "whole.zip" });
+    const { manifest } = await archiveOf(join(paths.output, "whole.zip"));
+    const sizeOf = (prefix: string) =>
+      manifest.files
+        .filter((file) => file.path.startsWith(prefix))
+        .reduce((sum, file) => sum + file.size, 0);
+    const memoryBytes = sizeOf(`userData/${MEMORY_FOLDER}/`);
+    const refusal = async (maxTotalBytes: number) =>
+      (
+        (await backupWith(paths, { limits: { maxFileBytes: 1024 * 1024, maxTotalBytes } }).catch(
+          (error: unknown) => error,
+        )) as Error
+      ).message;
+    const memory = `Agent memory is ${Math.round(memoryBytes / 1024)} KB of it`;
+
+    // Moving workspace files cannot help: nobody is sent to move them.
+    const alone = await refusal(memoryBytes - 1);
+    expect(alone).toContain("more than a backup can hold");
+    expect(alone).toContain(`${memory}, and moving files out of ~/OpenBot would not make enough`);
+    expect(alone).toContain(`copy ${paths.userData} and ~/OpenBot yourself.`);
+    expect(alone).not.toContain("Move large files");
+    // Large workspace files beside it: moving them is enough, and memory is still named.
+    await writeFile(join(paths.workspace, "Shared", "large.bin"), Buffer.alloc(100_000));
+    const together = await refusal(memoryBytes + 50_000);
+    expect(together).toContain(`${memory}. Move large files out of ~/OpenBot/Bots,`);
+    // Too large before memory is counted: memory is not blamed.
+    expect(await refusal(50_000)).not.toMatch(/memory/i);
+    expect(await names(paths.output)).toEqual(["whole.zip"]);
   });
 
   it("removes at the next launch the copies of a backup that never ended", async () => {
@@ -1522,6 +1666,93 @@ describe("agent memory in a restore", () => {
     expect(await readdir(paths.userData)).toEqual([]);
   });
 
+  it.each([
+    `${REGISTRO_FILE}-WAL`,
+    `${REGISTRO_FILE}-Shm`,
+    `${REGISTRO_FILE}-JOURNAL`,
+    "REGISTRO.SQLITE",
+    "REGISTRO.SQLITE-WAL",
+    `${REGISTRO_FILE}-wal.`,
+    `${REGISTRO_FILE}-wal `,
+    `${REGISTRO_FILE}-wal::$DATA`,
+  ])("refuses an archive with %j in memory", async (name) => {
+    const paths = await layout();
+    const path = `userData/${MEMORY_FOLDER}/chief/${name}`;
+    const refusal = await refusalOf(paths, { [path]: "x" });
+    expect(refusal.message).toBe("This file isn't a Bastion backup");
+    expect(refusal.detail).toContain(`"${path}" is not part of a Bastion profile.`);
+    expect(await readdir(paths.userData)).toEqual([]);
+  });
+
+  it.each(['{"version":0}', "{}", "not json", '{"version":"1"}', '{"version":1.5}', "[]", ""])(
+    "refuses as damaged a backup whose memory.json is %j",
+    async (text) => {
+      const paths = await layout();
+      const refusal = await refusalOf(paths, { [`userData/${MEMORY_STATE_FILE}`]: text });
+      expect(refusal.message).toBe("This backup is damaged");
+      expect(refusal.detail).toBe(
+        "userData/memory.json (agent memory) has no valid version. Nothing was changed.",
+      );
+      expect(await readdir(paths.userData)).toEqual([]);
+    },
+  );
+
+  it("does not restore the memory of an agent the backup does not have", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    const { live } = await seedMemory(paths.userData);
+    await addAgents(paths.userData, { id: "thread-1", name: "Edital", kind: "thread" });
+    await (await live.registro("thread-1")).append(said(1));
+    // A record its agent's deletion left behind: bots.json does not know it.
+    await (await live.registro("ghost")).append(said(1, "dito a um agente apagado"));
+    await writeFile(join(paths.userData, MEMORY_FOLDER, "notes.txt"), "kept as it is");
+    const zipPath = await backup(paths);
+    expect((await archiveOf(zipPath)).names).toContain(
+      `userData/${MEMORY_FOLDER}/ghost/${REGISTRO_FILE}`,
+    );
+
+    const staged = await stage(paths, zipPath);
+
+    expect(await names(join(staged.stagingDir, "userData", MEMORY_FOLDER))).toEqual([
+      "chief",
+      "notes.txt",
+      "scout",
+      "thread-1",
+    ]);
+    // The profile in use is not touched.
+    expect(await names(join(paths.userData, MEMORY_FOLDER))).toContain("ghost");
+
+    // With a bots.json nobody can read, whose a record is cannot be told: all of it stays.
+    await writeFile(join(paths.userData, "bots.json"), '{"version":1,"bots":"?"}');
+    const unknown = await stage(paths, await backup(paths));
+    expect(await names(join(unknown.stagingDir, "userData", MEMORY_FOLDER))).toContain("ghost");
+  });
+
+  it("says before a restore that memory is replaced, and whose the backup lacks", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    // A backup from before agent memory.
+    const before = restoreConfirmation(await stage(paths, await backup(paths)), paths.workspace);
+    expect(before.detail).toContain("replace your agents, conversations, agent memory, routines,");
+    expect(before.detail).not.toContain("saved without");
+
+    await seedMemory(paths.userData);
+    await addAgents(paths.userData, { id: "thread-1", name: "Edital", kind: "thread" });
+    const threadRegistro = registroPath(paths.userData, "thread-1");
+    await mkdir(dirname(threadRegistro));
+    await writeFile(threadRegistro, "this is not a database ".repeat(20));
+    await backupWith(paths, {
+      snapshotRegistro: async (sourcePath, destinationPath) => {
+        if (sourcePath === registroPath(paths.userData, "chief")) throw new Error("ENOSPC");
+        return await snapshotRegistro(sourcePath, destinationPath);
+      },
+    });
+    const staged = await stage(paths, join(paths.output, "backup.zip"));
+    expect(restoreConfirmation(staged, paths.workspace).detail).toContain(
+      "\n\nThis backup was saved without the memory of “Chief original” and thread “Edital”.\n\n",
+    );
+  });
+
   it.each(["aside:memory.json", "aside:memory", "in:memory.json", "in:memory"])(
     "resumes a swap interrupted after %s with memory whole",
     async (crashPoint) => {
@@ -1573,6 +1804,21 @@ describe("agent memory in a restore", () => {
     },
   );
 });
+
+/** The refusal of an archive that holds these files and nothing else. */
+async function refusalOf(paths: Layout, contents: Record<string, string>): Promise<RestoreRefusal> {
+  const zipPath = join(paths.output, "made.zip");
+  const writer = await ZipWriter.create(zipPath);
+  const files: { path: string; size: number; sha256: string }[] = [];
+  for (const [path, text] of Object.entries(contents)) {
+    files.push({ path, ...(await writer.addBuffer(path, Buffer.from(text))) });
+  }
+  await writer.addBuffer(BACKUP_MANIFEST_ENTRY, Buffer.from(JSON.stringify(manifestFor(files))));
+  await writer.close();
+  const refusal = await stage(paths, zipPath).catch((error: unknown) => error);
+  expect(refusal).toBeInstanceOf(RestoreRefusal);
+  return refusal as RestoreRefusal;
+}
 
 function manifestFor(files: { path: string; size: number; sha256: string }[]): BackupManifest {
   return {

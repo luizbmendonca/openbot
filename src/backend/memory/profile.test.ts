@@ -16,9 +16,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type MemoryEventInput, markerKey, messageKey, toolCallKey } from "./events";
 import {
+  isRegistroAlias,
   isRegistroSideFile,
   listRegistros,
   MEMORY_FOLDER,
@@ -164,6 +166,47 @@ describe("profile names", () => {
     });
     expect(await listing(userData)).toEqual([MEMORY_FOLDER, MEMORY_STATE_FILE]);
   });
+
+  it("knows a side file, and the registro itself, under any spelling a file system reads", () => {
+    for (const name of [
+      "registro.sqlite-WAL",
+      "registro.sqlite-Shm",
+      "registro.sqlite-JOURNAL",
+      "REGISTRO.SQLITE-WAL",
+      // Windows drops what ends these names, and reads the last one as a part of the log itself.
+      "registro.sqlite-wal.",
+      "registro.sqlite-wal ",
+      "registro.sqlite-shm. .",
+      "registro.sqlite-wal::$DATA",
+      // Letters a file system folds onto plain ones.
+      "reg\u0131stro.sqlite-wal",
+      "regi\u017ftro.\u017fqlite-\u017fhm",
+    ]) {
+      expect(isRegistroSideFile(name), name).toBe(true);
+      expect(isRegistroAlias(name), name).toBe(false);
+    }
+    for (const name of [
+      "REGISTRO.SQLITE",
+      "Registro.Sqlite",
+      "registro.sqlite.",
+      "registro.sqlite ",
+      "registro.sqlite::$DATA",
+    ]) {
+      expect(isRegistroAlias(name), name).toBe(true);
+      expect(isRegistroSideFile(name), name).toBe(false);
+    }
+    // The registro's own name is no other spelling of itself, and other names are neither.
+    for (const name of [
+      "registro.sqlite",
+      "registro.sqlite-wal2",
+      "registro.sqlite.bak",
+      "other.sqlite-WAL",
+      "x-registro.sqlite",
+    ]) {
+      expect(isRegistroAlias(name), name).toBe(false);
+      expect(isRegistroSideFile(name), name).toBe(false);
+    }
+  });
 });
 
 describe("snapshotRegistro", () => {
@@ -274,8 +317,11 @@ describe("snapshotRegistro", () => {
       code: "not_a_database",
     });
     // Another program's database is not a registro.
-    const foreign = join(root, "empty.sqlite");
-    await writeFile(foreign, "");
+    const foreign = join(root, "foreign.sqlite");
+    const other = new DatabaseSync(foreign);
+    other.exec("CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('de outro programa')");
+    other.close();
+    const foreignBytes = await readFile(foreign);
     await expect(snapshotRegistro(foreign, destination)).rejects.toBeInstanceOf(
       MemoryUnavailableError,
     );
@@ -289,8 +335,44 @@ describe("snapshotRegistro", () => {
     expect(await readFile(garbage, "utf8")).toBe(
       "not a database at all, only some text ".repeat(10),
     );
-    expect(await listing(root)).toEqual(["empty.sqlite", "garbage.sqlite", "profile", "staging"]);
-    expect((await stat(foreign)).size).toBe(0);
+    expect(await listing(root)).toEqual(["foreign.sqlite", "garbage.sqlite", "profile", "staging"]);
+    expect((await readFile(foreign)).equals(foreignBytes)).toBe(true);
+  });
+
+  it("copies a registro file with nothing in it as an empty record", async () => {
+    // What the store leaves when it stops between making an agent's file and writing to it.
+    const userData = join(root, "profile");
+    const source = registroPath(userData, "scout");
+    await mkdir(dirname(source), { recursive: true });
+    await writeFile(source, "");
+    const staging = join(root, "staging");
+    const destination = join(staging, "registro.sqlite");
+    await mkdir(staging);
+    await writeFile(destination, "an older copy");
+
+    for (const method of ["backup", "vacuum"] as const) {
+      expect(await snapshotRegistro(source, destination, { method })).toEqual({
+        events: 0,
+        bytes: 0,
+      });
+      // One file, empty and private; the source was not written to and has nothing beside it.
+      expect(await listing(staging)).toEqual(["registro.sqlite"]);
+      expect((await stat(destination)).size).toBe(0);
+      if (process.platform !== "win32") {
+        expect((await stat(destination)).mode & 0o777).toBe(0o600);
+      }
+      expect(await listing(dirname(source))).toEqual(["registro.sqlite"]);
+      expect((await stat(source)).size).toBe(0);
+    }
+    // The store reads the copy as it reads the original: a record with no event, which grows.
+    const copy = await restored(destination, "empty-copy");
+    expect(await copy.registro.events()).toEqual([]);
+    await copy.registro.append(said(1));
+    expect((await copy.registro.search({ query: "peroba" })).total).toBe(1);
+    // In the counts it is a record that could be read, with no event.
+    expect(await memoryStats(userData)).toEqual({ agents: 1, events: 0, bytes: 0, unreadable: 0 });
+    expect((await listRegistros(userData)).map((file) => file.botId)).toEqual(["scout"]);
+    expect((await stat(source)).size).toBe(0);
   });
 });
 

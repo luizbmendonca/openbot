@@ -194,6 +194,20 @@ describe("exportDiagnostics", () => {
     expect(await readdir(dirname(broken))).toEqual([REGISTRO_FILE]);
   });
 
+  it("counts a standalone thread's record in `agents`, and an empty file as an empty record", async () => {
+    await (await openMemory().registro("thread-1")).append(said(1));
+    const empty = registroPath(electron.userData, "chief");
+    await mkdir(dirname(empty), { recursive: true });
+    await writeFile(empty, "");
+
+    expect((await exported()).document.memory).toEqual({
+      agents: 2,
+      events: 1,
+      bytes: expect.any(Number),
+      unreadable: 0,
+    });
+  });
+
   it("exports when the memory folder itself cannot be read, and when there is none", async () => {
     expect((await exported()).document.memory).toEqual({
       agents: 0,

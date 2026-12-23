@@ -27,7 +27,7 @@ uses `OpenBot Dev` instead.
 | `openbot-setup-v2.json` | First-launch setup: the preferred provider. |
 | `openbot-browser-state-v1.json` | Embedded browser tabs. |
 | `attachment-drafts/` | Files attached to a message you have not sent yet. |
-| `memory/` | Agent memory: one folder per agent with `registro.sqlite`, a database with the searchable record of that agent's whole conversation, tool calls and results included. While Bastion runs, SQLite keeps `registro.sqlite-wal` and `registro.sqlite-shm` beside it, and the latest writes are only there. |
+| `memory/` | Agent memory: one folder per agent, and per standalone thread, with `registro.sqlite`, a database with the searchable record of that agent's or thread's whole conversation, tool calls and results included. While Bastion runs, SQLite keeps `registro.sqlite-wal` and `registro.sqlite-shm` beside it, and the latest writes are only there. |
 | `memory.json` | The format version of the `memory/` folder. |
 | `profile.json` | Which Bastion version last wrote this profile, each file's version and, after a restore, where it came from. |
 | `research.v1.bak.json` | A copy of `research.json` in its first format, written once when Bastion migrated it. Kept, never read. |
@@ -35,7 +35,7 @@ uses `OpenBot Dev` instead.
 | `restore-staging-<time>/` | The checked backup waiting for that restore. Removed when the restore finishes or is abandoned. |
 | `restore-failed-<time>.json` | The record of a restore that was rolled back or could not run. Your data is as before it; safe to delete. |
 | `backup-snapshots-<id>/` | Copies of agent memory made while a backup is being written. Removed when the backup ends; one left by a crash is removed at the next launch. |
-| `backups/before-<version>-<time>/` | Automatic copies taken before a new version first opens the profile. |
+| `backups/before-<version>-<time>/` | Automatic copies taken before a new version first opens the profile. One left half made by a crash (`.before-<version>-<time>.partial/`) is removed at the next launch. |
 | `copilot-runtime/` | The GitHub Copilot runtime Bastion downloads. Rebuilt when missing. |
 | Everything else | Chromium's own files: browser cookies, sign-ins, cache, local storage. |
 
@@ -67,7 +67,8 @@ Agent memory is saved as a complete copy of each agent's `registro.sqlite`, take
 runs: one file that opens on its own and holds everything recorded up to that moment. The
 `registro.sqlite-wal` and `registro.sqlite-shm` files are never copied. Bastion makes these copies
 in `backup-snapshots-<id>/` inside the app data folder and removes them when the backup ends, so a
-backup needs free disk space there for one more copy of your agents' memory while it runs.
+backup needs free disk space there for one more copy of your agents' memory while it runs. Everything
+below about an agent's memory holds for a standalone thread's too.
 
 A backup never includes:
 
@@ -83,11 +84,21 @@ A backup never includes:
 
 The 1 GB limit applies to an agent's memory too: a `registro.sqlite` over it, or one Bastion could
 not copy, is left out and listed under `skipped`, and the rest of the backup is saved. The **Backup
-saved** message names what was left out, memory first.
+saved** message names the agents and threads whose memory was left out, then anything else. A
+`memory.json` that Bastion cannot read is left out as well; a restore works without it.
 
 A backup larger than 3.5 GB, or with more than 65,534 files and folders, is refused before anything
-is written. Move large files or repositories out of `~/OpenBot/Bots` and `~/OpenBot/Shared` and try
-again.
+is written. Move large files or repositories out of `~/OpenBot/Bots`, `~/OpenBot/Threads` and
+`~/OpenBot/Shared` and try again. When agent memory is part of the cause, the message says how large
+it is. If moving files would not be enough, quit Bastion and copy the app data folder and `~/OpenBot`
+yourself.
+
+### Deleted agents and older copies
+
+Deleting an agent or a thread removes its memory from the profile, not from copies made before.
+Backups, the automatic copies in `backups/` and `before-restore` folders still hold its record, as
+they hold the rest of its data. Delete those copies too if nothing of it should remain. An agent
+deleted while a backup is being written may be in that backup or not.
 
 ## Restore
 
@@ -112,8 +123,22 @@ putting it back is interrupted too, the next launch finishes putting it back, ne
 Agent memory moves as a whole folder, so a restored `registro.sqlite` is never left next to a
 `-wal` file of the memory it replaced. A backup made before Bastion kept agent memory has none: the
 restore moves your current `memory/` and `memory.json` aside with everything else and puts nothing
-in their place. A backup that carries `-wal` or `-shm` files in `memory/` was not made by Bastion
-and is refused.
+in their place.
+
+- A backup that carries `-wal`, `-shm` or `-journal` files in `memory/`, or a `registro.sqlite` under
+  another spelling, was not made by Bastion and is refused.
+- A backup whose `memory.json` has no valid version is refused as damaged.
+- The memory of an agent or thread that the backup's `bots.json` does not list is not restored.
+- If the backup was saved without an agent's memory, the confirmation names that agent before you
+  restore. Its current memory goes to the `before-restore` folder with everything else.
+
+**With an older Bastion.** A version from before agent memory does not know `memory/`:
+
+- It refuses a backup that holds memory, with the message "This file isn't a Bastion backup". The
+  backup is fine: restore it with a newer Bastion.
+- When it restores an older backup, it leaves your current `memory/` and `memory.json` where they
+  are. A newer Bastion opened later would give that memory to the restored agents. Move both out of
+  the app data folder first, or restore with the newer version.
 
 When you no longer need the `before-restore` folders, delete them yourself.
 
@@ -156,6 +181,12 @@ Agent memory joins the copy while all of `memory/` is under 200 MB, as one compl
 `registro.sqlite` per agent. Above that size the copy has `memory.json` but no `memory/` folder,
 and Bastion's console log says that memory was left out; your `memory/` folder itself is not
 touched. Use **Back up data…** to keep a copy of a larger memory.
+
+## Agent memory in the diagnostics file
+
+The diagnostics export holds four numbers about memory and nothing it says: `agents` (how many
+records there are, counting agents and standalone threads), `events`, `bytes` and `unreadable`
+(records that could not be read). A record with nothing in it yet is not unreadable.
 
 ## "Bastion can't open this profile"
 

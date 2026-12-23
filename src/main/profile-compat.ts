@@ -257,6 +257,9 @@ export type SnapshotResult =
  * first time. Each agent's registro is copied as one complete database file, without the side
  * files SQLite keeps beside it. Keeps the newest SNAPSHOTS_TO_KEEP snapshots. Callers log a
  * failure and go on; memory left out is no failure: the result says so and `log` gets a line.
+ *
+ * Every launch calls this, so it is also where a copy that a crash or a kill left half made is
+ * removed, whether or not this launch takes a copy of its own.
  */
 export async function snapshotBeforeUpgrade(input: {
   userDataDir: string;
@@ -272,6 +275,8 @@ export async function snapshotBeforeUpgrade(input: {
   const { userDataDir, currentVersion, inspection } = input;
   const stores = input.stores ?? PROFILE_STORES;
   const manifest = inspection.manifest;
+  const backupsRoot = join(userDataDir, BACKUPS_FOLDER);
+  await removeInterruptedSnapshots(backupsRoot);
   if (!manifest && !inspection.hasStores) return { created: false, reason: "first-run" };
   if (manifest) {
     if (manifest.lastWrittenBy === currentVersion)
@@ -281,7 +286,6 @@ export async function snapshotBeforeUpgrade(input: {
     }
   }
 
-  const backupsRoot = join(userDataDir, BACKUPS_FOLDER);
   await mkdir(backupsRoot, { recursive: true, mode: 0o700 });
   const name = `before-${safeSegment(currentVersion)}-${compactTimestamp(input.now ?? new Date())}`;
   const partial = join(backupsRoot, `.${name}.partial`);
@@ -397,6 +401,29 @@ export async function pruneSnapshots(backupsRoot: string, keep: number): Promise
 }
 
 const SNAPSHOT_NAME = /^before-.+-(\d{8}T\d{9}Z)$/;
+/** The folder a snapshot is made in until it is complete and gets its name. */
+const INTERRUPTED_SNAPSHOT_NAME = /^\.before-.+\.partial$/;
+
+/**
+ * Removes the snapshots that were never completed (`.before-<version>-<time>.partial`): the app
+ * crashed or was killed while it made them. Nothing reads or prunes such a folder, and it holds
+ * a private copy of the profile, agent memory included. Only for a launch, when no snapshot is
+ * being made. Never throws; any other folder, and anything that is not a folder, is left alone.
+ */
+export async function removeInterruptedSnapshots(backupsRoot: string): Promise<string[]> {
+  const entries = await readdir(backupsRoot, { withFileTypes: true }).catch(() => []);
+  const removed: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !INTERRUPTED_SNAPSHOT_NAME.test(entry.name)) continue;
+    try {
+      await rm(join(backupsRoot, entry.name), { recursive: true, force: true });
+      removed.push(entry.name);
+    } catch {
+      // Still there at the next launch, which tries again.
+    }
+  }
+  return removed;
+}
 
 /**
  * Compares dotted numeric versions ("0.2.0" vs "0.1.11"). A pre-release sorts before its release.

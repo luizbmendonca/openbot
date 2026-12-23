@@ -48,7 +48,7 @@ export async function exportProfileBackup(
   await showMessage(context.parentWindow, {
     type: "info",
     message: "Backup saved",
-    // Names what was left out, an agent's memory first (too large, or it could not be copied).
+    // Names whose memory was left out (too large, or it could not be copied), then the rest.
     detail: backupSavedDetail(summary),
     buttons: ["OK"],
   });
@@ -184,7 +184,7 @@ export async function exportDiagnostics(
       activeControlCount: context.browser.getControlState().sessions.length,
     },
     // Agent memory in numbers, each field named here so that nothing else can ever ride along:
-    // no agent id or name, no text, no path.
+    // no agent id or name, no text, no path. `agents` counts the records of standalone threads too.
     memory: {
       agents: memory.agents,
       events: memory.events,
