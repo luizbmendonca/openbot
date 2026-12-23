@@ -141,7 +141,12 @@ import {
 } from "./memory/agent-memory";
 import { isTimeZone, systemTimeZone, withClockLine } from "./memory/clock";
 import type { MemoryEventInput } from "./memory/events";
-import { type HistoryNames, historyEvents, sweepCandidates } from "./memory/history-import";
+import {
+  type HistoryNames,
+  historyEvents,
+  sessionReading,
+  sweepCandidates,
+} from "./memory/history-import";
 import { memoryLookupMessage, memoryLookupTime } from "./memory/lookup-mark";
 import { BASTION_MEMORY_DYNAMIC_TOOLS, isMemoryToolCall } from "./memory/memory-tools";
 import {
@@ -580,6 +585,27 @@ function copilotProviderRuntime(userDataPath: string, fetch?: FetchLike): AgentP
     cancel: () => resolver.cancel(),
     resume: () => resolver.resume(),
     allowRetry: () => resolver.allowRetry(),
+  };
+}
+
+/**
+ * The live conversation without the replies that its session, just read, gives under other ids
+ * (Codex numbers them by their place): merged by id, each would show twice.
+ */
+function withoutReadReplies(
+  live: ConversationSnapshot,
+  read: ConversationSnapshot,
+): ConversationSnapshot {
+  const said = (message: ConversationMessage) => JSON.stringify([message.turnId, message.text]);
+  const isReply = ({ author, status, turnId }: ConversationMessage) =>
+    author === "assistant" && status === "completed" && Boolean(turnId);
+  const ids = new Set(read.messages.map((message) => message.id));
+  const replies = new Set(read.messages.filter(isReply).map(said));
+  return {
+    ...live,
+    messages: live.messages.filter(
+      (message) => ids.has(message.id) || !isReply(message) || !replies.has(said(message)),
+    ),
   };
 }
 
@@ -1406,8 +1432,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     await this.#store.deleteBot(botId);
     await this.#conversationLog.deleteBot(botId);
     // Nothing is recorded for an agent the store no longer has: this removes what may have been
-    // recorded since the first removal.
-    await this.#memory.forget(botId);
+    // recorded since the first removal, now or, if the record is stuck, whenever it can.
+    await this.#memory.forget(botId, { evenLate: true });
     this.#snapshots.delete(botId);
     this.#lastConversationSignatures.delete(botId);
     this.#drainingBots.delete(botId);
@@ -1467,6 +1493,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // Not waited for: what agents said before they had a memory record becomes searchable while
     // Bastion starts and works as usual.
     void this.#importMemoryHistories();
+    void this.#memory.removeLeftovers();
     // Copilot and Gemini connect lazily: only when preferred or a stored agent runs on them.
     const inUse = (provider: AgentProvider) =>
       this.#preferredProvider === provider ||
@@ -1527,21 +1554,31 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /**
    * Adds to the agent's memory what its session, just read, holds and its record lacks: what is
    * older than the conversation log keeps, and what a failure kept from being recorded. Call it
-   * only with what a provider's session gave, in the step that read it. `recovered` is for a turn
+   * only with what a provider's session gave, in the step that read it: `thread` is that, and
+   * `snapshot` the conversation put together from it. `recovered` is for a turn
    * that ended while nothing listened to it: it is added whatever was swept before.
    */
-  #sweepMemory(bot: BotSummary, snapshot: ConversationSnapshot, recovered = false): void {
+  #sweepMemory(
+    bot: BotSummary,
+    snapshot: ConversationSnapshot,
+    thread: ThreadResponse["thread"],
+    recovered = false,
+  ): void {
     this.#memory.sweep(
       bot.id,
-      () =>
-        sweepCandidates(snapshot, {
-          provider: providerForBot(bot),
+      () => {
+        const provider = providerForBot(bot);
+        const { deliveries } = this.#mailbox.listQueue(bot.id);
+        return sweepCandidates(snapshot, {
+          provider,
           now: this.#clock(),
-          deliveries: this.#mailbox.listQueue(bot.id).deliveries,
+          deliveries,
           log: this.#conversationLog.entries(bot.id),
           breaks: this.#store.find(bot.id)?.conversationBreaks ?? [],
+          reading: sessionReading(thread, provider, deliveries),
           ...this.#memoryNames(),
-        }),
+        });
+      },
       { always: recovered },
     );
   }
@@ -1766,13 +1803,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         : read;
       const snapshot =
         live && live.revision > revisionAtStart
-          ? mergeConversationSnapshots(fromThread, live)
+          ? mergeConversationSnapshots(fromThread, withoutReadReplies(live, fromThread))
           : fromThread;
       snapshot.revision = (live?.revision ?? revisionAtStart) + 1;
       this.#syncMailboxMessages(snapshot);
       this.#snapshots.set(botId, snapshot);
       this.#threadToBot.set(bot.threadId, botId);
-      this.#sweepMemory(bot, snapshot);
+      this.#sweepMemory(bot, snapshot, response.thread);
       return structuredClone(snapshot);
     } catch (error) {
       // A Copilot or Gemini session the runtime no longer has (such as after a reinstall) keeps the
@@ -3088,12 +3125,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   /**
    * Answers a memory tool from the record of the agent whose turn called it, and shows in that
-   * turn of its conversation that memory was consulted. Never throws: a record that cannot be
-   * read gives the agent a text that says so.
+   * turn of its conversation that memory was consulted, once the record answered. Never throws: a
+   * record that cannot be read gives the agent a text that says so, and shows no line.
    */
-  #lookUpMemory(botId: string, call: DynamicToolCallParams): Promise<DynamicToolResult> {
-    // The lookup is counted in this very step: its line shows while it is still being answered.
-    const answer = this.#memory.lookup(botId, call);
+  async #lookUpMemory(botId: string, call: DynamicToolCallParams): Promise<DynamicToolResult> {
+    const answer = await this.#memory.lookup(botId, call);
     try {
       this.#showMemoryLookups(botId);
     } catch {
@@ -3393,8 +3429,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const transcript = this.#transcriptFor(transcriptBot, waitingIds);
       if (transcript.text) text = `${transcript.text}${text}`;
       // Every turn says what time it is where the person is. The agent alone reads that line:
-      // the conversation, its log, the transcripts and memory keep the message without it.
-      if (this.#memorySearch) text = withClockLine(text, this.#clock(), this.#timeZone);
+      // the conversation, its log, the transcripts and memory keep the message without it. A text
+      // that starts with "/" goes as it is: it may be a command of the provider's own, which only
+      // runs when the message starts with it.
+      if (this.#memorySearch && !text.startsWith("/"))
+        text = withClockLine(text, this.#clock(), this.#timeZone);
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       for (const attachment of managedAttachments) {
         input.push(
@@ -3601,6 +3640,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       let recovered: {
         bot: BotSummary;
         snapshot: ConversationSnapshot;
+        thread: ThreadResponse["thread"];
       } | null = null;
       try {
         const bot = this.#store
@@ -3630,7 +3670,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
               this.#mailbox.getDelivery(deliveryId),
             );
             reply = finalAssistantReply(snapshot.messages, turn.id) ?? null;
-            recovered = { bot, snapshot };
+            recovered = { bot, snapshot, thread: response.thread };
           } else if (turn?.status === "failed") {
             terminal = "failed";
             reason = `The recovered ${providerLabel(client.provider)} turn failed.`;
@@ -3662,7 +3702,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }
       this.#emitQueue(delivery.recipientBotId);
       // The recovered answer was captured by nobody: the agent's memory takes it from the session.
-      if (ended && recovered) this.#sweepMemory(recovered.bot, recovered.snapshot, true);
+      if (ended && recovered) {
+        this.#sweepMemory(recovered.bot, recovered.snapshot, recovered.thread, true);
+      }
       if (ended) this.#reportTurnResult(context, terminal, reply, turnId);
     }
   }

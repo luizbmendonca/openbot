@@ -16,8 +16,10 @@ import {
   type AgentMemoryRegistro,
   type AgentMemoryStore,
   MEMORY_IMAGE_PLACEHOLDER,
+  MEMORY_PENDING_BYTES,
   MEMORY_PROMPT_TOOL,
   MEMORY_SECRET_PLACEHOLDER,
+  MEMORY_SETTLE_WAIT_MS,
   MEMORY_STANDING_INSTRUCTIONS,
   MEMORY_UNAVAILABLE_CODE,
   MEMORY_UNAVAILABLE_TEXT,
@@ -575,6 +577,67 @@ describe("AgentMemory times", () => {
     expect((await recorded("scout")).map(({ at }) => at)).toEqual([behind]);
   });
 
+  it("lets the clock win over a time recorded more than a day ahead of it", async () => {
+    memory = memoryOver(store, { now: () => clock });
+    const DAY = 24 * 60 * MINUTE;
+    // A clock years ahead, set right after one message.
+    clock = NOON + 900 * DAY;
+    memory.answer("chief", "turn-1", answer({ id: "future" }));
+    await memory.settled();
+    clock = NOON;
+    memory.answer("chief", "turn-2", answer({ id: "right" }));
+    // From here on times hold as always.
+    await memory.settled();
+    clock = NOON - 5 * MINUTE;
+    memory.answer("chief", "turn-3", answer({ id: "behind" }));
+    const expected = [
+      ["msg:right", NOON, undefined],
+      ["msg:behind", NOON, NOON - 5 * MINUTE],
+      ["msg:future", NOON + 900 * DAY, undefined],
+    ];
+    const times = async () =>
+      (await recorded("chief")).map(({ key, at, meta }) => [key, at, meta.sentAt]);
+    expect(await times()).toEqual(expected);
+
+    // The same after a restart, and for what a sweep adds.
+    await memory.close();
+    memory = memoryOver(store, { now: () => clock });
+    memory.answer("chief", "turn-4", answer({ id: "restarted" }));
+    const future = { ...oldEvent("future", 0), kind: "answer" as const, turnId: "turn-1" };
+    memory.sweep("chief", () =>
+      [future, oldEvent("swept", NOON - MINUTE)].map((event) => ({
+        event,
+        original: event.at,
+        places: true,
+        turns: [],
+        fromSession: null,
+      })),
+    );
+    expect(await times()).toEqual([
+      ["msg:swept", NOON - MINUTE, undefined],
+      ...expected.slice(0, 2),
+      ["msg:restarted", NOON, NOON - 5 * MINUTE],
+      expected[2],
+    ]);
+  });
+
+  it("holds times forward up to a day ahead, no further", async () => {
+    memory = memoryOver(store, { now: () => clock });
+    const DAY = 24 * 60 * MINUTE;
+    clock = NOON + DAY;
+    memory.answer("chief", "turn-1", answer({ id: "a" }));
+    memory.answer("scout", "turn-1", answer({ id: "a" }));
+    await memory.settled();
+    clock = NOON;
+    memory.answer("chief", "turn-2", answer({ id: "b" }));
+    clock = NOON - 1;
+    memory.answer("scout", "turn-2", answer({ id: "b" }));
+    const times = async (botId: string) =>
+      Object.fromEntries((await recorded(botId)).map(({ key, at }) => [key, at]));
+    expect(await times("chief")).toEqual({ "msg:a": NOON + DAY, "msg:b": NOON + DAY });
+    expect(await times("scout")).toEqual({ "msg:a": NOON + DAY, "msg:b": NOON - 1 });
+  });
+
   it("knows the last time of a record that was closed, traces included, and of its import", async () => {
     memory = memoryOver(store, { now: () => clock });
     await memory.lookup("chief", lookupCall("search", { query: "x" }));
@@ -696,7 +759,7 @@ describe("AgentMemory import and sweep", () => {
 
   it("sweeps after the import and what was captured, once per run unless told otherwise", async () => {
     const found = (id: string) => () => [
-      { event: oldEvent(id, NOON), original: NOON, places: true, answerOf: null },
+      { event: oldEvent(id, NOON), original: NOON, places: true, turns: [], fromSession: null },
     ];
     memory = memoryOver(store, { history: () => [oldEvent("a", NOON - MINUTE)] });
     memory.message(delivery());
@@ -727,7 +790,7 @@ describe("AgentMemory import and sweep", () => {
     const flaky = flakyStore();
     memory = memoryOver(flaky);
     const found = () => [
-      { event: oldEvent("b", NOON), original: NOON, places: true, answerOf: null },
+      { event: oldEvent("b", NOON), original: NOON, places: true, turns: [], fromSession: null },
     ];
     flaky.failing = true;
     memory.sweep("chief", found);
@@ -1020,6 +1083,83 @@ describe("AgentMemory deletion and shutdown", () => {
     expect(warned).toEqual([]);
   });
 
+  /** A store whose records do not open until `release` is called. */
+  function stuckStore(): AgentMemoryStore & { release: () => void } {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return {
+      release: () => release(),
+      registro: async (botId) => {
+        await gate;
+        return store.registro(botId);
+      },
+      delete: (botId, request) => store.delete(botId, request),
+      close: () => store.close(),
+    };
+  }
+
+  /** Until what was just captured asked for its record. */
+  const opening = () => new Promise((resolve) => setImmediate(resolve));
+
+  it("does not wait long for a record that is stuck, to forget it or to close", async () => {
+    const stuck = stuckStore();
+    memory = memoryOver(stuck, { settleWaitMs: 50 });
+    memory.message(delivery());
+    memory.message(delivery({ id: "delivery-9", recipientBotId: "scout" }));
+    await opening();
+    const started = Date.now();
+    await expect(memory.forget("chief")).resolves.toBe(false);
+    await memory.close();
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(vi.mocked(console.warn).mock.calls).toEqual([["Memory record not removed (timeout)."]]);
+
+    // The agent was not deleted: what is said to it next is recorded, and nothing removes it.
+    memory.message(delivery({ id: "after" }));
+    stuck.release();
+    expect((await recorded("chief")).map(({ key }) => key)).toEqual(["msg:after"]);
+    expect((await recorded("scout")).map(({ key }) => key)).toEqual(["msg:delivery-9"]);
+  });
+
+  it("removes a stuck record as soon as it can when its agent is gone for good", async () => {
+    await store.registro("chief");
+    const stuck = stuckStore();
+    memory = memoryOver(stuck, { settleWaitMs: 50 });
+    memory.message(delivery());
+    await opening();
+    await expect(memory.forget("chief", { evenLate: true })).resolves.toBe(false);
+    expect(await exists(registroPath(root, "chief"))).toBe(true);
+    stuck.release();
+    await vi.waitFor(async () => expect(await exists(registroPath(root, "chief"))).toBe(false));
+  });
+
+  it("drops what is beyond the text that may wait, and says so once", async () => {
+    expect(MEMORY_PENDING_BYTES).toBe(64 * 1024 * 1024);
+    expect(MEMORY_SETTLE_WAIT_MS).toBe(5_000);
+    const stuck = stuckStore();
+    memory = memoryOver(stuck, { pendingBytes: 100 });
+    const say = (id: string, text: string) => memory.message(delivery({ id, text }));
+    say("one", "a".repeat(60));
+    // Two bytes each: 60 of them do not fit in the 40 that are left, 20 do.
+    say("too-much", "é".repeat(30));
+    say("again", "b".repeat(41));
+    say("fits", "é".repeat(20));
+    // Another agent has its own room.
+    memory.message(delivery({ id: "other", recipientBotId: "scout", text: "c".repeat(90) }));
+    expect(warned).toEqual(["chief"]);
+    expect(vi.mocked(console.warn).mock.calls).toEqual([
+      ["Memory record unavailable (too_much_pending)."],
+    ]);
+    stuck.release();
+    expect((await recorded("chief")).map(({ key }) => key)).toEqual(["msg:one", "msg:fits"]);
+    expect((await recorded("scout")).map(({ key }) => key)).toEqual(["msg:other"]);
+    // Once it was written there is room again.
+    say("later", "d".repeat(100));
+    expect((await recorded("chief")).at(-1)?.key).toBe("msg:later");
+    expect(warned).toEqual(["chief"]);
+  });
+
   it("writes what is pending when it closes and opens again on the next event", async () => {
     memory.message(delivery());
     await memory.close();
@@ -1174,11 +1314,12 @@ describe("AgentMemory lookups", () => {
   it("counts the lookups of each turn once per call, from the first of them", async () => {
     expect(memory.lookups("chief").size).toBe(0);
     const answering = memory.lookup("chief", lookupCall("search", { query: "a" }));
-    // Counted in the same step as the call arrives: the conversation shows its line at once.
+    // Counted once the record answered, and from when the call was made.
+    expect(memory.lookups("chief").size).toBe(0);
+    await answering;
     expect([...memory.lookups("chief")]).toEqual([
       ["turn-1", expect.objectContaining({ lookups: 1, firstAt: NOON + MINUTE })],
     ]);
-    await answering;
     await memory.lookup("chief", lookupCall("open", { id: 1 }, { callId: "call-2" }));
     // The same call reported twice is one lookup.
     await memory.lookup("chief", lookupCall("open", { id: 1 }, { callId: "call-2" }));
@@ -1315,8 +1456,8 @@ describe("AgentMemory lookups", () => {
     expect(textOf(again)).toBe(MEMORY_TOOL_UNAVAILABLE_TEXT);
     // One warning for the episode, whether a write or a read met the failure first.
     expect(warned).toEqual(["chief"]);
-    // The lookups still count: the conversation shows that memory was consulted.
-    expect(memory.lookups("chief").get("turn-1")?.lookups).toBe(2);
+    // Neither counts: the conversation does not show that memory was consulted.
+    expect(memory.lookups("chief").size).toBe(0);
     for (const [line] of vi.mocked(console.warn).mock.calls) {
       expect(line).toMatch(/^Memory record unavailable \([a-z_]+\)\.$/);
     }
@@ -1373,6 +1514,82 @@ describe("AgentMemory lookups", () => {
       "tc:turn-1:call-4",
       "tr:turn-1:call-4",
     ]);
+  });
+
+  it("counts only what the record answered, also when the record is read in another run", async () => {
+    const flaky = flakyStore();
+    memory = memoryOver({
+      ...flaky,
+      registro: async (botId) => {
+        const registro = await store.registro(botId);
+        return {
+          ...withAppend(registro, (event) => registro.append(event)),
+          search: (query) =>
+            query.query === "falha"
+              ? Promise.reject(new MemoryUnavailableError("corrupt"))
+              : registro.search(query),
+        };
+      },
+    });
+    const search = (turnId: string, query: string) =>
+      memory.lookup("chief", lookupCall("search", { query }, { turnId, callId: query }));
+    await search("nothing-found", "nada");
+    await search("failed", "falha");
+    await search("both", "falha");
+    await search("both", "nada");
+    // Refused, as a service in mode off does.
+    const refused = lookupCall("search", { query: "x" }, { turnId: "refused" });
+    memory.toolCalled("chief", refused);
+    memory.toolFailed("chief", refused, new Error("Unsupported dynamic tool namespace."));
+
+    const counted = () =>
+      [...memory.lookups("chief")].map(([turnId, { lookups }]) => [turnId, lookups]);
+    const expected = [
+      ["nothing-found", 1],
+      ["both", 1],
+    ];
+    expect(counted()).toEqual(expected);
+    await memory.close();
+    memory = memoryOver(store);
+    await memory.lookupsReady("chief");
+    expect(counted()).toEqual(expected);
+  });
+
+  it("warns once when a lookup met the failure first and a write meets it next", async () => {
+    const flaky = flakyStore();
+    let hang = true;
+    let give: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      give = resolve;
+    });
+    memory = memoryOver(
+      {
+        ...flaky,
+        registro: async (botId) => {
+          if (hang) await gate;
+          return flaky.registro(botId);
+        },
+      },
+      { lookupTimeoutMs: 20 },
+    );
+    flaky.failing = true;
+    // The record hangs while it opens: the lookup gives up, then the opening fails.
+    await memory.lookup("chief", lookupCall("search", { query: "x" }));
+    expect(warned).toEqual(["chief"]);
+    hang = false;
+    give();
+    memory.message(delivery());
+    await memory.settled();
+    expect(warned).toEqual(["chief"]);
+    expect(vi.mocked(console.warn)).toHaveBeenCalledTimes(1);
+
+    // The episode ends when the record works for both; the next one warns again.
+    flaky.failing = false;
+    await memory.lookup("chief", lookupCall("search", { query: "x" }, { callId: "call-2" }));
+    flaky.failing = true;
+    memory.message(delivery({ id: "delivery-2" }));
+    await memory.settled();
+    expect(warned).toEqual(["chief", "chief"]);
   });
 
   it("answers within its time when the record does not", async () => {

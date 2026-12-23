@@ -1,7 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, open as openFile, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import {
+  lstat,
+  mkdir,
+  open as openFile,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import * as sqlite from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { isNewerStateVersion } from "../../shared/state-version";
 import { isRecord } from "../protocol";
 import {
@@ -606,6 +619,8 @@ export interface MemoryEventFilter extends MemoryPeriod {
   kinds?: readonly MemoryEventKind[] | null;
   visibility?: readonly MemoryVisibility[] | null;
   limit?: number | null;
+  /** The texts are left empty: for what only the heads of many long events tell. */
+  withoutText?: boolean;
 }
 
 export interface MemorySummary {
@@ -641,9 +656,14 @@ export interface Registro {
   events(filter?: MemoryEventFilter): Promise<MemoryEvent[]>;
   /**
    * What the import and the sweep need to know of each event, in reading order and without its
-   * text: all of them, or only the `last` ones.
+   * text: all of them, or only the `last` ones, none later than `until`. With `turnIds`, only what was said in those turns
+   * (messages and answers), with its text and who said it.
    */
-  recorded(filter?: { last?: number | null }): Promise<RecordedEvent[]>;
+  recorded(filter?: {
+    last?: number | null;
+    until?: number | null;
+    turnIds?: readonly string[] | null;
+  }): Promise<RecordedEvent[]>;
   summary(): Promise<MemorySummary>;
   /** A value kept beside the events, such as the flag of a finished import; null when unset. */
   getMeta(key: string): Promise<string | null>;
@@ -1000,24 +1020,51 @@ function openDatabase(path: string): sqlite.DatabaseSync {
 }
 
 class SqliteRegistro implements Registro {
-  readonly #db: sqlite.DatabaseSync;
+  readonly #path: string;
+  readonly #used: (registro: SqliteRegistro) => void;
   readonly #statements = new Map<string, sqlite.StatementSync>();
+  /** The open database, or null while it rests. */
+  #open: sqlite.DatabaseSync | null = null;
   #closed = false;
 
-  constructor(path: string) {
-    this.#db = openDatabase(path);
+  /** Opens the database. `used` is told at each use, right after the database is open. */
+  constructor(path: string, used: (registro: SqliteRegistro) => void) {
+    this.#path = path;
+    this.#used = used;
+    this.#open = openDatabase(path);
+    used(this);
   }
 
-  close(): void {
-    if (this.#closed) return;
-    this.#closed = true;
+  /**
+   * Closes the files until the next use, which opens them again: whoever holds this record notices
+   * nothing. Every operation runs from start to end inside its call, so none is ever under way
+   * when this is called.
+   */
+  rest(): void {
+    const db = this.#open;
+    this.#open = null;
     this.#statements.clear();
     try {
       // The last connection to close moves the write-ahead log into the file and removes it.
-      this.#db.close();
+      db?.close();
     } catch {
-      // Nothing to do for a database that does not close: its record is not used again.
+      // Nothing to do for a database that does not close: it is not used again.
     }
+  }
+
+  /** Closes the record for good. */
+  close(): void {
+    this.#closed = true;
+    this.rest();
+  }
+
+  get #db(): sqlite.DatabaseSync {
+    if (this.#open) return this.#open;
+    // It was there when the record was handed out. Opening a file that is gone would make an empty
+    // record in its place, without its history and without a word.
+    if (!existsSync(this.#path)) throw new MemoryUnavailableError("cannot_open");
+    this.#open = openDatabase(this.#path);
+    return this.#open;
   }
 
   append(event: MemoryEventInput): Promise<MemoryAppendResult> {
@@ -1171,23 +1218,43 @@ class SqliteRegistro implements Registro {
       const limit = bounded(filter.limit, -1, 1, Number.MAX_SAFE_INTEGER);
       return this.#db
         .prepare(
-          `SELECT ${HEAD_COLUMNS}, e.text FROM events e ${where} ORDER BY e.at, e.seq LIMIT ?`,
+          `SELECT ${HEAD_COLUMNS}, ${filter.withoutText ? "''" : "e.text"} AS text FROM events e ${where} ORDER BY e.at, e.seq LIMIT ?`,
         )
         .all(...conditions.params, limit)
         .map((row) => ({ ...headOf(row), text: String(row.text) }));
     });
   }
 
-  recorded(filter: { last?: number | null } = {}): Promise<RecordedEvent[]> {
+  recorded(
+    filter: {
+      last?: number | null;
+      until?: number | null;
+      turnIds?: readonly string[] | null;
+    } = {},
+  ): Promise<RecordedEvent[]> {
     return this.#run(() => {
       const limit = bounded(filter.last, -1, 1, Number.MAX_SAFE_INTEGER);
+      const { turnIds, until } = filter;
+      const conditions: Conditions = { sql: [], params: [] };
+      if (turnIds) {
+        // As one parameter: a statement takes a bounded number of them.
+        conditions.sql.push("turn_id IN (SELECT value FROM json_each(?))");
+        conditions.sql.push("kind IN ('message', 'answer')");
+        conditions.params.push(JSON.stringify(turnIds.map(storable)));
+      }
+      if (until !== undefined && until !== null) {
+        conditions.sql.push("at <= ?");
+        conditions.params.push(until);
+      }
+      const where = conditions.sql.length ? `WHERE ${conditions.sql.join(" AND ")} ` : "";
       return this.#db
         .prepare(
-          "SELECT key, at, kind, turn_id, provider, origin FROM events " +
-            "ORDER BY at DESC, seq DESC LIMIT ?",
+          `SELECT key, at, kind, turn_id, provider, origin${turnIds ? ", actor, text" : ""} ` +
+            `FROM events ${where}ORDER BY at DESC, seq DESC LIMIT ?`,
         )
-        .all(limit)
+        .all(...conditions.params, limit)
         .map((row) => ({
+          ...(turnIds ? { actor: String(row.actor) as MemoryActor, text: String(row.text) } : {}),
           key: String(row.key),
           at: Number(row.at),
           kind: String(row.kind) as MemoryEventKind,
@@ -1234,6 +1301,8 @@ class SqliteRegistro implements Registro {
   #run<T>(work: () => T): Promise<T> {
     try {
       if (this.#closed) throw new MemoryUnavailableError("closed");
+      void this.#db;
+      this.#used(this);
       return Promise.resolve(work());
     } catch (error) {
       return Promise.reject(error instanceof TypeError ? error : unavailable(error, "io"));
@@ -1340,6 +1409,39 @@ class SqliteRegistro implements Registro {
 // --- Store ---------------------------------------------------------------------------------------
 
 /**
+ * How many records a store keeps open at once, about three files each: more than are in use at one
+ * time, and few enough for hundreds of agents and threads to have their record read at the start.
+ */
+export const MEMORY_OPEN_RECORDS = 32;
+
+/** How the folder of a removed record is called while it is not gone yet: in no other's way. */
+const REMOVED_FOLDER_PREFIX = "memory-removed-";
+/** Why a rename may fail for a moment on Windows: a file just closed may still be held. */
+const HELD_FILE_CODES = new Set<unknown>(["EBUSY", "EPERM", "EACCES"]);
+const HELD_FILE_RETRIES = 5;
+const HELD_FILE_DELAY_MS = 50;
+
+/** A removal under way, for a caller that may stop waiting for it. */
+export interface MemoryRemoval {
+  /** Set to false to call the removal off: nothing is removed that was not removed yet. */
+  wanted: boolean;
+  /** The record is gone from the agent, though its files may still be there under another name. */
+  gone: boolean;
+}
+
+async function renameHeld(from: string, to: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      if (attempt >= HELD_FILE_RETRIES || !HELD_FILE_CODES.has(errorCode(error))) throw error;
+      await delay(HELD_FILE_DELAY_MS);
+    }
+  }
+}
+
+/**
  * The memory of every agent of a profile: one registro per agent under userData/memory, opened on
  * first use, and userData/memory.json, which records the version that wrote them.
  */
@@ -1347,21 +1449,26 @@ export class MemoryStore {
   readonly #userDataPath: string;
   readonly #registros = new Map<string, Promise<SqliteRegistro>>();
   readonly #removals = new Map<string, Promise<void>>();
+  /** The records whose files are open, the least recently used first. */
+  readonly #open = new Set<SqliteRegistro>();
+  readonly #openRecords: number;
   #root: Promise<void> | null = null;
 
-  constructor(userDataPath: string) {
+  constructor(userDataPath: string, { openRecords = MEMORY_OPEN_RECORDS } = {}) {
     this.#userDataPath = userDataPath;
+    this.#openRecords = Math.max(1, openRecords);
   }
 
   /**
    * The agent's record, created when the agent has none. Rejects with a MemoryUnavailableError
    * when it cannot be opened, is not a database or was written by a newer version; nothing on disk
-   * changes then, and the next call tries again.
+   * changes then, and the next call tries again. The record stays good for as long as it is not
+   * deleted and the store is not closed: its files are closed while others are used more.
    */
   registro(botId: string): Promise<Registro> {
     let opening = this.#registros.get(botId);
     if (!opening) {
-      const attempt = this.#open(botId);
+      const attempt = this.#openRecord(botId);
       opening = attempt;
       this.#registros.set(botId, attempt);
       attempt.catch(() => {
@@ -1374,11 +1481,16 @@ export class MemoryStore {
   /**
    * Closes the agent's record and removes its folder, with the database and its side files. A
    * record handed out before stops working; the agent's next record starts empty.
+   *
+   * The folder first leaves the memory folder in one step. When that fails this rejects, and the
+   * record is whole. Once it left, the record is gone: files that cannot be removed then are left
+   * to `removeLeftovers`. A profile whose memory folder is not a folder holds no record: there is
+   * nothing to remove.
    */
-  delete(botId: string): Promise<void> {
+  delete(botId: string, request: MemoryRemoval = { wanted: true, gone: false }): Promise<void> {
     const opening = this.#registros.get(botId);
     this.#registros.delete(botId);
-    const removal = this.#remove(botId, opening, this.#removals.get(botId));
+    const removal = this.#remove(botId, opening, this.#removals.get(botId), request);
     this.#removals.set(botId, removal);
     const forget = () => {
       if (this.#removals.get(botId) === removal) this.#removals.delete(botId);
@@ -1392,10 +1504,50 @@ export class MemoryStore {
     const openings = [...this.#registros.values()];
     this.#registros.clear();
     await Promise.allSettled([...this.#removals.values()]);
-    for (const opening of openings) (await opening.catch(() => null))?.close();
+    for (const opening of openings) this.#shut(await opening.catch(() => null));
   }
 
-  async #open(botId: string): Promise<SqliteRegistro> {
+  /** Removes what earlier deletions could not. Never rejects: what stays is tried again later. */
+  async removeLeftovers(): Promise<void> {
+    for (const home of await this.#removedHomes()) {
+      const names = await readdir(home).catch(() => []);
+      for (const name of names) {
+        if (!name.startsWith(REMOVED_FOLDER_PREFIX)) continue;
+        await rm(join(home, name), { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  }
+
+  /**
+   * Where a removed record goes: beside the memory folder, never inside it, where a backup or a
+   * count would take it for a record. When the memory folder is a link to another disk, beside
+   * what it links to: a folder does not move between disks in one step.
+   */
+  async #removedHomes(): Promise<string[]> {
+    const linked = await realpath(join(this.#userDataPath, MEMORY_FOLDER)).catch(() => null);
+    const own = await realpath(this.#userDataPath).catch(() => null);
+    const beside = linked === null ? null : dirname(linked);
+    return [this.#userDataPath, ...(beside !== null && beside !== own ? [beside] : [])];
+  }
+
+  /** A record is used now: the files of the least recently used ones are closed. */
+  #used(registro: SqliteRegistro): void {
+    this.#open.delete(registro);
+    this.#open.add(registro);
+    for (const idle of this.#open) {
+      if (this.#open.size <= this.#openRecords) return;
+      this.#open.delete(idle);
+      idle.rest();
+    }
+  }
+
+  #shut(registro: SqliteRegistro | null | undefined): void {
+    if (!registro) return;
+    this.#open.delete(registro);
+    registro.close();
+  }
+
+  async #openRecord(botId: string): Promise<SqliteRegistro> {
     const path = registroPath(this.#userDataPath, botId);
     // A folder being removed is gone before a new record is made in its place.
     await this.#removals.get(botId)?.catch(() => undefined);
@@ -1411,7 +1563,7 @@ export class MemoryStore {
     } catch (error) {
       throw unavailable(error, "cannot_open");
     }
-    return new SqliteRegistro(path);
+    return new SqliteRegistro(path, (registro) => this.#used(registro));
   }
 
   #prepareRoot(): Promise<void> {
@@ -1429,15 +1581,54 @@ export class MemoryStore {
     botId: string,
     opening: Promise<SqliteRegistro> | undefined,
     earlier: Promise<void> | undefined,
+    request: MemoryRemoval,
   ): Promise<void> {
     const folder = dirname(registroPath(this.#userDataPath, botId));
     await earlier?.catch(() => undefined);
-    (await opening?.catch(() => null))?.close();
+    this.#shut(await opening?.catch(() => null));
+    let aside: string | null;
     try {
-      // Retried: on Windows a file just closed may still be held for a moment.
-      await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      aside = await this.#moveAside(folder, request);
+      if (aside !== null && !request.wanted) {
+        // Called off while the folder moved: the agent stays, and so does its record.
+        await renameHeld(aside, folder);
+        throw new MemoryUnavailableError("io");
+      }
     } catch (error) {
       throw unavailable(error, "io");
+    }
+    request.gone = true;
+    if (aside === null) return;
+    // Retried: on Windows a file just closed may still be held for a moment.
+    await rm(aside, {
+      recursive: true,
+      force: true,
+      maxRetries: HELD_FILE_RETRIES,
+      retryDelay: HELD_FILE_DELAY_MS,
+    }).catch(() => {
+      console.warn("Memory record removed, but not all of its files: they go at a later start.");
+    });
+  }
+
+  /** Moves a record's folder out of the memory folder. Null when there is no record to move. */
+  async #moveAside(folder: string, request: MemoryRemoval): Promise<string | null> {
+    try {
+      if (!(await stat(dirname(folder))).isDirectory()) return null;
+      const name = `${REMOVED_FOLDER_PREFIX}${randomUUID()}`;
+      const [home, linkedHome] = await this.#removedHomes();
+      if (!request.wanted) throw new MemoryUnavailableError("io");
+      const aside = join(home, name);
+      try {
+        await renameHeld(folder, aside);
+        return aside;
+      } catch (error) {
+        if (errorCode(error) !== "EXDEV" || linkedHome === undefined) throw error;
+        await renameHeld(folder, join(linkedHome, name));
+        return join(linkedHome, name);
+      }
+    } catch (error) {
+      if (isMissing(error)) return null;
+      throw error;
     }
   }
 }

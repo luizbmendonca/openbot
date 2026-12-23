@@ -29,6 +29,7 @@ export {
   type MemoryOpened,
   type MemoryOpenRequest,
   type MemoryPeriod,
+  type MemoryRemoval,
   type MemorySearchQuery,
   type MemorySearchResult,
   MemoryStore,

@@ -40,9 +40,12 @@ import {
   messageText,
   type RecordedEvent,
   type SweepContext,
+  sessionReading,
   sweepCandidates,
   sweepEvents,
+  turnsToCompare,
   unwrapUserText,
+  writtenByPerson,
 } from "./history-import";
 import { MemoryStore } from "./registro";
 
@@ -161,6 +164,8 @@ function asRecorded(
     key: event.key,
     at: event.at,
     kind: event.kind,
+    actor: event.actor,
+    text: event.text,
     turnId: event.turnId ?? null,
     provider: event.provider ?? null,
     origin: origin ?? event.origin ?? "live",
@@ -653,11 +658,53 @@ describe("what only the log or only the mailbox holds", () => {
     ]);
   });
 
-  it("leaves out deliveries that wait, run or were cancelled", () => {
+  it("leaves out deliveries that wait or were cancelled, and takes one whose turn was running", () => {
     const deliveries = (["queued", "starting", "running", "cancelled"] as const).map((status) =>
       delivery({ id: status, status }),
     );
-    expect(historyEvents(sources({ deliveries }), context())).toEqual([]);
+    expect(historyEvents(sources({ deliveries }), context())).toMatchObject([
+      { key: "msg:running", kind: "message", actor: "person", meta: {} },
+    ]);
+  });
+});
+
+describe("lines Claude writes in its session", () => {
+  it.each([
+    ["a compaction summary", "This session is being continued from a previous conversation that…"],
+    ["a notification", "<task-notification>\n<task-id>b1</task-id>\n</task-notification>"],
+    ["a reminder", "<system-reminder>\nToday is…\n</system-reminder>\n"],
+    ["two of them", "<system-reminder>a</system-reminder>\n<task-notification>x"],
+    ["what a command printed", "<local-command-stdout>Total cost</local-command-stdout>"],
+    ["a stop", "[Request interrupted by user for tool use]"],
+  ])("%s is not the person's", (_name, text) => {
+    expect(writtenByPerson(text, "claude")).toBeNull();
+    // Another provider's session holds none: there the person wrote it.
+    expect(writtenByPerson(text, "codex")).toBe(text);
+    const log = [entry({ id: "u", author: "user", text, provider: "claude" })];
+    expect(historyEvents(sources({ log }), context())).toEqual([]);
+  });
+
+  it("keeps what the person wrote after a reminder or about such a line", () => {
+    expect(writtenByPerson("<system-reminder>x</system-reminder>\n\nOi", "claude")).toBe("Oi");
+    const about = "O que é <task-notification>?";
+    expect(writtenByPerson(about, "claude")).toBe(about);
+    // A message Bastion delivered is the person's whatever it says.
+    const item = delivery({ text: "<task-notification>" });
+    expect(historyEvents(sources({ deliveries: [item] }), context())).toHaveLength(1);
+  });
+
+  it("imports once what the log holds in the live answer and after such a line", () => {
+    const claude = { provider: "claude" as const };
+    const log = [
+      entry({ ...claude, id: "t1:assistant", text: "Vou ler.\n\nTerminou." }),
+      entry({ ...claude, id: "n1", turnId: "n1", author: "user", text: "<task-notification>x" }),
+      entry({ ...claude, id: "r2", turnId: "n1", text: "Terminou." }),
+      entry({ ...claude, id: "r3", turnId: "n1", text: "Mais uma coisa." }),
+    ];
+    expect(historyEvents(sources({ log }), context()).map(({ text }) => text)).toEqual([
+      "Vou ler.\n\nTerminou.",
+      "Mais uma coisa.",
+    ]);
   });
 });
 
@@ -942,6 +989,149 @@ describe("sweep", () => {
       sweepContext({ deliveries }),
     );
     expect(candidates.map((candidate) => candidate.event.key)).toEqual(["msg:ok"]);
+  });
+
+  describe("of a session that gives other ids", () => {
+    type Turn = [id: string, ...items: Array<["user" | "agent", string]>];
+
+    /** A session as Codex gives it back: its items are numbered by their place. */
+    const session = (threadId: string, ...turns: Turn[]) => {
+      let place = 0;
+      return {
+        id: threadId,
+        turns: turns.map(([id, ...items], index) => ({
+          id,
+          status: "completed",
+          startedAt: START / 1_000 + index * 60,
+          items: items.map(([who, text]) => {
+            place += 1;
+            return who === "user"
+              ? { type: "userMessage", id: `item-${place}`, content: [{ type: "text", text }] }
+              : { type: "agentMessage", id: `item-${place}`, text };
+          }) as ThreadItem[],
+        })),
+      };
+    };
+    const sweep = (
+      thread: ReturnType<typeof session>,
+      recorded: RecordedEvent[],
+      provider: SweepContext["provider"] = "codex",
+      beside: ConversationMessage[] = [],
+      deliveries: QueueDelivery[] = [],
+    ) => {
+      const read = snapshotFromThread("chief", thread, () => null);
+      const messages = [...read.messages, ...beside];
+      const reading = sessionReading(thread, provider, deliveries);
+      return sweepEvents(
+        sweepCandidates({ ...read, messages }, sweepContext({ provider, reading, deliveries })),
+        recorded,
+      );
+    };
+    const live = (id: string, text: string, turnId = "t1", provider = "codex"): RecordedEvent => ({
+      key: messageKey(id),
+      at: START,
+      kind: "answer",
+      actor: "agent",
+      turnId,
+      provider,
+      origin: "live",
+      text,
+    });
+    const said = (events: MemoryEventInput[]) => events.map(({ text }) => text);
+
+    it("adds only the answer whose text the turn lacks, and nothing at the next reading", () => {
+      const thread = session("A", ["t1", ["agent", "Vou  olhar\no edital."], ["agent", "35 mil."]]);
+      const recorded = [live("msg_1", "Vou olhar o edital.")];
+      const swept = sweep(thread, recorded);
+      expect(said(swept)).toEqual(["35 mil."]);
+      expect(sweep(thread, [...recorded, ...asRecorded(swept)])).toEqual([]);
+    });
+
+    it("compares within the turn, and counts a text said twice", () => {
+      const thread = session(
+        "A",
+        ["t1", ["agent", "Ok."], ["agent", "Ok."]],
+        ["t2", ["agent", "Ok."]],
+      );
+      const first = sweep(thread, [live("msg_1", "Ok.")]);
+      expect(first.map(({ turnId, text }) => [turnId, text])).toEqual([
+        ["t1", "Ok."],
+        ["t2", "Ok."],
+      ]);
+      expect(sweep(thread, [live("msg_1", "Ok."), ...asRecorded(first)])).toEqual([]);
+    });
+
+    it("keeps two sessions of an agent apart, though both number their items alike", () => {
+      const turns = (tag: string): Turn[] =>
+        [1, 2].map((n) => [
+          `${tag}${n}`,
+          ["user", `${tag} pede ${n}`],
+          ["agent", `${tag} diz ${n}`],
+        ]);
+      const first = sweep(session("A", ...turns("a")), []);
+      const second = sweep(session("B", ...turns("b")), asRecorded(first));
+      expect(said(second)).toEqual(["b pede 1", "b diz 1", "b pede 2", "b diz 2"]);
+      const all = [...first, ...second];
+      expect(new Set(all.map(({ key }) => key)).size).toBe(8);
+      expect(sweep(session("B", ...turns("b")), asRecorded(all))).toEqual([]);
+    });
+
+    it("does not take a part of a Codex answer for the answer", () => {
+      const thread = session("A", ["t1", ["agent", "35 mil."]]);
+      expect(said(sweep(thread, [live("x", "O teto é 35 mil.")]))).toEqual(["35 mil."]);
+      expect(sweep(thread, [live("x", "O teto é 35 mil.", "t1", "claude")], "claude")).toEqual([]);
+    });
+
+    it("adds nothing for a live line that stands beside the same answer read again", () => {
+      const thread = session("A", ["t1", ["agent", "Ok."]]);
+      const beside = [reply({ id: "msg_1", text: "Ok." })];
+      expect(sweep(thread, [live("msg_1", "Ok.")], "codex", beside)).toEqual([]);
+      // Nor twice when the record holds neither.
+      expect(said(sweep(thread, [], "codex", beside))).toEqual(["Ok."]);
+    });
+
+    it("says which turns' texts it needs, and adds nothing to a turn whose texts it was not given", () => {
+      const thread = session("A", ["t1", ["agent", "Um"]], ["t2", ["agent", "Dois"]]);
+      const { text: _text, ...untold } = live("x", "Um");
+      const candidates = sweepCandidates(
+        snapshotFromThread("chief", thread, () => null),
+        sweepContext({ reading: sessionReading(thread, "codex", []) }),
+      );
+      expect(turnsToCompare(candidates, [untold])).toEqual(["t1"]);
+      expect(said(sweepEvents(candidates, [untold]))).toEqual(["Dois"]);
+    });
+
+    it("skips Claude's own lines, and does not count twice what was said after one", () => {
+      const thread = session(
+        "A",
+        ["t1", ["user", "Pedido"], ["agent", "Vou ler."]],
+        ["n1", ["user", "<task-notification>done</task-notification>"], ["agent", "Terminou."]],
+        ["t2", ["user", "Outro"], ["agent", "Certo."]],
+      );
+      const recorded = [live("t1:assistant", "Vou ler.\n\nTerminou.", "t1", "claude")];
+      expect(said(sweep(thread, recorded, "claude"))).toEqual(["Pedido", "Outro", "Certo."]);
+      // What nobody recorded is still recovered.
+      expect(said(sweep(thread, [], "claude")).sort()).toEqual(
+        ["Pedido", "Vou ler.", "Terminou.", "Outro", "Certo."].sort(),
+      );
+    });
+
+    it("knows the turn a compaction cut in two, whose request the session no longer holds", () => {
+      const deliveries = [
+        delivery({ id: "d1", turnId: "t1" }),
+        delivery({ id: "d2", turnId: "t2" }),
+      ];
+      const summary: Turn = [
+        "s1",
+        ["user", "This session is being continued from a previous conversation that ran out"],
+        ["agent", "Terminou."],
+      ];
+      const recorded = [live("t1:assistant", "Vou ler.\n\nTerminou.", "t1", "claude")];
+      const followed = session("A", summary, ["t2", ["user", "Outro"]]);
+      expect(said(sweep(followed, recorded, "claude", [], deliveries))).toEqual(["Outro"]);
+      const last = session("A", summary);
+      expect(sweep(last, recorded, "claude", [], deliveries.slice(0, 1))).toEqual([]);
+    });
   });
 
   it("keeps the provider the log knows for a message", () => {

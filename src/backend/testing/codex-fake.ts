@@ -12,7 +12,9 @@ import { join } from "node:path";
  * text makes its `calls` one after the other, each once the one before was answered, then answers
  * and ends the turn, unless `hold` keeps it running; a `{ told: { method, item } }` among the calls
  * is only notified. With a script, thread/read also returns what each turn was sent, and the turns
- * outlive the process, as they do in a real Codex.
+ * outlive the process, as they do in a real Codex. It also numbers the messages of a thread by
+ * their place in it (`item-1`, `item-2`), as a real one does: a reading never gives back the ids
+ * that were notified live.
  */
 export async function createFakeCodex(directory: string): Promise<string> {
   const executable = join(directory, "codex");
@@ -163,6 +165,11 @@ process.stdin.on("data", (chunk) => {
       }
       if (message.method === "thread/read") {
         const capturedTurns = JSON.parse(JSON.stringify([...turns.values()].filter((turn) => !turn.threadId || turn.threadId === message.params.threadId)));
+        // As the real one: a message's id in a reading is its place in the thread, not its live id.
+        let place = 0;
+        for (const turn of scriptPath ? capturedTurns : []) for (const item of turn.items || []) {
+          if (item.type === "userMessage" || item.type === "agentMessage") item.id = "item-" + (++place);
+        }
         const respond = () => write({ id: message.id, result: { thread: { id: message.params.threadId, turns: capturedTurns } } });
         const delay = Number(process.env.OPENBOT_FAKE_THREAD_READ_DELAY || 0);
         if (delay > 0) setTimeout(respond, delay);

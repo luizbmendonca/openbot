@@ -131,6 +131,26 @@ describe.sequential("AgentService clock line and standing paragraph", () => {
       }
     });
 
+    it("sends a text that starts with a slash as it is, and heads the next one", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await bench.start(provider, fixed);
+      await bastion.agent("chief");
+      await bastion.turn("chief", "/compact keep the numbers");
+      await bastion.turn("chief", "What does /compact do?");
+      expect(await provider.turnTexts()).toEqual([
+        "/compact keep the numbers",
+        `${LINE}\n\nWhat does /compact do?`,
+      ]);
+      const { messages } = await bastion.agents.readConversation("chief");
+      expect(messages[0]?.text).toBe("/compact keep the numbers");
+      await bastion.agents.stop();
+      const said = (await bench.record("chief")).filter((event) => event.kind === "message");
+      expect(said.map((event) => event.text)).toEqual([
+        "/compact keep the numbers",
+        "What does /compact do?",
+      ]);
+    });
+
     it("never shows the line when the conversation is read again, also after a restart", async () => {
       const provider = await bench.provider(name);
       const first = await bench.start(provider, fixed);

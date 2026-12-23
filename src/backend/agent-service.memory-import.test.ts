@@ -62,6 +62,20 @@ async function makeItOld(): Promise<void> {
 
 const forgetRecords = () => rm(join(bench.userData, "memory"), { recursive: true, force: true });
 
+const turnsPath = () => join(bench.root, "codex-script.json.turns");
+
+interface HeldTurn {
+  status: string;
+  items: unknown[];
+}
+
+/** Changes the first turn Codex holds while Bastion is closed. */
+async function editFirstTurn(edit: (turn: HeldTurn) => void): Promise<void> {
+  const turns: HeldTurn[] = JSON.parse(await readFile(turnsPath(), "utf8"));
+  if (turns[0]) edit(turns[0]);
+  await writeFile(turnsPath(), JSON.stringify(turns));
+}
+
 const stateFiles = () =>
   Promise.all(STATE_FILES.map((name) => readFile(join(bench.userData, name), "utf8")));
 
@@ -378,7 +392,6 @@ describe.sequential("AgentService memory import", () => {
     });
     await bastion.agents.readConversation("chief");
     await bastion.agents.stop();
-    console.log(await conversationLogText(bench.userData), await bench.record("chief"));
     expect(answers(await bench.record("chief")).map(({ text }) => text)).toEqual([
       "Vejo.\n\nÉ 42.",
     ]);
@@ -424,6 +437,196 @@ describe.sequential("AgentService memory import", () => {
     expect(texts(record)).toEqual(["Demora", "Terminei sozinho."]);
     expectNothingTwice(record);
   });
+
+  it.each(["completed", "failed", "interrupted"])(
+    "holds a message whose turn was running when an earlier Bastion stopped, then found %s",
+    async (ending) => {
+      const codex = await bench.provider("codex");
+      const first = await bench.start(codex);
+      await first.agent("chief");
+      await codex.script({ when: "Demora", hold: true });
+      await first.agents.sendMessage({ botId: "chief", text: "Demora" });
+      await waitFor(() => first.agents.listQueue("chief").deliveries[0]?.status === "running");
+      await waitFor(async () => (await codex.turnTexts()).length === 1);
+      await first.agents.stop();
+      await forgetRecords();
+      await editFirstTurn((turn) => {
+        turn.status = ending;
+      });
+      const second = await bench.start(codex);
+      await imported("chief");
+      await second.agents.readConversation("chief");
+      await second.agents.stop();
+      const [delivery] = second.agents.listQueue("chief").deliveries;
+      expect(delivery?.status).toBe(ending);
+      expect(said(await bench.record("chief"))).toMatchObject([
+        { key: `msg:${delivery?.id}`, actor: "person", text: "Demora" },
+      ]);
+    },
+  );
+
+  it("holds the final answer of a turn that had already spoken when Bastion closed", async () => {
+    const codex = await bench.provider("codex");
+    const first = await bench.start(codex);
+    await first.agent("chief");
+    const commentary = {
+      id: "msg_live",
+      type: "agentMessage",
+      phase: "commentary",
+      text: "Vou olhar o edital.",
+    };
+    await codex.script({
+      when: "Demora",
+      calls: [{ told: { method: "item/completed", item: commentary } }],
+      hold: true,
+    });
+    await first.agents.sendMessage({ botId: "chief", text: "Demora" });
+    await waitFor(async () => answers(await bench.record("chief")).length === 1);
+    await first.agents.stop();
+    await editFirstTurn((turn) => {
+      turn.status = "completed";
+      turn.items.push(commentary, {
+        type: "agentMessage",
+        id: "msg_late",
+        text: "O teto é 35 mil.",
+      });
+    });
+    // Recovered without a reading, then read in two runs.
+    for (let run = 0; run < 2; run += 1) {
+      const bastion = await bench.start(codex);
+      await waitFor(async () => answers(await bench.record("chief")).length === 2);
+      await bastion.agents.readConversation("chief");
+      await bastion.agents.stop();
+      const record = await bench.record("chief");
+      expect(texts(record)).toEqual(["Demora", "Vou olhar o edital.", "O teto é 35 mil."]);
+      expectNothingTwice(record);
+    }
+  });
+
+  it("holds both sessions of an agent whose Codex session was lost and replaced", async () => {
+    const codex = await bench.provider("codex");
+    const first = await bench.start(codex);
+    await first.agent("chief");
+    await first.turn("chief", "Um", { answer: "Primeira" });
+    await first.agents.stop();
+    await forgetRecords();
+    const botsPath = join(bench.userData, "bots.json");
+    const { bots } = JSON.parse(await readFile(botsPath, "utf8"));
+    const old = bots.find(({ id }: { id: string }) => id === "chief").threadId;
+    // Said in Codex itself: no delivery tells these messages.
+    const session = (threadId: string, tag: string) =>
+      [0, 1, 2].map((index) => ({
+        id: `${tag}-${index}`,
+        threadId,
+        status: "completed",
+        startedAt: 1_700_000_000 + index,
+        items: [
+          {
+            type: "userMessage",
+            id: "",
+            content: [{ type: "text", text: `${tag} pede ${index}` }],
+          },
+          { type: "agentMessage", id: "", text: `${tag} responde ${index}` },
+        ],
+      }));
+    await writeFile(turnsPath(), JSON.stringify(session(old, "A")));
+    const second = await bench.start(codex);
+    await second.agents.readConversation("chief");
+    await second.agents.stop();
+    await writeFile(botsPath, (await readFile(botsPath, "utf8")).replaceAll(old, `${old}-new`));
+    await writeFile(turnsPath(), JSON.stringify(session(`${old}-new`, "B")));
+    for (let run = 0; run < 2; run += 1) {
+      const bastion = await bench.start(codex);
+      await bastion.agents.readConversation("chief");
+      await bastion.agents.stop();
+      const record = await bench.record("chief");
+      expectNothingTwice(record);
+      for (const tag of ["A", "B"]) {
+        expect(texts(record).filter((text) => text.startsWith(`${tag} `))).toHaveLength(6);
+      }
+    }
+  });
+
+  it("never holds Claude's own lines as the person's, nor what was said after one twice", async () => {
+    const fake = fakeClaudeRuntime(bench.root);
+    fake.onTurn = async (turnId) => {
+      const { client, threadId } = fake;
+      const item = { id: `${turnId}:assistant`, type: "agentMessage", text: "Vou ler.\n\nFim." };
+      const turn = { id: turnId, status: "completed" };
+      client?.emit("notification", {
+        method: "item/completed",
+        params: { threadId, turnId, item },
+      });
+      client?.emit("notification", { method: "turn/completed", params: { threadId, turn } });
+    };
+    const claude: MemoryProvider = {
+      ...(await bench.provider("claude")),
+      options: { providers: { claude: fake.runtime } },
+      script: async () => undefined,
+    };
+    const bastion = await bench.start(claude);
+    await bastion.agent("chief");
+    await bastion.turn("chief", "Pedido real");
+    const [delivery] = bastion.agents.listQueue("chief").deliveries;
+    const turn = (id: string, lineId: string, line: string, answer?: string) => ({
+      id,
+      status: "completed",
+      items: [
+        {
+          type: "userMessage",
+          id: lineId,
+          clientId: lineId,
+          content: [{ type: "text", text: line }],
+        },
+        ...(answer ? [{ type: "agentMessage", id: `${id}-answer`, text: answer }] : []),
+      ],
+    });
+    fake.readTurns.push(
+      turn(
+        "s1",
+        "s1",
+        "This session is being continued from a previous conversation that ran out…",
+      ),
+      turn(delivery?.turnId ?? "", delivery?.id ?? "", "Pedido real", "Vou ler."),
+      turn("n1", "n1", "<task-notification>done</task-notification>", "Fim."),
+    );
+    await bastion.agents.readConversation("chief");
+    await bastion.agents.stop();
+    const expected = ["Pedido real", "Vou ler.\n\nFim."];
+    expect(texts(await bench.record("chief"))).toEqual(expected);
+
+    // The log took those lines from the conversation: a record made from it leaves them out too.
+    expect(await conversationLogText(bench.userData)).toContain("task-notification");
+    await forgetRecords();
+    const again = await bench.start(claude);
+    await again.agents.readConversation("chief");
+    await again.agents.stop();
+    expect(texts(await bench.record("chief"))).toEqual(expected);
+  });
+
+  it("starts without waiting for the import", async () => {
+    const codex = await bench.provider("codex");
+    await oldAgent(codex);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const importHistory = vi
+      .spyOn(AgentMemory.prototype, "importHistory")
+      .mockImplementation(() => held);
+    const started = bench.start(codex);
+    try {
+      const outcome = await Promise.race([
+        started.then(() => "started"),
+        new Promise((resolve) => setTimeout(resolve, 10_000, "still waiting")),
+      ]);
+      expect(outcome).toBe("started");
+      expect(importHistory).toHaveBeenCalledWith("chief");
+    } finally {
+      release();
+      await started;
+    }
+  }, 20_000);
 
   it("sweeps once per run, and again after a failure kept something out", async () => {
     const codex = await bench.provider("codex");

@@ -325,6 +325,11 @@ describe.sequential("AgentService memory tools", () => {
         { text: MEMORY_TOOL_UNAVAILABLE_TEXT, success: false },
       ]);
       expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("I could not check.");
+      // Memory was not consulted: no line said so, not even for a moment.
+      const everShown = bastion.events.flatMap((event) =>
+        event.type === "conversation" ? lookupLines(event.snapshot.messages) : [],
+      );
+      expect(everShown).toEqual([]);
       await bastion.agents.stop();
       expect(
         bastion.events.filter(
@@ -444,6 +449,11 @@ describe.sequential("AgentService memory tools", () => {
       "Look anyway",
       "Ok.",
     ]);
+    await bastion.agents.stop();
+    // Back in mode search, the refused call is still no lookup; the one that was answered is.
+    const again = await bench.start(provider, fixed);
+    const lines = lookupLines((await again.agents.readConversation("chief")).messages);
+    expect(lines.map(({ turnId }) => turnId)).toEqual(["turn-1"]);
   });
 
   it("lets Claude find after a switch what a tool returned on Codex, with the switch in the timeline", async () => {
