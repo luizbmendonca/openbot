@@ -38,6 +38,8 @@ export function fakeClaudeRuntime(root: string) {
     refusals: [] as Array<{ id: unknown; error: unknown }>,
     /** When set, plays each turn once turn/start was answered, as a scripted Claude would. */
     onTurn: null as ((turnId: string, params: unknown) => Promise<void>) | null,
+    /** When set, called with the turn of each turn/interrupt, which the fake only accepts. */
+    onInterrupt: null as ((turnId: string | undefined) => void) | null,
     /** When set, turn/start is recorded but answers only once this settles. */
     turnStartGate: null as Promise<void> | null,
     /** When set, thread/read answers only once this settles. */
@@ -93,6 +95,11 @@ export function fakeClaudeRuntime(root: string) {
               if (state.turnStartGate) await state.turnStartGate;
               if (state.onTurn) setTimeout(() => void state.onTurn?.(id, params), 5);
               return { turn: { id, status: "inProgress" } };
+            }
+            case "turn/interrupt": {
+              const { turnId } = params as { turnId?: string };
+              setTimeout(() => state.onInterrupt?.(turnId), 5);
+              return {};
             }
             default:
               return {};

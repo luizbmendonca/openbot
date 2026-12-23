@@ -5,7 +5,14 @@ import type { AgentModelId } from "../../shared/ipc";
 import type { AgentProvider } from "../agent-client";
 import type { AgentServiceOptions } from "../agent-service";
 import { BASTION_MEMORY_NAMESPACE } from "../memory/memory-tools";
-import { textChunk } from "./acp-agent-fake";
+import { nativeToolCall, nativeToolResult } from "../memory/native-tools";
+import {
+  type FakeAcpAgent,
+  textChunk,
+  toolCallChanged,
+  toolCallStarted,
+  toolCallText,
+} from "./acp-agent-fake";
 import {
   fakeAcp,
   fakeClaudeRuntime,
@@ -14,7 +21,7 @@ import {
   turnText,
   waitFor,
 } from "./agent-service-fakes";
-import { copilotEvent } from "./copilot-sdk-fake";
+import { copilotEvent, copilotToolComplete, copilotToolStart } from "./copilot-sdk-fake";
 
 /**
  * The four provider fakes behind one script, for tests that ask the same of every provider: a turn
@@ -30,12 +37,31 @@ export interface ScriptedCall {
   namespace?: string;
 }
 
+/**
+ * What a provider tells of its own tools, in its own words: a Codex notification, an item of the
+ * Claude adapter, a Copilot event or an ACP session update. See `MemoryProvider.native`.
+ */
+export interface ScriptedTelling {
+  told: unknown;
+}
+
+/** How a provider tells that one of its own tools was called and what it returned. */
+export interface NativeTelling {
+  /** The name its shell is recorded under. */
+  shell: string;
+  /** The shell was called with this command. */
+  called(id: string, command: string): ScriptedTelling;
+  /** The shell ended: with its output, or with the text of its error. */
+  returned(id: string, command: string, output: string, failed?: boolean): ScriptedTelling;
+}
+
 export interface ScriptedTurn {
   /** The turn whose text holds this is played by this script; the last script given wins. */
   when: string;
-  calls?: ScriptedCall[];
+  /** What happens in the turn, in order: Bastion's tools are called, the provider's are told of. */
+  calls?: Array<ScriptedCall | ScriptedTelling>;
   answer?: string;
-  /** The turn makes its calls and stays running. */
+  /** The turn makes its calls and stays running until it is interrupted. */
   hold?: boolean;
 }
 
@@ -56,8 +82,11 @@ export interface ToolAnswer {
 
 export interface MemoryProvider {
   provider: AgentProvider;
+  /** The fake ACP agent behind Gemini, for what only an ACP agent does. */
+  acp?: FakeAcpAgent;
   model: AgentModelId;
   options: AgentServiceOptions;
+  native: NativeTelling;
   script(turn: ScriptedTurn): Promise<void>;
   /** The text of every turn as Bastion composed it, in order. */
   turnTexts(): Promise<string[]>;
@@ -76,6 +105,8 @@ function stepFor(scripts: ScriptedTurn[], text: string): ScriptedTurn {
 
 const bridged = (call: ScriptedCall) =>
   `${call.namespace ?? BASTION_MEMORY_NAMESPACE}__${call.tool}`;
+
+const isTelling = (step: ScriptedCall | ScriptedTelling): step is ScriptedTelling => "told" in step;
 
 /** The memory tools among the namespaces of a thread/start or thread/resume request. */
 function namespaceTools(params: unknown): string[] {
@@ -128,12 +159,32 @@ async function codex(root: string): Promise<MemoryProvider> {
     provider: "codex",
     model: "gpt-5.6-luna",
     options: {},
+    native: {
+      shell: "shell",
+      called: (id, command) => ({
+        told: { method: "item/started", item: { type: "commandExecution", id, command } },
+      }),
+      returned: (id, command, output, failed = false) => ({
+        told: {
+          method: "item/completed",
+          item: {
+            type: "commandExecution",
+            id,
+            command,
+            aggregatedOutput: output,
+            status: failed ? "failed" : "completed",
+          },
+        },
+      }),
+    },
     async script(turn) {
       scripts.push(turn);
       const steps = scripts.map((script) => ({
         ...script,
         answer: script.answer ?? DEFAULT_ANSWER,
-        calls: script.calls?.map((call) => ({ namespace: BASTION_MEMORY_NAMESPACE, ...call })),
+        calls: script.calls?.map((call) =>
+          isTelling(call) ? call : { namespace: BASTION_MEMORY_NAMESPACE, ...call },
+        ),
       }));
       await writeFile(scriptPath, JSON.stringify(steps));
     },
@@ -167,6 +218,11 @@ function claude(root: string): MemoryProvider {
     const turn = { id: turnId, threadId, status: "inProgress", items };
     fake.readTurns.push(turn);
     for (const [index, call] of (step.calls ?? []).entries()) {
+      if (isTelling(call)) {
+        const params = { threadId, turnId, item: call.told };
+        client?.emit("notification", { method: "item/completed", params });
+        continue;
+      }
       const id = `script-${turnId}-${index}`;
       client?.emit("request", {
         id,
@@ -190,7 +246,17 @@ function claude(root: string): MemoryProvider {
           : { text: String((refusal()?.error as Error | undefined)?.message), success: false },
       );
     }
-    if (step.hold) return;
+    if (step.hold) {
+      fake.onInterrupt = (interrupted) => {
+        if (interrupted !== turnId) return;
+        turn.status = "interrupted";
+        client?.emit("notification", {
+          method: "turn/completed",
+          params: { threadId, turn: { id: turnId, status: "interrupted" } },
+        });
+      };
+      return;
+    }
     const item = {
       id: `${turnId}:assistant`,
       type: "agentMessage",
@@ -208,6 +274,13 @@ function claude(root: string): MemoryProvider {
     provider: "claude",
     model: "claude-opus-5",
     options: { providers: { claude: fake.runtime } },
+    native: {
+      shell: "Bash",
+      called: (id, command) => ({ told: nativeToolCall(id, "Bash", { command }) }),
+      returned: (id, _command, output, failed = false) => ({
+        told: nativeToolResult(id, "Bash", output, failed),
+      }),
+    },
     script: async (turn) => {
       scripts.push(turn);
     },
@@ -246,6 +319,11 @@ function copilot(root: string): MemoryProvider {
         });
         const session = (await open()) as unknown as (typeof sdk.sessions)[number];
         session.getEvents = async () => history;
+        const abort = session.abort.bind(session);
+        session.abort = async () => {
+          await abort();
+          session.emit(copilotEvent("session.idle", { aborted: true }));
+        };
         const send = session.send.bind(session);
         session.send = async (options) => {
           const messageId = await send(options);
@@ -262,6 +340,10 @@ function copilot(root: string): MemoryProvider {
         const play = async (prompt: string) => {
           const step = stepFor(scripts, prompt);
           for (const [index, call] of (step.calls ?? []).entries()) {
+            if (isTelling(call)) {
+              session.emit(call.told as ReturnType<typeof copilotEvent>);
+              continue;
+            }
             const name = bridged(call);
             const tool = config.tools?.find((candidate) => candidate.name === name);
             const result = (await tool?.handler?.(call.arguments, {
@@ -297,6 +379,13 @@ function copilot(root: string): MemoryProvider {
     provider: "copilot",
     model: "copilot:auto",
     options: fake.options,
+    native: {
+      shell: "bash",
+      called: (id, command) => ({ told: copilotToolStart(id, "bash", { command }) }),
+      returned: (id, _command, output, failed = false) => ({
+        told: copilotToolComplete(id, failed ? { error: output } : { content: output }),
+      }),
+    },
     script: async (turn) => {
       scripts.push(turn);
     },
@@ -337,6 +426,10 @@ function gemini(root: string): MemoryProvider {
     }
     const step = stepFor(scripts, text);
     for (const call of step.calls ?? []) {
+      if (isTelling(call)) {
+        await context.update(call.told as Parameters<typeof context.update>[0]);
+        continue;
+      }
       try {
         const result = (await context.callTool(bridged(call), call.arguments)) as {
           content: Array<{ text?: string }>;
@@ -350,14 +443,30 @@ function gemini(root: string): MemoryProvider {
         answers.push({ text: String(error), success: false });
       }
     }
-    if (step.hold) await context.cancelled;
-    else await context.update(textChunk(step.answer ?? DEFAULT_ANSWER));
+    if (step.hold) {
+      await context.cancelled;
+      return "cancelled";
+    }
+    await context.update(textChunk(step.answer ?? DEFAULT_ANSWER));
     return "end_turn";
   };
   return {
     provider: "gemini",
+    acp: fake.agent,
     model: "gemini:auto",
     options: fake.options,
+    native: {
+      shell: "Shell",
+      called: (id, command) => ({
+        told: toolCallStarted(id, { title: "Shell", kind: "execute", rawInput: { command } }),
+      }),
+      returned: (id, _command, output, failed = false) => ({
+        told: toolCallChanged(id, {
+          status: failed ? "failed" : "completed",
+          content: [toolCallText(output)],
+        }),
+      }),
+    },
     script: async (turn) => {
       scripts.push(turn);
     },

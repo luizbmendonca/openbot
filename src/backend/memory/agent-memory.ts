@@ -43,6 +43,8 @@ import {
   type MemoryToolOutcome,
   runMemoryTool,
 } from "./memory-tools";
+import { type CapturedNativeTool, NativeToolCapture } from "./native-capture";
+import { nativeToolInputText, nativeToolItems } from "./native-tools";
 import { MemoryUnavailableError, type Registro } from "./registro";
 
 /**
@@ -151,6 +153,8 @@ export interface AgentMemoryOptions {
   lookupTimeoutMs?: number;
   /** The longest `lookupsReady` waits; MEMORY_LOOKUPS_READ_WAIT_MS when absent. */
   lookupsReadWaitMs?: number;
+  /** How long a native tool item may wait to be told from Bastion's; NATIVE_TOOL_GRACE_MS when absent. */
+  nativeToolGraceMs?: number;
 }
 
 /** The memory lookups of one turn, for the line its conversation shows. */
@@ -269,6 +273,40 @@ function toolResultEvent(
     provider: stamp.provider,
     text,
     meta: isError ? { isError: true } : {},
+  };
+}
+
+/**
+ * A call to one of the provider's own tools, or its result. `native` in the details tells it from
+ * a tool of Bastion's: a trace of it is not a lookup, whatever its name.
+ */
+function nativeToolEvent({
+  item,
+  name,
+  visibility,
+  turnId,
+  stamp,
+}: CapturedNativeTool): MemoryEventInput {
+  const common = { at: stamp.at, visibility, turnId, tool: name, provider: stamp.provider };
+  if (item.type === "toolCall") {
+    return {
+      ...common,
+      key: toolCallKey(turnId, item.id),
+      kind: "tool_call",
+      actor: "agent",
+      callId: item.id,
+      text: nativeToolInputText(item.input),
+      meta: { native: true },
+    };
+  }
+  return {
+    ...common,
+    key: toolResultKey(turnId, item.callId),
+    kind: "tool_result",
+    actor: "tool",
+    callId: item.callId,
+    text: item.output,
+    meta: { native: true, ...(item.isError ? { isError: true } : {}) },
   };
 }
 
@@ -450,6 +488,8 @@ export class AgentMemory {
   readonly #lanes = new Map<string, Lane>();
   /** Every writer still running, also of a lane that was forgotten meanwhile. */
   readonly #writers = new Set<Promise<void>>();
+  /** Tells the provider's own tool calls from Bastion's seen again through the provider. */
+  readonly #native: NativeToolCapture;
   /** Which turns of each agent looked into memory. */
   readonly #lookups = new Map<string, LookupLog>();
   /** The records are being closed: an import or a sweep under way stops and runs again later. */
@@ -465,6 +505,11 @@ export class AgentMemory {
     this.#timeZone = isTimeZone(options.timeZone) ? options.timeZone : systemTimeZone();
     this.#lookupTimeoutMs = waitOf(options.lookupTimeoutMs, MEMORY_LOOKUP_TIMEOUT_MS);
     this.#lookupsReadWaitMs = waitOf(options.lookupsReadWaitMs, MEMORY_LOOKUPS_READ_WAIT_MS);
+    this.#native = new NativeToolCapture({
+      write: (botId, captured) => this.#record(botId, () => nativeToolEvent(captured)),
+      failed: (botId, error) => this.#failed(botId, this.#lane(botId), error),
+      graceMs: options.nativeToolGraceMs,
+    });
   }
 
   /**
@@ -480,6 +525,12 @@ export class AgentMemory {
    * turn left of it (the message's status tells). An answer that says nothing is not kept.
    */
   answer(botId: string, turnId: string, message: ConversationMessage): void {
+    // An answer that comes in the same step as the end of the turn stands after its tools.
+    this.#guarded(botId, () => {
+      if (this.#providerOf(botId) !== ANSWER_COMPLETING_PROVIDER) {
+        this.#native.turnEnded(botId, turnId);
+      }
+    });
     this.#record(botId, (stamp) => answerEvent(turnId, message, stamp));
   }
 
@@ -491,6 +542,7 @@ export class AgentMemory {
    * completed answers stay as they are.
    */
   turnEnded(botId: string, turnId: string, status: string): void {
+    this.nativeToolsEnded(botId, turnId);
     try {
       if (status !== "interrupted" && status !== "failed") return;
       for (const event of this.#lanes.get(botId)?.pending ?? []) {
@@ -508,8 +560,29 @@ export class AgentMemory {
     }
   }
 
+  /**
+   * An item of the agent's turn that started or completed: a call to one of the provider's own
+   * tools (shell, files, web, its MCP servers) and its result are recorded in full, any other item
+   * is not. One of Bastion's own tools seen again through the provider is not recorded a second
+   * time: see NativeToolCapture. An item that is not what its provider documents never throws.
+   */
+  nativeTool(botId: string, turnId: string, item: unknown, completed: boolean): void {
+    this.#guarded(botId, () => {
+      const provider = this.#providerOf(botId);
+      if (provider === null) return;
+      const items = nativeToolItems(item, completed);
+      if (items.length) this.#native.items(botId, turnId, items, { at: this.#now(), provider });
+    });
+  }
+
+  /** The turn's tools are over, also when its provider died and never says that the turn ended. */
+  nativeToolsEnded(botId: string, turnId: string): void {
+    this.#guarded(botId, () => this.#native.turnEnded(botId, turnId));
+  }
+
   /** A Bastion tool the agent called, with its full arguments. Call it before the tool runs. */
   toolCalled(botId: string, call: DynamicToolCallParams): void {
+    this.#ownCalled(botId, call);
     this.#record(botId, (stamp) => toolCallEvent(call, stamp));
   }
 
@@ -518,11 +591,13 @@ export class AgentMemory {
     this.#record(botId, (stamp) =>
       toolResultEvent(call, resultText(result), result?.success === false, stamp),
     );
+    this.#ownAnswered(botId, call, () => resultText(result));
   }
 
   /** The tool threw: the agent got this error, recorded as an error result. */
   toolFailed(botId: string, call: DynamicToolCallParams, error: unknown): void {
     this.#record(botId, (stamp) => toolResultEvent(call, String(error), true, stamp));
+    this.#ownAnswered(botId, call, () => String(error));
   }
 
   /**
@@ -536,6 +611,7 @@ export class AgentMemory {
    */
   async lookup(botId: string, call: DynamicToolCallParams): Promise<DynamicToolResult> {
     let result = unavailableResult();
+    this.#ownCalled(botId, call);
     try {
       // Kept, and counted for the conversation's line, before anything is waited for.
       this.#record(botId, (stamp) => {
@@ -553,6 +629,7 @@ export class AgentMemory {
       ...toolResultEvent(call, resultText(result), result.success === false, stamp),
       visibility: "trace",
     }));
+    this.#ownAnswered(botId, call, () => resultText(result));
     return result;
   }
 
@@ -694,6 +771,7 @@ export class AgentMemory {
    */
   async forget(botId: string): Promise<boolean> {
     try {
+      this.#native.forget(botId);
       this.#lookups.delete(botId);
       const lane = this.#lanes.get(botId);
       if (lane) {
@@ -713,7 +791,10 @@ export class AgentMemory {
     }
   }
 
-  /** Settles once everything captured so far is written, or lost to a failure. */
+  /**
+   * Settles once everything captured so far is written, or lost to a failure. A native tool item
+   * that still waits to be told from Bastion's own is not captured yet: see NativeToolCapture.
+   */
   async settled(): Promise<void> {
     try {
       while (this.#writers.size) await Promise.all(this.#writers);
@@ -725,6 +806,11 @@ export class AgentMemory {
   /** Writes what is pending and closes every record. Records open again on their next use. */
   async close(): Promise<void> {
     this.#closing = true;
+    try {
+      this.#native.endAll();
+    } catch {
+      // What waited is lost; what was captured is still written.
+    }
     try {
       await this.settled();
       await this.#store.close();
@@ -754,6 +840,33 @@ export class AgentMemory {
       this.#lanes.set(botId, lane);
     }
     return lane;
+  }
+
+  /** Runs a step of the capture; a failure counts as one of the agent's record. Never throws. */
+  #guarded(botId: string, step: () => void): void {
+    try {
+      step();
+    } catch (error) {
+      this.#failed(botId, this.#lane(botId), error);
+    }
+  }
+
+  #ownCalled(botId: string, call: DynamicToolCallParams): void {
+    this.#guarded(botId, () => {
+      if (this.#providerOf(botId) === null) return;
+      this.#native.ownCalled(botId, {
+        turnId: call.turnId,
+        callId: call.callId,
+        namespace: call.namespace,
+        tool: call.tool,
+        arguments: call.arguments,
+        memory: isMemoryToolCall(call),
+      });
+    });
+  }
+
+  #ownAnswered(botId: string, call: DynamicToolCallParams, answer: () => string): void {
+    this.#guarded(botId, () => this.#native.ownAnswered(botId, call.turnId, call.callId, answer()));
   }
 
   /** Builds an event and queues it for the agent's record. Never throws. */
@@ -1066,6 +1179,8 @@ export class AgentMemory {
           let found = false;
           for (const event of events) {
             if (!event.turnId || !event.tool?.startsWith(MEMORY_TOOL_PREFIX)) continue;
+            // What a provider told of a lookup is not another one.
+            if (event.meta.native === true) continue;
             if (this.#noteLookup(log, event.turnId, event.key, event.at)) found = true;
           }
           log.state = "read";

@@ -2950,15 +2950,25 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ],
     };
 
+    let answer: unknown;
     try {
-      await client.request("thread/resume", params);
+      answer = await client.request("thread/resume", params);
     } catch (error) {
       if (client.provider !== "codex" || !isArchivedThreadError(error)) throw error;
       await client.request("thread/unarchive", { threadId: bot.threadId });
-      await client.request("thread/resume", params);
+      answer = await client.request("thread/resume", params);
     }
     this.#loadedThreads.add(bot.threadId);
-    this.#memory.sessionResumed(bot.id, bot.threadId);
+    // An ACP agent that lost the session goes on in a new one under the same thread id. The marker
+    // names the sessions: by the thread id, a second loss would look like the first told again.
+    const replaced = getRecord(answer, "sessionReplaced");
+    const sessionId = getString(replaced, "sessionId");
+    const previousSessionId = getString(replaced, "previousSessionId");
+    if (sessionId && previousSessionId) {
+      this.#memory.sessionReplaced(bot.id, sessionId, previousSessionId);
+    } else {
+      this.#memory.sessionResumed(bot.id, bot.threadId);
+    }
   }
 
   async #requestWithArchivedThreadRecovery<T>(
@@ -4021,8 +4031,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const turnId = getString(params, "turnId");
         const item = getRecord(params, "item");
         if (!turnId || !item) return;
+        // The provider's own tools go to memory only: the screen and #itemTurns, which tells the
+        // turn of a message, know nothing of them.
+        this.#memory.nativeTool(botId, turnId, item, notification.method === "item/completed");
         const itemId = getString(item, "id");
-        if (itemId) this.#itemTurns.set(itemId, turnId);
         if (item.type === "contextCompaction") {
           if (notification.method === "item/completed") {
             const budget = this.#contextBudgets.get(threadId);
@@ -4389,6 +4401,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const bot = this.#store.list().find((candidate) => candidate.id === snapshot.botId);
       if (!bot || providerForBot(bot) !== provider) continue;
       snapshot.activeTurnId = null;
+      this.#memory.nativeToolsEnded(snapshot.botId, turnId);
       for (const message of snapshot.messages) {
         if (this.#itemTurns.get(message.id) !== turnId || message.status !== "streaming") continue;
         message.status = normalizeCompletionStatus("interrupted");

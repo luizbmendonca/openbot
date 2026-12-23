@@ -1476,3 +1476,197 @@ describe("AgentMemory lookups", () => {
 function nowLine(text: string): string {
   return /Now: [^\n]+/.exec(text)?.[0] ?? "";
 }
+
+describe("the provider's own tools", () => {
+  const TEXT = "O protocolo da licitação é 2026/001.234-5, no edital publicado em 3 de março.";
+
+  const native = (id: string, name: string, input: unknown) => ({
+    type: "toolCall",
+    id,
+    name,
+    input,
+  });
+  const returned = (callId: string, output: string, isError = false) => ({
+    type: "toolResult",
+    id: `${callId}:result`,
+    callId,
+    output,
+    isError,
+  });
+  const told = (...items: unknown[]) => {
+    for (const item of items) memory.nativeTool("chief", "turn-1", item, true);
+  };
+  const own = (text: string, overrides: Partial<DynamicToolCallParams> = {}) => {
+    const asked = call(overrides);
+    memory.toolCalled("chief", asked);
+    memory.toolAnswered("chief", asked, {
+      success: true,
+      contentItems: [{ type: "inputText", text }],
+    });
+  };
+  const seen = async () =>
+    (await recorded("chief")).map((event) => [event.kind, event.tool, event.visibility]);
+  const OWN = [
+    ["tool_call", "openbot.list_agents", "search"],
+    ["tool_result", "openbot.list_agents", "search"],
+  ];
+
+  describe("on an agent that may hide a tool's name", () => {
+    beforeEach(() => {
+      providers.set("chief", "gemini");
+    });
+
+    it("keeps a call that only resembles one of Bastion's", async () => {
+      own(TEXT, { arguments: { query: "edital" } });
+      // The same arguments, another answer.
+      told(native("n-1", "Web search", { query: "edital" }), returned("n-1", "Nada na web."));
+      // A search for the tool's name.
+      told(
+        native("n-2", "Search for openbot__list_agents", { pattern: "openbot__list_agents" }),
+        returned("n-2", "src/agents.ts: openbot__list_agents"),
+      );
+      // A short answer many tools give, asked for afterwards.
+      own("true", { callId: "call-2" });
+      told(native("n-3", "Check", null), returned("n-3", "true"));
+      // A short passage of a long answer.
+      told(native("n-4", "Where", null), returned("n-4", "publicado em 3 de março"));
+      memory.turnEnded("chief", "turn-1", "completed");
+      expect((await seen()).filter(([, tool]) => tool !== "openbot.list_agents")).toEqual([
+        ["tool_call", "Web search", "search"],
+        ["tool_result", "Web search", "search"],
+        ["tool_call", "Search for openbot__list_agents", "search"],
+        ["tool_result", "Search for openbot__list_agents", "search"],
+        ["tool_call", "Check", "search"],
+        ["tool_result", "Check", "search"],
+        ["tool_call", "Where", "search"],
+        ["tool_result", "Where", "search"],
+      ]);
+    });
+
+    it("recognises a short answer of a call that went on around Bastion's", async () => {
+      told(native("n-1", "Working", { title: "Working" }));
+      own("Sent.");
+      told(returned("n-1", "Sent."));
+      memory.turnEnded("chief", "turn-1", "completed");
+      expect(await seen()).toEqual(OWN);
+    });
+
+    it("keeps the call of another tool that returned what Bastion answered, its text only once", async () => {
+      own(TEXT);
+      told(native("n-1", "Shell", { command: "cat notas.txt" }), returned("n-1", TEXT));
+      memory.turnEnded("chief", "turn-1", "completed");
+      expect(await seen()).toEqual([
+        ...OWN,
+        ["tool_call", "Shell", "search"],
+        ["tool_result", "Shell", "trace"],
+      ]);
+    });
+
+    it("tells by its name and arguments a call the turn cut off", async () => {
+      told(
+        native("n-1", "Calling openbot__list_agents", { scope: "all" }),
+        native("n-2", "use_tool", {
+          tool_name: "bastion_memory__search",
+          tool_input: { query: "x" },
+        }),
+        native("n-3", "Shell", { command: "ls" }),
+      );
+      memory.toolCalled("chief", call());
+      memory.turnEnded("chief", "turn-1", "interrupted");
+      const events = await recorded("chief");
+      expect(events.filter((event) => event.visibility === "search").map((e) => e.tool)).toEqual([
+        "Shell",
+        "openbot.list_agents",
+      ]);
+      expect(events.filter((event) => event.visibility === "trace").map((e) => e.tool)).toEqual([
+        "use_tool",
+      ]);
+    });
+
+    it("lets a lookup find what a native tool returned earlier in the turn", async () => {
+      told(native("n-1", "Shell", { command: "cat notas.txt" }), returned("n-1", TEXT));
+      const found = textOf(await memory.lookup("chief", lookupCall("search", { query: "edital" })));
+      expect(found).toContain("tool Shell result");
+    });
+
+    it("records after a moment what nothing contradicts, though the turn goes on", async () => {
+      memory = memoryOver(store, { nativeToolGraceMs: 20 });
+      told(
+        native("n-1", "Shell", { command: "sleep 1000" }),
+        native("n-2", "Working", null),
+        returned("n-2", TEXT),
+      );
+      expect(await seen()).toEqual([]);
+      await vi.waitFor(async () => expect(await seen()).toHaveLength(3));
+    });
+
+    it("records what still waits when it closes, and nothing of an agent that is removed", async () => {
+      told(native("n-1", "Working", null));
+      await memory.close();
+      expect(await seen()).toEqual([["tool_call", "Working", "search"]]);
+      told(native("n-2", "Working", null));
+      await memory.forget("chief");
+      memory.turnEnded("chief", "turn-1", "completed");
+      await memory.close();
+      expect(await seen()).toEqual([]);
+    });
+
+    it("compares megabytes without holding the app", async () => {
+      const output = `${"\\".repeat(2_000_000)}${"linha, ".repeat(400_000)}`;
+      own(TEXT);
+      told(native("n-1", "Working", null));
+      const start = performance.now();
+      told(returned("n-1", output));
+      expect(performance.now() - start).toBeLessThan(1_500);
+    });
+  });
+
+  it("records a call of a provider that names its tools at once, and the first telling stands", async () => {
+    told(native("n-1", "Bash", { command: "ls" }), native("n-1", "Bash", { command: "other" }));
+    expect((await recorded("chief")).map((event) => event.text)).toEqual(['{"command":"ls"}']);
+    told(returned("n-1", "a.txt"), returned("n-1", "b.txt"));
+    const events = await recorded("chief");
+    expect(events.map((event) => event.text)).toEqual(['{"command":"ls"}', "a.txt"]);
+    expect(events[1]?.tool).toBe("Bash");
+  });
+
+  it("keeps a native copy of a memory answer as a trace, whatever stands around it", async () => {
+    memory.message(delivery({ text: TEXT }));
+    const found = textOf(await memory.lookup("chief", lookupCall("search", { query: "edital" })));
+    told(
+      native("n-1", "Bash", { command: "cat saida.log" }),
+      returned("n-1", `${"outra linha\n".repeat(500)}${found}\nfim`),
+      native("n-2", "bastion_memory.search", { query: "edital" }),
+      returned("n-2", "anything"),
+    );
+    const natives = (await recorded("chief")).filter((event) => event.meta.native);
+    expect(natives.map((event) => [event.tool, event.kind, event.visibility])).toEqual([
+      ["Bash", "tool_call", "search"],
+      ["Bash", "tool_result", "trace"],
+      ["bastion_memory.search", "tool_call", "trace"],
+      ["bastion_memory.search", "tool_result", "trace"],
+    ]);
+    // Only the real lookup counts, also once it is read back from the record.
+    memory = memoryOver(store);
+    await memory.lookupsReady("chief");
+    expect(memory.lookups("chief").get("turn-1")?.lookups).toBe(1);
+  });
+
+  it("never throws on an item it cannot read, and warns once without its text", async () => {
+    const broken = {
+      type: "toolCall",
+      id: "n-1",
+      name: "Bash",
+      get input() {
+        throw new Error("PRIVATE-WORD");
+      },
+    };
+    expect(() => told(broken, { ...returned("n-9", "x"), callId: "n-9" }, null, 7)).not.toThrow();
+    const warn = vi.mocked(console.warn);
+    expect(warned).toEqual(["chief"]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("PRIVATE-WORD");
+    memory.nativeTool("nobody", "turn-1", native("n-1", "Bash", {}), true);
+    await memory.settled();
+    expect(await exists(registroPath(root, "nobody"))).toBe(false);
+  });
+});
