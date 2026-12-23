@@ -83,9 +83,11 @@ A backup never includes:
   can clone again from its remote; the files checked out next to it are backed up.
 
 The 1 GB limit applies to an agent's memory too: a `registro.sqlite` over it, or one Bastion could
-not copy, is left out and listed under `skipped`, and the rest of the backup is saved. The **Backup
-saved** message names the agents and threads whose memory was left out, then anything else. A
-`memory.json` that Bastion cannot read is left out as well; a restore works without it.
+not copy, is left out and listed under `skipped`, and the rest of the backup is saved. So is memory
+you moved elsewhere and left a link to: Bastion does not follow the link. The **Backup saved**
+message names the agents and threads whose memory was left out, then anything else. When `memory/`
+itself is a link, it names all of them, whether or not they had memory yet. A `memory.json` that
+Bastion cannot read is left out as well; a restore works without it.
 
 A backup larger than 3.5 GB, or with more than 65,534 files and folders, is refused before anything
 is written. Move large files or repositories out of `~/OpenBot/Bots`, `~/OpenBot/Threads` and
@@ -127,7 +129,9 @@ in their place.
 
 - A backup that carries `-wal`, `-shm` or `-journal` files in `memory/`, or a `registro.sqlite` under
   another spelling, was not made by Bastion and is refused.
-- A backup whose `memory.json` has no valid version is refused as damaged.
+- A backup whose `memory.json` has no valid version is refused as damaged. So is one with a
+  `registro.sqlite` that is neither empty nor an SQLite database. Bastion checks only how the file
+  starts, not everything in it.
 - The memory of an agent or thread that the backup's `bots.json` does not list is not restored.
 - If the backup was saved without an agent's memory, the confirmation names that agent before you
   restore. Its current memory goes to the `before-restore` folder with everything else.

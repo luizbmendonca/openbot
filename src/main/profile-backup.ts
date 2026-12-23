@@ -17,8 +17,10 @@ import {
   hasMemoryStateVersion,
   isRegistroAlias,
   isRegistroSideFile,
+  looksLikeRegistro,
   MEMORY_FOLDER,
   MEMORY_STATE_FILE,
+  memoryFolderOwner,
   REGISTRO_FILE,
   registroOwner,
   snapshotRegistro,
@@ -174,8 +176,9 @@ export interface BackupSummary {
   totalBytes: number;
   skipped: { path: string; reason: string }[];
   /**
-   * The agents and threads whose memory record is in `skipped`, as a dialog names them (an empty
-   * text for one without a name). One deleted while the backup was written is not among them.
+   * The agents and threads whose memory is in `skipped`, as a dialog names them (an empty text
+   * for one without a name): their record, their memory folder when it is a link, or everyone's
+   * when memory/ itself is. One deleted while the backup was written is not among them.
    */
   memoryLeftOut?: { label: string; reason: string }[];
 }
@@ -412,17 +415,17 @@ async function namedMemoryLeftOut(
   skipped: BackupSummary["skipped"],
   userDataDir: string,
 ): Promise<{ label: string; reason: string }[] | null> {
-  const records = skipped.flatMap(({ path, reason }) => {
-    const owner = memoryOwner(path);
-    return owner === null ? [] : [{ owner, reason }];
+  const records = skipped.flatMap((item) => {
+    const owner = memoryOwner(item);
+    return owner === null ? [] : [{ owner, reason: item.reason }];
   });
   if (records.length === 0) return null;
   // The backup is already saved: without a readable list they are counted, not named.
   const botsFile = await readIfPresent(join(userDataDir, BOTS_FILE)).catch(() => null);
   const agents = botsFile ? agentsIn(botsFile) : null;
-  return records
-    .filter(({ owner }) => !agents || agents.has(owner))
-    .map(({ owner, reason }) => ({ label: agentLabel(agents?.get(owner)) ?? "", reason }));
+  return records.flatMap(({ owner, reason }) =>
+    ownersNamed(owner, agents).map((id) => ({ label: ownerLabel(id, agents), reason })),
+  );
 }
 
 /**
@@ -505,8 +508,13 @@ async function collectEntry(
       into.skipped.push({ path: archivePath, reason: "unsupported name" });
       return;
     }
-    if (info.isFile() && name === REGISTRO_FILE) {
-      into.registros.push({ archivePath, sourcePath: diskPath, size: info.size });
+    if (name === REGISTRO_FILE) {
+      if (info.isFile()) {
+        into.registros.push({ archivePath, sourcePath: diskPath, size: info.size });
+      } else {
+        // A folder in its place holds no record, and a restore refuses it as damage.
+        into.skipped.push({ path: archivePath, reason: "not a regular file" });
+      }
       return;
     }
   }
@@ -575,18 +583,21 @@ async function withoutSecrets(path: string): Promise<{ data: Buffer | null; remo
  */
 export function backupSavedDetail(summary: BackupSummary): string {
   const skipped = summary.skipped.filter((item) => item.reason !== "rebuilt by its tools");
-  const records = skipped.filter((item) => memoryOwner(item.path) !== null);
+  const records = skipped.filter((item) => memoryOwner(item) !== null);
   const memory =
     summary.memoryLeftOut ??
     // A summary without names still says how many.
-    records.map((item) => ({ label: "", reason: item.reason }));
+    records.map((item) => ({
+      label: memoryOwner(item) === EVERYONE ? EVERYONE_LABEL : "",
+      reason: item.reason,
+    }));
   const byReason = new Map<string, string[]>();
   for (const { label, reason } of memory) {
-    const said = reason.replace(/, left out$/, "");
+    const said = reason === "link" ? "behind a link" : reason.replace(/, left out$/, "");
     byReason.set(said, [...(byReason.get(said) ?? []), label]);
   }
   const memoryPrefix = `${USER_DATA_PREFIX}/${MEMORY_FOLDER}/`;
-  const others = skipped.filter((item) => memoryOwner(item.path) === null);
+  const others = skipped.filter((item) => memoryOwner(item) === null);
   const leftOut = [
     ...others.filter((item) => item.path.startsWith(memoryPrefix)),
     ...others.filter((item) => !item.path.startsWith(memoryPrefix)),
@@ -629,9 +640,9 @@ export interface StagedRestore {
   /** Where ~/OpenBot/Bots, Threads and Shared will be moved. */
   asideWorkspaceDir: string;
   /**
-   * The agents and threads the backup was saved without the memory of (a record too large, or one
-   * that could not be copied), as a dialog names them; an empty text for one the backup does not
-   * name. Absent when the backup holds the record of everyone it says it has.
+   * The agents and threads the backup was saved without the memory of (a record too large, one
+   * that could not be copied, or one behind a link), as a dialog names them; an empty text for one
+   * the backup does not name. Absent when the backup holds the record of everyone it says it has.
    */
   memoryLeftOut?: string[];
 }
@@ -652,9 +663,10 @@ export interface StageRestoreInput {
  * file listed in the manifest with a matching SHA-256, and no store newer than this build reads.
  * Nothing in the profile changes; a refused backup leaves no staging folder.
  *
- * Agent memory has three rules of its own. Nothing that a file system would take for a side file
+ * Agent memory has four rules of its own. Nothing that a file system would take for a side file
  * of a registro, or for a registro under another spelling, is accepted. A memory.json without a
- * valid version is refused as damage: the store would refuse every record beside it. And the
+ * valid version is refused as damage: the store would refuse every record beside it. So is a
+ * registro that is neither empty nor an SQLite database: its agent could not use it. And the
  * record of an agent or thread that the backup's own bots.json does not list is left out of what
  * is staged: nobody could reach it, and it would keep what a deleted agent was told.
  */
@@ -741,6 +753,14 @@ export async function stageRestore(input: StageRestoreInput): Promise<StagedRest
         `It was made by ${APP_NAME} ${manifest.appVersion}. ${APP_NAME} ${input.currentVersion} can't read: ${labels}. Install ${APP_NAME} ${manifest.appVersion} or newer, then restore it. Nothing was changed.`,
       );
     }
+    // After the version check: what a newer Bastion keeps there may be something else.
+    const damaged = await registroThatIsNoDatabase(entries, partial);
+    if (damaged !== null) {
+      throw new RestoreRefusal(
+        "This backup is damaged",
+        `${damaged} (agent memory) is not a database. Nothing was changed.`,
+      );
+    }
     const botsFile = await readIfPresent(join(stagedUserData, BOTS_FILE));
     const agents = botsFile ? agentsIn(botsFile) : null;
     await removeMemoryWithoutAgent(stagedUserData, agents);
@@ -758,6 +778,28 @@ export async function stageRestore(input: StageRestoreInput): Promise<StagedRest
     asideWorkspaceDir: asideFolderFor(input.workspaceRoot, stamp),
     ...(memoryLeftOut.length > 0 ? { memoryLeftOut } : {}),
   };
+}
+
+/**
+ * The archive path of the first registro extracted to `folder` that is neither empty nor an
+ * SQLite database, or null. A folder with a registro's name counts too, also when the archive
+ * names only what is in it.
+ */
+async function registroThatIsNoDatabase(
+  entries: readonly { name: string }[],
+  folder: string,
+): Promise<string | null> {
+  const registros = new Set<string>();
+  for (const { name } of entries) {
+    const parts = name.split("/");
+    const at = parts.indexOf(REGISTRO_FILE);
+    if (parts[0] !== USER_DATA_PREFIX || parts[1] !== MEMORY_FOLDER || at < 0) continue;
+    registros.add(parts.slice(0, at + 1).join("/"));
+  }
+  for (const registro of registros) {
+    if (!(await looksLikeRegistro(join(folder, ...registro.split("/"))))) return registro;
+  }
+  return null;
 }
 
 /** An agent or a standalone thread, as bots.json names it. */
@@ -820,7 +862,7 @@ async function removeMemoryWithoutAgent(
 }
 
 /**
- * Whose memory record the backup says it left out, for the confirmation: read from the manifest's
+ * Whose memory the backup says it left out, for the confirmation: read from the manifest's
  * `skipped`, and only for an agent the backup has and whose record is indeed not in it.
  */
 async function memorySavedWithout(
@@ -833,22 +875,57 @@ async function memorySavedWithout(
   const owners = new Set<string>();
   for (const item of skipped) {
     if (!isRecord(item) || typeof item.path !== "string") continue;
-    const owner = memoryOwner(item.path);
-    if (owner !== null) owners.add(owner);
+    const reason = typeof item.reason === "string" ? item.reason : "";
+    const owner = memoryOwner({ path: item.path, reason });
+    if (owner !== null) for (const id of ownersNamed(owner, agents)) owners.add(id);
   }
   const names: string[] = [];
   for (const owner of owners) {
-    if (agents && !agents.has(owner)) continue;
-    if (await exists(join(stagedUserData, MEMORY_FOLDER, owner, REGISTRO_FILE))) continue;
-    names.push(agentLabel(agents?.get(owner)) ?? "");
+    const missing =
+      owner === EVERYONE
+        ? join(stagedUserData, MEMORY_FOLDER)
+        : join(stagedUserData, MEMORY_FOLDER, owner, REGISTRO_FILE);
+    if (!(await exists(missing))) names.push(ownerLabel(owner, agents));
   }
   return names;
 }
 
-/** The agent whose registro an archive path names (`userData/memory/<agent>/registro.sqlite`). */
-function memoryOwner(archivePath: string): string | null {
+/** In place of an agent's id, when all of memory/ was left out. No id has this form. */
+const EVERYONE = "*";
+/** What a dialog says for EVERYONE when no list of agents can be read. */
+const EVERYONE_LABEL = "all agents and threads";
+
+/**
+ * Whose memory an item of `skipped` is, or null when it is not memory: the record of an agent
+ * (`userData/memory/<agent>/registro.sqlite`), or a link where the agent's memory folder should
+ * be, or, for EVERYONE, where memory/ itself should be. A link is never followed, so what is
+ * behind it is not known: an agent named for one may have had no memory yet.
+ */
+function memoryOwner({ path, reason }: { path: string; reason: string }): string | null {
   const prefix = `${USER_DATA_PREFIX}/`;
-  return archivePath.startsWith(prefix) ? registroOwner(archivePath.slice(prefix.length)) : null;
+  if (!path.startsWith(prefix)) return null;
+  const inUserData = path.slice(prefix.length);
+  if (reason === "link") {
+    if (inUserData === MEMORY_FOLDER) return EVERYONE;
+    const owner = memoryFolderOwner(inUserData);
+    if (owner !== null) return owner;
+  }
+  return registroOwner(inUserData);
+}
+
+/**
+ * The ids `owner` stands for among the agents known: each of them for EVERYONE, and none for one
+ * that is not listed, whose memory nobody can reach. Without a list, `owner` itself.
+ */
+function ownersNamed(owner: string, agents: ReadonlyMap<string, ProfileAgent> | null): string[] {
+  if (!agents) return [owner];
+  if (owner === EVERYONE) return [...agents.keys()];
+  return agents.has(owner) ? [owner] : [];
+}
+
+/** How a dialog names what ownersNamed gave: an empty text for one without a name. */
+function ownerLabel(owner: string, agents: ReadonlyMap<string, ProfileAgent> | null): string {
+  return owner === EVERYONE ? EVERYONE_LABEL : (agentLabel(agents?.get(owner)) ?? "");
 }
 
 async function readIfPresent(path: string): Promise<Buffer | null> {

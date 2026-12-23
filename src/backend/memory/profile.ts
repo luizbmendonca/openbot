@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   copyRegistro,
@@ -82,6 +82,35 @@ export function registroOwner(pathInUserData: string): string | null {
   const [folder, botId, file, ...more] = pathInUserData.split("/");
   if (folder !== MEMORY_FOLDER || file !== REGISTRO_FILE || more.length > 0) return null;
   return isMemoryBotId(botId) ? botId : null;
+}
+
+/** The agent whose memory folder a path below userData names (`memory/<agent>`), or null. */
+export function memoryFolderOwner(pathInUserData: string): string | null {
+  const [folder, botId, ...more] = pathInUserData.split("/");
+  if (folder !== MEMORY_FOLDER || more.length > 0) return null;
+  return isMemoryBotId(botId) ? botId : null;
+}
+
+/** The first 16 bytes of every SQLite database that has something in it. */
+const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "latin1");
+
+/**
+ * Whether what is at `path` can be a registro, by its first bytes only: a file that starts as an
+ * SQLite database does, or one with nothing in it, which is an empty record. Never opened as a
+ * database, so nothing in it runs and no side file appears; damage further in is not seen.
+ */
+export async function looksLikeRegistro(path: string): Promise<boolean> {
+  const size = await fileSize(path);
+  if (size === null) return false;
+  if (size === 0) return true;
+  const file = await open(path, "r");
+  try {
+    const start = Buffer.alloc(SQLITE_HEADER.length);
+    const { bytesRead } = await file.read(start, 0, start.length, 0);
+    return bytesRead === start.length && start.equals(SQLITE_HEADER);
+  } finally {
+    await file.close();
+  }
 }
 
 export interface RegistroFile {

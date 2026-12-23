@@ -1037,6 +1037,13 @@ function backupWith(
   });
 }
 
+/** Moves a folder elsewhere and leaves a link to it in its place. */
+async function moveBehindLink(folder: string, elsewhere: string): Promise<void> {
+  await cp(folder, elsewhere, { recursive: true });
+  await rm(folder, { recursive: true });
+  await symlink(elsewhere, folder);
+}
+
 describe("agent memory in a backup", () => {
   it("holds one complete registro per agent, taken while it is open, and no side file", async () => {
     const paths = await layout();
@@ -1404,6 +1411,90 @@ describe("agent memory in a backup", () => {
     expect(await (await memory.registro("chief")).events()).toHaveLength(30);
   });
 
+  it("names whose memory is behind a link, and neither follows nor archives the link", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    const { live } = await seedMemory(paths.userData);
+    await live.close();
+    // The person moved one agent's memory to another disk and left a link in its place.
+    const elsewhere = join(paths.root, "other disk");
+    await moveBehindLink(dirname(registroPath(paths.userData, "scout")), elsewhere);
+    // Of a thread's memory, only the file is behind a link.
+    await addAgents(paths.userData, { id: "thread-1", name: "Edital", kind: "thread" });
+    await mkdir(dirname(registroPath(paths.userData, "thread-1")));
+    await symlink(join(elsewhere, REGISTRO_FILE), registroPath(paths.userData, "thread-1"));
+
+    const summary = await backupWith(paths);
+
+    expect(summary.skipped).toContainEqual({
+      path: `userData/${MEMORY_FOLDER}/scout`,
+      reason: "link",
+    });
+    const zipPath = join(paths.output, "backup.zip");
+    const { names: archived } = await archiveOf(zipPath);
+    expect(archived).toContain(CHIEF_REGISTRO);
+    expect(archived.some((name) => name.includes("scout"))).toBe(false);
+    const detail = backupSavedDetail(summary);
+    expect(detail).toContain(
+      "\n\nAgent memory left out: “Scout” and thread “Edital” (behind a link).",
+    );
+    expect(detail).not.toContain(`userData/${MEMORY_FOLDER}`);
+    const staged = await stage(paths, zipPath);
+    expect(restoreConfirmation(staged, paths.workspace).detail).toContain(
+      "\n\nThis backup was saved without the memory of “Scout” and thread “Edital”.\n\n",
+    );
+    expect(await names(elsewhere)).toEqual([REGISTRO_FILE]);
+  });
+
+  it("names everyone when the whole memory folder is behind a link", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    const { live } = await seedMemory(paths.userData);
+    await live.close();
+    await addAgents(paths.userData, { id: "thread-1", name: "Edital", kind: "thread" });
+    await moveBehindLink(join(paths.userData, MEMORY_FOLDER), join(paths.root, "other disk"));
+
+    const summary = await backupWith(paths);
+
+    const zipPath = join(paths.output, "backup.zip");
+    const { names: archived } = await archiveOf(zipPath);
+    expect(archived.some((name) => name.startsWith(`userData/${MEMORY_FOLDER}/`))).toBe(false);
+    expect(archived).not.toContain(`userData/${MEMORY_FOLDER}`);
+    const everyone = "“Chief original”, “Scout” and thread “Edital”";
+    const detail = backupSavedDetail(summary);
+    expect(detail).toContain(`\n\nAgent memory left out: ${everyone} (behind a link).`);
+    expect(detail).not.toContain(`userData/${MEMORY_FOLDER}`);
+    expect(restoreConfirmation(await stage(paths, zipPath), paths.workspace).detail).toContain(
+      `\n\nThis backup was saved without the memory of ${everyone}.\n\n`,
+    );
+
+    // With a bots.json nobody can read there are no names, but it is still said.
+    await writeFile(join(paths.userData, "bots.json"), "not json");
+    const unnamed = await backupWith(paths);
+    expect(backupSavedDetail(unnamed)).toContain(
+      "\n\nAgent memory left out: all agents and threads (behind a link).",
+    );
+    expect(restoreConfirmation(await stage(paths, zipPath), paths.workspace).detail).toContain(
+      "\n\nThis backup was saved without the memory of all agents and threads.\n\n",
+    );
+  });
+
+  it("does not archive a folder that is where a registro should be, and names the agent", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    await mkdir(registroPath(paths.userData, "chief"), { recursive: true });
+    await writeFile(join(registroPath(paths.userData, "chief"), "x"), "x");
+
+    const summary = await backupWith(paths);
+
+    expect(backupSavedDetail(summary)).toContain(
+      "\n\nAgent memory left out: “Chief original” (not a regular file).",
+    );
+    // A restore refuses such a folder: the backup must not carry it.
+    const staged = await stage(paths, join(paths.output, "backup.zip"));
+    expect(staged.memoryLeftOut).toEqual(["“Chief original”"]);
+  });
+
   it("says how large memory is when it makes the backup too large, and what helps", async () => {
     const paths = await layout();
     await seedProfile(paths);
@@ -1697,6 +1788,41 @@ describe("agent memory in a restore", () => {
     },
   );
 
+  it.each([
+    `${REGISTRO_FILE}-wal/x`,
+    `chief/${REGISTRO_FILE}-wal/x`,
+    `chief/${REGISTRO_FILE}-SHM/deeper/x`,
+  ])("refuses an archive with a side file's name as a folder: %j in memory", async (name) => {
+    const paths = await layout();
+    const path = `userData/${MEMORY_FOLDER}/${name}`;
+    const refusal = await refusalOf(paths, { [path]: "x" });
+    expect(refusal.message).toBe("This file isn't a Bastion backup");
+    expect(refusal.detail).toContain(`"${path}" is not part of a Bastion profile.`);
+    expect(await readdir(paths.userData)).toEqual([]);
+  });
+
+  it.each([
+    ["text", CHIEF_REGISTRO, "half a database"],
+    ["the start of the header", CHIEF_REGISTRO, "SQLite format 3"],
+    ["another header of the same length", CHIEF_REGISTRO, `SQLite format 4\0${"x".repeat(500)}`],
+    ["a folder", `${CHIEF_REGISTRO}/x`, "x"],
+  ])("refuses as damaged a backup whose registro is %s", async (_what, path, text) => {
+    const paths = await layout();
+    await seedProfile(paths);
+    const { live } = await seedMemory(paths.userData);
+    await live.close();
+    const before = await contentsOf(paths);
+
+    const refusal = await refusalOf(paths, { [path]: text });
+
+    expect(refusal.message).toBe("This backup is damaged");
+    expect(refusal.detail).toBe(
+      `${CHIEF_REGISTRO} (agent memory) is not a database. Nothing was changed.`,
+    );
+    // No staging folder is left, and the profile in use is as it was.
+    expect(await contentsOf(paths)).toEqual(before);
+  });
+
   it("does not restore the memory of an agent the backup does not have", async () => {
     const paths = await layout();
     await seedProfile(paths);
@@ -1803,7 +1929,161 @@ describe("agent memory in a restore", () => {
       expect(await readRestorePending(paths.userData)).toBeNull();
     },
   );
+
+  it("finishes a swap interrupted after any step, with both memories whole", async () => {
+    const swap = await swapWithOpenLog();
+    const steps: string[] = [];
+    await applyPendingRestore({ ...swap.input, afterStep: (step) => steps.push(step) });
+    expect(steps).toEqual(
+      expect.arrayContaining(["aside:memory", "phase:moving-in", "in:memory", "manifest"]),
+    );
+
+    for (const crashPoint of steps) {
+      await swap.reset();
+      await expect(
+        applyPendingRestore({
+          ...swap.input,
+          afterStep: (step) => {
+            if (step === crashPoint) throw new SimulatedCrash(step);
+          },
+        }),
+      ).rejects.toThrow(SimulatedCrash);
+
+      expect((await applyPendingRestore(swap.input)).kind, crashPoint).toBe("restored");
+
+      expect(await readRestorePending(swap.paths.userData), crashPoint).toBeNull();
+      // No log of the replaced record beside the restored one; it is aside, with its own.
+      expect(await names(dirname(registroPath(swap.paths.userData, "chief"))), crashPoint).toEqual([
+        REGISTRO_FILE,
+      ]);
+      expect(await names(dirname(registroPath(swap.aside, "chief"))), crashPoint).toEqual(
+        OPEN_REGISTRO_FILES,
+      );
+      // Both open and can be searched; only the one set aside has what was said after the backup.
+      expect(await searched(swap.paths.userData), crashPoint).toEqual({
+        events: 30,
+        protocol: 1,
+        afterBackup: 0,
+      });
+      expect(await searched(swap.aside), crashPoint).toEqual({
+        events: 31,
+        protocol: 1,
+        afterBackup: 1,
+      });
+    }
+  }, 60_000);
+
+  it("leaves the profile byte for byte as it was when any move fails", async () => {
+    const swap = await swapWithOpenLog();
+    const { rename: move } = await import("node:fs/promises");
+    const moves: string[] = [];
+    await applyPendingRestore({
+      ...swap.input,
+      rename: async (from, to) => {
+        moves.push(from);
+        await move(from, to);
+      },
+    });
+    // Memory leaves the profile and memory arrives from the backup.
+    expect(moves.filter((from) => basename(from) === MEMORY_FOLDER)).toHaveLength(2);
+
+    for (const [failing, from] of moves.entries()) {
+      await swap.reset();
+      let made = 0;
+      const outcome = await applyPendingRestore({
+        ...swap.input,
+        rename: async (source, target) => {
+          made += 1;
+          // Only this one fails: the moves that put everything back succeed.
+          if (made === failing + 1) throw new Error("disk full");
+          await move(source, target);
+        },
+      });
+      expect(outcome, from).toEqual({ kind: "rolled-back", error: "disk full" });
+      expect(await contentsOf(swap.paths), from).toEqual(swap.before);
+      await expect(lstat(swap.aside), from).rejects.toThrow();
+    }
+    // What came back opens, with what was only in its log.
+    expect(await searched(swap.paths.userData)).toEqual({
+      events: 31,
+      protocol: 1,
+      afterBackup: 1,
+    });
+  }, 60_000);
 });
+
+/**
+ * A restore ready for the next launch, over a profile whose `chief` crashed with its last words
+ * only in the write-ahead log. `reset` puts the disk back to that moment.
+ */
+async function swapWithOpenLog() {
+  const paths = await layout();
+  await seedProfile(paths, "original");
+  const { live, chief } = await seedMemory(paths.userData);
+  const zipPath = await backup(paths);
+  await chief.append(said(900, "dito depois do backup"));
+  await seedProfile(paths, "changed");
+  await crashWithOpenLog(paths.userData, live);
+  const before = await contentsOf(paths);
+  const staged = await stage(paths, zipPath);
+  await writeRestorePending(paths.userData, staged, LATER);
+  const image = await mkdtemp(join(tmpdir(), "openbot-backup-image-"));
+  roots.push(image);
+  await cp(paths.root, image, { recursive: true });
+  return {
+    paths,
+    before,
+    aside: staged.asideUserDataDir,
+    input: {
+      userDataDir: paths.userData,
+      workspaceRoot: paths.workspace,
+      appVersion: "0.1.12",
+      now: LATER,
+    },
+    reset: async () => {
+      await rm(paths.root, { recursive: true });
+      await cp(image, paths.root, { recursive: true });
+    },
+  };
+}
+
+/** What chief's record in a profile answers, opened as the app opens it. */
+async function searched(userData: string) {
+  const store = new MemoryStore(userData);
+  try {
+    const record = await store.registro("chief");
+    return {
+      events: (await record.events()).length,
+      protocol: (await record.search({ query: PROTOCOL })).total,
+      afterBackup: (await record.search({ query: "depois" })).total,
+    };
+  } finally {
+    await store.close();
+  }
+}
+
+/**
+ * Every file of the profile and the workspace with its checksum, and every folder. The note a
+ * rolled back restore leaves (restore-failed-<time>.json) is not part of the profile.
+ */
+async function contentsOf(paths: Layout): Promise<Record<string, string>> {
+  const contents: Record<string, string> = {};
+  for (const [label, root] of [
+    ["userData", paths.userData],
+    ["workspace", paths.workspace],
+  ] as const) {
+    for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
+      if (entry.name.startsWith("restore-failed-")) continue;
+      const path = join(entry.parentPath, entry.name);
+      contents[`${label}${path.slice(root.length)}`] = entry.isDirectory()
+        ? "folder"
+        : createHash("sha256")
+            .update(await readFile(path))
+            .digest("hex");
+    }
+  }
+  return contents;
+}
 
 /** The refusal of an archive that holds these files and nothing else. */
 async function refusalOf(paths: Layout, contents: Record<string, string>): Promise<RestoreRefusal> {
