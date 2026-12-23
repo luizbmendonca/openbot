@@ -3,11 +3,12 @@
  * searched, opened and listed by period.
  *
  * Importing this file loads node:sqlite, which the bun pinned by this repository cannot load: no
- * file reached by a bun-run script may import it. `./events` and `./clock` are pure and can be
- * imported on their own.
+ * file reached by a bun-run script may import it. `./events`, `./clock` and `./history-import` are
+ * pure and can be imported on their own.
  */
 export * from "./clock";
 export * from "./events";
+export * from "./history-import";
 export * from "./profile";
 export {
   MEMORY_INDEXED_CHARS,

@@ -70,6 +70,26 @@ describe("MailboxStore", () => {
     ]);
   });
 
+  it("tells the idempotency key of every message at once, as it tells one", async () => {
+    const send = (text: string, idempotencyKey?: string) =>
+      store.enqueue({
+        sender: { kind: "user" },
+        recipientBotIds: ["chief"],
+        text,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+    await send("Resumo", "routine.r.o1");
+    await send("Outro", "routine.r.o2");
+    await send("Escrito pela pessoa");
+    const ids = store.listQueue("chief").deliveries.map(({ messageId }) => messageId);
+    const keys = store.idempotencyKeysByMessage();
+    expect([...keys.values()]).toEqual(["routine.r.o1", "routine.r.o2"]);
+    expect(ids.map((id) => keys.get(id) ?? null)).toEqual(
+      ids.map((id) => store.idempotencyKeyFor(id)),
+    );
+    expect(keys.get(ids[2] ?? "")).toBeUndefined();
+  });
+
   it("persists cancellation, pause state, and idempotent agent sends", async () => {
     const first = await store.enqueue({
       sender: { kind: "bot", botId: "chief" },

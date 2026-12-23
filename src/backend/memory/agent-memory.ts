@@ -4,7 +4,7 @@ import type {
   ConversationMessage,
   QueueDelivery,
 } from "../../shared/ipc";
-import { isAgentProviderId, providerLabel, providerOfModel } from "../../shared/providers";
+import { isAgentProviderId, providerLabel } from "../../shared/providers";
 import {
   type DynamicToolCallParams,
   type DynamicToolResult,
@@ -13,17 +13,29 @@ import {
 } from "../protocol";
 import { CLOCK_LINE_PREFIX, isTimeZone, systemTimeZone } from "./clock";
 import {
-  type MemoryActor,
   type MemoryEventInput,
   type MemoryMarkerType,
   type MemoryMeta,
   markerKey,
-  messageKey,
   promptKey,
   toolCallKey,
   toolResultKey,
   visibilityFor,
 } from "./events";
+import {
+  answerEvent,
+  type EventStamp,
+  eventBatches,
+  HISTORY_IMPORT_DONE,
+  HISTORY_IMPORT_META_KEY,
+  importEventsToWrite,
+  type MemoryMessageDetails,
+  messageEvent,
+  providerSwitchEvent,
+  type RecordedEvent,
+  type SweepCandidate,
+  sweepEvents,
+} from "./history-import";
 import {
   BASTION_MEMORY_NAMESPACE,
   isMemoryToolCall,
@@ -35,7 +47,9 @@ import { MemoryUnavailableError, type Registro } from "./registro";
 
 /**
  * What the agent service calls to keep each agent's memory record as its conversation happens:
- * every method takes what was just said or done and records it as one event.
+ * every method takes what was just said or done and records it as one event. When a record is
+ * first opened it also gets what Bastion already held of the conversation (the import), and later
+ * what a reading of the provider's session shows and the record lacks (the sweep).
  *
  * A turn never waits for memory and never fails because of it. A capture method builds its event,
  * queues it and returns; the event is written afterwards, in call order. No method throws. When a
@@ -86,12 +100,21 @@ export const MEMORY_LOOKUPS_READ_WAIT_MS = 2_000;
 const ANSWER_COMPLETING_PROVIDER = "codex";
 
 /**
- * What AgentMemory needs of an agent's record: it writes events, answers the memory tools and
- * reads back which turns looked into memory.
+ * What AgentMemory needs of an agent's record: it writes events, answers the memory tools, reads
+ * back which turns looked into memory and what is recorded, and keeps the flag of the import.
  */
 export type AgentMemoryRegistro = Pick<
   Registro,
-  "append" | "search" | "open" | "timeline" | "summary" | "events"
+  | "append"
+  | "appendMany"
+  | "search"
+  | "open"
+  | "timeline"
+  | "summary"
+  | "events"
+  | "recorded"
+  | "getMeta"
+  | "setMeta"
 >;
 
 /** What AgentMemory needs of the memory store; MemoryStore provides it. */
@@ -106,6 +129,12 @@ export interface AgentMemoryOptions {
   providerOf: (botId: string) => string | null;
   /** Called once per failure episode of an agent, at its first write that fails. */
   onUnavailable: (botId: string) => void;
+  /**
+   * The events of what Bastion already holds of an agent's conversation (see `historyEvents`),
+   * read when its record is opened and the import is not over. Called with the time of the import
+   * and answered in the same step. Nothing is imported when absent.
+   */
+  history?: (botId: string, now: number) => MemoryEventInput[];
   /** The clock of event times and of the periods a memory tool reads; `Date.now` when absent. */
   now?: () => number;
   /**
@@ -132,13 +161,7 @@ export interface MemoryTurnLookups {
   firstAt: number;
 }
 
-/** What only the service knows about a delivered message. */
-export interface MemoryMessageDetails {
-  /** The mailbox idempotency key of a routine's message; absent for what the person typed. */
-  routineKey?: string | null;
-  /** The name of the agent that sent it, when another agent did. */
-  senderName?: string | null;
-}
+export type { MemoryMessageDetails };
 
 /** A prompt as it was asked: enough to record the question and, later, its answer. */
 export interface MemoryPrompt {
@@ -155,16 +178,20 @@ export interface MemoryCompaction {
   contextWindow?: number | null;
 }
 
-/** When an event was captured and the provider its agent was on. */
-interface Stamp {
-  at: number;
-  provider: string;
-}
-
 /** The events of one agent on their way to its record. */
 interface Lane {
   /** Captured and not written yet, oldest first. */
   pending: MemoryEventInput[];
+  /** What readings of the provider's session showed, to be added after what is pending. */
+  sweeps: SweepCandidate[][];
+  /** The record is to be opened, and its import to run, even with nothing to write. */
+  opening: boolean;
+  /** The open record whose import was attempted and whose last time is known; null before. */
+  opened: AgentMemoryRegistro | null;
+  /** The time of the latest recorded event, or null for an empty record. */
+  last: number | null;
+  /** A reading of the session was swept in this run, and nothing failed since. */
+  swept: boolean;
   /** Settles when everything pending is written; null while nothing is. */
   writing: Promise<void> | null;
   /** A write failed and none succeeded since: the person was already told. */
@@ -192,69 +219,6 @@ const NO_LOOKUPS: ReadonlyMap<string, MemoryTurnLookups> = new Map();
 
 // --- Events --------------------------------------------------------------------------------------
 
-function messageEvent(
-  delivery: QueueDelivery,
-  details: MemoryMessageDetails,
-  stamp: Stamp,
-): MemoryEventInput {
-  const { sender } = delivery;
-  let actor: MemoryActor = "person";
-  const meta: MemoryMeta = {};
-  if (sender.kind === "bot") {
-    actor = "other_agent";
-    meta.senderBotId = sender.botId;
-    if (details.senderName) meta.senderName = details.senderName;
-  } else if (sender.kind === "research") {
-    actor = "research";
-    meta.runId = sender.runId;
-  } else if (details.routineKey) {
-    actor = "routine";
-    meta.routineKey = details.routineKey;
-  }
-  // `at` is when the turn took the message; a queued message was sent earlier.
-  const sentAt = Date.parse(delivery.createdAt);
-  if (Number.isFinite(sentAt)) meta.sentAt = sentAt;
-  if (delivery.replyToMessageId) meta.replyToMessageId = delivery.replyToMessageId;
-  if (delivery.attachments?.length) {
-    meta.attachments = delivery.attachments.map((attachment) => attachment.name);
-  }
-  return {
-    key: messageKey(delivery.id),
-    at: stamp.at,
-    kind: "message",
-    actor,
-    visibility: visibilityFor("message"),
-    provider: stamp.provider,
-    text: delivery.text,
-    meta,
-  };
-}
-
-/** Null for a message that is not an answer or that says nothing. */
-function answerEvent(
-  turnId: string,
-  message: ConversationMessage,
-  stamp: Stamp,
-): MemoryEventInput | null {
-  if (message.author !== "assistant" || !message.text.trim()) return null;
-  const meta: MemoryMeta = {};
-  if (message.itemType && message.itemType !== "agentMessage") meta.phase = message.itemType;
-  if (message.status === "interrupted" || message.status === "failed") {
-    meta.status = message.status;
-  }
-  return {
-    key: messageKey(message.id),
-    at: stamp.at,
-    kind: "answer",
-    actor: "agent",
-    visibility: visibilityFor("answer"),
-    turnId,
-    provider: stamp.provider,
-    text: message.text,
-    meta,
-  };
-}
-
 /** A value as JSON; one that JSON cannot hold, as its string. */
 function asJson(value: unknown): string {
   try {
@@ -272,7 +236,7 @@ function toolName(call: DynamicToolCallParams): string {
  * A memory tool's own call and its result are a trace, which no memory tool returns: a lookup
  * must never find earlier lookups. That holds whoever answers the call.
  */
-function toolCallEvent(call: DynamicToolCallParams, stamp: Stamp): MemoryEventInput {
+function toolCallEvent(call: DynamicToolCallParams, stamp: EventStamp): MemoryEventInput {
   return {
     key: toolCallKey(call.turnId, call.callId),
     at: stamp.at,
@@ -291,7 +255,7 @@ function toolResultEvent(
   call: DynamicToolCallParams,
   text: string,
   isError: boolean,
-  stamp: Stamp,
+  stamp: EventStamp,
 ): MemoryEventInput {
   return {
     key: toolResultKey(call.turnId, call.callId),
@@ -325,7 +289,7 @@ function promptId(prompt: MemoryPrompt): string {
   return `${prompt.turnId}:${prompt.requestId}`;
 }
 
-function promptQuestionEvent(prompt: MemoryPrompt, stamp: Stamp): MemoryEventInput {
+function promptQuestionEvent(prompt: MemoryPrompt, stamp: EventStamp): MemoryEventInput {
   const questions = prompt.questions.map((question) => ({
     header: question.header,
     question: question.question,
@@ -353,7 +317,7 @@ function promptQuestionEvent(prompt: MemoryPrompt, stamp: Stamp): MemoryEventInp
 function promptAnswerEvent(
   prompt: MemoryPrompt,
   answers: Record<string, string[]>,
-  stamp: Stamp,
+  stamp: EventStamp,
 ): MemoryEventInput | null {
   const lines: string[] = [];
   for (const question of prompt.questions) {
@@ -383,7 +347,7 @@ function markerEvent(
   discriminator: string | number,
   text: string,
   details: MemoryMeta,
-  stamp: Stamp,
+  stamp: EventStamp,
 ): MemoryEventInput {
   return {
     key: markerKey(type, discriminator),
@@ -406,7 +370,7 @@ function wholeNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : null;
 }
 
-function compactionEvent(compaction: MemoryCompaction, stamp: Stamp): MemoryEventInput {
+function compactionEvent(compaction: MemoryCompaction, stamp: EventStamp): MemoryEventInput {
   const usedTokens = wholeNumber(compaction.usedTokens);
   const contextWindow = wholeNumber(compaction.contextWindow);
   const numbers =
@@ -425,24 +389,15 @@ function compactionEvent(compaction: MemoryCompaction, stamp: Stamp): MemoryEven
   );
 }
 
-/** The marker of a provider switch, at the time and under the key of its conversation break. */
-function providerSwitchEvent(change: ConversationBreak, stamp: Stamp): MemoryEventInput {
-  const fromProvider = providerOfModel(change.fromModel);
-  const toProvider = providerOfModel(change.toModel);
-  const switchedAt = Date.parse(change.at);
-  return markerEvent(
-    "provider_switch",
-    change.at,
-    `Switched from ${labelOf(fromProvider)} (${change.fromModel}) to ${labelOf(toProvider)} (${change.toModel}).`,
-    { fromProvider, toProvider, fromModel: change.fromModel, toModel: change.toModel },
-    { at: Number.isFinite(switchedAt) ? switchedAt : stamp.at, provider: toProvider },
-  );
-}
-
 /** What a log line may say about a failure: a code, never a path or anything said. */
 function failureCode(error: unknown): string {
   if (error instanceof MemoryUnavailableError) return error.code;
   return error instanceof TypeError ? "invalid_event" : "unknown";
+}
+
+/** Whether the store closed the record while it was used. */
+function isClosed(error: unknown): boolean {
+  return error instanceof MemoryUnavailableError && error.code === "closed";
 }
 
 /** How the recorded name of every memory tool starts: `bastion_memory.search`. */
@@ -454,6 +409,25 @@ function unavailableResult(): DynamicToolResult {
     contentItems: [{ type: "inputText", text: MEMORY_TOOL_UNAVAILABLE_TEXT }],
     success: false,
   };
+}
+
+/** A captured event as the import counts it: recorded already, though it is still on its way. */
+function recordedLive(event: MemoryEventInput): RecordedEvent {
+  return {
+    key: event.key,
+    at: event.at,
+    kind: event.kind,
+    turnId: event.turnId ?? null,
+    provider: event.provider ?? null,
+    origin: event.origin ?? "live",
+  };
+}
+
+/** Lets everything else that is waiting run before a long piece of work goes on. */
+function breathe(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
 }
 
 /** A wait in milliseconds as an option gives it; `fallback` when it gives none that can be used. */
@@ -468,6 +442,7 @@ export class AgentMemory {
   readonly #providerOf: (botId: string) => string | null;
   readonly #onUnavailable: (botId: string) => void;
   readonly #onLookupsRead: ((botId: string) => void) | null;
+  readonly #history: ((botId: string, now: number) => MemoryEventInput[]) | null;
   readonly #now: () => number;
   readonly #timeZone: string;
   readonly #lookupTimeoutMs: number;
@@ -477,12 +452,15 @@ export class AgentMemory {
   readonly #writers = new Set<Promise<void>>();
   /** Which turns of each agent looked into memory. */
   readonly #lookups = new Map<string, LookupLog>();
+  /** The records are being closed: an import or a sweep under way stops and runs again later. */
+  #closing = false;
 
   constructor(store: AgentMemoryStore, options: AgentMemoryOptions) {
     this.#store = store;
     this.#providerOf = options.providerOf;
     this.#onUnavailable = options.onUnavailable;
     this.#onLookupsRead = options.onLookupsRead ?? null;
+    this.#history = options.history ?? null;
     this.#now = options.now ?? Date.now;
     this.#timeZone = isTimeZone(options.timeZone) ? options.timeZone : systemTimeZone();
     this.#lookupTimeoutMs = waitOf(options.lookupTimeoutMs, MEMORY_LOOKUP_TIMEOUT_MS);
@@ -669,6 +647,48 @@ export class AgentMemory {
   }
 
   /**
+   * Opens an agent's record so that its import runs, unless it is over: for agents nothing is
+   * being said to. Settles once that ended, however it ended. Never rejects.
+   */
+  async importHistory(botId: string): Promise<void> {
+    try {
+      if (this.#closing || this.#providerOf(botId) === null) return;
+      const lane = this.#lane(botId);
+      lane.opening = true;
+      this.#start(botId, lane);
+      await lane.writing;
+    } catch {
+      // The next opening of the record tries again.
+    }
+  }
+
+  /**
+   * Adds what a reading of the agent's session shows and its record lacks. Call it in the step
+   * that read the session, only when that succeeded: `candidates` is called at once, and what it
+   * gives is added after the import and after everything captured so far.
+   *
+   * It does so once per agent and run, and again after a failure; `always` is for a turn that was
+   * recovered, whose answer nothing captured.
+   */
+  sweep(botId: string, candidates: () => SweepCandidate[], { always = false } = {}): void {
+    try {
+      if (this.#providerOf(botId) === null) return;
+      const lane = this.#lane(botId);
+      if (!always) {
+        if (lane.swept && !lane.failing) return;
+        lane.swept = true;
+      }
+      const found = candidates();
+      // A conversation that shows nothing makes no record.
+      if (!found.length) return;
+      lane.sweeps.push(found);
+      this.#start(botId, lane);
+    } catch (error) {
+      this.#failed(botId, this.#lane(botId), error);
+    }
+  }
+
+  /**
    * Removes an agent's record, with what was captured for it and not written yet: for a deleted
    * agent, and before a new agent uses an id. False when the record could not be removed.
    */
@@ -681,6 +701,8 @@ export class AgentMemory {
         this.#lanes.delete(botId);
         lane.forgotten = true;
         lane.pending.length = 0;
+        lane.sweeps.length = 0;
+        lane.opening = false;
         await lane.writing;
       }
       await this.#store.delete(botId);
@@ -702,25 +724,40 @@ export class AgentMemory {
 
   /** Writes what is pending and closes every record. Records open again on their next use. */
   async close(): Promise<void> {
+    this.#closing = true;
     try {
       await this.settled();
       await this.#store.close();
     } catch {
       // Closing memory never fails a stop.
+    } finally {
+      this.#closing = false;
+      for (const lane of this.#lanes.values()) lane.swept = false;
     }
   }
 
   #lane(botId: string): Lane {
     let lane = this.#lanes.get(botId);
     if (!lane) {
-      lane = { pending: [], writing: null, failing: false, unreadable: false, forgotten: false };
+      lane = {
+        pending: [],
+        sweeps: [],
+        opening: false,
+        opened: null,
+        last: null,
+        swept: false,
+        writing: null,
+        failing: false,
+        unreadable: false,
+        forgotten: false,
+      };
       this.#lanes.set(botId, lane);
     }
     return lane;
   }
 
   /** Builds an event and queues it for the agent's record. Never throws. */
-  #record(botId: string, build: (stamp: Stamp) => MemoryEventInput | null): void {
+  #record(botId: string, build: (stamp: EventStamp) => MemoryEventInput | null): void {
     try {
       const provider = this.#providerOf(botId);
       // An agent that is gone gets no record back, whatever still arrives for it.
@@ -729,53 +766,177 @@ export class AgentMemory {
       if (!event) return;
       const lane = this.#lane(botId);
       lane.pending.push(event);
-      if (lane.writing) return;
-      const writing = this.#write(botId, lane);
-      lane.writing = writing;
-      this.#writers.add(writing);
-      void writing.then(() => this.#writers.delete(writing));
+      this.#start(botId, lane);
     } catch (error) {
       this.#failed(botId, this.#lane(botId), error);
     }
   }
 
-  /** Writes a lane's pending events, oldest first. Never rejects. */
+  /** Starts the lane's writer unless it is already at work. */
+  #start(botId: string, lane: Lane): void {
+    if (lane.writing) return;
+    const writing = this.#write(botId, lane);
+    lane.writing = writing;
+    this.#writers.add(writing);
+    void writing.then(() => this.#writers.delete(writing));
+  }
+
+  /** Writes what a lane holds: its pending events, oldest first, then its sweeps. Never rejects. */
   async #write(botId: string, lane: Lane): Promise<void> {
     // The call that captured the event returns before anything is opened or written.
     await Promise.resolve();
     try {
-      for (let event = lane.pending.shift(); event; event = lane.pending.shift()) {
+      while (lane.pending.length || lane.sweeps.length || lane.opening) {
+        // Opening the record comes first in any case.
+        lane.opening = false;
+        const [event] = lane.pending;
+        const sweep = event ? undefined : lane.sweeps[0];
         try {
-          if (await this.#append(botId, lane, event)) {
-            lane.failing = false;
-            // The record works: the lookups it holds, if they could not be read, are read again.
-            const log = this.#lookups.get(botId);
-            if (log?.state === "failed") log.state = "unread";
+          let wrote: boolean | undefined = false;
+          if (event) {
+            wrote = await this.#withRecord(botId, lane, (registro) =>
+              this.#append(registro, lane, event),
+            );
+          } else if (sweep) {
+            wrote = await this.#withRecord(botId, lane, (registro) =>
+              this.#addSwept(registro, lane, sweep),
+            );
+          } else {
+            await this.#withRecord(botId, lane, async () => undefined);
           }
+          if (wrote) this.#succeeded(botId, lane);
         } catch (error) {
-          // The event is lost: it is never retried, so nothing is ever written out of order.
+          // What failed is lost: it is never retried, so nothing is ever written out of order. A
+          // later sweep brings back the messages and answers the session still holds.
           this.#failed(botId, lane, error);
         }
+        // Only now: while the record opened, the import had to know that this event was coming.
+        if (event && lane.pending[0] === event) lane.pending.shift();
+        if (sweep && lane.sweeps[0] === sweep) lane.sweeps.shift();
       }
     } finally {
       lane.writing = null;
     }
   }
 
-  /** Writes one event. False when the agent's record is being removed: nothing was written. */
-  async #append(botId: string, lane: Lane, event: MemoryEventInput): Promise<boolean> {
+  /** Runs `work` on the agent's open record; undefined when the record is being removed. */
+  async #withRecord<T>(
+    botId: string,
+    lane: Lane,
+    work: (registro: AgentMemoryRegistro) => Promise<T>,
+  ): Promise<T | undefined> {
     for (let attempt = 0; ; attempt += 1) {
-      const registro = await this.#store.registro(botId);
-      if (lane.forgotten) return false;
+      if (lane.forgotten) return undefined;
       try {
-        await registro.append(event);
-        return true;
+        const registro = await this.#store.registro(botId);
+        if (!lane.forgotten && lane.opened !== registro) await this.#opened(botId, lane, registro);
+        if (lane.forgotten) return undefined;
+        return await work(registro);
       } catch (error) {
         // The store closed the record under this write: it hands out an open one the next time.
-        const closed = error instanceof MemoryUnavailableError && error.code === "closed";
-        if (!closed || attempt > 0) throw error;
+        if (!isClosed(error) || attempt > 0) throw error;
       }
     }
+  }
+
+  /**
+   * What comes before the first write to a record that was just opened: its import, unless it is
+   * over, and then the time of its latest event. An import that fails keeps nothing else from
+   * being written, and is tried again the next time the record is opened.
+   */
+  async #opened(botId: string, lane: Lane, registro: AgentMemoryRegistro): Promise<void> {
+    lane.opened = null;
+    try {
+      await this.#import(botId, lane, registro);
+    } catch (error) {
+      if (isClosed(error)) throw error;
+      this.#failed(botId, lane, error);
+    }
+    if (lane.forgotten) return;
+    const [latest] = await registro.recorded({ last: 1 });
+    lane.last = latest?.at ?? null;
+    lane.opened = registro;
+  }
+
+  /** Brings what Bastion already held of the conversation into the record, once per record. */
+  async #import(botId: string, lane: Lane, registro: AgentMemoryRegistro): Promise<void> {
+    if (!this.#history || this.#closing) return;
+    if ((await registro.getMeta(HISTORY_IMPORT_META_KEY)) === HISTORY_IMPORT_DONE) return;
+    const recorded = await registro.recorded();
+    if (lane.forgotten) return;
+    // Both in one step: what was captured and is still to be written is the live event of what
+    // the stores hold by now, and it stands.
+    const events = importEventsToWrite(this.#history(botId, this.#now()), [
+      ...recorded,
+      ...lane.pending.map(recordedLive),
+    ]);
+    if (!(await this.#appendBatches(registro, lane, events))) return;
+    // Last: an import cut off before this runs again, and adds only what is missing.
+    await registro.setMeta(HISTORY_IMPORT_META_KEY, HISTORY_IMPORT_DONE);
+    this.#succeeded(botId, lane);
+  }
+
+  /** Adds what a reading of the session showed and the record lacks. True when it added some. */
+  async #addSwept(
+    registro: AgentMemoryRegistro,
+    lane: Lane,
+    candidates: readonly SweepCandidate[],
+  ): Promise<boolean> {
+    const events = sweepEvents(candidates, await registro.recorded());
+    await this.#appendBatches(registro, lane, events);
+    return events.length > 0;
+  }
+
+  /**
+   * Writes many events, letting the app breathe between batches. False when it stopped halfway,
+   * because the record is being removed or closed.
+   */
+  async #appendBatches(
+    registro: AgentMemoryRegistro,
+    lane: Lane,
+    events: readonly MemoryEventInput[],
+  ): Promise<boolean> {
+    for (const batch of eventBatches(events)) {
+      if (lane.forgotten || this.#closing) return false;
+      await registro.appendMany(batch);
+      for (const event of batch) this.#reached(lane, event.at);
+      await breathe();
+    }
+    return !lane.forgotten;
+  }
+
+  /**
+   * Writes one captured event. Times never go back in a record: when the clock is behind the
+   * latest event, this one takes that event's time and keeps the clock's in `meta.sentAt`. A
+   * provider switch does not read the clock: it is marked at the time of its conversation break.
+   */
+  async #append(
+    registro: AgentMemoryRegistro,
+    lane: Lane,
+    event: MemoryEventInput,
+  ): Promise<boolean> {
+    const placed =
+      lane.last !== null && event.at < lane.last && event.meta?.marker !== "provider_switch"
+        ? { ...event, at: lane.last, meta: { ...event.meta, sentAt: event.at } }
+        : event;
+    const { added } = await registro.append(placed);
+    if (added) this.#reached(lane, placed.at);
+    return true;
+  }
+
+  #reached(lane: Lane, at: number): void {
+    if (lane.last === null || at > lane.last) lane.last = at;
+  }
+
+  /** A write worked: a failure episode ends, and what it lost may be swept again. */
+  #succeeded(botId: string, lane: Lane): void {
+    if (lane.failing) {
+      lane.failing = false;
+      lane.swept = false;
+    }
+    // The record works: the lookups it holds, if they could not be read, are read again.
+    const log = this.#lookups.get(botId);
+    if (log?.state === "failed") log.state = "unread";
   }
 
   /** A write failed: the first failure of an episode tells the person, the others say nothing. */

@@ -140,6 +140,8 @@ import {
   MEMORY_UNAVAILABLE_TEXT,
 } from "./memory/agent-memory";
 import { isTimeZone, systemTimeZone, withClockLine } from "./memory/clock";
+import type { MemoryEventInput } from "./memory/events";
+import { type HistoryNames, historyEvents, sweepCandidates } from "./memory/history-import";
 import { memoryLookupMessage, memoryLookupTime } from "./memory/lookup-mark";
 import { BASTION_MEMORY_DYNAMIC_TOOLS, isMemoryToolCall } from "./memory/memory-tools";
 import {
@@ -709,6 +711,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       },
       onUnavailable: (botId) =>
         this.#emitError(MEMORY_UNAVAILABLE_CODE, MEMORY_UNAVAILABLE_TEXT, botId),
+      history: (botId, now) => this.#memoryHistory(botId, now),
       now: this.#clock,
       timeZone: this.#timeZone,
       onLookupsRead: (botId) => this.#showMemoryLookups(botId),
@@ -1461,6 +1464,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#connections.initialize(),
     ]);
     this.#initialized = true;
+    // Not waited for: what agents said before they had a memory record becomes searchable while
+    // Bastion starts and works as usual.
+    void this.#importMemoryHistories();
     // Copilot and Gemini connect lazily: only when preferred or a stored agent runs on them.
     const inUse = (provider: AgentProvider) =>
       this.#preferredProvider === provider ||
@@ -1472,6 +1478,72 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#probeProvider(provider),
       ),
     ]);
+  }
+
+  /**
+   * Gives every agent and thread that has a conversation a memory record that holds it, one after
+   * the other. One something is said to meanwhile does not wait for its place: its record gets its
+   * history when it is first opened. Never rejects.
+   */
+  async #importMemoryHistories(): Promise<void> {
+    for (const { id } of this.#store.list()) {
+      if (this.#stopping) return;
+      const bot = this.#store.find(id);
+      const talked =
+        bot &&
+        (this.#conversationLog.entries(id).length > 0 ||
+          this.#mailbox.listQueue(id).deliveries.length > 0 ||
+          (bot.conversationBreaks?.length ?? 0) > 0);
+      // An agent nobody talked to yet has nothing to import, and gets its record with its first
+      // message.
+      if (talked) await this.#memory.importHistory(id);
+    }
+  }
+
+  /** The events of what Bastion holds of an agent's conversation, read in one step. */
+  #memoryHistory(botId: string, now: number): MemoryEventInput[] {
+    const bot = this.#store.find(botId);
+    if (!bot) return [];
+    return historyEvents(
+      {
+        mailbox: this.#mailbox.conversationMessages(botId),
+        deliveries: this.#mailbox.listQueue(botId).deliveries,
+        log: this.#conversationLog.entries(botId),
+        breaks: bot.conversationBreaks ?? [],
+      },
+      { provider: providerForBot(bot), now, ...this.#memoryNames() },
+    );
+  }
+
+  /** What tells an import or a sweep who sent a message; made anew for each. */
+  #memoryNames(): HistoryNames {
+    const keys = this.#mailbox.idempotencyKeysByMessage();
+    return {
+      idempotencyKeyOf: (messageId) => keys.get(messageId) ?? null,
+      nameOf: (botId) => this.#store.find(botId)?.name,
+    };
+  }
+
+  /**
+   * Adds to the agent's memory what its session, just read, holds and its record lacks: what is
+   * older than the conversation log keeps, and what a failure kept from being recorded. Call it
+   * only with what a provider's session gave, in the step that read it. `recovered` is for a turn
+   * that ended while nothing listened to it: it is added whatever was swept before.
+   */
+  #sweepMemory(bot: BotSummary, snapshot: ConversationSnapshot, recovered = false): void {
+    this.#memory.sweep(
+      bot.id,
+      () =>
+        sweepCandidates(snapshot, {
+          provider: providerForBot(bot),
+          now: this.#clock(),
+          deliveries: this.#mailbox.listQueue(bot.id).deliveries,
+          log: this.#conversationLog.entries(bot.id),
+          breaks: this.#store.find(bot.id)?.conversationBreaks ?? [],
+          ...this.#memoryNames(),
+        }),
+      { always: recovered },
+    );
   }
 
   /** Reports whether a lazy provider's CLI is installed, without starting its runtime. */
@@ -1700,6 +1772,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#syncMailboxMessages(snapshot);
       this.#snapshots.set(botId, snapshot);
       this.#threadToBot.set(bot.threadId, botId);
+      this.#sweepMemory(bot, snapshot);
       return structuredClone(snapshot);
     } catch (error) {
       // A Copilot or Gemini session the runtime no longer has (such as after a reinstall) keeps the
@@ -3578,6 +3651,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         });
       }
       this.#emitQueue(delivery.recipientBotId);
+      // The recovered answer was captured by nobody: the agent's memory takes it from the session.
+      if (ended && recovered) this.#sweepMemory(recovered.bot, recovered.snapshot, true);
       if (ended) this.#reportTurnResult(context, terminal, reply, turnId);
     }
   }

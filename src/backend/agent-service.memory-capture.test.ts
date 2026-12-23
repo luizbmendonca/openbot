@@ -359,7 +359,7 @@ describe.sequential("AgentService memory capture", () => {
 
       const events = await recordedAfterStop(agents, "chief");
       expect(spoken(events)).toEqual([
-        ["message", "person", "The purchase ceiling is R$ 35 thousand"],
+        ["message", "person", "The purchase ceiling is R$ 35 thousand\n[attached: notes.txt]"],
         ["answer", "agent", "Codex answer"],
         ["message", "person", "Confirm this"],
         ["answer", "agent", "Codex answer"],
@@ -875,6 +875,10 @@ describe.sequential("AgentService memory capture", () => {
       const record = await recordedAfterStop(agents, "chief");
       expect(ofKind(record, "message").map((event) => [event.actor, event.text])).toEqual([
         ["routine", "Answer the routine"],
+      ]);
+      // Nothing captured the final answer live: it comes from the session that was recovered.
+      expect(ofKind(record, "answer").map((event) => [event.text, event.origin])).toEqual([
+        ["The answer is 42.", "sweep"],
       ]);
       // The partial reply the dead runtime left is not kept as an answer.
       expect(record.some((event) => event.text === "The ans")).toBe(false);
@@ -2043,7 +2047,9 @@ describe.sequential("AgentService memory capture", () => {
       // A success ends it.
       writable = true;
       await turn("Kept");
-      await recordedWhen("chief", (found) => ofKind(found, "answer").length === 1);
+      // The record opens for the first time here: its import also brings what the first episode
+      // lost and Bastion still holds, so there are the two answers.
+      await recordedWhen("chief", (found) => ofKind(found, "answer").length === 2);
       expect(warnings()).toHaveLength(1);
       // Second episode: the record fails anew, and the person is told anew.
       writable = false;

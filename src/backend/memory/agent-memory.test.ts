@@ -88,6 +88,10 @@ function withAppend(
 ): AgentMemoryRegistro {
   return {
     append,
+    appendMany: (events) => registro.appendMany(events),
+    recorded: (filter) => registro.recorded(filter),
+    getMeta: (key) => registro.getMeta(key),
+    setMeta: (key, value) => registro.setMeta(key, value),
     search: (query) => registro.search(query),
     open: (request) => registro.open(request),
     timeline: (query) => registro.timeline(query),
@@ -271,7 +275,9 @@ describe("AgentMemory capture", () => {
     );
 
     const [event] = await recorded("chief");
-    expect(event).toMatchObject({ key: "msg:delivery-1", actor: "person", text: "" });
+    expect(event).toMatchObject({ key: "msg:delivery-1", actor: "person" });
+    // The names are in the text, so a search finds the message by its file.
+    expect(event.text).toBe("[attached: edital.pdf]");
     expect(event.meta.attachments).toEqual(["edital.pdf"]);
   });
 
@@ -542,6 +548,195 @@ describe("AgentMemory capture", () => {
     expect(flaky.opened).toBe(0);
     expect(await exists(dirname(registroPath(root, "ghost")))).toBe(false);
     expect(warned).toEqual([]);
+  });
+});
+
+describe("AgentMemory times", () => {
+  it("never records a time before the last one, and keeps what the clock said", async () => {
+    memory = memoryOver(store, { now: () => clock });
+    memory.answer("chief", "turn-1", answer({ id: "item-1" }));
+    // The clock is set back an hour.
+    clock = NOON - 60 * MINUTE;
+    memory.message(delivery({ id: "delivery-2" }));
+    memory.answer("chief", "turn-2", answer({ id: "item-2" }));
+    // Another agent's record has its own times.
+    memory.answer("scout", "turn-9", answer({ id: "item-9" }));
+    await memory.settled();
+    clock = NOON + MINUTE;
+    memory.answer("chief", "turn-3", answer({ id: "item-3" }));
+
+    const behind = NOON - 60 * MINUTE;
+    expect((await recorded("chief")).map(({ key, at, meta }) => [key, at, meta.sentAt])).toEqual([
+      ["msg:item-1", NOON, undefined],
+      ["msg:delivery-2", NOON, behind],
+      ["msg:item-2", NOON, behind],
+      ["msg:item-3", NOON + MINUTE, undefined],
+    ]);
+    expect((await recorded("scout")).map(({ at }) => at)).toEqual([behind]);
+  });
+
+  it("knows the last time of a record that was closed, traces included, and of its import", async () => {
+    memory = memoryOver(store, { now: () => clock });
+    await memory.lookup("chief", lookupCall("search", { query: "x" }));
+    await memory.close();
+    clock = NOON - MINUTE;
+    memory.answer("chief", "turn-2", answer({ id: "item-2" }));
+    expect((await recorded("chief")).at(-1)).toMatchObject({ key: "msg:item-2", at: NOON });
+
+    memory = memoryOver(store, { now: () => clock, history: () => [oldEvent("old", NOON)] });
+    memory.answer("scout", "turn-1", answer({ id: "item-3" }));
+    expect((await recorded("scout")).map(({ key, at }) => [key, at])).toEqual([
+      ["msg:old", NOON],
+      ["msg:item-3", NOON],
+    ]);
+  });
+});
+
+/** A message of the import. */
+function oldEvent(id: string, at: number): MemoryEventInput {
+  return {
+    key: `msg:${id}`,
+    at,
+    kind: "message",
+    actor: "person",
+    visibility: "search",
+    origin: "import",
+    provider: "codex",
+    text: `Texto ${id}`,
+  };
+}
+
+describe("AgentMemory import and sweep", () => {
+  const keys = async (botId = "chief") => (await recorded(botId)).map(({ key }) => key);
+
+  it("imports once, before the first live event, and marks it done last", async () => {
+    let reads = 0;
+    const history = () => {
+      reads += 1;
+      return [oldEvent("a", NOON - 2 * MINUTE), oldEvent("b", NOON - MINUTE)];
+    };
+    memory = memoryOver(store, { history });
+    memory.message(delivery());
+    memory.answer("chief", "turn-1", answer());
+    const events = await recorded("chief");
+    expect(events.map(({ id, key }) => [id, key])).toEqual([
+      [1, "msg:a"],
+      [2, "msg:b"],
+      [3, "msg:delivery-1"],
+      [4, "msg:item-1"],
+    ]);
+    await memory.importHistory("chief");
+    await memory.close();
+    memory.answer("chief", "turn-2", answer({ id: "item-2" }));
+    await memory.importHistory("chief");
+    expect(await keys()).toHaveLength(5);
+    expect(reads).toBe(1);
+  });
+
+  it("lets the live event stand when the stores already hold it as the import starts", async () => {
+    memory = memoryOver(store, { history: () => [oldEvent("delivery-1", NOON - MINUTE)] });
+    memory.message(delivery());
+    expect(await recorded("chief")).toMatchObject([
+      { key: "msg:delivery-1", origin: "live", at: NOON + MINUTE },
+    ]);
+  });
+
+  it("goes on capturing after an import that failed, warns once and retries at the next opening", async () => {
+    let broken = true;
+    memory = memoryOver(store, {
+      history: () => {
+        if (broken) throw new Error("PRIVATE detail");
+        return [oldEvent("a", NOON - MINUTE)];
+      },
+    });
+    memory.message(delivery());
+    memory.answer("chief", "turn-1", answer());
+    expect(await keys()).toEqual(["msg:delivery-1", "msg:item-1"]);
+    expect(warned).toEqual(["chief"]);
+    expect(vi.mocked(console.warn).mock.calls).toEqual([["Memory record unavailable (unknown)."]]);
+
+    broken = false;
+    await memory.close();
+    await memory.importHistory("chief");
+    expect(await keys()).toEqual(["msg:a", "msg:delivery-1", "msg:item-1"]);
+    expect(warned).toEqual(["chief"]);
+  });
+
+  it("writes nothing for an agent that is gone, nor for one forgotten during its import", async () => {
+    await memory.importHistory("ghost");
+    memory.sweep("ghost", () => {
+      throw new Error("Not asked for.");
+    });
+    expect(await exists(dirname(registroPath(root, "ghost")))).toBe(false);
+
+    const events = Array.from({ length: 1_200 }, (_, index) => oldEvent(`n${index}`, NOON + index));
+    let forgotten: Promise<boolean> | null = null;
+    memory = memoryOver(
+      {
+        registro: async (botId) => {
+          const registro = await store.registro(botId);
+          return {
+            ...withAppend(registro, (event) => registro.append(event)),
+            appendMany: (batch) => {
+              forgotten ??= memory.forget("chief");
+              return registro.appendMany(batch);
+            },
+          };
+        },
+        delete: (botId) => store.delete(botId),
+        close: () => store.close(),
+      },
+      { history: () => events },
+    );
+    await memory.importHistory("chief");
+    expect(await forgotten).toBe(true);
+    expect(await exists(dirname(registroPath(root, "chief")))).toBe(false);
+    expect(warned).toEqual([]);
+  });
+
+  it("sweeps after the import and what was captured, once per run unless told otherwise", async () => {
+    const found = (id: string) => () => [
+      { event: oldEvent(id, NOON), original: NOON, places: true, answerOf: null },
+    ];
+    memory = memoryOver(store, { history: () => [oldEvent("a", NOON - MINUTE)] });
+    memory.message(delivery());
+    memory.sweep("chief", found("b"));
+    memory.sweep("chief", found("c"));
+    memory.answer("chief", "turn-1", answer());
+    memory.sweep("chief", found("d"), { always: true });
+    const written = (await recorded("chief")).sort((left, right) => left.id - right.id);
+    expect(written.map(({ key }) => key)).toEqual([
+      "msg:a",
+      "msg:delivery-1",
+      "msg:item-1",
+      "msg:b",
+      "msg:d",
+    ]);
+    await memory.close();
+    memory.sweep("chief", found("c"));
+    expect(await keys()).toContain("msg:c");
+  });
+
+  it("makes no record for a conversation that shows nothing", async () => {
+    memory.sweep("chief", () => []);
+    expect(await recorded("chief")).toEqual([]);
+    expect(await exists(registroPath(root, "chief"))).toBe(false);
+  });
+
+  it("sweeps again after a failure, its own included", async () => {
+    const flaky = flakyStore();
+    memory = memoryOver(flaky);
+    const found = () => [
+      { event: oldEvent("b", NOON), original: NOON, places: true, answerOf: null },
+    ];
+    flaky.failing = true;
+    memory.sweep("chief", found);
+    await memory.settled();
+    expect(warned).toEqual(["chief"]);
+    flaky.failing = false;
+    memory.sweep("chief", found);
+    expect(await keys()).toEqual(["msg:b"]);
+    expect(warned).toEqual(["chief"]);
   });
 });
 
@@ -1142,15 +1337,11 @@ describe("AgentMemory lookups", () => {
       registro: async (botId) => {
         const registro = await store.registro(botId);
         return {
-          append: (event) => registro.append(event),
+          ...withAppend(registro, (event) => registro.append(event)),
           search: (query) =>
             unreadable
               ? Promise.reject(new MemoryUnavailableError("corrupt"))
               : registro.search(query),
-          open: (request) => registro.open(request),
-          timeline: (query) => registro.timeline(query),
-          summary: () => registro.summary(),
-          events: (filter) => registro.events(filter),
         };
       },
       delete: (botId) => store.delete(botId),

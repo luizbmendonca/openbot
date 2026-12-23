@@ -23,6 +23,7 @@ import {
   type NormalizedMemoryEvent,
   normalizeMemoryEvent,
 } from "./events";
+import type { RecordedEvent } from "./history-import";
 
 /**
  * The storage of agent memory: one append-only SQLite database per agent, in
@@ -638,6 +639,11 @@ export interface Registro {
    * test port), never to answer a memory tool.
    */
   events(filter?: MemoryEventFilter): Promise<MemoryEvent[]>;
+  /**
+   * What the import and the sweep need to know of each event, in reading order and without its
+   * text: all of them, or only the `last` ones.
+   */
+  recorded(filter?: { last?: number | null }): Promise<RecordedEvent[]>;
   summary(): Promise<MemorySummary>;
   /** A value kept beside the events, such as the flag of a finished import; null when unset. */
   getMeta(key: string): Promise<string | null>;
@@ -1169,6 +1175,27 @@ class SqliteRegistro implements Registro {
         )
         .all(...conditions.params, limit)
         .map((row) => ({ ...headOf(row), text: String(row.text) }));
+    });
+  }
+
+  recorded(filter: { last?: number | null } = {}): Promise<RecordedEvent[]> {
+    return this.#run(() => {
+      const limit = bounded(filter.last, -1, 1, Number.MAX_SAFE_INTEGER);
+      return this.#db
+        .prepare(
+          "SELECT key, at, kind, turn_id, provider, origin FROM events " +
+            "ORDER BY at DESC, seq DESC LIMIT ?",
+        )
+        .all(limit)
+        .map((row) => ({
+          key: String(row.key),
+          at: Number(row.at),
+          kind: String(row.kind) as MemoryEventKind,
+          turnId: textOrNull(row.turn_id),
+          provider: textOrNull(row.provider),
+          origin: String(row.origin) as MemoryOrigin,
+        }))
+        .reverse();
     });
   }
 

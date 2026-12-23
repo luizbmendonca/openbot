@@ -63,6 +63,12 @@ interface StoredState {
   reactions: StoredReaction[];
 }
 
+/** The turn that sent a message, from the key `<thread>:<turn>:<call>` it was committed under. */
+function sourceTurnId(key: string | null | undefined): string | undefined {
+  const parts = key?.split(":") ?? [];
+  return parts.length >= 3 ? parts.at(-2) : undefined;
+}
+
 interface StoredReaction {
   botId: string;
   messageId: string;
@@ -313,6 +319,18 @@ export class MailboxStore {
   }
 
   /**
+   * The idempotency key of every message that has one, by message id: `idempotencyKeyFor` for
+   * many messages, which reads every key on each call. The first key of a message stands, as there.
+   */
+  idempotencyKeysByMessage(): Map<string, string> {
+    const keys = new Map<string, string>();
+    for (const [key, messageId] of Object.entries(this.#state.idempotency)) {
+      if (!keys.has(messageId)) keys.set(messageId, key);
+    }
+    return keys;
+  }
+
+  /**
    * The first delivery of a message (a routine message has exactly one recipient), or null when
    * the message is unknown or its deliveries were removed with their agent.
    */
@@ -335,6 +353,8 @@ export class MailboxStore {
   conversationMessages(botId: string): ConversationMessage[] {
     const messages: ConversationMessage[] = [];
     const deliveriesByMessage = new Map<string, StoredDelivery[]>();
+    // Made for the first message the agent sent: most agents sent none.
+    let keys: Map<string, string> | null = null;
     const positions = this.#queuedPositions();
     for (const delivery of this.#state.deliveries) {
       const deliveries = deliveriesByMessage.get(delivery.messageId) ?? [];
@@ -344,9 +364,10 @@ export class MailboxStore {
     for (const message of this.#state.messages) {
       const deliveries = deliveriesByMessage.get(message.id) ?? [];
       if (message.sender.kind === "bot" && message.sender.botId === botId) {
+        keys ??= this.idempotencyKeysByMessage();
         messages.push({
           id: `outbox-${message.id}`,
-          turnId: this.#sourceTurnId(message.id),
+          turnId: sourceTurnId(keys.get(message.id)),
           author: "system",
           source: "system",
           text: message.text,
@@ -482,13 +503,6 @@ export class MailboxStore {
     await this.#persist();
   }
 
-  #sourceTurnId(messageId: string): string | undefined {
-    const key = this.idempotencyKeyFor(messageId);
-    if (!key) return undefined;
-    const parts = key.split(":");
-    return parts.length >= 3 ? parts.at(-2) : undefined;
-  }
-
   senderBotIdsForRecipient(botId: string): string[] {
     const result = new Set<string>();
     for (const delivery of this.#state.deliveries) {
@@ -598,7 +612,7 @@ export class MailboxStore {
   hasBotMessageFromTurnTo(botId: string, turnId: string, recipientBotId: string): boolean {
     return this.#state.messages.some((message) => {
       if (message.sender.kind !== "bot" || message.sender.botId !== botId) return false;
-      if (this.#sourceTurnId(message.id) !== turnId) return false;
+      if (sourceTurnId(this.idempotencyKeyFor(message.id)) !== turnId) return false;
       return this.#state.deliveries.some(
         (delivery) =>
           delivery.messageId === message.id && delivery.recipientBotId === recipientBotId,

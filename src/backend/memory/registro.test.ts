@@ -1493,6 +1493,32 @@ describe("visibility", () => {
   });
 });
 
+describe("recorded", () => {
+  it("tells what is recorded without its text, in reading order, or only the last of it", async () => {
+    const registro = await openStore().registro("chief");
+    expect(await registro.recorded({ last: 1 })).toEqual([]);
+    const later = said("Depois", { at: NOON + MINUTE, turnId: "t2", provider: "codex" });
+    const earlier = said("Antes", { at: NOON, origin: "import" });
+    const trace = said("Rastro", { at: NOON + 2 * MINUTE, visibility: "trace" });
+    await registro.appendMany([later, earlier, trace]);
+    const all = await registro.recorded();
+    expect(all).toEqual([
+      expect.objectContaining({ key: earlier.key, at: NOON, origin: "import", turnId: null }),
+      {
+        key: later.key,
+        at: NOON + MINUTE,
+        kind: later.kind,
+        turnId: "t2",
+        provider: "codex",
+        origin: "live",
+      },
+      expect.objectContaining({ key: trace.key, at: NOON + 2 * MINUTE }),
+    ]);
+    expect(await registro.recorded({ last: 1 })).toEqual(all.slice(-1));
+    expect(await registro.recorded({ last: 2 })).toEqual(all.slice(-2));
+  });
+});
+
 describe("open", () => {
   it("reads an entry in parts and shows its neighbours as excerpts", async () => {
     const registro = await openStore().registro("chief");
