@@ -9,6 +9,7 @@ import {
   claudeMcpToolName,
   claudeNativeToolCalls,
   claudeNativeToolResults,
+  claudeNonExecutionKinds,
   codexNativeToolItems,
   copilotNativeToolCall,
   copilotNativeToolResult,
@@ -562,6 +563,34 @@ describe("native tool text", () => {
       '{"image":"[image image/png]"}',
     );
   });
+
+  it("does not hold the app on a long text that only starts like a data URL", () => {
+    // An event stream: no comma or semicolon for megabytes, then many of them.
+    const line = "data: an event without either of them\n";
+    const texts = [
+      line.repeat(130_000),
+      `${line.repeat(130_000)},`,
+      `data:${";base64".repeat(700_000)}`,
+      `data:${";base64".repeat(700_000)},!`,
+      `data:${";".repeat(5_000_000)},`,
+    ];
+    for (const text of texts) {
+      const started = performance.now();
+      const kept = nativeToolInputText({ text });
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(kept.length).toBeGreaterThan(4_000_000);
+    }
+    // What is a data URL still is one, whatever its case and parameters.
+    for (const [url, shown] of [
+      [`data:image/png;base64,${BASE64}`, "[image image/png]"],
+      [`DATA:image/svg+xml;charset=utf-8;BASE64,${BASE64}`, "[image image/svg+xml]"],
+      [`data:;base64,${BASE64}`, "[binary data]"],
+      ["data:text/plain,hello;base64,", "data:text/plain,hello;base64,"],
+      ["data:base64,aGk=", "data:base64,aGk="],
+    ]) {
+      expect(nativeToolInputText({ url })).toBe(JSON.stringify({ url: shown }));
+    }
+  });
 });
 
 describe("Codex items", () => {
@@ -960,6 +989,91 @@ describe("Claude messages", () => {
     // The parent must be null, as the SDK sends it: an absent one is not a top-level message.
     const { parent_tool_use_id: _parent, ...withoutParent } = assistant;
     expect(claudeNativeToolCalls(withoutParent)).toEqual([]);
+  });
+
+  /** A user message that answers one call, with the tool's structured result beside it. */
+  const answered = (content: unknown, toolUseResult: unknown) => ({
+    type: "user",
+    parent_tool_use_id: null,
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content }] },
+    tool_use_result: toolUseResult,
+  });
+  const recorded = (content: unknown, toolUseResult: unknown) =>
+    claudeNativeToolResults(answered(content, toolUseResult))[0].output;
+  const SAVED = "/home/person/.claude/projects/w/tool-results/bjlm541mk.txt";
+  const preview = (path = SAVED) =>
+    `<persisted-output>\nOutput too large (321.2KB). Full output saved to: ${path}\n\nPreview (first 2KB):\nline 1\n...\n</persisted-output>`;
+
+  it("records the longer text of a large output, with where Claude Code saved all of it", () => {
+    // As Claude Code 2.1.228 sends it: a 2 KB preview, and the first 30,000 characters.
+    const stdout = "a line of the big output\n".repeat(1_200);
+    const shell = { stdout, stderr: "", interrupted: false, isImage: false };
+    const file = { persistedOutputPath: SAVED, persistedOutputSize: 328_894 };
+    expect(recorded(preview(), { ...shell, ...file })).toBe(
+      `${stdout.trimEnd()}\n[full output ${SAVED} (328894 bytes)]`,
+    );
+    // The error output is part of it.
+    expect(recorded(preview(), { ...shell, stderr: "a warning", ...file })).toBe(
+      `${stdout.trimEnd()}\na warning\n[full output ${SAVED} (328894 bytes)]`,
+    );
+    // The preview is kept when it is the longer one, and it already names the file.
+    expect(recorded(preview(), { ...shell, stdout: "line 1", ...file })).toBe(preview());
+    expect(recorded("line 1", { ...shell, stdout: "line 1", ...file })).toBe(
+      `line 1\n[full output ${SAVED} (328894 bytes)]`,
+    );
+    expect(recorded("", { stdout: "", stderr: "", persistedOutputPath: SAVED })).toBe(
+      `[full output ${SAVED}]`,
+    );
+    // Any other tool's file is named only in the preview.
+    const matches = "src/a.ts:1:match\n".repeat(2_000);
+    for (const result of [
+      { mode: "content", content: matches, filenames: [] },
+      { url: "https://example.com", result: matches },
+      { content: [{ type: "text", text: matches }] },
+      [{ type: "text", text: matches }],
+      `Error: ${matches}`,
+    ]) {
+      expect(recorded(preview(), result)).toBe(
+        `${matches.trimEnd()}\n[full output ${SAVED} (321.2KB)]`,
+      );
+    }
+  });
+
+  it("does not take for the output what the structured result holds beside it", () => {
+    const long = "text the tool was given ".repeat(500);
+    const written = { type: "create", filePath: "/w/a.md", content: long, structuredPatch: [] };
+    expect(recorded("File created at: /w/a.md", written)).toBe("File created at: /w/a.md");
+    // An image a command printed.
+    const image = [
+      { type: "image", source: { type: "base64", media_type: "image/png", data: BASE64 } },
+    ];
+    expect(recorded(image, { stdout: BASE64, stderr: "", isImage: true })).toBe(
+      "[image image/png]",
+    );
+    // The same text, before Claude Code trimmed it or took the word before an error away.
+    expect(recorded("file-a", { stdout: "\nfile-a\n\n", stderr: "" })).toBe("file-a");
+    expect(recorded("Exit code 1", "Error: Exit code 1")).toBe("Exit code 1");
+    for (const other of [null, 7, [long], { content: [long] }, { result: { long } }, { long }]) {
+      expect(recorded("ok", other)).toBe("ok");
+    }
+    // Two answers in one message: nothing says whose the structured result is.
+    const two = { ...user, tool_use_result: { stdout: long, stderr: "" } };
+    expect(claudeNativeToolResults(two)).toEqual(claudeNativeToolResults(user));
+  });
+
+  it("reads why a tool did not run from what Claude Code says of its results", () => {
+    const meta = [
+      { id: "toolu_1", non_execution_kind: "user-rejected" },
+      { id: "toolu_2" },
+      { non_execution_kind: "interrupted" },
+      null,
+    ];
+    expect([...claudeNonExecutionKinds({ ...user, tool_result_meta: meta })]).toEqual([
+      ["toolu_1", "user-rejected"],
+    ]);
+    for (const value of [null, "text", user, { tool_result_meta: "text" }]) {
+      expect(claudeNonExecutionKinds(value).size).toBe(0);
+    }
   });
 
   it("records what the model was given: the block's content, not the SDK's own copy", () => {

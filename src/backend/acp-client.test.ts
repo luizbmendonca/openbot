@@ -769,6 +769,47 @@ describe("AcpAgentClient", () => {
     });
   });
 
+  it("still says a session was replaced when the agent stops before the answer", async () => {
+    const agent = new FakeAcpAgent();
+    const first = await harness({ agent });
+    const threadId = await startThread(first);
+    await first.client.stop();
+
+    // The new session is open and saved; the agent dies while its model is being set. Twice, and
+    // the second time the first replacement was lost as well.
+    const resume = (h: Harness) =>
+      h.client.request("thread/resume", { threadId, ...startParams() });
+    for (let time = 0; time < 2; time += 1) {
+      agent.sessions.clear();
+      agent.onSetModel = () => agent.kill();
+      const failing = await harness({ agent });
+      await expect(resume(failing)).rejects.toThrow();
+      await failing.client.stop();
+      expect(agent.sessions.size).toBe(1);
+    }
+
+    agent.onSetModel = () => undefined;
+    const next = await harness({ agent });
+    // Reading the history is not the answer to a resume: it takes nothing away.
+    await next.client.request("thread/read", { threadId });
+    expect(await resume(next)).toEqual({
+      thread: { id: threadId },
+      sessionReplaced: {
+        sessionId: [...agent.sessions.keys()].at(-1),
+        previousSessionId: threadId,
+      },
+    });
+    expect(next.notifications).toContainEqual({
+      method: "warning",
+      params: { threadId, message: expect.stringContaining("continues in a new session") },
+    });
+    // Said once, also after another start.
+    expect(await resume(next)).toEqual({ thread: { id: threadId } });
+    await next.client.stop();
+    const last = await harness({ agent });
+    expect(await resume(last)).toEqual({ thread: { id: threadId } });
+  });
+
   it("recognizes a replayed turn with attachments and shows it as it was sent", async () => {
     const agent = new FakeAcpAgent();
     const first = await harness({ agent });
@@ -1545,6 +1586,39 @@ describe("AcpAgentClient native tools", () => {
     await second.client.request("turn/start", turnStart(threadId, "Next", "turn-2"));
     await waitFor(() => Boolean(completion(second, "turn-2")));
     expect(toolItems(second)).toEqual([]);
+  });
+
+  it("does not take the late end of an earlier call for news after a resume without a replay", async () => {
+    const agent = new FakeAcpAgent();
+    // It resumes a session without replaying it, and takes no tools: each resume opens it again.
+    agent.initialize = {
+      agentCapabilities: {
+        loadSession: false,
+        sessionCapabilities: { resume: {}, close: {} },
+        mcpCapabilities: { http: false, sse: false },
+      },
+    };
+    const h = await harness({ agent, profile: { ...PROFILE, httpMcpWithoutCapability: false } });
+    const threadId = await runTurn(h, async (context) => {
+      await context.update(toolCallStarted(SHELL, { title: "sleep 600", kind: "execute" }));
+      return "end_turn";
+    });
+    expect(toolItems(h).map((item) => item.id)).toEqual([SHELL]);
+    await h.client.request("thread/resume", { threadId, ...startParams() });
+    expect(agent.requests.map((request) => request.method)).toContain("session/resume");
+    agent.onPrompt = async (context) => {
+      await context.update(
+        toolCallChanged(SHELL, {
+          title: "sleep 600",
+          status: "completed",
+          content: [toolCallText("slept")],
+        }),
+      );
+      return "end_turn";
+    };
+    await h.client.request("turn/start", turnStart(threadId, "Next", "turn-2"));
+    await waitFor(() => Boolean(completion(h, "turn-2")));
+    expect(toolItems(h).map((item) => item.id)).toEqual([SHELL]);
   });
 
   it("answers a permission and ends the turn although recording a tool call fails", async () => {

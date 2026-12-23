@@ -272,6 +272,11 @@ interface LedgerTurn {
 interface Ledger {
   /** The session that replaced a lost one; absent while the thread's own session serves it. */
   sessionId?: string;
+  /**
+   * The lost session, while no answer to `thread/resume` has said yet that another one replaced
+   * it: the agent may stop between the replacement and the answer.
+   */
+  unreportedSessionId?: string;
   /** The session's working folder, so its history can be read before the agent is resumed. */
   cwd?: string;
   instructions: string | null;
@@ -481,7 +486,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       }
       case "thread/resume": {
         const threadId = requiredString(params, "threadId");
-        const sessionReplaced = await this.#openThread(threadId, readThreadConfig(params));
+        await this.#openThread(threadId, readThreadConfig(params));
+        const sessionReplaced = await this.#reportReplacement(threadId);
         return { thread: { id: threadId }, ...(sessionReplaced ? { sessionReplaced } : {}) };
       }
       case "thread/read":
@@ -673,19 +679,27 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       });
       const sessionId = getString(response, "sessionId");
       if (!sessionId) throw new Error(`${this.#profile.label} did not open a session.`);
+      const replaced = keepThreadId ? this.#ledgers.get(keepThreadId) : undefined;
       runtime.id = keepThreadId ?? sessionId;
       runtime.sessionId = sessionId;
       runtime.bridge = bridge;
       this.#threads.get(runtime.id)?.bridge?.dispose();
       this.#threads.set(runtime.id, runtime);
       this.#ledgers.set(runtime.id, {
-        ...(keepThreadId ? { sessionId } : {}),
+        ...(keepThreadId
+          ? {
+              sessionId,
+              // Lost again before it was said: what was last known is still the first one.
+              unreportedSessionId:
+                replaced?.unreportedSessionId ?? replaced?.sessionId ?? keepThreadId,
+            }
+          : {}),
         cwd: config.cwd,
         instructions: this.#nativeSystemPrompt()
           ? digest(this.#instructions(runtime, config))
           : null,
         // A replaced session keeps the ids of the turns sent before, for nothing but the record.
-        turns: keepThreadId ? (this.#ledgers.get(keepThreadId)?.turns ?? []) : [],
+        turns: replaced?.turns ?? [],
       });
       await this.#saveLedger(runtime.id);
       this.#warnUnreachable(runtime, config);
@@ -698,34 +712,39 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     }
   }
 
-  /** Opens the thread's session; says so when a new one had to replace it, null otherwise. */
-  async #openThread(threadId: string, config: ThreadConfig): Promise<AcpSessionReplaced | null> {
+  /** Opens the thread's session, or a new one when the agent no longer has it. */
+  async #openThread(threadId: string, config: ThreadConfig): Promise<void> {
     const existing = this.#threads.get(threadId);
     if (existing?.config && existing.bridge) {
       // Already open with tools: take the current instructions, tools and model in place.
-      if (existing.activeTurn) return null;
+      if (existing.activeTurn) return;
       existing.config = config;
       existing.bridge.update(this.#bridgeTools(existing, config), this.#bridgeHandler(existing));
       if (config.model) await this.#applyModel(existing, config.model);
-      return null;
+      return;
     }
     try {
       await this.#loadRuntime(threadId, config);
-      return null;
     } catch (error) {
       if (!isMissingSession(error, this.#profile, config.cwd)) throw error;
-      return this.#replaceLostSession(threadId, config);
+      // Its first turn failed before anything was saved, or its files were removed: the thread
+      // continues in a new session, without the earlier history (`#reportReplacement` says so).
+      await this.#startSession(config, threadId);
     }
   }
 
   /**
-   * The agent no longer has the thread's session (its first turn failed before anything was
-   * saved, or its files were removed): the thread continues in a new session, without the earlier
-   * history, and says so.
+   * What the answer to `thread/resume` says, once, when a new session replaced a lost one: in this
+   * resume, or in an earlier one that failed before it could answer. Null when there is nothing
+   * to say.
    */
-  async #replaceLostSession(threadId: string, config: ThreadConfig): Promise<AcpSessionReplaced> {
-    const previousSessionId = this.#ledgers.get(threadId)?.sessionId ?? threadId;
-    const { sessionId } = await this.#startSession(config, threadId);
+  async #reportReplacement(threadId: string): Promise<AcpSessionReplaced | null> {
+    const ledger = this.#ledgers.get(threadId);
+    const previousSessionId = ledger?.unreportedSessionId;
+    if (!ledger?.sessionId || !previousSessionId) return null;
+    const { sessionId } = ledger;
+    delete ledger.unreportedSessionId;
+    await this.#saveLedger(threadId);
     this.emit("notification", {
       method: "warning",
       params: {
@@ -1565,6 +1584,9 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       this.#ledgers.set(sessionId, {
         ...(typeof parsed.cwd === "string" ? { cwd: parsed.cwd } : {}),
         ...(typeof parsed.sessionId === "string" ? { sessionId: parsed.sessionId } : {}),
+        ...(typeof parsed.unreportedSessionId === "string"
+          ? { unreportedSessionId: parsed.unreportedSessionId }
+          : {}),
         instructions: typeof parsed.instructions === "string" ? parsed.instructions : null,
         turns: parsed.turns.filter(
           (turn): turn is LedgerTurn =>

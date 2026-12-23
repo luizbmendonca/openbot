@@ -942,6 +942,60 @@ describe("ClaudeAgentClient dynamic namespaces", () => {
     await client.stop();
   });
 
+  it("takes null for an optional argument as the argument being absent", async () => {
+    const harness = await createProfileHarness((client, requestId) =>
+      client.respond(requestId, { success: true, contentItems: [] }),
+    );
+    const { client, options, requests } = harness;
+    const nullable = {
+      type: "object",
+      properties: { note: { type: ["string", "null"] }, text: { type: "string" } },
+      required: ["text"],
+    };
+    await client.request(
+      "thread/start",
+      agentThread(harness.root, [
+        ...AGENT_TOOLS,
+        {
+          type: "namespace",
+          name: "bastion_notes",
+          tools: [{ type: "function", name: "add", inputSchema: nullable }],
+        },
+      ]),
+    );
+    const mcp = await connect(options[0], "bastion_memory");
+    const sent = () => (requests.at(-1)?.params as { arguments: unknown } | undefined)?.arguments;
+
+    const nulls = { query: "x", from: null, types: null, limit: null };
+    expect(await mcp.callTool({ name: "search", arguments: nulls })).toMatchObject({
+      isError: false,
+    });
+    expect(JSON.parse(JSON.stringify(sent()))).toEqual({ query: "x" });
+    expect(Object.values(sent() as object)).not.toContain(null);
+    // A required one is still required, and a value is still checked.
+    for (const badArguments of [{ query: null }, { query: "x", limit: 99 }]) {
+      expect(await mcp.callTool({ name: "search", arguments: badArguments })).toMatchObject({
+        isError: true,
+      });
+    }
+    expect(requests).toHaveLength(1);
+    // An argument declared to take null gets it.
+    const notes = await connect(options[0], "bastion_notes");
+    await notes.callTool({ name: "add", arguments: { text: "hi", note: null } });
+    expect(sent()).toEqual({ text: "hi", note: null });
+
+    // What the model is told of the arguments does not change.
+    const listed = (await mcp.listTools()).tools.find((tool) => tool.name === "search");
+    expect(listed?.inputSchema.required).toEqual(["query"]);
+    expect(listed?.inputSchema.properties?.from).toEqual({
+      type: "string",
+      description: "First day, as YYYY-MM-DD.",
+    });
+    await mcp.close();
+    await notes.close();
+    await client.stop();
+  });
+
   it("returns a failing result to the model as an error, with its text", async () => {
     const unavailable =
       "Memory is unavailable right now. Answer from what you can see and tell the person you could not check memory.";
@@ -1650,6 +1704,110 @@ describe("ClaudeAgentClient native tools", () => {
     await client.stop();
   });
 
+  it("records more than the preview of a large output, and where the rest is", async () => {
+    const { client, notifications, output, threadId } = await createHarness();
+    const turnId = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1";
+    await startTurn(client, threadId, turnId);
+    output.push(
+      assistantBlocks(threadId, "message-1", [toolUse("toolu_1", "Bash", { command: "seq 9e4" })]),
+    );
+    const stdout = "0123456789".repeat(3_000);
+    const path = "/home/person/.claude/projects/w/tool-results/b1.txt";
+    const preview = `<persisted-output>\nOutput too large (321.2KB). Full output saved to: ${path}\n\nPreview (first 2KB):\n0123456789\n...\n</persisted-output>`;
+    output.push(
+      toolResults(threadId, [toolResult("toolu_1", preview)], {
+        tool_use_result: {
+          stdout,
+          stderr: "",
+          interrupted: false,
+          persistedOutputPath: path,
+          persistedOutputSize: 328_894,
+        },
+      }),
+    );
+    output.push(resultMessage(threadId, turnId, "Done."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    expect(toolItems(notifications)[1]?.output).toBe(
+      `${stdout}\n[full output ${path} (328894 bytes)]`,
+    );
+    await client.stop();
+  });
+
+  it("keeps reporting results when Claude Code refuses to stop the turn", async () => {
+    const { client, notifications, output, generator, threadId } = await createHarness();
+    const turnId = "a2a2a2a2-a2a2-4a2a-8a2a-a2a2a2a2a2a2";
+    generator.interrupt = async () => {
+      throw new Error("Not now.");
+    };
+    await startTurn(client, threadId, turnId);
+    output.push(
+      assistantBlocks(threadId, "message-1", [
+        toolUse("toolu_1", "Bash", { command: "ls" }),
+        toolUse("toolu_2", "Bash", { command: "ls /none" }),
+      ]),
+    );
+    await waitFor(() => toolItems(notifications).length === 2);
+    await expect(client.request("turn/interrupt", { threadId, turnId })).rejects.toThrow(
+      "Not now.",
+    );
+    output.push(toolResults(threadId, [toolResult("toolu_1", "file-a")]));
+    output.push(toolResults(threadId, [toolResult("toolu_2", "No such file", true)]));
+    output.push(resultMessage(threadId, turnId, "Done."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    expect(turnStatuses(notifications)).toEqual([[turnId, "completed"]]);
+    expect(
+      toolItems(notifications)
+        .slice(2)
+        .map((item) => [item.callId, item.output, item.isError]),
+    ).toEqual([
+      ["toolu_1", "file-a", false],
+      ["toolu_2", "No such file", true],
+    ]);
+    await client.stop();
+  });
+
+  it("tells the notice for a stopped tool from a result that comes after the stop", async () => {
+    const { client, notifications, output, generator, threadId } = await createHarness();
+    const turnId = "a3a3a3a3-a3a3-4a3a-8a3a-a3a3a3a3a3a3";
+    await startTurn(client, threadId, turnId);
+    output.push(
+      assistantBlocks(threadId, "message-1", [
+        toolUse("toolu_1", "Bash", { command: "ls" }),
+        toolUse("toolu_2", "Bash", { command: "sleep 600" }),
+        toolUse("toolu_3", "Bash", { command: "sleep 700" }),
+      ]),
+    );
+    await waitFor(() => toolItems(notifications).length === 3);
+    const notice = (callId: string, kind: string) =>
+      toolResults(threadId, [toolResult(callId, STOPPED_TOOL_NOTICE, true)], {
+        tool_use_result: "User rejected tool use",
+        tool_result_meta: [{ id: callId, non_execution_kind: kind }],
+      });
+    await client.request("turn/interrupt", { threadId, turnId });
+    // It ended as the person asked to stop.
+    output.push(toolResults(threadId, [toolResult("toolu_1", "file-a")]));
+    output.push(notice("toolu_2", "cancelled"));
+    // A second request fails: the notice is told by its mark, not by the request.
+    generator.interrupt = async () => {
+      throw new Error("Already stopping.");
+    };
+    await waitFor(() => toolItems(notifications).length === 4);
+    await expect(client.request("turn/interrupt", { threadId, turnId })).rejects.toThrow();
+    output.push(notice("toolu_3", "user-rejected"));
+    output.push(interruptedResult(threadId, turnId));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+
+    expect(toolItems(notifications).map((item) => item.id)).toEqual([
+      "toolu_1",
+      "toolu_2",
+      "toolu_3",
+      "toolu_1:result",
+    ]);
+    await client.stop();
+  });
+
   it("reports a call and its result once, and nothing outside a turn", async () => {
     const { client, notifications, output, threadId } = await createHarness();
     const call = assistantBlocks(threadId, "message-1", [
@@ -1927,6 +2085,7 @@ async function createHarness(threadParams: Record<string, unknown> = {}): Promis
   client: ClaudeAgentClient;
   notifications: Array<{ method: string; params: unknown }>;
   output: TestQueue<SDKMessage>;
+  generator: Query;
   threadId: string;
 }> {
   root = await mkdtemp(join(tmpdir(), "openbot-claude-client-"));
@@ -1953,7 +2112,7 @@ async function createHarness(threadParams: Record<string, unknown> = {}): Promis
     runtimeWorkspaceRoots: [root],
     ...threadParams,
   });
-  return { client, notifications, output, threadId: thread.thread.id };
+  return { client, notifications, output, generator, threadId: thread.thread.id };
 }
 
 function startTurn(client: ClaudeAgentClient, threadId: string, turnId: string): Promise<unknown> {

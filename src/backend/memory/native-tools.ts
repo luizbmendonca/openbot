@@ -345,7 +345,6 @@ function stringOf(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-const DATA_URL = /^data:([^;,]*)[^,]*;base64,/i;
 const NOT_BASE64 = /[^A-Za-z0-9+/_=\r\n-]/;
 /** The smallest image there is takes more; anything shorter is kept as it is. */
 const PAYLOAD_MIN_LENGTH = 32;
@@ -361,10 +360,21 @@ function isPayload(value: unknown): boolean {
   return typeof value === "string" && value.length >= PAYLOAD_MIN_LENGTH && !NOT_BASE64.test(value);
 }
 
-/** The media type of a `data:` URL that holds base64 and nothing else, else null. */
+const DATA_URL_START = "data:";
+const DATA_URL_ENCODING = ";base64";
+
+/**
+ * The media type of a `data:` URL that holds base64 and nothing else, else null. Read up to its
+ * first comma without a pattern: one that looks for `;base64,` tries every length of a long text
+ * that merely starts with `data:` (an event stream), and holds the app for minutes.
+ */
 function dataUrlType(value: string): string | null {
-  const match = DATA_URL.exec(value);
-  return match && !NOT_BASE64.test(value.slice(match[0].length)) ? match[1] : null;
+  if (value.slice(0, DATA_URL_START.length).toLowerCase() !== DATA_URL_START) return null;
+  const comma = value.indexOf(",");
+  if (comma < 0) return null;
+  const header = value.slice(DATA_URL_START.length, comma);
+  if (header.slice(-DATA_URL_ENCODING.length).toLowerCase() !== DATA_URL_ENCODING) return null;
+  return NOT_BASE64.test(value.slice(comma + 1)) ? null : header.slice(0, header.indexOf(";"));
 }
 
 /**
@@ -699,8 +709,11 @@ export function claudeNativeToolCalls(message: unknown): NativeToolCallItem[] {
  * The `tool_result` blocks of a Claude Agent SDK `user` message as results. Top level only, and
  * never a message replayed when a session resumes. A block carries no tool name: `nameOf` gives
  * the name of the call it answers (kept by the caller from the `tool_use` blocks), so the caller
- * can leave Bastion's own tools out of results as well. The output is what the model was given:
- * the block's content.
+ * can leave Bastion's own tools out of results as well.
+ *
+ * The output is what the model was given, the block's content. Claude Code shortens a large one to
+ * a preview and may keep more of it in the message's `tool_use_result`: the longer text is
+ * recorded, with where Claude Code saved the whole output (Bastion does not read that file).
  */
 export function claudeNativeToolResults(
   message: unknown,
@@ -708,14 +721,87 @@ export function claudeNativeToolResults(
 ): NativeToolResultItem[] {
   if (!isTopLevelClaudeMessage(message, "user") || message.isReplay === true) return [];
   const results: NativeToolResultItem[] = [];
-  for (const block of claudeContent(message)) {
+  const blocks = claudeContent(message).filter((block) => block.type === "tool_result");
+  for (const block of blocks) {
     const callId = block.tool_use_id;
-    if (block.type !== "tool_result" || typeof callId !== "string" || !callId) continue;
-    results.push(
-      nativeToolResult(callId, nameOf?.(callId), block.content, block.is_error === true),
-    );
+    if (typeof callId !== "string" || !callId) continue;
+    const given = nativeToolOutputText(block.content);
+    // `tool_use_result` does not say which block it belongs to: it is read only beside a single one.
+    const output = blocks.length === 1 ? claudeFullerText(given, message.tool_use_result) : given;
+    results.push(nativeToolResult(callId, nameOf?.(callId), output, block.is_error === true));
   }
   return results;
+}
+
+/** The text given to the model or the tool's own one, the longer, and the file with all of it. */
+function claudeFullerText(given: string, toolUseResult: unknown): string {
+  const own = claudeOwnText(toolUseResult);
+  // Claude Code trims what it gives the model: blank lines at the ends say nothing more.
+  const text = own.trim().length > given.trim().length ? own : given;
+  const saved = claudeSavedOutput(given, toolUseResult);
+  if (!saved || text.includes(saved.path)) return text;
+  const note = placeholder("full output", saved.path, saved.size ? `(${saved.size})` : "");
+  return text ? `${text.trimEnd()}\n${note}` : note;
+}
+
+/**
+ * The text a tool returned, from its structured result (`tool_use_result`); "" for a result that
+ * holds none, or that holds something else beside it: the `content` of a written file is what the
+ * tool was asked, and the `stdout` of an image is its data.
+ */
+function claudeOwnText(result: unknown): string {
+  // An error, which Claude Code gives the model without this word.
+  if (typeof result === "string") return result.replace(/^Error: /, "");
+  // An MCP tool: its blocks.
+  if (Array.isArray(result)) return result.every(isBlock) ? nativeToolOutputText(result) : "";
+  if (!isRecord(result)) return "";
+  // A shell.
+  if (typeof result.stdout === "string" || typeof result.stderr === "string") {
+    if (result.isImage === true) return "";
+    return [stringOf(result.stdout).trimEnd(), stringOf(result.stderr)]
+      .filter((part) => part !== "")
+      .join("\n");
+  }
+  // An MCP tool or a sub-agent, a file search, a web page.
+  if (Array.isArray(result.content)) {
+    return result.content.every(isBlock) ? nativeToolOutputText(result.content) : "";
+  }
+  if (typeof result.mode === "string" && typeof result.content === "string") return result.content;
+  return stringOf(result.result);
+}
+
+const CLAUDE_SAVED_OUTPUT = "<persisted-output>";
+/** More than the two lines that say where the output was saved, before its preview. */
+const CLAUDE_SAVED_NOTICE_LENGTH = 8_192;
+
+/** The file Claude Code saved a large output to, from the tool's result or the text it gave. */
+function claudeSavedOutput(given: string, result: unknown): { path: string; size: string } | null {
+  if (isRecord(result) && stringOf(result.persistedOutputPath)) {
+    const size = result.persistedOutputSize;
+    return {
+      path: stringOf(result.persistedOutputPath),
+      size: typeof size === "number" ? `${size} bytes` : "",
+    };
+  }
+  if (!given.startsWith(CLAUDE_SAVED_OUTPUT)) return null;
+  const notice = given.slice(0, CLAUDE_SAVED_NOTICE_LENGTH);
+  const match = /^Output too large \(([^)\n]*)\)\. Full output saved to: (.+)$/m.exec(notice);
+  return match ? { path: match[2].trim(), size: match[1] } : null;
+}
+
+/**
+ * Why the tools answered in a Claude `user` message did not return an output of their own, by call
+ * id (`tool_result_meta`, Claude Code 2.1.228 and later): `user-rejected`, `interrupted`,
+ * `permission-rule`... A tool that ran to its end, or an older Claude Code, has none.
+ */
+export function claudeNonExecutionKinds(message: unknown): Map<string, string> {
+  const kinds = new Map<string, string>();
+  if (!isRecord(message) || !Array.isArray(message.tool_result_meta)) return kinds;
+  for (const meta of message.tool_result_meta) {
+    if (!isRecord(meta) || typeof meta.id !== "string") continue;
+    if (typeof meta.non_execution_kind === "string") kinds.set(meta.id, meta.non_execution_kind);
+  }
+  return kinds;
 }
 
 function isTopLevelClaudeMessage(

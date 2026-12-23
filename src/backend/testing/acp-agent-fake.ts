@@ -52,6 +52,8 @@ export class FakeAcpAgent {
   missingSession: { code: number; message: string; data?: unknown } | null = null;
   /** How authenticate answers; null accepts it. */
   authenticateError: { code: number; message: string } | null = null;
+  /** Runs before session/set_model is answered (to have the agent die there). */
+  onSetModel: () => void = () => undefined;
   readonly sessions = new Map<string, FakeSession>();
   readonly requests: Array<{ method: string; params: unknown }> = [];
   readonly cancels: string[] = [];
@@ -171,6 +173,15 @@ export class FakeAcpAgent {
         }
         return this.models ? ({ models: structuredClone(this.models) } as object) : {};
       })
+      .onRequest(methods.agent.session.resume, ({ params }) => {
+        this.#record("session/resume", params);
+        const session = this.sessions.get(params.sessionId);
+        if (!session) throw new RequestError(-32602, `Session not found: ${params.sessionId}`);
+        session.mcpServers = params.mcpServers ?? [];
+        session.cwd = params.cwd;
+        // No replay: that is what sets it apart from session/load.
+        return this.models ? ({ models: structuredClone(this.models) } as object) : {};
+      })
       .onRequest(methods.agent.session.close, ({ params }) => {
         this.#record("session/close", params);
         return {};
@@ -232,6 +243,7 @@ export class FakeAcpAgent {
       .onRequest("*", ({ method, params }) => {
         this.#record(method, params);
         if (method === "session/set_model" && isObject(params)) {
+          this.onSetModel();
           const session = this.sessions.get(String(params.sessionId));
           if (session) session.model = String(params.modelId);
           return {};

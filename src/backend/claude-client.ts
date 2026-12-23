@@ -23,6 +23,7 @@ import type { ClaudeCliInfo } from "./cli";
 import {
   claudeNativeToolCalls,
   claudeNativeToolResults,
+  claudeNonExecutionKinds,
   isClaudeMcpToolOf,
   type NativeToolItem,
 } from "./memory/native-tools";
@@ -124,9 +125,12 @@ interface ActiveTurn {
    * (a result block carries none) and whether the result was reported too.
    */
   nativeTools: Map<string, { name: string; answered: boolean }>;
-  /** The turn was asked to stop: what Claude Code says of a tool from then on is not reported. */
+  /** The turn was asked to stop, and Claude Code did not refuse: an error may be its notice. */
   interrupted?: boolean;
 }
+
+/** How Claude Code marks its notice for a tool that a stop cut short or kept from running. */
+const STOPPED_TOOL_KINDS = new Set(["user-rejected", "interrupted"]);
 
 /** Between text blocks and assistant messages of one turn, so they never run together. */
 const TEXT_SEPARATOR = "\n\n";
@@ -276,8 +280,15 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       case "turn/interrupt": {
         const runtime = this.#requireThread(requiredString(params, "threadId"));
         // Before the request: Claude Code answers the tools it stops while this is awaited.
-        if (runtime.activeTurn) runtime.activeTurn.interrupted = true;
-        await runtime.query.interrupt();
+        const turn = runtime.activeTurn;
+        if (turn) turn.interrupted = true;
+        try {
+          await runtime.query.interrupt();
+        } catch (error) {
+          // The turn goes on, and so do its tools.
+          if (turn) turn.interrupted = false;
+          throw error;
+        }
         return {} as T;
       }
       case "thread/compact/start":
@@ -728,16 +739,21 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
    *
    * A tool that was running when the person stopped the turn returned nothing: Claude Code
    * answers it with a notice of its own ("The user doesn't want to proceed with this tool
-   * use…"), which is not a result. From the request to stop on, the turn reports none, so an
-   * interrupted call stays without one.
+   * use…"), which is not a result: an interrupted call stays without one. Claude Code marks the
+   * notice; an older one does not, so an error that comes after the request to stop is taken for
+   * it. A tool that did end keeps its result, whenever it comes.
    */
   #emitToolResults(runtime: ThreadRuntime, message: SDKMessage): void {
     const turn = runtime.activeTurn;
-    if (!turn?.nativeTools.size || turn.interrupted) return;
+    if (!turn?.nativeTools.size) return;
+    const notRun = claudeNonExecutionKinds(message);
     const nameOf = (callId: string) => turn.nativeTools.get(callId)?.name;
     for (const result of claudeNativeToolResults(message, nameOf)) {
       const call = turn.nativeTools.get(result.callId);
       if (!call || call.answered) continue;
+      const kind = notRun.get(result.callId);
+      if (kind !== undefined && STOPPED_TOOL_KINDS.has(kind)) continue;
+      if (turn.interrupted && (kind !== undefined || result.isError)) continue;
       call.answered = true;
       this.#emitNativeTool(runtime, turn, result);
     }
@@ -1246,15 +1262,22 @@ function hasParentResearchTool(params: unknown): boolean {
  * passes are JSON Schema. The SDK lists an argument's description only when it sits on the
  * argument's own schema, and Zod keeps the description of an optional argument one level below:
  * it is put back where the SDK reads it, so the model sees every argument described.
+ *
+ * A model may give an optional argument as null to say it gives none: it is taken as absent.
  */
 function zodShape(schema: unknown): z.ZodRawShape {
   const parsed = z.fromJSONSchema(schema as Parameters<typeof z.fromJSONSchema>[0]);
   if (!(parsed instanceof z.ZodObject)) throw new Error("Tool input schema must be an object.");
   const declared = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
   const shape: Record<string, z.ZodType> = { ...parsed.shape };
-  for (const [key, argument] of Object.entries(shape)) {
+  for (const [key, declaredArgument] of Object.entries(shape)) {
+    const optional = declaredArgument.safeParse(undefined).success;
+    const argument =
+      optional && !declaredArgument.safeParse(null).success
+        ? z.preprocess((value) => value ?? undefined, declaredArgument).optional()
+        : declaredArgument;
     const description = getString(declared[key], "description");
-    if (description && !argument.description) shape[key] = argument.describe(description);
+    shape[key] = description && !argument.description ? argument.describe(description) : argument;
   }
   return shape;
 }
