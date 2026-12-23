@@ -7,7 +7,7 @@ import type { SessionConfig } from "@github/copilot-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, ConnectionSetupSnapshot, QueueDeliveryStatus } from "../shared/ipc";
 import type { AgentProvider } from "./agent-client";
-import { AgentService, type AgentServiceOptions, type TurnResult } from "./agent-service";
+import type { AgentService, AgentServiceOptions, TurnResult } from "./agent-service";
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
 import type { BrowserHost } from "./browser-host";
 import {
@@ -42,6 +42,7 @@ import {
   waitFor,
 } from "./testing/agent-service-fakes";
 import { copilotEvent } from "./testing/copilot-sdk-fake";
+import { memoryOffService } from "./testing/memory-off-service";
 import { WorkflowService } from "./workflow-service";
 import { WorkflowStepConversations } from "./workflow-step-conversations";
 import { WorkflowStore } from "./workflow-store";
@@ -107,7 +108,7 @@ function newService(
   profile = stores(root),
   browser: BrowserHost = fakeBrowser(),
 ) {
-  const agents = new AgentService(
+  const agents = memoryOffService(
     profile.store,
     profile.mailbox,
     browser,

@@ -9,17 +9,22 @@ import type {
   ConversationMessage,
   QueueDelivery,
 } from "../../shared/ipc";
-import type { DynamicToolCallParams } from "../protocol";
+import type { DynamicToolCallParams, DynamicToolResult } from "../protocol";
 import {
   AgentMemory,
+  type AgentMemoryOptions,
+  type AgentMemoryRegistro,
   type AgentMemoryStore,
   MEMORY_IMAGE_PLACEHOLDER,
   MEMORY_PROMPT_TOOL,
   MEMORY_SECRET_PLACEHOLDER,
+  MEMORY_STANDING_INSTRUCTIONS,
   MEMORY_UNAVAILABLE_CODE,
   MEMORY_UNAVAILABLE_TEXT,
 } from "./agent-memory";
+import { systemTimeZone } from "./clock";
 import type { MemoryEvent, MemoryEventInput } from "./events";
+import { MEMORY_TOOL_UNAVAILABLE_TEXT } from "./memory-tools";
 import {
   type MemoryAppendResult,
   MemoryStore,
@@ -61,7 +66,10 @@ afterEach(async () => {
 });
 
 /** An AgentMemory whose clock moves one minute with each event it stamps. */
-function memoryOver(target: AgentMemoryStore): AgentMemory {
+function memoryOver(
+  target: AgentMemoryStore,
+  options: Partial<AgentMemoryOptions> = {},
+): AgentMemory {
   return new AgentMemory(target, {
     providerOf: (botId) => providers.get(botId) ?? null,
     onUnavailable: (botId) => warned.push(botId),
@@ -69,7 +77,23 @@ function memoryOver(target: AgentMemoryStore): AgentMemory {
       clock += MINUTE;
       return clock;
     },
+    ...options,
   });
+}
+
+/** `registro` with another way of writing: everything else it does as before. */
+function withAppend(
+  registro: AgentMemoryRegistro,
+  append: AgentMemoryRegistro["append"],
+): AgentMemoryRegistro {
+  return {
+    append,
+    search: (query) => registro.search(query),
+    open: (request) => registro.open(request),
+    timeline: (query) => registro.timeline(query),
+    summary: () => registro.summary(),
+    events: (filter) => registro.events(filter),
+  };
 }
 
 /** Everything in an agent's record, in reading order; nothing is created to read it. */
@@ -138,6 +162,23 @@ function question(overrides: Partial<AgentPromptQuestion> = {}): AgentPromptQues
     options: null,
     ...overrides,
   };
+}
+
+/** A call to a memory tool, in the turn and under the call id given. */
+function lookupCall(
+  tool: string,
+  args: unknown,
+  overrides: Partial<DynamicToolCallParams> = {},
+): DynamicToolCallParams {
+  return call({ namespace: "bastion_memory", tool, arguments: args, ...overrides });
+}
+
+/** The one text a memory tool answered with. */
+function textOf(result: DynamicToolResult): string {
+  expect(result.contentItems).toHaveLength(1);
+  const [item] = result.contentItems;
+  if (item.type !== "inputText") throw new Error("A memory tool answers with text.");
+  return item.text;
 }
 
 /** A store that works like `store` until told to fail. */
@@ -669,14 +710,12 @@ describe("AgentMemory when the record cannot be written", () => {
     memory = memoryOver({
       registro: async (botId) => {
         const registro = await store.registro(botId);
-        return {
-          append: (event: MemoryEventInput): Promise<MemoryAppendResult> => {
-            writes += 1;
-            return writes === 2
-              ? Promise.reject(new MemoryUnavailableError("io"))
-              : registro.append(event);
-          },
-        };
+        return withAppend(registro, (event: MemoryEventInput): Promise<MemoryAppendResult> => {
+          writes += 1;
+          return writes === 2
+            ? Promise.reject(new MemoryUnavailableError("io"))
+            : registro.append(event);
+        });
       },
       delete: (botId) => store.delete(botId),
       close: () => store.close(),
@@ -694,13 +733,11 @@ describe("AgentMemory when the record cannot be written", () => {
     memory = memoryOver({
       registro: async (botId) => {
         const registro = await store.registro(botId);
-        return {
-          append: (event: MemoryEventInput): Promise<MemoryAppendResult> => {
-            if (closedOnce) return registro.append(event);
-            closedOnce = true;
-            return Promise.reject(new MemoryUnavailableError("closed"));
-          },
-        };
+        return withAppend(registro, (event: MemoryEventInput): Promise<MemoryAppendResult> => {
+          if (closedOnce) return registro.append(event);
+          closedOnce = true;
+          return Promise.reject(new MemoryUnavailableError("closed"));
+        });
       },
       delete: (botId) => store.delete(botId),
       close: () => store.close(),
@@ -807,3 +844,444 @@ describe("AgentMemory deletion and shutdown", () => {
     ]);
   });
 });
+
+describe("AgentMemory lookups", () => {
+  it("states the standing paragraph exactly", () => {
+    expect(MEMORY_STANDING_INSTRUCTIONS).toBe(
+      "Bastion keeps a searchable, dated record of this whole conversation, tool results included. Your context may have been shortened: before saying you do not remember, or when something from earlier seems missing, use bastion_memory.search, then bastion_memory.open for a full entry or bastion_memory.timeline for a period. Say when the information is from and where it came from; if nothing is found, say so and do not guess. Each message starts with a [Bastion clock] line with the current local date and time; the person did not write it.",
+    );
+  });
+
+  it("answers from the caller's own record, with what was captured a moment ago", async () => {
+    memory.message(delivery({ text: "O protocolo da licitação é 2026/001.234-5." }));
+    memory.message(
+      delivery({ id: "delivery-2", recipientBotId: "scout", text: "A senha do cofre é girassol." }),
+    );
+
+    // Nothing was awaited: the lookup itself waits for what the agent has pending.
+    const found = await memory.lookup("chief", lookupCall("search", { query: "protocolo" }));
+    expect(found.success).toBe(true);
+    expect(textOf(found)).toContain('Memory search for "protocolo" (no filters): 1 match.');
+    expect(textOf(found)).toContain("#1 [2026-12-19 ");
+    expect(textOf(found)).toContain("] person: O protocolo da licitação é 2026/001.234-5.");
+
+    // Another agent's record is out of reach whatever the arguments say.
+    const other = await memory.lookup(
+      "chief",
+      lookupCall(
+        "search",
+        { query: "girassol", botId: "scout", agent: "scout", recipientBotId: "scout" },
+        { callId: "call-2" },
+      ),
+    );
+    expect(other.success).toBe(true);
+    expect(textOf(other)).toContain('Nothing found in memory for "girassol" (no filters).');
+    expect(textOf(other)).not.toContain("cofre");
+    const own = await memory.lookup(
+      "scout",
+      lookupCall("search", { query: "girassol" }, { callId: "call-3" }),
+    );
+    expect(textOf(own)).toContain("] person: A senha do cofre é girassol.");
+    expect(textOf(own)).not.toContain("protocolo");
+  });
+
+  it("keeps a lookup and its answer as a trace that no lookup returns", async () => {
+    memory.message(delivery({ text: "O protocolo da licitação é 2026/001.234-5." }));
+    const first = await memory.lookup("chief", lookupCall("search", { query: "protocolo" }));
+    const again = await memory.lookup(
+      "chief",
+      lookupCall("search", { query: "protocolo" }, { callId: "call-2" }),
+    );
+    // The second search sees neither the first call (its arguments hold the word) nor its
+    // answer (which quotes the message).
+    expect(textOf(again)).toBe(textOf(first).replace(/Now: [^\n]+/, nowLine(textOf(again))));
+    const day = await memory.lookup(
+      "chief",
+      lookupCall("timeline", { from: "2026-12-19" }, { callId: "call-3" }),
+    );
+    expect(textOf(day)).toContain("1 entry, oldest first.");
+    expect(textOf(day)).not.toContain("bastion_memory");
+    const opened = await memory.lookup(
+      "chief",
+      lookupCall("open", { id: 2 }, { callId: "call-4" }),
+    );
+    expect(opened.success).toBe(false);
+    expect(textOf(opened)).toBe("No entry #2 in memory.");
+
+    const events = await recorded("chief");
+    expect(events.map((event) => [event.key, event.kind, event.visibility, event.tool])).toEqual([
+      ["msg:delivery-1", "message", "search", null],
+      ["tc:turn-1:call-1", "tool_call", "trace", "bastion_memory.search"],
+      ["tr:turn-1:call-1", "tool_result", "trace", "bastion_memory.search"],
+      ["tc:turn-1:call-2", "tool_call", "trace", "bastion_memory.search"],
+      ["tr:turn-1:call-2", "tool_result", "trace", "bastion_memory.search"],
+      ["tc:turn-1:call-3", "tool_call", "trace", "bastion_memory.timeline"],
+      ["tr:turn-1:call-3", "tool_result", "trace", "bastion_memory.timeline"],
+      ["tc:turn-1:call-4", "tool_call", "trace", "bastion_memory.open"],
+      ["tr:turn-1:call-4", "tool_result", "trace", "bastion_memory.open"],
+    ]);
+    expect(JSON.parse(events[1].text)).toEqual({ query: "protocolo" });
+    expect(events[2].text).toBe(textOf(first));
+    expect(events[2].meta).toEqual({});
+    expect(events[8]).toMatchObject({ text: "No entry #2 in memory.", meta: { isError: true } });
+  });
+
+  it("keeps a memory call as a trace whoever answered it", async () => {
+    // A service that does not answer memory tools still reports the call it refused.
+    const refused = lookupCall("search", { query: "protocolo" });
+    memory.toolCalled("chief", refused);
+    memory.toolFailed("chief", refused, new Error("Unsupported dynamic tool namespace."));
+    memory.toolCalled("chief", lookupCall("open", { id: 1 }, { callId: "call-2" }));
+    memory.toolAnswered("chief", lookupCall("open", { id: 1 }, { callId: "call-2" }), {
+      success: true,
+      contentItems: [{ type: "inputText", text: "protocolo" }],
+    });
+
+    const events = await recorded("chief");
+    expect(events.map((event) => [event.key, event.visibility])).toEqual([
+      ["tc:turn-1:call-1", "trace"],
+      ["tr:turn-1:call-1", "trace"],
+      ["tc:turn-1:call-2", "trace"],
+      ["tr:turn-1:call-2", "trace"],
+    ]);
+    // None of them counts as a lookup of this run: only an answered lookup does.
+    expect(memory.lookups("chief").size).toBe(0);
+  });
+
+  it("reads dates in the time zone it was given and tells the time of its clock", async () => {
+    memory = memoryOver(store, { timeZone: "America/Sao_Paulo" });
+    // 22:30 of the 18th in São Paulo is already the 19th in UTC.
+    clock = Date.UTC(2026, 11, 19, 1, 29);
+    memory.message(delivery({ text: "Mensagem da noite do dia 18." }));
+    clock = NOON;
+    memory.message(delivery({ id: "delivery-2", text: "Mensagem do dia 19." }));
+
+    const day = await memory.lookup(
+      "chief",
+      lookupCall("timeline", { from: "2026-12-18", to: "2026-12-18" }),
+    );
+    expect(textOf(day).split("\n")).toEqual([
+      "Memory timeline from 2026-12-18 to 2026-12-18 (all types): 1 entry, oldest first.",
+      // The clock moved a minute for each of the two messages, this call and this answer.
+      "Times are local: America/Sao_Paulo (UTC-03:00). Now: 2026-12-19 09:03 Saturday.",
+      "#1 [2026-12-18 22:30 Fri] person: Mensagem da noite do dia 18.",
+      "No more entries in this period.",
+    ]);
+
+    memory = memoryOver(store, { timeZone: "Not/AZone" });
+    const fallback = await memory.lookup(
+      "chief",
+      lookupCall("timeline", { from: "2026-12-01" }, { callId: "call-2" }),
+    );
+    expect(textOf(fallback)).toContain(`Times are local: ${systemTimeZone()} (UTC`);
+  });
+
+  it("counts the lookups of each turn once per call, from the first of them", async () => {
+    expect(memory.lookups("chief").size).toBe(0);
+    const answering = memory.lookup("chief", lookupCall("search", { query: "a" }));
+    // Counted in the same step as the call arrives: the conversation shows its line at once.
+    expect([...memory.lookups("chief")]).toEqual([
+      ["turn-1", expect.objectContaining({ lookups: 1, firstAt: NOON + MINUTE })],
+    ]);
+    await answering;
+    await memory.lookup("chief", lookupCall("open", { id: 1 }, { callId: "call-2" }));
+    // The same call reported twice is one lookup.
+    await memory.lookup("chief", lookupCall("open", { id: 1 }, { callId: "call-2" }));
+    await memory.lookup("chief", lookupCall("search", { query: "b" }, { turnId: "turn-2" }));
+    await memory.lookup("scout", lookupCall("search", { query: "c" }, { turnId: "turn-9" }));
+
+    expect(
+      [...memory.lookups("chief")].map(([turnId, made]) => [turnId, made.lookups, made.firstAt]),
+    ).toEqual([
+      ["turn-1", 2, NOON + MINUTE],
+      ["turn-2", 1, expect.any(Number)],
+    ]);
+    expect([...memory.lookups("scout").keys()]).toEqual(["turn-9"]);
+  });
+
+  it("reads the lookups a record holds, once, and tells when they are there", async () => {
+    memory.message(delivery());
+    await memory.lookup("chief", lookupCall("search", { query: "protocolo" }));
+    await memory.lookup("chief", lookupCall("open", { id: 1 }, { callId: "call-2" }));
+    await memory.lookup("chief", lookupCall("search", { query: "x" }, { turnId: "turn-2" }));
+    // An ordinary tool call and another agent's lookups are no lookup of this agent.
+    memory.toolCalled("chief", call({ turnId: "turn-3" }));
+    await memory.lookup("scout", lookupCall("search", { query: "x" }, { turnId: "turn-8" }));
+    const before = [...memory.lookups("chief")].map(([turnId, made]) => [
+      turnId,
+      made.lookups,
+      made.firstAt,
+    ]);
+    await memory.close();
+
+    // A new run over the same records.
+    const told: string[] = [];
+    const flaky = flakyStore();
+    memory = memoryOver(flaky, { onLookupsRead: (botId) => told.push(botId) });
+    expect(memory.lookups("chief").size).toBe(0);
+    await memory.lookupsReady("chief");
+
+    expect(
+      [...memory.lookups("chief")].map(([turnId, made]) => [turnId, made.lookups, made.firstAt]),
+    ).toEqual(before);
+    expect(before).toEqual([
+      ["turn-1", 2, NOON + 2 * MINUTE],
+      ["turn-2", 1, expect.any(Number)],
+    ]);
+    expect(told).toEqual(["chief"]);
+    // Read once: asking again opens nothing.
+    const opened = flaky.opened;
+    memory.lookups("chief");
+    await memory.lookupsReady("chief");
+    expect(flaky.opened).toBe(opened);
+    expect(told).toEqual(["chief"]);
+
+    // A lookup of this run joins those of the record, and a turn counts each call once.
+    await memory.lookup("chief", lookupCall("open", { id: 1 }, { callId: "call-2" }));
+    await memory.lookup("chief", lookupCall("open", { id: 1 }, { callId: "call-3" }));
+    expect(memory.lookups("chief").get("turn-1")).toMatchObject({
+      lookups: 3,
+      firstAt: NOON + 2 * MINUTE,
+    });
+  });
+
+  it("reads the lookups again once a record that could not be read works", async () => {
+    await memory.lookup("chief", lookupCall("search", { query: "x" }));
+    await memory.close();
+
+    const told: string[] = [];
+    const flaky = flakyStore();
+    flaky.failing = true;
+    memory = memoryOver(flaky, { onLookupsRead: (botId) => told.push(botId) });
+    await memory.lookupsReady("chief");
+    expect(memory.lookups("chief").size).toBe(0);
+    // Not asked for at every reading of the conversation: only once the record works again.
+    const opened = flaky.opened;
+    await memory.lookupsReady("chief");
+    expect(flaky.opened).toBe(opened);
+    // Reading the lookups warns nobody: nothing was lost.
+    expect(warned).toEqual([]);
+
+    flaky.failing = false;
+    memory.message(delivery());
+    await memory.settled();
+    await memory.lookupsReady("chief");
+    expect([...memory.lookups("chief").keys()]).toEqual(["turn-1"]);
+    expect(told).toEqual(["chief"]);
+  });
+
+  it("does not wait long for lookups that are slow to read", async () => {
+    await memory.lookup("chief", lookupCall("search", { query: "x" }));
+    await memory.close();
+
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const told: string[] = [];
+    memory = memoryOver(
+      {
+        registro: async (botId) => {
+          await gate;
+          return store.registro(botId);
+        },
+        delete: (botId) => store.delete(botId),
+        close: () => store.close(),
+      },
+      { onLookupsRead: (botId) => told.push(botId), lookupsReadWaitMs: 20 },
+    );
+
+    await memory.lookupsReady("chief");
+    expect(memory.lookups("chief").size).toBe(0);
+    expect(told).toEqual([]);
+
+    // They arrive later, and whoever shows the conversation is told.
+    release();
+    await vi.waitFor(() => expect(told).toEqual(["chief"]));
+    expect([...memory.lookups("chief").keys()]).toEqual(["turn-1"]);
+  });
+
+  it("tells the agent that memory is unavailable, and the person once, when the record cannot be read", async () => {
+    const flaky = flakyStore();
+    memory = memoryOver(flaky);
+    memory.message(delivery());
+    await memory.settled();
+
+    flaky.failing = true;
+    const lost = await memory.lookup("chief", lookupCall("search", { query: "protocolo" }));
+    expect(lost).toEqual({
+      success: false,
+      contentItems: [{ type: "inputText", text: MEMORY_TOOL_UNAVAILABLE_TEXT }],
+    });
+    const again = await memory.lookup(
+      "chief",
+      lookupCall("search", { query: "protocolo" }, { callId: "call-2" }),
+    );
+    expect(textOf(again)).toBe(MEMORY_TOOL_UNAVAILABLE_TEXT);
+    // One warning for the episode, whether a write or a read met the failure first.
+    expect(warned).toEqual(["chief"]);
+    // The lookups still count: the conversation shows that memory was consulted.
+    expect(memory.lookups("chief").get("turn-1")?.lookups).toBe(2);
+    for (const [line] of vi.mocked(console.warn).mock.calls) {
+      expect(line).toMatch(/^Memory record unavailable \([a-z_]+\)\.$/);
+    }
+
+    flaky.failing = false;
+    const back = await memory.lookup(
+      "chief",
+      lookupCall("search", { query: "protocolo" }, { callId: "call-3" }),
+    );
+    expect(back.success).toBe(true);
+    expect(textOf(back)).toContain("] person: Qual era o protocolo da licitação?");
+    expect(warned).toEqual(["chief"]);
+  });
+
+  it("warns once per episode when only reading fails, and again after a lookup that worked", async () => {
+    let unreadable = true;
+    memory = memoryOver({
+      registro: async (botId) => {
+        const registro = await store.registro(botId);
+        return {
+          append: (event) => registro.append(event),
+          search: (query) =>
+            unreadable
+              ? Promise.reject(new MemoryUnavailableError("corrupt"))
+              : registro.search(query),
+          open: (request) => registro.open(request),
+          timeline: (query) => registro.timeline(query),
+          summary: () => registro.summary(),
+          events: (filter) => registro.events(filter),
+        };
+      },
+      delete: (botId) => store.delete(botId),
+      close: () => store.close(),
+    });
+    memory.message(delivery());
+
+    const search = (callId: string) =>
+      memory.lookup("chief", lookupCall("search", { query: "protocolo" }, { callId }));
+    expect(textOf(await search("call-1"))).toBe(MEMORY_TOOL_UNAVAILABLE_TEXT);
+    expect(textOf(await search("call-2"))).toBe(MEMORY_TOOL_UNAVAILABLE_TEXT);
+    expect(warned).toEqual(["chief"]);
+    expect(vi.mocked(console.warn).mock.calls).toEqual([["Memory record unavailable (corrupt)."]]);
+
+    unreadable = false;
+    expect((await search("call-3")).success).toBe(true);
+    unreadable = true;
+    expect(textOf(await search("call-4"))).toBe(MEMORY_TOOL_UNAVAILABLE_TEXT);
+    expect(warned).toEqual(["chief", "chief"]);
+    // Everything was written meanwhile: writing never failed.
+    expect((await recorded("chief")).map((event) => event.key)).toEqual([
+      "msg:delivery-1",
+      "tc:turn-1:call-1",
+      "tr:turn-1:call-1",
+      "tc:turn-1:call-2",
+      "tr:turn-1:call-2",
+      "tc:turn-1:call-3",
+      "tr:turn-1:call-3",
+      "tc:turn-1:call-4",
+      "tr:turn-1:call-4",
+    ]);
+  });
+
+  it("answers within its time when the record does not", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    memory = memoryOver(
+      {
+        registro: async (botId) => {
+          await gate;
+          return store.registro(botId);
+        },
+        delete: (botId) => store.delete(botId),
+        close: () => store.close(),
+      },
+      { lookupTimeoutMs: 20 },
+    );
+
+    const late = await memory.lookup("chief", lookupCall("search", { query: "protocolo" }));
+    expect(late).toEqual({
+      success: false,
+      contentItems: [{ type: "inputText", text: MEMORY_TOOL_UNAVAILABLE_TEXT }],
+    });
+    expect(warned).toEqual(["chief"]);
+    expect(vi.mocked(console.warn).mock.calls).toEqual([["Memory record unavailable (timeout)."]]);
+
+    // The record answers at last: what was captured meanwhile is written, in order.
+    release();
+    expect((await recorded("chief")).map((event) => [event.key, event.visibility])).toEqual([
+      ["tc:turn-1:call-1", "trace"],
+      ["tr:turn-1:call-1", "trace"],
+    ]);
+  });
+
+  it("refuses what is no memory tool or no arguments without failing anything", async () => {
+    memory.message(delivery());
+    const unknown = await memory.lookup("chief", lookupCall("forget", { id: 1 }));
+    expect(unknown.success).toBe(false);
+    expect(textOf(unknown)).toBe(
+      'Unknown memory tool "forget". The memory tools are search, open and timeline.',
+    );
+    const invalid = await memory.lookup(
+      "chief",
+      lookupCall("timeline", { from: "ontem" }, { callId: "call-2" }),
+    );
+    expect(invalid.success).toBe(false);
+    expect(textOf(invalid)).toBe(
+      'Invalid date "ontem". Use YYYY-MM-DD or YYYY-MM-DDTHH:mm (local time).',
+    );
+    for (const [index, broken] of [null, 7, "{", [], { query: {} }].entries()) {
+      const result = await memory.lookup(
+        "chief",
+        lookupCall("search", broken, { callId: `broken-${index}` }),
+      );
+      expect(result.success).toBe(false);
+      expect(textOf(result)).not.toBe(MEMORY_TOOL_UNAVAILABLE_TEXT);
+    }
+    // The person is told about a record that fails, never about a call that was wrong.
+    expect(warned).toEqual([]);
+    expect(vi.mocked(console.warn)).not.toHaveBeenCalled();
+  });
+
+  it("gives an agent that is gone the unavailable text and creates nothing for it", async () => {
+    providers.delete("chief");
+    const result = await memory.lookup("chief", lookupCall("search", { query: "protocolo" }));
+    expect(textOf(result)).toBe(MEMORY_TOOL_UNAVAILABLE_TEXT);
+    expect(result.success).toBe(false);
+    expect(memory.lookups("chief").size).toBe(0);
+    await memory.lookupsReady("chief");
+    await memory.settled();
+
+    expect(await exists(join(root, "memory"))).toBe(false);
+    expect(warned).toEqual([]);
+  });
+
+  it("never throws, whatever a lookup is given", async () => {
+    const broken = [undefined, null, 7, "x", {}, { turnId: 1, callId: {}, tool: null }];
+    for (const value of broken) {
+      const result = await memory.lookup("chief", value as unknown as DynamicToolCallParams);
+      expect(result.success).toBe(false);
+    }
+    expect(() => memory.lookups(undefined as unknown as string)).not.toThrow();
+    await expect(memory.lookupsReady(null as unknown as string)).resolves.toBeUndefined();
+    await memory.settled();
+  });
+
+  it("forgets an agent's lookups with its record", async () => {
+    await memory.lookup("chief", lookupCall("search", { query: "x" }));
+    expect(memory.lookups("chief").size).toBe(1);
+
+    await expect(memory.forget("chief")).resolves.toBe(true);
+
+    expect(memory.lookups("chief").size).toBe(0);
+    await memory.lookupsReady("chief");
+    expect(memory.lookups("chief").size).toBe(0);
+  });
+});
+
+/** The `Now: …` part of a memory tool's answer, which moves with the clock. */
+function nowLine(text: string): string {
+  return /Now: [^\n]+/.exec(text)?.[0] ?? "";
+}

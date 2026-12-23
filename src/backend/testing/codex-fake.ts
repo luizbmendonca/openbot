@@ -6,6 +6,12 @@ import { join } from "node:path";
  * stdio. Point OPENBOT_CODEX_PATH at the path it returns and OPENBOT_FAKE_CODEX_LOG at a file
  * that receives every message Bastion sends; the OPENBOT_FAKE_* variables read by the script
  * choose what a thread and a turn do. Its thread, turn and item ids restart with each process.
+ *
+ * OPENBOT_FAKE_TURN_SCRIPT names a JSON file, read again at each turn, that scripts the turns of an
+ * agent: a list of `{ when, calls, answer, hold }`. The last entry whose `when` is in the turn's
+ * text makes its `calls` one after the other, each once the one before was answered, then answers
+ * and ends the turn, unless `hold` keeps it running. With a script, thread/read also returns what
+ * each turn was sent, and the turns outlive the process, as they do in a real Codex.
  */
 export async function createFakeCodex(directory: string): Promise<string> {
   const executable = join(directory, "codex");
@@ -51,6 +57,39 @@ const finishSetupTurn = (threadId, turnId, text) => {
   write({ method: "item/agentMessage/delta", params: { threadId, turnId, itemId: item.id, delta: text } });
   write({ method: "item/completed", params: { threadId, turnId, item } });
   write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+};
+const scriptPath = process.env.OPENBOT_FAKE_TURN_SCRIPT;
+const scriptedTurns = new Map();
+if (scriptPath && fs.existsSync(scriptPath + ".turns")) {
+  for (const turn of JSON.parse(fs.readFileSync(scriptPath + ".turns", "utf8"))) turns.set(turn.id, turn);
+  turnCounter = turns.size;
+}
+const saveTurns = () => fs.writeFileSync(scriptPath + ".turns", JSON.stringify([...turns.values()]));
+const nextScriptedCall = (turnId, index) => {
+  const { threadId, step } = scriptedTurns.get(turnId) || {};
+  if (!step) return;
+  const call = (step.calls || [])[index];
+  if (call) {
+    write({ id: "script-" + turnId + "-" + index, method: "item/tool/call", params: { threadId, turnId, callId: "call-" + index, namespace: call.namespace, tool: call.tool, arguments: call.arguments } });
+    return;
+  }
+  if (step.hold) return;
+  const item = { type: "agentMessage", id: "message-" + turnId, text: step.answer, phase: "final_answer" };
+  const turn = turns.get(turnId);
+  turn.status = "completed";
+  turn.items.push(item);
+  saveTurns();
+  write({ method: "item/completed", params: { threadId, turnId, item } });
+  write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+};
+const startScriptedTurn = (turnId, params) => {
+  const text = params.input.map((item) => item.text || "").join("\\n");
+  turns.get(turnId).items.push({ type: "userMessage", id: "user-" + turnId, clientId: params.clientUserMessageId, content: params.input });
+  saveTurns();
+  const steps = JSON.parse(fs.readFileSync(scriptPath, "utf8"));
+  const step = steps.filter((candidate) => text.includes(candidate.when)).at(-1) || { answer: "Ok." };
+  scriptedTurns.set(turnId, { threadId: params.threadId, step });
+  setTimeout(() => nextScriptedCall(turnId, 0), 5);
 };
 const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 process.stdin.setEncoding("utf8");
@@ -127,6 +166,10 @@ process.stdin.on("data", (chunk) => {
         const match = /^research-call-(.+)-(\\d+)$/.exec(message.id);
         if (match) nextResearchCall(match[1], Number(match[2]) + 1);
       }
+      if (typeof message.id === "string" && message.id.startsWith("script-") && !message.method) {
+        const match = /^script-(.+)-(\\d+)$/.exec(message.id);
+        if (match) nextScriptedCall(match[1], Number(match[2]) + 1);
+      }
       if (typeof message.id === "string" && message.id.startsWith("setup-") && !message.method) {
         const match = /^setup-(list|propose)-(.+)$/.exec(message.id);
         const step = match && match[1];
@@ -195,6 +238,7 @@ process.stdin.on("data", (chunk) => {
           const call = JSON.parse(process.env.OPENBOT_FAKE_DYNAMIC_CALL);
           setTimeout(() => write({ id: "agent-dynamic-1", method: "item/tool/call", params: { threadId: message.params.threadId, turnId, callId: "call-dyn-1", namespace: call.namespace, tool: call.tool, arguments: call.arguments } }), 30);
         }
+        if (scriptPath) startScriptedTurn(turnId, message.params);
         if (process.env.OPENBOT_FAKE_AUTO_COMPLETE) {
           setTimeout(() => {
             const text = process.env.OPENBOT_FAKE_AUTO_COMPLETE;

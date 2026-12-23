@@ -9,7 +9,7 @@ import { templatePrompt } from "../shared/agent-setup";
 import type { AgentEvent, ConnectionSetupSnapshot, ConversationSnapshot } from "../shared/ipc";
 import {
   type AgentProviderRuntime,
-  AgentService,
+  type AgentService,
   type TurnResult,
   titleFromText,
 } from "./agent-service";
@@ -36,6 +36,7 @@ import {
   waitFor,
 } from "./testing/agent-service-fakes";
 import { copilotEvent, FAKE_COPILOT_MODELS, type FakeCopilotSdk } from "./testing/copilot-sdk-fake";
+import { memoryOffService } from "./testing/memory-off-service";
 import { WorkflowService } from "./workflow-service";
 import { WorkflowStepConversations } from "./workflow-step-conversations";
 import { WorkflowStore } from "./workflow-store";
@@ -105,7 +106,7 @@ describe.sequential("AgentService", () => {
     process.env.OPENBOT_FAKE_WARNING =
       "Skill descriptions were shortened to fit the skills context budget.";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
     await service.initialize();
@@ -125,7 +126,7 @@ describe.sequential("AgentService", () => {
 
   it("creates independent full-access threads with browser and OpenBot tools", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), () => ({
+    service = memoryOffService(store, mailbox, fakeBrowser(), () => ({
       screenRecording: true,
       accessibility: true,
     }));
@@ -194,7 +195,7 @@ describe.sequential("AgentService", () => {
   it("updates the active account and new-agent defaults with the preferred provider", async () => {
     process.env.OPENBOT_CLAUDE_PATH = await createFakeClaude(root);
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "claude");
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "claude");
 
     await service.initialize();
 
@@ -234,7 +235,7 @@ describe.sequential("AgentService", () => {
 
   it("keeps the agent model and thread when a lazy provider cannot start", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await store.getOrCreate("chief");
     await store.setThreadId("chief", "thread-codex");
@@ -251,7 +252,7 @@ describe.sequential("AgentService", () => {
   it("starts the second provider when an agent selects its model", async () => {
     process.env.OPENBOT_CLAUDE_PATH = await createFakeClaude(root);
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await store.getOrCreate("chief");
 
@@ -268,7 +269,7 @@ describe.sequential("AgentService", () => {
 
   it("starts a new thread with the persisted onboarding remit", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await store.getOrCreate("chief");
     await service.updateBot({
@@ -299,7 +300,7 @@ describe.sequential("AgentService", () => {
   it("starts a guided agent with the prompt saved at the end of its creation", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
     await service.initialize();
@@ -343,7 +344,7 @@ describe.sequential("AgentService", () => {
   it("refuses or holds messages to an agent still being created", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     const created = await service.createBot();
     await service.saveSetupStep({
@@ -390,7 +391,7 @@ describe.sequential("AgentService", () => {
     process.env.OPENBOT_FAKE_DRAFT_PROMPT =
       'Aqui está: {"prompt":"Você é o Revisor de contratos. Sempre aponte a multa."}';
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
     await service.initialize();
@@ -460,7 +461,7 @@ describe.sequential("AgentService", () => {
   it("falls back to no questions and the template when the model answers badly", async () => {
     process.env.OPENBOT_FAKE_DRAFT_QUESTIONS = "I would rather not.";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     const created = await service.createBot();
     const identity = { name: "Scout", purpose: "Researches topics" };
@@ -485,7 +486,7 @@ describe.sequential("AgentService", () => {
   it("shows an edited prompt as one update line and sends it with the next turn", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
     await service.initialize();
@@ -534,7 +535,7 @@ describe.sequential("AgentService", () => {
 
   it("queues FIFO instead of steering and pause/resume controls draining", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
     await service.initialize();
@@ -594,7 +595,7 @@ describe.sequential("AgentService", () => {
       if (measuring) lookups += 1;
       return lookups > 500 ? null : nextQueued(botId);
     };
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
     await service.initialize();
@@ -622,7 +623,7 @@ describe.sequential("AgentService", () => {
   it("waits for active queue drains before shutdown completes", async () => {
     process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY = "2000";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
 
     await service.sendMessage({ botId: "chief", text: "Stop during startup" });
@@ -636,7 +637,7 @@ describe.sequential("AgentService", () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
     process.env.OPENBOT_FAKE_CONTEXT_USAGE = "82000";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
     await service.initialize();
@@ -660,7 +661,7 @@ describe.sequential("AgentService", () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
     process.env.OPENBOT_FAKE_CONTEXT_USAGE = "79000";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await service.sendMessage({ botId: "chief", text: "Normal task" });
     await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "completed");
@@ -675,7 +676,7 @@ describe.sequential("AgentService", () => {
     process.env.OPENBOT_FAKE_CONTEXT_USAGE = "82000";
     process.env.OPENBOT_FAKE_COMPACTION_ERROR = "1";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
     await service.initialize();
@@ -704,7 +705,7 @@ describe.sequential("AgentService", () => {
     ]);
     process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS = JSON.stringify([notePath, imagePath]);
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await Promise.all([store.getOrCreate("sales-outbound"), store.getOrCreate("inbox-manager")]);
     await service.sendMessage({ botId: "chief", text: "Coordinate the team" });
@@ -790,7 +791,7 @@ describe.sequential("AgentService", () => {
   it("reliably relays a completed teammate result back through a reply chain without loops", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "AUTO_WEATHER_RESULT";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
 
     const rootMessage = await mailbox.enqueue({
@@ -845,7 +846,7 @@ describe.sequential("AgentService", () => {
   it("merges a late thread read with a newer active stream", async () => {
     process.env.OPENBOT_FAKE_THREAD_READ_DELAY = "80";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await service.sendMessage({ botId: "chief", text: "First turn" });
     await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
@@ -878,7 +879,7 @@ describe.sequential("AgentService", () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Finished despite the late response";
     process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY = "2000";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 1000);
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 1000);
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
     await service.initialize();
@@ -903,14 +904,14 @@ describe.sequential("AgentService", () => {
 
   it("resumes stored threads and does not replay an uncertain running delivery", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await service.sendMessage({ botId: "chief", text: "Remember this" });
     await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
     const threadId = (await store.getOrCreate("chief")).threadId;
     await service.stop();
 
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     expect(service.listQueue("chief").deliveries[0]?.status).toBe("interrupted");
     await service.sendMessage({ botId: "chief", text: "Continue" });
@@ -930,7 +931,7 @@ describe.sequential("AgentService", () => {
   it("unarchives a stored Codex thread and resumes the queued delivery", async () => {
     process.env.OPENBOT_FAKE_ARCHIVED_THREAD = "1";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
     await service.initialize();
@@ -939,7 +940,7 @@ describe.sequential("AgentService", () => {
     const threadId = (await store.getOrCreate("chief")).threadId;
     await service.stop();
 
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     service.on("event", (event) => events.push(event));
     await service.initialize();
     await service.sendMessage({ botId: "chief", text: "Continue" });
@@ -970,7 +971,7 @@ describe.sequential("AgentService", () => {
 
   it("deletes idle bots and refuses to orphan active work", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
 
     await store.getOrCreate("sales-outbound");
@@ -994,7 +995,7 @@ describe.sequential("AgentService standalone threads", () => {
 
   it("opens a thread with the model a new agent gets, outside the agent list", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
     await service.initialize();
@@ -1019,7 +1020,7 @@ describe.sequential("AgentService standalone threads", () => {
 
   it("names a thread from its first request, not from attachments, and keeps a manual rename", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     const thread = await service.createThread();
     const file = join(root, "precos.csv");
@@ -1056,7 +1057,7 @@ describe.sequential("AgentService standalone threads", () => {
 
   it("leaves a thread's title pending when its first message cannot be queued", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     const thread = await service.createThread();
 
@@ -1077,7 +1078,7 @@ describe.sequential("AgentService standalone threads", () => {
 
   it("counts only agents, never a thread, as owners of routines and workflow steps", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await store.getOrCreate("chief", "Chief");
     const thread = await service.createThread();
@@ -1118,7 +1119,7 @@ describe.sequential("AgentService standalone threads", () => {
   it("refuses send_message from a thread", async () => {
     process.env.OPENBOT_FAKE_AGENT_TOOL = "1";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await Promise.all([store.getOrCreate("sales-outbound"), store.getOrCreate("inbox-manager")]);
     const thread = await service.createThread();
@@ -1140,7 +1141,7 @@ describe.sequential("AgentService standalone threads", () => {
       tool: "send_message",
       arguments: { recipientBotIds: [thread.id], text: "Oi" },
     });
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await service.sendMessage({ botId: "chief", text: "Avise a thread" });
 
@@ -1151,7 +1152,7 @@ describe.sequential("AgentService standalone threads", () => {
 
   it("keeps agent and thread deletion and settings apart", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     const agent = await store.getOrCreate("chief");
     const thread = await service.createThread();
@@ -1171,7 +1172,7 @@ describe.sequential("AgentService standalone threads", () => {
 
   it("never brings a deleted thread back through a late read or stop", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     const agent = await store.getOrCreate("chief");
     const thread = await service.createThread();
@@ -1214,7 +1215,7 @@ describe.sequential("AgentService standalone threads", () => {
       }),
     );
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
@@ -1232,7 +1233,7 @@ describe.sequential("AgentService routine messages", () => {
     await store.initialize();
     await mailbox.initialize();
     await store.getOrCreate("chief");
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
 
     const input = {
       botId: "chief",
@@ -1253,7 +1254,7 @@ describe.sequential("AgentService routine messages", () => {
     await store.initialize();
     await mailbox.initialize();
     await store.getOrCreate("chief");
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     store.updatePreview = async () => {
       throw new Error("Preview disk full.");
     };
@@ -1276,7 +1277,7 @@ describe.sequential("AgentService routine messages", () => {
     await store.initialize();
     await mailbox.initialize();
     await store.getOrCreate("sales-outbound");
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.deleteBot("sales-outbound");
 
     await expect(
@@ -1293,7 +1294,7 @@ describe.sequential("AgentService routine messages", () => {
   it("reports a completed routine turn's final reply to the turn result listener once", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "ROUTINE_RESULT_TEXT";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const results: TurnResult[] = [];
     service.setTurnResultListener((result) => {
       results.push(result);
@@ -1343,7 +1344,7 @@ describe.sequential("AgentService routine messages", () => {
   it("does not wait for a slow turn result listener before the next delivery", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "ROUTINE_RESULT_TEXT";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const results: TurnResult[] = [];
     const completed: string[] = [];
     // An email send that never ends (SMTP hanging) must not hold the agent.
@@ -1379,7 +1380,7 @@ describe.sequential("AgentService routine messages", () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "PARTIAL_TEXT";
     process.env.OPENBOT_FAKE_TURN_STATUS = "failed";
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const results: TurnResult[] = [];
     service.setTurnResultListener((result) => {
       results.push(result);
@@ -1407,7 +1408,7 @@ describe.sequential("AgentService routine messages", () => {
 
   it("reports interrupted and cancelled deliveries, and a listener failure changes nothing", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const results: TurnResult[] = [];
     service.setTurnResultListener((result) => {
       results.push(result);
@@ -1457,7 +1458,7 @@ describe.sequential("AgentService routine messages", () => {
     await mailbox.markRunning(delivery.id, "turn-lost");
     await mailbox.setPaused("chief", true);
 
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const results: TurnResult[] = [];
     service.setTurnResultListener((result) => {
       results.push(result);
@@ -1493,7 +1494,7 @@ describe.sequential("AgentService connections", () => {
     ]);
     const connectionId = await seedConnection("unavailable");
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
     await service.initialize();
@@ -1557,7 +1558,7 @@ describe.sequential("AgentService connections", () => {
     process.env.OPENBOT_FAKE_MCP_CALL = mode;
     const connectionId = await seedConnection();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 300);
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 300);
     await service.initialize();
 
     const tested = await service.testConnection(connectionId);
@@ -1577,7 +1578,7 @@ describe.sequential("AgentService connections", () => {
     ]);
     const connectionId = await seedConnection();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
 
     await expect(service.testConnection(connectionId)).resolves.toMatchObject({
@@ -1589,7 +1590,7 @@ describe.sequential("AgentService connections", () => {
     process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([
       fakeServer("calendar", ["list_events"]),
     ]);
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await expect(service.testConnection(connectionId)).resolves.toMatchObject({
       state: "unavailable",
@@ -1605,7 +1606,7 @@ describe.sequential("AgentService connections", () => {
     process.env.OPENBOT_FAKE_MCP_CALL = "exit";
     const connectionId = await seedConnection();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
 
     await expect(service.testConnection(connectionId)).resolves.toMatchObject({
@@ -1636,7 +1637,7 @@ describe.sequential("AgentService connections", () => {
       arguments: { connectionId, tool: "read_document", arguments: { id: "DOC-SYNTH-42" } },
     });
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await service.sendMessage({ botId: "chief", text: "Read DOC-SYNTH-42" });
 
@@ -1704,7 +1705,7 @@ describe.sequential("AgentService connection setup assistant", () => {
       testArguments: { id: "DOC-SYNTH-42" },
     });
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const sessions: ConnectionSetupSnapshot[] = [];
     service.on("event", (event) => {
       if (event.type === "connection-setup") sessions.push(event.session);
@@ -1808,7 +1809,7 @@ describe.sequential("AgentService connection setup assistant", () => {
       testTool: "read_page",
     });
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const sessions: ConnectionSetupSnapshot[] = [];
     service.on("event", (event) => {
       if (event.type === "connection-setup") sessions.push(event.session);
@@ -1838,7 +1839,7 @@ describe.sequential("AgentService connection setup assistant", () => {
       testTool: "read_document",
     });
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     const sessions: ConnectionSetupSnapshot[] = [];
     service.on("event", (event) => {
       if (event.type === "connection-setup") sessions.push(event.session);
@@ -1881,7 +1882,7 @@ describe.sequential("AgentService connection setup assistant", () => {
       arguments: { server: "docs", testTool: "read_document" },
     });
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await service.sendMessage({ botId: "chief", text: "Try to link docs yourself" });
     await waitFor(async () =>
@@ -1893,7 +1894,7 @@ describe.sequential("AgentService connection setup assistant", () => {
     await service.stop();
 
     process.env.OPENBOT_CODEX_PATH = join(root, "missing-codex");
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await expect(service.startConnectionSetup()).rejects.toThrow(/Codex/);
   });
@@ -1917,7 +1918,7 @@ describe.sequential("AgentService delegated research (Codex)", () => {
 
   async function harness() {
     const { store, mailbox } = stores();
-    const agent = new AgentService(store, mailbox, fakeBrowser());
+    const agent = memoryOffService(store, mailbox, fakeBrowser());
     service = agent;
     const fetched: string[] = [];
     const researchStore = new ResearchStore(join(root, "user-data"));
@@ -2506,7 +2507,7 @@ async function seedConnection(state = "testing"): Promise<string> {
 describe.sequential("AgentService workflow steps (Codex)", () => {
   async function harness() {
     const { store, mailbox } = stores();
-    const agent = new AgentService(store, mailbox, fakeBrowser());
+    const agent = memoryOffService(store, mailbox, fakeBrowser());
     service = agent;
     const workflowStore = new WorkflowStore(join(root, "user-data"));
     await workflowStore.load();
@@ -2697,7 +2698,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
   it("drafts the guided creation of a Copilot agent in a tool-less session it deletes", async () => {
     const copilot = fakeCopilot();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       ...copilot.options,
     });
     await service.initialize();
@@ -2742,7 +2743,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
   it("gives a Copilot agent its edited prompt on the next message, with the update line", async () => {
     const copilot = fakeCopilot();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       ...copilot.options,
     });
     await service.initialize();
@@ -2772,7 +2773,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     const PAGE = "https://fornecedor-a.example/precos";
     const copilot = fakeCopilot();
     const { store, mailbox } = stores();
-    const agent = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    const agent = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       ...copilot.options,
     });
     service = agent;
@@ -2876,7 +2877,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     try {
       const { store, mailbox } = stores();
-      service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex");
+      service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "codex");
       await service.initialize();
 
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -2892,7 +2893,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
   it("does not start Copilot until an agent uses it, then reports its login and capabilities", async () => {
     const copilot = fakeCopilot();
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -2934,7 +2935,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
   it("starts Copilot at launch when it is preferred and gives new agents a Copilot model", async () => {
     const copilot = fakeCopilot();
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -2962,7 +2963,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       },
     });
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -2997,7 +2998,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       },
     });
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -3017,7 +3018,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
 
   it("gives new agents a ready provider's model when preferred Copilot is not installed", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot");
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot");
     await service.initialize();
 
     expect(service.getStatus().providers).toContainEqual(
@@ -3030,7 +3031,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
   it("runs a Copilot agent turn with Bastion tools and ask-user, and reports usage", async () => {
     const copilot = fakeCopilot();
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -3117,7 +3118,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
   it("continues a stored Copilot agent's native session after Bastion restarts", async () => {
     const first = fakeCopilot();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", first.options);
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "codex", first.options);
     await service.initialize();
     await store.getOrCreate("chief");
     await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
@@ -3125,7 +3126,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     await service.stop();
 
     const second = fakeCopilot();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -3149,7 +3150,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
   it("settles a Copilot delivery as interrupted when the runtime dies, and never resumes its work", async () => {
     const copilot = fakeCopilot({ healthCheckIntervalMs: 20 });
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -3219,7 +3220,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       },
     });
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -3248,7 +3249,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
   it("keeps a reply's streamed text, marked stopped, when the Copilot runtime is killed", async () => {
     const copilot = fakeCopilot();
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -3328,7 +3329,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       createClient: (cli, timeoutMs) => new CodexAppServerClient(cli.executable, timeoutMs),
     };
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: { ...copilot.options.providers, codex: slowCodex, claude: slowClaude },
     });
     const initialized = service.initialize();
@@ -3369,7 +3370,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     const runtime = copilot.options.providers?.copilot;
     if (!runtime) throw new Error("missing fake");
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: {
         copilot: {
           ...runtime,
@@ -3402,7 +3403,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       releaseRestart = resolve;
     });
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: {
         copilot: {
           ...runtime,
@@ -3499,7 +3500,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
   it("recovers as completed, with its reply, a turn the runtime finished just before it died", async () => {
     const copilot = fakeCopilot();
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -3571,7 +3572,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     let resolves = 0;
     let failStarts = false;
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: {
         copilot: {
           ...runtime,
@@ -3635,7 +3636,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       },
     });
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -3675,7 +3676,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       releaseRestart = resolve;
     });
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: {
         copilot: {
           ...runtime,
@@ -3746,7 +3747,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       release = resolve;
     });
     const { store, mailbox } = stores();
-    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+    const agents = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
       providers: {
         copilot: {
           ...runtime,
@@ -3846,7 +3847,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     const released = new Promise<void>((resolve) => {
       release = resolve;
     });
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: {
         copilot: {
           ...runtime,
@@ -3893,7 +3894,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       },
     });
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
       providers: {
         ...copilot.options.providers,
         codex: failing("Codex"),
@@ -3941,7 +3942,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       failCodex = resolve;
     });
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "claude", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "claude", {
       providers: {
         ...fakeCopilot().options.providers,
         claude: slowClaude,
@@ -3979,7 +3980,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     const copilot = fakeCopilot();
     const claude = fakeClaudeRuntime();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: {
         ...copilot.options.providers,
         claude: claude.runtime,
@@ -4022,7 +4023,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     const realCodex = process.env.OPENBOT_CODEX_PATH as string;
     const codexClients: CodexAppServerClient[] = [];
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -4057,7 +4058,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
   it("resumes an agent's queue after its provider dies mid-turn and restarts", async () => {
     const copilot = fakeCopilot({ healthCheckIntervalMs: 20 });
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -4107,7 +4108,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     const copilot = fakeCopilot();
     const claude = fakeClaudeRuntime();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: { ...copilot.options.providers, claude: claude.runtime },
     });
     const events: AgentEvent[] = [];
@@ -4139,7 +4140,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     const copilot = fakeCopilot();
     const claude = fakeClaudeRuntime();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: { ...copilot.options.providers, claude: claude.runtime },
     });
     const events: AgentEvent[] = [];
@@ -4201,7 +4202,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     if (!runtime) throw new Error("Missing Copilot runtime.");
     const allowRetry = vi.fn();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
       providers: {
         ...copilot.options.providers,
         copilot: {
@@ -4239,7 +4240,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     });
     const allowRetry = vi.fn();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: { ...copilot.options.providers, copilot: { ...runtime, resolveCli, allowRetry } },
     });
     await service.initialize().catch(() => undefined);
@@ -4271,7 +4272,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     }));
     const cancel = vi.fn();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
       providers: {
         copilot: {
           resolveCli,
@@ -4293,7 +4294,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     const copilot = fakeCopilot({ healthCheckIntervalMs: 20 });
     const claude = fakeClaudeRuntime();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: { ...copilot.options.providers, claude: claude.runtime },
     });
     const events: AgentEvent[] = [];
@@ -4375,7 +4376,7 @@ describe.sequential("AgentService fallback model", () => {
       releaseRestart = resolve;
     });
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: {
         copilot: {
           ...runtime,
@@ -4499,7 +4500,7 @@ describe.sequential("AgentService fallback model", () => {
   it("offers the switch when the provider fails a reply, and asks for a fallback when none is chosen", async () => {
     const copilot = fakeCopilot();
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -4556,7 +4557,7 @@ describe.sequential("AgentService fallback model", () => {
     const claudeRuntime = claude.runtime as AgentProviderRuntime;
     const control = { failClaude: false };
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: {
         ...copilot.options.providers,
         claude: {
@@ -4785,7 +4786,7 @@ describe.sequential("AgentService fallback model", () => {
     const copilot = fakeCopilot();
     const claude = fakeClaudeRuntime();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
       providers: { ...copilot.options.providers, claude: claude.runtime },
     });
     await service.initialize();
@@ -4979,7 +4980,7 @@ describe.sequential("AgentService fallback model", () => {
 
   it("offers nothing to an agent whose provider works", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     await store.getOrCreate("chief");
     await service.updateBot({ botId: "chief", fallbackModel: "claude-opus-5" });
@@ -4997,7 +4998,7 @@ describe.sequential("AgentService history across providers", () => {
   ) {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Codex answer";
     const { store, mailbox } = existing ?? stores();
-    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+    const agents = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
       providers: { claude: claude.runtime },
     });
     service = agents;
@@ -5413,7 +5414,7 @@ describe.sequential("AgentService provider retry cooldown", () => {
     });
     const allowRetry = vi.fn();
     const { store, mailbox } = stores();
-    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+    const agents = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
       providers: {
         copilot: {
           ...runtime,
@@ -5542,7 +5543,7 @@ describe.sequential("AgentService provider retry cooldown", () => {
     if (!runtime) throw new Error("Missing Copilot runtime.");
     const resolveCli = vi.fn(runtime.resolveCli);
     const { store, mailbox } = stores();
-    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+    const agents = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
       providers: { copilot: { ...runtime, resolveCli } },
       providerRetryCooldownMs: cooldownMs,
     });
@@ -5637,7 +5638,7 @@ describe.sequential("AgentService provider retry cooldown", () => {
       },
     });
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),

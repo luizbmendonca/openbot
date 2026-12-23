@@ -47,6 +47,7 @@ import {
   isAgentModel,
   isReasoningEffort,
   isThread,
+  MEMORY_LOOKUP_ITEM_TYPE,
 } from "../shared/ipc";
 import {
   AGENT_PROVIDER_IDS,
@@ -134,9 +135,13 @@ import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import { MemoryStore } from "./memory";
 import {
   AgentMemory,
+  MEMORY_STANDING_INSTRUCTIONS,
   MEMORY_UNAVAILABLE_CODE,
   MEMORY_UNAVAILABLE_TEXT,
 } from "./memory/agent-memory";
+import { isTimeZone, systemTimeZone, withClockLine } from "./memory/clock";
+import { memoryLookupMessage, memoryLookupTime } from "./memory/lookup-mark";
+import { BASTION_MEMORY_DYNAMIC_TOOLS, isMemoryToolCall } from "./memory/memory-tools";
 import {
   type AccountRateLimitResult,
   type AccountRateLimitsReadResult,
@@ -465,6 +470,38 @@ export interface AgentServiceOptions {
   directConnections?: DirectConnectionsOptions;
   /** Where other programs keep their MCP configuration; tests pass a temporary home. */
   programContext?: ProgramContext;
+  /**
+   * What an agent, and a standalone thread, gets of the record Bastion keeps of its conversation.
+   * `search` (the default): the memory tools, the paragraph of its instructions that tells about
+   * them, the clock line at the head of each turn, and the line its conversation shows when it
+   * looked into memory. `off`: none of that. The conversation is recorded in both.
+   */
+  memory?: { mode?: "search" | "off" };
+  /**
+   * The clock of memory, in epoch milliseconds: the times the record keeps, the clock line of each
+   * turn, the periods the memory tools read and what `currentTime/read` answers. `Date.now` when
+   * absent; tests fix it.
+   */
+  clock?: () => number;
+  /** The IANA time zone memory reads and shows dates in; the system's when absent or unknown. */
+  timeZone?: string;
+}
+
+/**
+ * The service's memory clock. A clock that was injected and fails, or gives no time, never stops
+ * a turn: the system's time stands in.
+ */
+function memoryClock(clock: (() => number) | undefined): () => number {
+  if (typeof clock !== "function") return () => Date.now();
+  return () => {
+    try {
+      const time = clock();
+      if (typeof time === "number" && Number.isFinite(time)) return time;
+    } catch {
+      // The system's time stands in.
+    }
+    return Date.now();
+  };
 }
 
 /**
@@ -554,6 +591,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    * it or fails with it; when it cannot be written, the agent's conversation says so once.
    */
   readonly #memory: AgentMemory;
+  /** Agents and standalone threads have the memory tools: false in mode `off`. */
+  readonly #memorySearch: boolean;
+  /** The clock of memory, in epoch milliseconds. Not the retry cooldown's: see `#now`. */
+  readonly #clock: () => number;
+  /** The IANA time zone memory reads and shows dates in. */
+  readonly #timeZone: string;
   readonly #browser: BrowserHost;
   readonly #connections: ConnectionsService;
   readonly #connectionSetup: ConnectionSetupSession;
@@ -656,6 +699,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#store = store;
     this.#mailbox = mailbox;
     this.#conversationLog = new ConversationLogStore(store.userDataPath);
+    this.#memorySearch = options.memory?.mode !== "off";
+    this.#clock = memoryClock(options.clock);
+    this.#timeZone = isTimeZone(options.timeZone) ? options.timeZone : systemTimeZone();
     this.#memory = new AgentMemory(new MemoryStore(store.userDataPath), {
       providerOf: (botId) => {
         const bot = this.#store.find(botId);
@@ -663,6 +709,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       },
       onUnavailable: (botId) =>
         this.#emitError(MEMORY_UNAVAILABLE_CODE, MEMORY_UNAVAILABLE_TEXT, botId),
+      now: this.#clock,
+      timeZone: this.#timeZone,
+      onLookupsRead: (botId) => this.#showMemoryLookups(botId),
     });
     this.#browser = browser;
     this.#computerUsePrerequisites = computerUsePrerequisites;
@@ -1597,6 +1646,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   async readConversation(botId: string): Promise<ConversationSnapshot> {
+    this.#requireExistingBot(botId);
+    // The lines of the turns that looked into memory come from the agent's record: it is read
+    // first, and not waited for long, so that the conversation shows them from its first reading.
+    if (this.#memorySearch) await this.#memory.lookupsReady(botId);
     const bot = this.#requireExistingBot(botId);
     const cached = this.#snapshots.get(botId);
     if (cached?.activeTurnId) return structuredClone(cached);
@@ -2277,9 +2330,24 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return { ...base, tools: [...base.tools, OPENBOT_RESEARCH_TOOL] };
   }
 
+  /**
+   * The memory tools, for the session of a conversation that has a record: an agent's or a
+   * standalone thread's own. A research child, a workflow step and a setup session never get
+   * them; nobody does in mode `off`.
+   */
+  #memoryTools(): unknown[] {
+    return this.#memorySearch ? [BASTION_MEMORY_DYNAMIC_TOOLS] : [];
+  }
+
   #developerInstructions(bot: BotSummary): string {
     const base = developerInstructions(bot, this.#store.sharedRoot);
-    return this.#research ? `${base}\n${RESEARCH_ROUTE_INSTRUCTIONS}` : base;
+    return [
+      base,
+      this.#research ? RESEARCH_ROUTE_INSTRUCTIONS : null,
+      this.#memorySearch ? MEMORY_STANDING_INSTRUCTIONS : null,
+    ]
+      .filter((part) => part !== null)
+      .join("\n");
   }
 
   /**
@@ -2783,6 +2851,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         ...BROWSER_DYNAMIC_TOOLS,
         this.#openbotTools(bot),
         BASTION_CONNECTIONS_DYNAMIC_TOOLS,
+        ...this.#memoryTools(),
       ],
     });
     const threadId = response.thread.id;
@@ -2804,6 +2873,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         ...BROWSER_DYNAMIC_TOOLS,
         this.#openbotTools(bot),
         BASTION_CONNECTIONS_DYNAMIC_TOOLS,
+        ...this.#memoryTools(),
       ],
     };
 
@@ -2869,6 +2939,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           const call = request.params;
           // Memory keeps an agent's own calls only: a setup session's thread is no agent's.
           const callerBotId = this.#threadToBot.get(call.threadId);
+          if (callerBotId && this.#memorySearch && isMemoryToolCall(call)) {
+            // A memory tool reads the record of the agent whose turn called it, whatever its
+            // arguments say, and always gets an answer: memory never fails a turn.
+            client.respond(request.id, await this.#lookUpMemory(callerBotId, call));
+            return;
+          }
           if (callerBotId) this.#memory.toolCalled(callerBotId, call);
           let result: DynamicToolResult;
           try {
@@ -2907,7 +2983,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           return;
         }
         case "currentTime/read":
-          client.respond(request.id, { currentTimeAt: Math.floor(Date.now() / 1_000) });
+          client.respond(request.id, { currentTimeAt: Math.floor(this.#clock() / 1_000) });
           return;
         default:
           client.respondError(request.id, {
@@ -2925,6 +3001,22 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }
       this.#emitError("server_request_failed", error);
     }
+  }
+
+  /**
+   * Answers a memory tool from the record of the agent whose turn called it, and shows in that
+   * turn of its conversation that memory was consulted. Never throws: a record that cannot be
+   * read gives the agent a text that says so.
+   */
+  #lookUpMemory(botId: string, call: DynamicToolCallParams): Promise<DynamicToolResult> {
+    // The lookup is counted in this very step: its line shows while it is still being answered.
+    const answer = this.#memory.lookup(botId, call);
+    try {
+      this.#showMemoryLookups(botId);
+    } catch {
+      // The line is shown again whenever the conversation is put together.
+    }
+    return answer;
   }
 
   /** Runs one Bastion tool call and returns what the agent gets back; throws what it throws. */
@@ -3217,6 +3309,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const transcriptBot = this.#store.find(bot.id) ?? bot;
       const transcript = this.#transcriptFor(transcriptBot, waitingIds);
       if (transcript.text) text = `${transcript.text}${text}`;
+      // Every turn says what time it is where the person is. The agent alone reads that line:
+      // the conversation, its log, the transcripts and memory keep the message without it.
+      if (this.#memorySearch) text = withClockLine(text, this.#clock(), this.#timeZone);
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       for (const attachment of managedAttachments) {
         input.push(
@@ -3709,12 +3804,54 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         snapshot.messages.push(mailboxMessage);
       }
     }
+    this.#syncMemoryLookups(snapshot);
     const reactions = this.#mailbox.reactionsFor(snapshot.botId);
     for (const message of snapshot.messages) {
       message.reaction = reactions.get(message.id) ?? null;
     }
     sortConversationMessages(snapshot.messages);
     if (bot) this.#captureConversation(snapshot, bot);
+  }
+
+  /**
+   * One discreet "Consulted memory" line per turn that looked into the agent's memory, with the
+   * number of lookups when there were several. The lines come from the agent's record, so a
+   * conversation read again, also after a restart, shows the same ones. They are Bastion's: never
+   * in the conversation log or in a transcript. Call it once the snapshot holds its messages.
+   */
+  #syncMemoryLookups(snapshot: ConversationSnapshot): void {
+    if (!this.#memorySearch) return;
+    const lookups = this.#memory.lookups(snapshot.botId);
+    const messages = snapshot.messages.filter(
+      (message) => message.itemType !== MEMORY_LOOKUP_ITEM_TYPE,
+    );
+    if (lookups.size) {
+      // Only the turns the conversation shows get a line: those of its messages and the one
+      // that is running.
+      const shown = new Set(messages.flatMap((message) => message.turnId ?? []));
+      if (snapshot.activeTurnId) shown.add(snapshot.activeTurnId);
+      for (const [turnId, made] of lookups) {
+        if (!shown.has(turnId)) continue;
+        const line = memoryLookupMessage(
+          turnId,
+          made.lookups,
+          memoryLookupTime(turnId, made.firstAt, messages),
+        );
+        if (line) messages.push(line);
+      }
+    }
+    snapshot.messages = messages;
+  }
+
+  /**
+   * The memory lookups known for an agent changed: a turn just made one, or those its record
+   * holds were read. Its conversation, when one is shown, gets their lines.
+   */
+  #showMemoryLookups(botId: string): void {
+    const snapshot = this.#snapshots.get(botId);
+    if (!snapshot) return;
+    this.#syncMailboxMessages(snapshot);
+    this.#emitConversation(snapshot);
   }
 
   /** One discreet "Instructions updated" line per prompt edit made after creation. */

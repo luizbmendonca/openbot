@@ -1,0 +1,485 @@
+// @vitest-environment node
+
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { INSTRUCTIONS_UPDATED_ITEM_TYPE } from "../shared/ipc";
+import { MEMORY_UNAVAILABLE_CODE, MEMORY_UNAVAILABLE_TEXT } from "./memory/agent-memory";
+import { formatMemoryStamp, localTime } from "./memory/clock";
+import { MEMORY_OUTPUT_MAX_CHARS, MEMORY_TOOL_UNAVAILABLE_TEXT } from "./memory/memory-tools";
+import { waitFor } from "./testing/agent-service-fakes";
+import {
+  attachHelpers,
+  type Bastion,
+  lookupLines,
+  MemoryBench,
+  runWorkflowStep,
+} from "./testing/memory-bench";
+import {
+  conversationLogText,
+  MEMORY_PROVIDERS,
+  type ScriptedCall,
+} from "./testing/memory-providers";
+
+/**
+ * The memory tools in a real AgentService over the four provider fakes: who gets them, what they
+ * answer, and the line the conversation shows when an agent used them.
+ */
+
+const TOOLS = ["search", "open", "timeline"];
+const ZONE = "America/Sao_Paulo";
+/** 2026-12-19 14:23, a Saturday, in São Paulo. */
+const NOW = Date.parse("2026-12-19T17:23:00Z");
+const PROTOCOL = "2026/001.234-5";
+
+let bench: MemoryBench;
+let now: number;
+const clock = () => now;
+const fixed = { clock, timeZone: ZONE };
+
+beforeEach(async () => {
+  now = NOW;
+  bench = await MemoryBench.open();
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await bench.close();
+});
+
+const search = (query: string, more: object = {}): ScriptedCall => ({
+  tool: "search",
+  arguments: { query, ...more },
+});
+/** A Bastion tool whose result names every agent: a tool result to look for later. */
+const listAgents: ScriptedCall = { namespace: "openbot", tool: "list_agents", arguments: {} };
+
+const idIn = (line: string | undefined) => Number(/#(\d+) \[/.exec(line ?? "")?.[1]);
+const lastAnswer = async (bastion: Bastion) => (await bastion.provider.answers()).at(-1);
+
+async function blockRecord(botId: string): Promise<void> {
+  await mkdir(join(bench.userData, "memory"), { recursive: true });
+  await writeFile(join(bench.userData, "memory", botId), "not a folder");
+}
+
+describe.sequential("AgentService memory tools", () => {
+  describe.each(MEMORY_PROVIDERS)("on %s", (name) => {
+    it("gives the three tools to an agent and to a standalone thread, none to a research child or a workflow step", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await bench.start(provider, fixed, attachHelpers);
+      await bastion.agent("chief");
+      await bastion.turn("chief", "Good morning");
+      const thread = await bastion.thread();
+      await bastion.turn(thread, "Good afternoon");
+      expect((await provider.sessions()).map((session) => session.memoryTools)).toEqual([
+        TOOLS,
+        TOOLS,
+      ]);
+
+      await runWorkflowStep(bastion, "chief", "Summarize the survey.");
+      expect((await provider.sessions()).map((session) => session.memoryTools)).toEqual([
+        TOOLS,
+        TOOLS,
+        [],
+      ]);
+
+      await bastion.turn("chief", "Research the price", {
+        calls: [
+          {
+            namespace: "openbot",
+            tool: "research",
+            arguments: { question: "How much?", route: "ephemeral", reason: "one page" },
+          },
+        ],
+      });
+      expect(await lastAnswer(bastion)).toMatchObject({ success: true });
+      await waitFor(async () => (await provider.sessions()).length === 4);
+      expect((await provider.sessions()).at(-1)?.memoryTools).toEqual([]);
+    });
+
+    it("finds after a restart what a tool returned, opens it, and lists the day", async () => {
+      const provider = await bench.provider(name);
+      const first = await bench.start(provider, fixed);
+      await first.agent("chief");
+      await first.store.getOrCreate("edital", `Edital ${PROTOCOL}`);
+      await first.turn("chief", "Who is there?", { calls: [listAgents], answer: "Listed." });
+      expect(await lastAnswer(first)).toMatchObject({ text: expect.stringContaining(PROTOCOL) });
+      await first.agents.stop();
+
+      now += 2 * 24 * 60 * 60_000;
+      const bastion = await bench.start(provider, fixed);
+      await bastion.turn("chief", "What was the protocol?", { calls: [search(PROTOCOL)] });
+      const found = await lastAnswer(bastion);
+      expect(found?.success).toBe(true);
+      const hits = found?.text.split("\n").filter((line) => line.startsWith("#")) ?? [];
+      expect(hits).toHaveLength(1);
+      expect(hits[0]).toContain(
+        `[${formatMemoryStamp(NOW, ZONE)}] tool openbot.list_agents result`,
+      );
+      expect(hits[0]).toContain(PROTOCOL);
+
+      await bastion.turn("chief", "Open that entry", {
+        calls: [
+          { tool: "open", arguments: { id: idIn(hits[0]) } },
+          { tool: "timeline", arguments: { from: "2026-12-19", to: "2026-12-19" } },
+        ],
+      });
+      const [opened, listed] = (await provider.answers()).slice(-2);
+      expect(opened?.success).toBe(true);
+      expect(opened?.text).toContain(PROTOCOL);
+      expect(opened?.text).toContain("tool openbot.list_agents call");
+      expect(opened?.text).toContain("Listed.");
+      const lines = listed?.text.split("\n").filter((line) => line.startsWith("#")) ?? [];
+      expect(lines.map((line) => line.replace(/^#\d+ \[[^\]]+\] /, "").split(":")[0])).toEqual([
+        "bastion",
+        "person",
+        "tool openbot.list_agents call",
+        "tool openbot.list_agents result",
+        "agent",
+      ]);
+      expect(bastion.errors()).not.toContain(MEMORY_UNAVAILABLE_CODE);
+    });
+
+    it("keeps an agent, a teammate and a thread to their own conversation, whatever the arguments", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await bench.start(provider, fixed);
+      await bastion.agent("chief");
+      await bastion.agent("sales");
+      const thread = await bastion.thread();
+      await bastion.turn("sales", "The margin is ZEBRA forty");
+      const [entry] = await bench
+        .record("sales")
+        .then((events) => events.filter((event) => event.text.includes("ZEBRA")));
+      const others = [
+        search("ZEBRA", { botId: "sales", agent: "sales", threadId: "x", userId: "sales" }),
+        { tool: "open", arguments: { id: entry?.id, botId: "sales" } },
+        { tool: "timeline", arguments: { from: "2026-12-01", botId: "../sales" } },
+      ];
+      for (const [index, botId] of ["chief", thread].entries()) {
+        await bastion.turn(botId, `Look around ${index}`, { calls: others });
+        const answers = (await provider.answers()).slice(-3).map((answer) => answer.text);
+        expect(answers[0]).toContain('Nothing found in memory for "ZEBRA"');
+        for (const answer of answers) expect(answer).not.toContain("ZEBRA forty");
+      }
+      await bastion.turn("sales", "And your own?", { calls: [search("forty")] });
+      expect((await lastAnswer(bastion))?.text).toContain("ZEBRA forty");
+    });
+
+    it("shows one line per turn while it runs, and shows it again after a re-read and a restart", async () => {
+      const provider = await bench.provider(name);
+      // The real clock, which dates the messages too: a line sorts among them by its time.
+      const bastion = await bench.start(provider, { timeZone: ZONE });
+      await bastion.agent("chief");
+      await bastion.turn("chief", "Look once", { calls: [search("ceiling")], answer: "Once." });
+      await bastion.turn("chief", "No need to look", { answer: "Right." });
+      await bastion.turn("chief", "Look three times", {
+        calls: [search("a"), search("b"), { tool: "timeline", arguments: { from: "2026-12-01" } }],
+        answer: "Thrice.",
+      });
+
+      // While each turn ran, the line stood after the person's message, before the answer came.
+      const running = bastion.events.flatMap((event) =>
+        event.type === "conversation" && event.snapshot.activeTurnId
+          ? lookupLines(event.snapshot.messages).filter(
+              (line) => line.turnId === event.snapshot.activeTurnId,
+            )
+          : [],
+      );
+      expect([...new Set(running.map((line) => line.text))]).toEqual([
+        "Consulted memory",
+        "Consulted memory (2 lookups)",
+        "Consulted memory (3 lookups)",
+      ]);
+
+      const expected = [
+        ["user", "Look once"],
+        ["system", "Consulted memory"],
+        ["assistant", "Once."],
+        ["user", "No need to look"],
+        ["assistant", "Right."],
+        ["user", "Look three times"],
+        ["system", "Consulted memory (3 lookups)"],
+        ["assistant", "Thrice."],
+      ];
+      const seen = (messages: Array<{ author: string; text: string }> = []) =>
+        messages.map((message) => [message.author, message.text]);
+      expect(seen(bastion.shown("chief")?.messages)).toEqual(expected);
+      const read = await bastion.agents.readConversation("chief");
+      expect(seen(read.messages)).toEqual(expected);
+      const lines = lookupLines(read.messages);
+      await bastion.agents.stop();
+
+      const again = await bench.start(provider, { timeZone: ZONE });
+      expect(seen((await again.agents.readConversation("chief")).messages)).toEqual(expected);
+      expect(seen((await again.agents.readConversation("chief")).messages)).toEqual(expected);
+      await again.agents.stop();
+      // Each line has its turn's id, and a time from the person's message to the first lookup.
+      const calls = (await bench.record("chief")).filter((event) => event.visibility === "trace");
+      for (const line of lines) {
+        const first = calls.find((event) => event.turnId === line.turnId);
+        const asked = read.messages.find(
+          (message) => message.turnId === line.turnId && message.author === "user",
+        );
+        expect(line.id).toBe(`memory-lookup-${first?.turnId}`);
+        expect(line.createdAt >= (asked?.createdAt ?? "9")).toBe(true);
+        expect(Date.parse(line.createdAt)).toBeLessThanOrEqual(first?.at ?? 0);
+      }
+      const log = await conversationLogText(bench.userData);
+      expect(log).toContain("Thrice.");
+      expect(log).not.toContain("Consulted memory");
+      expect(log).not.toContain("memory-lookup");
+    });
+
+    it("keeps the line in its own turn when other messages were queued while it ran", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await bench.start(provider, { timeZone: ZONE });
+      await bastion.agent("chief");
+      const texts = ["First", "Second", "Third"];
+      for (const text of texts) {
+        await provider.script({ when: text, calls: [search("x")], answer: `${text} answered` });
+      }
+      let last: string | undefined;
+      for (const text of texts) {
+        const sent = await bastion.agents.sendMessage({ botId: "chief", text });
+        last = sent.deliveries[0]?.id;
+        await new Promise((resolve) => setTimeout(resolve, 3));
+      }
+      await bastion.ended("chief", last);
+      // Read back, an answer is dated by when its message was sent: before the lookup was made.
+      const { messages } = await bastion.agents.readConversation("chief");
+      const said = messages.map((message) => message.text);
+      for (const text of texts) {
+        const line = said.indexOf(`${text} answered`) - 1;
+        expect(messages[line]).toMatchObject({
+          text: "Consulted memory",
+          turnId: messages[line + 1]?.turnId,
+        });
+        expect(said.indexOf(text)).toBeLessThan(line);
+      }
+    });
+
+    it("never returns a lookup from a later one", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await bench.start(provider, fixed);
+      await bastion.agent("chief");
+      await bastion.turn("chief", "Look for it", { calls: [search("QUOKKA")] });
+      await bastion.turn("chief", "Again", {
+        calls: [
+          search("QUOKKA"),
+          search("bastion_memory"),
+          { tool: "timeline", arguments: { from: "2026-12-19" } },
+        ],
+      });
+      const [again, tools, day] = (await provider.answers()).slice(-3);
+      expect(again?.text).toContain('Nothing found in memory for "QUOKKA"');
+      expect(tools?.text).toContain('Nothing found in memory for "bastion_memory"');
+      expect(day?.text).toContain("Look for it");
+      expect(day?.text).not.toContain("QUOKKA");
+      await bastion.agents.stop();
+      const lookups = (await bench.record("chief")).filter((event) =>
+        event.tool?.startsWith("bastion_memory."),
+      );
+      expect(lookups).toHaveLength(8);
+      expect(new Set(lookups.map((event) => event.visibility))).toEqual(new Set(["trace"]));
+      expect(new Set(lookups.map((event) => event.provider))).toEqual(new Set([provider.provider]));
+    });
+
+    it("gives an agent that already has a session the tools without a reset", async () => {
+      const provider = await bench.provider(name);
+      const before = await bench.start(provider, { ...fixed, memory: { mode: "off" } });
+      await before.agent("chief");
+      await before.turn("chief", "The code is WOMBAT");
+      const threadId = before.store.find("chief")?.threadId;
+      expect(threadId).toBeTruthy();
+      expect((await provider.sessions()).map((session) => session.memoryTools)).toEqual([[]]);
+      await before.agents.stop();
+
+      const bastion = await bench.start(provider, fixed);
+      await bastion.turn("chief", "Which code?", {
+        calls: [search("WOMBAT", { types: ["person"] })],
+      });
+      expect(await provider.sessions()).toMatchObject([
+        { how: "started", memoryTools: [] },
+        { how: "resumed", id: threadId, memoryTools: TOOLS },
+      ]);
+      expect(bastion.store.find("chief")?.threadId).toBe(threadId);
+      expect((await lastAnswer(bastion))?.text).toContain("The code is WOMBAT");
+      const { messages } = await bastion.agents.readConversation("chief");
+      expect(messages.map((message) => message.itemType)).not.toContain(
+        INSTRUCTIONS_UPDATED_ITEM_TYPE,
+      );
+    });
+
+    it("answers softly, ends the turn and warns once when the record cannot be read", async () => {
+      const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const provider = await bench.provider(name);
+      await blockRecord("chief");
+      const bastion = await bench.start(provider, fixed);
+      await bastion.agent("chief");
+      await bastion.turn("chief", "Look for the PRIVATE-WORD", {
+        calls: [search("PRIVATE-WORD"), { tool: "open", arguments: { id: 1 } }],
+        answer: "I could not check.",
+      });
+      expect(await provider.answers()).toEqual([
+        { text: MEMORY_TOOL_UNAVAILABLE_TEXT, success: false },
+        { text: MEMORY_TOOL_UNAVAILABLE_TEXT, success: false },
+      ]);
+      expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("I could not check.");
+      await bastion.agents.stop();
+      expect(
+        bastion.events.filter(
+          (event) => event.type === "error" && event.code === MEMORY_UNAVAILABLE_CODE,
+        ),
+      ).toEqual([
+        {
+          type: "error",
+          botId: "chief",
+          code: MEMORY_UNAVAILABLE_CODE,
+          message: MEMORY_UNAVAILABLE_TEXT,
+        },
+      ]);
+      expect(JSON.stringify(warned.mock.calls)).not.toMatch(/PRIVATE-WORD|chief/);
+    });
+
+    it("offers nothing and shows nothing in mode off, and still records", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await bench.start(provider, { ...fixed, memory: { mode: "off" } });
+      await bastion.agent("chief");
+      await bastion.turn("chief", "Remember the ceiling", { answer: "Noted." });
+      const thread = await bastion.thread();
+      await bastion.turn(thread, "Good afternoon");
+      expect((await provider.sessions()).flatMap((session) => session.memoryTools)).toEqual([]);
+      const { messages } = await bastion.agents.readConversation("chief");
+      expect(messages.map((message) => message.text)).toEqual(["Remember the ceiling", "Noted."]);
+      await bastion.agents.stop();
+      const said = (await bench.record("chief")).filter((event) => event.kind !== "marker");
+      expect(said.map((event) => event.text)).toEqual(["Remember the ceiling", "Noted."]);
+    });
+  });
+
+  it("gives none to the connection setup assistant (Codex)", async () => {
+    process.env.OPENBOT_FAKE_SETUP_TOOL = "list";
+    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([
+      { name: "docs", pluginId: null, tools: {}, serverInfo: { name: "docs" }, authStatus: "none" },
+    ]);
+    const provider = await bench.provider("codex");
+    const bastion = await bench.start(provider, fixed);
+    await bastion.agents.startConnectionSetup();
+    await bastion.agents.sendConnectionSetupMessage("Use the docs MCP from Codex");
+    await waitFor(async () => (await provider.turnTexts()).length === 1);
+    expect(await provider.sessions()).toMatchObject([{ how: "started", memoryTools: [] }]);
+    expect((await provider.sessions())[0]?.instructions).not.toContain("bastion_memory");
+    expect((await provider.turnTexts())[0]).not.toContain("[Bastion clock]");
+  });
+
+  it("shows the line while a turn is still running, and refuses to invent one for others (Codex)", async () => {
+    const provider = await bench.provider("codex");
+    const bastion = await bench.start(provider, fixed);
+    await bastion.agent("chief");
+    await provider.script({ when: "Keep going", calls: [search("ceiling")], hold: true });
+    const sent = await bastion.agents.sendMessage({ botId: "chief", text: "Keep going" });
+    await waitFor(async () => (await provider.answers()).length === 1);
+    const live = await bastion.agents.readConversation("chief");
+    expect(live.activeTurnId).toBe("turn-1");
+    expect(lookupLines(live.messages)).toMatchObject([
+      { id: "memory-lookup-turn-1", turnId: "turn-1", text: "Consulted memory" },
+    ]);
+    expect(sent.deliveries).toHaveLength(1);
+    await bastion.agents.interrupt("chief", "turn-1");
+    await waitFor(() => !bastion.shown("chief")?.activeTurnId);
+    expect(lookupLines(bastion.shown("chief")?.messages)).toHaveLength(1);
+  });
+
+  it("answers what is not there, no date and no entry with the fixed texts, never over the cap (Codex)", async () => {
+    const provider = await bench.provider("codex");
+    const bastion = await bench.start(provider, fixed);
+    await bastion.agent("chief");
+    const long = `LONG ${"palavra ".repeat(8_000)}FIM`;
+    await bastion.turn("chief", long);
+    const entry = (await bench.record("chief")).find((event) => event.text === long);
+    await bastion.turn("chief", "Try everything", {
+      calls: [
+        search("inexistente"),
+        search("palavra", { from: "19/12/2026" }),
+        { tool: "open", arguments: { id: 999_999 } },
+        { tool: "timeline", arguments: { from: "2020-01-01", to: "2020-01-02" } },
+        { tool: "open", arguments: { id: entry?.id } },
+        { tool: "open", arguments: { id: entry?.id, offset: 64_000 } },
+        { tool: "forget", arguments: {} },
+      ],
+    });
+    const answers = await provider.answers();
+    expect(answers[0]?.text).toMatch(/^Nothing found in memory for "inexistente"/);
+    expect(answers[1]).toEqual({
+      success: false,
+      text: 'Invalid date "19/12/2026". Use YYYY-MM-DD or YYYY-MM-DDTHH:mm (local time).',
+    });
+    expect(answers[2]).toEqual({ success: false, text: "No entry #999999 in memory." });
+    expect(answers[3]?.text).toContain("Nothing in memory between 2020-01-01 and 2020-01-02.");
+    expect(answers[4]?.text).toContain("LONG palavra");
+    expect(answers[4]?.text).toMatch(/offset/);
+    expect(answers[5]?.text).toContain("FIM");
+    expect(answers[6]?.success).toBe(false);
+    for (const answer of answers) {
+      expect(answer.text.length).toBeLessThanOrEqual(MEMORY_OUTPUT_MAX_CHARS);
+    }
+    // Every one of them was answered as a tool, never refused as a request.
+    expect(answers).toHaveLength(7);
+  });
+
+  it("refuses a memory call in mode off as main does, and shows no line for lookups made before (Codex)", async () => {
+    const provider = await bench.provider("codex");
+    const first = await bench.start(provider, fixed);
+    await first.agent("chief");
+    await first.turn("chief", "Look once", { calls: [search("x")] });
+    await first.agents.stop();
+    const bastion = await bench.start(provider, { ...fixed, memory: { mode: "off" } });
+    await bastion.turn("chief", "Look anyway", { calls: [search("Look")] });
+    expect(await lastAnswer(bastion)).toMatchObject({ success: false });
+    expect((await lastAnswer(bastion))?.text).not.toContain("Memory is unavailable");
+    const { messages } = await bastion.agents.readConversation("chief");
+    expect(messages.map((message) => message.text)).toEqual([
+      "Look once",
+      "Ok.",
+      "Look anyway",
+      "Ok.",
+    ]);
+  });
+
+  it("lets Claude find after a switch what a tool returned on Codex, with the switch in the timeline", async () => {
+    const codex = await bench.provider("codex");
+    const claude = await bench.provider("claude");
+    const bastion = await bench.start(codex, { ...claude.options, ...fixed });
+    await bastion.agent("chief");
+    await bastion.store.getOrCreate("edital", `Edital ${PROTOCOL}`);
+    await bastion.turn("chief", "Who is there?", {
+      calls: [listAgents, search("nothing yet")],
+      answer: "Listed.",
+    });
+    await bastion.agents.updateBot({ botId: "chief", model: claude.model });
+    await bastion.turn(
+      "chief",
+      "What was the protocol?",
+      {
+        calls: [
+          search(PROTOCOL),
+          { tool: "timeline", arguments: { from: localTime(NOW, ZONE).date } },
+        ],
+      },
+      claude,
+    );
+    const [found, day] = await claude.answers();
+    expect(found?.text).toMatch(/tool openbot\.list_agents result: .*2026\/001\.234-5/);
+    expect(day?.text).toContain("Switched from Codex");
+    // The transcript Claude was handed says what was said, not that memory was consulted.
+    const [handed] = await claude.turnTexts();
+    expect(handed).toContain("<transcript>");
+    expect(handed).toContain("Listed.");
+    expect(handed).not.toContain("Consulted memory");
+    const { messages } = await bastion.agents.readConversation("chief");
+    expect(lookupLines(messages).map((line) => line.text)).toEqual([
+      "Consulted memory",
+      "Consulted memory (2 lookups)",
+    ]);
+  });
+});

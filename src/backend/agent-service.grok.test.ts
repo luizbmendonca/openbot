@@ -7,12 +7,13 @@ import { RequestError } from "@agentclientprotocol/sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentEvent } from "../shared/ipc";
 import { AcpAgentClient, type AcpAgentProfile } from "./acp-client";
-import { AgentService, type AgentServiceOptions } from "./agent-service";
+import type { AgentService, AgentServiceOptions } from "./agent-service";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
 import { GROK_ACP_PROFILE } from "./grok-agent";
 import { MailboxStore } from "./mailbox-store";
 import { FakeAcpAgent, textChunk, toolCallUpdate } from "./testing/acp-agent-fake";
+import { memoryOffService } from "./testing/memory-off-service";
 
 let root: string;
 let service: AgentService | null = null;
@@ -125,7 +126,7 @@ async function waitFor(check: () => boolean | undefined): Promise<void> {
 describe.sequential("AgentService with Grok", () => {
   it("reports Grok as not installed, with how to install it, without starting anything", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     expect(service.getStatus().providers).toContainEqual(
       expect.objectContaining({
@@ -140,7 +141,7 @@ describe.sequential("AgentService with Grok", () => {
   it("asks a signed-out person to run `grok login` and never runs agents on Grok", async () => {
     const grok = fakeGrok({}, [{ id: "grok.com", name: "Grok" }]);
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", grok.options);
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "codex", grok.options);
     await service.initialize();
     await expect(service.checkProvider("grok")).resolves.toMatchObject({
       state: "sign-in-required",
@@ -153,7 +154,7 @@ describe.sequential("AgentService with Grok", () => {
   it("runs a Grok agent turn with Bastion tools over MCP and ask-user", async () => {
     const grok = fakeGrok();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "grok", grok.options);
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "grok", grok.options);
     const events: AgentEvent[] = [];
     service.on("event", (event) => events.push(event));
     let listed: string[] = [];
@@ -216,7 +217,7 @@ describe.sequential("AgentService with Grok", () => {
       throw new RequestError(-32000, limit);
     };
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "grok", grok.options);
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "grok", grok.options);
     const grokStatus = () => service?.getStatus().providers?.find((p) => p.id === "grok");
     await service.initialize();
     await store.getOrCreate("chief");
@@ -231,7 +232,7 @@ describe.sequential("AgentService with Grok", () => {
   it("settles a delivery cut off by a dying Grok CLI as interrupted, without resending it", async () => {
     const grok = fakeGrok();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "grok", grok.options);
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "grok", grok.options);
     grok.agent.onPrompt = async (context) => {
       await context.update(textChunk("Finished before the crash."));
       return new Promise(() => undefined);
@@ -257,7 +258,7 @@ describe.sequential("AgentService with Grok", () => {
   it("removes a deleted agent's Grok turn ledger", async () => {
     const grok = fakeGrok();
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "grok", grok.options);
+    service = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "grok", grok.options);
     await service.initialize();
     await store.getOrCreate("scout");
     await service.updateBot({ botId: "scout", model: "grok:auto" });

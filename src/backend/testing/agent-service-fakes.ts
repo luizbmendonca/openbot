@@ -28,10 +28,16 @@ export function fakeClaudeRuntime(root: string) {
     clients: [] as Array<EventEmitter & AgentClientLike>,
     client: null as (EventEmitter & AgentClientLike) | null,
     threadId: "claude-thread",
+    /** Each thread/start gives a thread of its own, instead of `threadId` for all of them. */
+    ownThreads: false,
     turns: [] as string[],
-    /** The turns thread/read returns. */
+    /** The turns thread/read returns; one that names a `threadId` belongs to that thread only. */
     readTurns: [] as unknown[],
     responses: [] as Array<{ id: unknown; result: unknown }>,
+    /** The requests Bastion refused, which the tool that made them reports as a failure. */
+    refusals: [] as Array<{ id: unknown; error: unknown }>,
+    /** When set, plays each turn once turn/start was answered, as a scripted Claude would. */
+    onTurn: null as ((turnId: string, params: unknown) => Promise<void>) | null,
     /** When set, turn/start is recorded but answers only once this settles. */
     turnStartGate: null as Promise<void> | null,
     /** When set, thread/read answers only once this settles. */
@@ -65,11 +71,18 @@ export function fakeClaudeRuntime(root: string) {
               return { data: [] };
             case "thread/resume":
               if (state.resumeError) throw state.resumeError;
-              return { thread: { id: state.threadId } };
-            case "thread/start":
-              return { thread: { id: state.threadId } };
+              return { thread: { id: state.ownThreads ? threadOf(params) : state.threadId } };
+            case "thread/start": {
+              if (!state.ownThreads) return { thread: { id: state.threadId } };
+              const started = state.requests.filter((request) => request.method === method);
+              return { thread: { id: `claude-thread-${started.length}` } };
+            }
             case "thread/read": {
-              const thread = { id: state.threadId, turns: state.readTurns };
+              const id = state.ownThreads ? threadOf(params) : state.threadId;
+              const thread = {
+                id,
+                turns: state.readTurns.filter((turn) => [undefined, id].includes(threadOf(turn))),
+              };
               state.reads += 1;
               if (state.readGate) await state.readGate;
               return { thread };
@@ -78,6 +91,7 @@ export function fakeClaudeRuntime(root: string) {
               const id = `claude-turn-${state.turns.length + 1}`;
               state.turns.push(id);
               if (state.turnStartGate) await state.turnStartGate;
+              if (state.onTurn) setTimeout(() => void state.onTurn?.(id, params), 5);
               return { turn: { id, status: "inProgress" } };
             }
             default:
@@ -88,7 +102,9 @@ export function fakeClaudeRuntime(root: string) {
         respond(id: unknown, result: unknown) {
           state.responses.push({ id, result });
         },
-        respondError() {},
+        respondError(id: unknown, error: unknown) {
+          state.refusals.push({ id, error });
+        },
       });
       state.clients.push(client);
       state.client = client;
@@ -96,6 +112,10 @@ export function fakeClaudeRuntime(root: string) {
     },
   };
   return state;
+}
+
+function threadOf(value: unknown): string | undefined {
+  return (value as { threadId?: string } | undefined)?.threadId;
 }
 
 /** The text of each turn the fake Claude runtime was asked to start, in order. */

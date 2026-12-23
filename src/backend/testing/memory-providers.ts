@@ -1,0 +1,383 @@
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { SessionConfig } from "@github/copilot-sdk";
+import type { AgentModelId } from "../../shared/ipc";
+import type { AgentProvider } from "../agent-client";
+import type { AgentServiceOptions } from "../agent-service";
+import { BASTION_MEMORY_NAMESPACE } from "../memory/memory-tools";
+import { textChunk } from "./acp-agent-fake";
+import {
+  fakeAcp,
+  fakeClaudeRuntime,
+  fakeCopilot,
+  protocolMessages,
+  turnText,
+  waitFor,
+} from "./agent-service-fakes";
+import { copilotEvent } from "./copilot-sdk-fake";
+
+/**
+ * The four provider fakes behind one script, for tests that ask the same of every provider: a turn
+ * is played by its script (tool calls, one after the other, then an answer), and what Bastion gave
+ * the provider is read back in one shape. Each fake keeps its history the way its provider does,
+ * so a conversation can be read again, also by a Bastion that restarted.
+ */
+
+export interface ScriptedCall {
+  tool: string;
+  arguments: unknown;
+  /** `bastion_memory` when absent. */
+  namespace?: string;
+}
+
+export interface ScriptedTurn {
+  /** The turn whose text holds this is played by this script; the last script given wins. */
+  when: string;
+  calls?: ScriptedCall[];
+  answer?: string;
+  /** The turn makes its calls and stays running. */
+  hold?: boolean;
+}
+
+/** What a session was opened with. */
+export interface OpenedSession {
+  how: "started" | "resumed";
+  id: string | null;
+  /** The names of its memory tools, as the provider got them. */
+  memoryTools: string[];
+  /** The standing instructions it was given. */
+  instructions: string;
+}
+
+export interface ToolAnswer {
+  text: string;
+  success: boolean;
+}
+
+export interface MemoryProvider {
+  provider: AgentProvider;
+  model: AgentModelId;
+  options: AgentServiceOptions;
+  script(turn: ScriptedTurn): Promise<void>;
+  /** The text of every turn as Bastion composed it, in order. */
+  turnTexts(): Promise<string[]>;
+  /** What each scripted call was answered, in order. */
+  answers(): Promise<ToolAnswer[]>;
+  sessions(): Promise<OpenedSession[]>;
+}
+
+export const MEMORY_PROVIDERS = ["codex", "claude", "copilot", "gemini"] as const;
+
+const DEFAULT_ANSWER = "Ok.";
+
+function stepFor(scripts: ScriptedTurn[], text: string): ScriptedTurn {
+  return scripts.filter((script) => text.includes(script.when)).at(-1) ?? { when: "" };
+}
+
+const bridged = (call: ScriptedCall) =>
+  `${call.namespace ?? BASTION_MEMORY_NAMESPACE}__${call.tool}`;
+
+/** The memory tools among the namespaces of a thread/start or thread/resume request. */
+function namespaceTools(params: unknown): string[] {
+  const { dynamicTools = [] } = (params ?? {}) as {
+    dynamicTools?: Array<{ name: string; tools?: Array<{ name: string }> }>;
+  };
+  return dynamicTools
+    .filter((namespace) => namespace.name === BASTION_MEMORY_NAMESPACE)
+    .flatMap((namespace) => (namespace.tools ?? []).map((tool) => tool.name));
+}
+
+/** The memory tools among the names a bridge gives: `bastion_memory__search`. */
+function bridgedTools(names: string[]): string[] {
+  const prefix = `${BASTION_MEMORY_NAMESPACE}__`;
+  return names.filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length));
+}
+
+function openedSession(request: { method?: unknown; params?: unknown }): OpenedSession {
+  const params = request.params as { threadId?: string; developerInstructions?: string };
+  return {
+    how: request.method === "thread/start" ? "started" : "resumed",
+    id: params.threadId ?? null,
+    memoryTools: namespaceTools(params),
+    instructions: params.developerInstructions ?? "",
+  };
+}
+
+const opensSession = (request: { method?: unknown }) =>
+  request.method === "thread/start" || request.method === "thread/resume";
+
+function dynamicAnswer(result: unknown): ToolAnswer {
+  const { contentItems = [], success } = result as {
+    contentItems?: Array<{ text?: string }>;
+    success?: boolean;
+  };
+  return {
+    text: contentItems.map((item) => item.text ?? "").join("\n"),
+    success: success !== false,
+  };
+}
+
+/** Codex: the scripted App Server behind OPENBOT_CODEX_PATH (see ./codex-fake). */
+async function codex(root: string): Promise<MemoryProvider> {
+  const logPath = process.env.OPENBOT_FAKE_CODEX_LOG as string;
+  const scriptPath = join(root, "codex-script.json");
+  const scripts: ScriptedTurn[] = [];
+  await writeFile(scriptPath, "[]");
+  process.env.OPENBOT_FAKE_TURN_SCRIPT = scriptPath;
+  return {
+    provider: "codex",
+    model: "gpt-5.6-luna",
+    options: {},
+    async script(turn) {
+      scripts.push(turn);
+      const steps = scripts.map((script) => ({
+        ...script,
+        answer: script.answer ?? DEFAULT_ANSWER,
+        calls: script.calls?.map((call) => ({ namespace: BASTION_MEMORY_NAMESPACE, ...call })),
+      }));
+      await writeFile(scriptPath, JSON.stringify(steps));
+    },
+    turnTexts: async () =>
+      (await protocolMessages(logPath))
+        .filter((message) => message.method === "turn/start")
+        .map((message) => turnText(message.params)),
+    answers: async () =>
+      (await protocolMessages(logPath)).flatMap((message) => {
+        if (message.method || !String(message.id).startsWith("script-")) return [];
+        const { error } = message as { error?: { message: string } };
+        return [error ? { text: error.message, success: false } : dynamicAnswer(message.result)];
+      }),
+    sessions: async () => (await protocolMessages(logPath)).filter(opensSession).map(openedSession),
+  };
+}
+
+/** Claude: the runtime of ./agent-service-fakes, one thread per session. */
+function claude(root: string): MemoryProvider {
+  const fake = fakeClaudeRuntime(root);
+  const scripts: ScriptedTurn[] = [];
+  const answers: ToolAnswer[] = [];
+  fake.ownThreads = true;
+  fake.onTurn = async (turnId, params) => {
+    const client = fake.client;
+    const { threadId, input, clientUserMessageId } = params as Record<string, unknown>;
+    const step = stepFor(scripts, turnText(params));
+    const items: unknown[] = [
+      { type: "userMessage", id: `user-${turnId}`, clientId: clientUserMessageId, content: input },
+    ];
+    const turn = { id: turnId, threadId, status: "inProgress", items };
+    fake.readTurns.push(turn);
+    for (const [index, call] of (step.calls ?? []).entries()) {
+      const id = `script-${turnId}-${index}`;
+      client?.emit("request", {
+        id,
+        method: "item/tool/call",
+        params: {
+          threadId,
+          turnId,
+          callId: `call-${index}`,
+          namespace: call.namespace ?? BASTION_MEMORY_NAMESPACE,
+          tool: call.tool,
+          arguments: call.arguments,
+        },
+      });
+      const answer = () => fake.responses.find((response) => response.id === id);
+      const refusal = () => fake.refusals.find((refused) => refused.id === id);
+      await waitFor(() => Boolean(answer() ?? refusal()));
+      const answered = answer();
+      answers.push(
+        answered
+          ? dynamicAnswer(answered.result)
+          : { text: String((refusal()?.error as Error | undefined)?.message), success: false },
+      );
+    }
+    if (step.hold) return;
+    const item = {
+      id: `${turnId}:assistant`,
+      type: "agentMessage",
+      text: step.answer ?? DEFAULT_ANSWER,
+    };
+    turn.status = "completed";
+    items.push(item);
+    client?.emit("notification", { method: "item/completed", params: { threadId, turnId, item } });
+    client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId, turn: { id: turnId, status: "completed" } },
+    });
+  };
+  return {
+    provider: "claude",
+    model: "claude-opus-5",
+    options: { providers: { claude: fake.runtime } },
+    script: async (turn) => {
+      scripts.push(turn);
+    },
+    turnTexts: async () =>
+      fake.requests
+        .filter((request) => request.method === "turn/start")
+        .map((request) => turnText(request.params)),
+    answers: async () => answers,
+    sessions: async () => fake.requests.filter(opensSession).map(openedSession),
+  };
+}
+
+/** Copilot: the real adapter over the fake SDK. */
+function copilot(root: string): MemoryProvider {
+  const scripts: ScriptedTurn[] = [];
+  const answers: ToolAnswer[] = [];
+  const sent: string[] = [];
+  const opened: OpenedSession[] = [];
+  /** The events of each session, which outlive the runtime. */
+  const histories = new Map<string, ReturnType<typeof copilotEvent>[]>();
+  const fake = fakeCopilot(root, {
+    configure: (sdk) => {
+      const attend = async (
+        how: OpenedSession["how"],
+        id: string,
+        config: Pick<SessionConfig, "tools" | "systemMessage">,
+        open: () => ReturnType<typeof sdk.createSession>,
+      ) => {
+        const history = histories.get(id) ?? [];
+        histories.set(id, history);
+        opened.push({
+          how,
+          id,
+          memoryTools: bridgedTools((config.tools ?? []).map((tool) => tool.name)),
+          instructions: (config.systemMessage as { content?: string } | undefined)?.content ?? "",
+        });
+        const session = (await open()) as unknown as (typeof sdk.sessions)[number];
+        session.getEvents = async () => history;
+        const send = session.send.bind(session);
+        session.send = async (options) => {
+          const messageId = await send(options);
+          sent.push(options.prompt);
+          history.push(
+            copilotEvent("user.message", {
+              content: options.prompt,
+              clientTurnId: options.clientTurnId,
+            }),
+          );
+          setTimeout(() => void play(options.prompt), 5);
+          return messageId;
+        };
+        const play = async (prompt: string) => {
+          const step = stepFor(scripts, prompt);
+          for (const [index, call] of (step.calls ?? []).entries()) {
+            const name = bridged(call);
+            const tool = config.tools?.find((candidate) => candidate.name === name);
+            const result = (await tool?.handler?.(call.arguments, {
+              sessionId: id,
+              toolCallId: `call-${sent.length}-${index}`,
+              toolName: name,
+              arguments: call.arguments,
+            })) as { textResultForLlm?: string; resultType?: string } | undefined;
+            answers.push({
+              text: result?.textResultForLlm ?? `no tool ${name}`,
+              success: result?.resultType === "success",
+            });
+          }
+          if (step.hold) return;
+          const answer = copilotEvent("assistant.message", {
+            messageId: `answer-${sent.length}`,
+            content: step.answer ?? DEFAULT_ANSWER,
+          });
+          history.push(answer);
+          session.emit(answer);
+          session.emit(copilotEvent("session.idle", {}));
+        };
+        return session;
+      };
+      const create = sdk.createSession.bind(sdk);
+      const resume = sdk.resumeSession.bind(sdk);
+      sdk.createSession = (config) =>
+        attend("started", config.sessionId ?? "generated", config, () => create(config));
+      sdk.resumeSession = (id, config) => attend("resumed", id, config, () => resume(id, config));
+    },
+  });
+  return {
+    provider: "copilot",
+    model: "copilot:auto",
+    options: fake.options,
+    script: async (turn) => {
+      scripts.push(turn);
+    },
+    turnTexts: async () => sent,
+    answers: async () => answers,
+    sessions: async () => opened,
+  };
+}
+
+/** The block of standing instructions the ACP adapter puts before a session's first message. */
+const ACP_INSTRUCTIONS = /^<bastion-instructions>\n([\s\S]*?)\n<\/bastion-instructions>\n\n/;
+
+/**
+ * Gemini over ACP: the real adapter over the fake agent. A session's tools and instructions are
+ * known at its first message: the agent asks the bridge for the tools, and the instructions come
+ * inside the message.
+ */
+function gemini(root: string): MemoryProvider {
+  const scripts: ScriptedTurn[] = [];
+  const answers: ToolAnswer[] = [];
+  const sent: string[] = [];
+  const opened: OpenedSession[] = [];
+  const fake = fakeAcp(root);
+  const seen = new Set<string>();
+  fake.agent.onPrompt = async (context) => {
+    const instructions = ACP_INSTRUCTIONS.exec(context.text)?.[1];
+    const text = context.text.replace(ACP_INSTRUCTIONS, "");
+    sent.push(text);
+    const { tools } = (await context.listTools()) as { tools: Array<{ name: string }> };
+    if (instructions !== undefined || !seen.has(context.sessionId)) {
+      opened.push({
+        how: seen.has(context.sessionId) ? "resumed" : "started",
+        id: context.sessionId,
+        memoryTools: bridgedTools(tools.map((tool) => tool.name)),
+        instructions: instructions ?? "",
+      });
+      seen.add(context.sessionId);
+    }
+    const step = stepFor(scripts, text);
+    for (const call of step.calls ?? []) {
+      try {
+        const result = (await context.callTool(bridged(call), call.arguments)) as {
+          content: Array<{ text?: string }>;
+          isError?: boolean;
+        };
+        answers.push({
+          text: result.content.map((item) => item.text ?? "").join("\n"),
+          success: result.isError !== true,
+        });
+      } catch (error) {
+        answers.push({ text: String(error), success: false });
+      }
+    }
+    if (step.hold) await context.cancelled;
+    else await context.update(textChunk(step.answer ?? DEFAULT_ANSWER));
+    return "end_turn";
+  };
+  return {
+    provider: "gemini",
+    model: "gemini:auto",
+    options: fake.options,
+    script: async (turn) => {
+      scripts.push(turn);
+    },
+    turnTexts: async () => sent,
+    answers: async () => answers,
+    sessions: async () => opened,
+  };
+}
+
+/** A fake of this provider, on the test's temporary folder. */
+export async function memoryProvider(
+  name: (typeof MEMORY_PROVIDERS)[number],
+  root: string,
+): Promise<MemoryProvider> {
+  if (name === "codex") return codex(root);
+  if (name === "claude") return claude(root);
+  return name === "copilot" ? copilot(root) : gemini(root);
+}
+
+/** The conversation log of a profile as it is on disk. */
+export async function conversationLogText(userData: string): Promise<string> {
+  return readFile(join(userData, "conversation-log.json"), "utf8").catch(() => "");
+}

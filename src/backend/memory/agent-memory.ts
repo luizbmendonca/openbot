@@ -11,6 +11,7 @@ import {
   isRecord,
   type RequestId,
 } from "../protocol";
+import { CLOCK_LINE_PREFIX, isTimeZone, systemTimeZone } from "./clock";
 import {
   type MemoryActor,
   type MemoryEventInput,
@@ -23,6 +24,13 @@ import {
   toolResultKey,
   visibilityFor,
 } from "./events";
+import {
+  BASTION_MEMORY_NAMESPACE,
+  isMemoryToolCall,
+  MEMORY_TOOL_UNAVAILABLE_TEXT,
+  type MemoryToolOutcome,
+  runMemoryTool,
+} from "./memory-tools";
 import { MemoryUnavailableError, type Registro } from "./registro";
 
 /**
@@ -33,6 +41,10 @@ import { MemoryUnavailableError, type Registro } from "./registro";
  * queues it and returns; the event is written afterwards, in call order. No method throws. When a
  * record cannot be written, the events of that moment are lost, the person is told once, and the
  * turn goes on as if memory did not exist.
+ *
+ * It also answers the memory tools an agent calls (`lookup`), always from that agent's own record,
+ * and tells which turns looked into memory (`lookups`), for the line the conversation shows. A
+ * lookup is the one thing of a turn that waits for memory: for its own answer, and not for long.
  */
 
 /** The code of the error event that says an agent's memory record cannot be written. */
@@ -48,14 +60,43 @@ export const MEMORY_SECRET_PLACEHOLDER = "[secret]";
 export const MEMORY_PROMPT_TOOL = "ask_user";
 
 /**
+ * What the standing instructions of an agent, and of a standalone thread, say about its memory
+ * and about the clock line that heads each message. Sessions that are neither (a research child,
+ * a workflow step, a setup assistant) have no memory tools and never get it.
+ */
+export const MEMORY_STANDING_INSTRUCTIONS = `Bastion keeps a searchable, dated record of this whole conversation, tool results included. Your context may have been shortened: before saying you do not remember, or when something from earlier seems missing, use ${BASTION_MEMORY_NAMESPACE}.search, then ${BASTION_MEMORY_NAMESPACE}.open for a full entry or ${BASTION_MEMORY_NAMESPACE}.timeline for a period. Say when the information is from and where it came from; if nothing is found, say so and do not guess. Each message starts with a ${CLOCK_LINE_PREFIX} line with the current local date and time; the person did not write it.`;
+
+/**
+ * The longest a memory tool waits for its answer. A record answers in milliseconds; one that does
+ * not open in this time counts as unavailable, so a lookup never holds its turn for long.
+ */
+export const MEMORY_LOOKUP_TIMEOUT_MS = 10_000;
+
+/**
+ * The longest the reading of a conversation waits for the lookups its record holds. They are
+ * read in milliseconds; when they are not, the conversation is shown without them and gets their
+ * lines once they are read.
+ */
+export const MEMORY_LOOKUPS_READ_WAIT_MS = 2_000;
+
+/**
  * The provider that completes each answer by itself. The others complete their one answer in the
  * same step as the turn, whatever the turn's status: see `turnEnded`.
  */
 const ANSWER_COMPLETING_PROVIDER = "codex";
 
+/**
+ * What AgentMemory needs of an agent's record: it writes events, answers the memory tools and
+ * reads back which turns looked into memory.
+ */
+export type AgentMemoryRegistro = Pick<
+  Registro,
+  "append" | "search" | "open" | "timeline" | "summary" | "events"
+>;
+
 /** What AgentMemory needs of the memory store; MemoryStore provides it. */
 export interface AgentMemoryStore {
-  registro(botId: string): Promise<Pick<Registro, "append">>;
+  registro(botId: string): Promise<AgentMemoryRegistro>;
   delete(botId: string): Promise<void>;
   close(): Promise<void>;
 }
@@ -65,8 +106,30 @@ export interface AgentMemoryOptions {
   providerOf: (botId: string) => string | null;
   /** Called once per failure episode of an agent, at its first write that fails. */
   onUnavailable: (botId: string) => void;
-  /** The clock of event times; `Date.now` when absent. */
+  /** The clock of event times and of the periods a memory tool reads; `Date.now` when absent. */
   now?: () => number;
+  /**
+   * The IANA time zone that memory tools read and show dates in; the system's when absent or
+   * unknown.
+   */
+  timeZone?: string;
+  /**
+   * Called when the lookups an agent's record holds were read and there are some to show: what
+   * `lookups` returns for that agent has grown.
+   */
+  onLookupsRead?: (botId: string) => void;
+  /** The longest a memory tool waits for its answer; MEMORY_LOOKUP_TIMEOUT_MS when absent. */
+  lookupTimeoutMs?: number;
+  /** The longest `lookupsReady` waits; MEMORY_LOOKUPS_READ_WAIT_MS when absent. */
+  lookupsReadWaitMs?: number;
+}
+
+/** The memory lookups of one turn, for the line its conversation shows. */
+export interface MemoryTurnLookups {
+  /** How many lookups the turn made. */
+  lookups: number;
+  /** When the first was made, in epoch milliseconds. */
+  firstAt: number;
 }
 
 /** What only the service knows about a delivered message. */
@@ -106,9 +169,26 @@ interface Lane {
   writing: Promise<void> | null;
   /** A write failed and none succeeded since: the person was already told. */
   failing: boolean;
+  /** A lookup could not read the record and none could since: the person was already told. */
+  unreadable: boolean;
   /** The agent's record is being removed: nothing more of this lane is written. */
   forgotten: boolean;
 }
+
+/** Which turns of one agent looked into memory. */
+interface LookupLog {
+  /** By turn id: the lookups made, each known by the key of its recorded call. */
+  turns: Map<string, MemoryTurnLookups & { calls: Set<string> }>;
+  /**
+   * `unread` until the lookups the record holds were read into `turns`, `failed` when they could
+   * not be: they are then read again once the record works.
+   */
+  state: "unread" | "reading" | "read" | "failed";
+  /** Settles when the reading under way ended, or took too long to wait for. Never rejects. */
+  ready: Promise<void> | null;
+}
+
+const NO_LOOKUPS: ReadonlyMap<string, MemoryTurnLookups> = new Map();
 
 // --- Events --------------------------------------------------------------------------------------
 
@@ -188,13 +268,17 @@ function toolName(call: DynamicToolCallParams): string {
   return call.namespace ? `${call.namespace}.${call.tool}` : call.tool;
 }
 
+/**
+ * A memory tool's own call and its result are a trace, which no memory tool returns: a lookup
+ * must never find earlier lookups. That holds whoever answers the call.
+ */
 function toolCallEvent(call: DynamicToolCallParams, stamp: Stamp): MemoryEventInput {
   return {
     key: toolCallKey(call.turnId, call.callId),
     at: stamp.at,
     kind: "tool_call",
     actor: "agent",
-    visibility: visibilityFor("tool_call"),
+    visibility: visibilityFor("tool_call", { memoryTool: isMemoryToolCall(call) }),
     turnId: call.turnId,
     callId: call.callId,
     tool: toolName(call),
@@ -214,7 +298,7 @@ function toolResultEvent(
     at: stamp.at,
     kind: "tool_result",
     actor: "tool",
-    visibility: visibilityFor("tool_result"),
+    visibility: visibilityFor("tool_result", { memoryTool: isMemoryToolCall(call) }),
     turnId: call.turnId,
     callId: call.callId,
     tool: toolName(call),
@@ -361,22 +445,48 @@ function failureCode(error: unknown): string {
   return error instanceof TypeError ? "invalid_event" : "unknown";
 }
 
+/** How the recorded name of every memory tool starts: `bastion_memory.search`. */
+const MEMORY_TOOL_PREFIX = `${BASTION_MEMORY_NAMESPACE}.`;
+
+/** What a memory tool answers when its record cannot be read. */
+function unavailableResult(): DynamicToolResult {
+  return {
+    contentItems: [{ type: "inputText", text: MEMORY_TOOL_UNAVAILABLE_TEXT }],
+    success: false,
+  };
+}
+
+/** A wait in milliseconds as an option gives it; `fallback` when it gives none that can be used. */
+function waitOf(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 // --- Capture -------------------------------------------------------------------------------------
 
 export class AgentMemory {
   readonly #store: AgentMemoryStore;
   readonly #providerOf: (botId: string) => string | null;
   readonly #onUnavailable: (botId: string) => void;
+  readonly #onLookupsRead: ((botId: string) => void) | null;
   readonly #now: () => number;
+  readonly #timeZone: string;
+  readonly #lookupTimeoutMs: number;
+  readonly #lookupsReadWaitMs: number;
   readonly #lanes = new Map<string, Lane>();
   /** Every writer still running, also of a lane that was forgotten meanwhile. */
   readonly #writers = new Set<Promise<void>>();
+  /** Which turns of each agent looked into memory. */
+  readonly #lookups = new Map<string, LookupLog>();
 
   constructor(store: AgentMemoryStore, options: AgentMemoryOptions) {
     this.#store = store;
     this.#providerOf = options.providerOf;
     this.#onUnavailable = options.onUnavailable;
+    this.#onLookupsRead = options.onLookupsRead ?? null;
     this.#now = options.now ?? Date.now;
+    this.#timeZone = isTimeZone(options.timeZone) ? options.timeZone : systemTimeZone();
+    this.#lookupTimeoutMs = waitOf(options.lookupTimeoutMs, MEMORY_LOOKUP_TIMEOUT_MS);
+    this.#lookupsReadWaitMs = waitOf(options.lookupsReadWaitMs, MEMORY_LOOKUPS_READ_WAIT_MS);
   }
 
   /**
@@ -435,6 +545,68 @@ export class AgentMemory {
   /** The tool threw: the agent got this error, recorded as an error result. */
   toolFailed(botId: string, call: DynamicToolCallParams, error: unknown): void {
     this.#record(botId, (stamp) => toolResultEvent(call, String(error), true, stamp));
+  }
+
+  /**
+   * Answers a memory tool the agent called (a search, an opened entry or a period), always from
+   * that agent's own record: `botId` is whose turn called, and no argument of the call can name
+   * another agent. The lookup sees everything captured for the agent so far: it waits until that
+   * is written. The call and its answer are kept as a trace, which no memory tool returns.
+   *
+   * It never throws and never waits long. When the record cannot be read, the agent gets the text
+   * that says so, its turn goes on and the person is told once.
+   */
+  async lookup(botId: string, call: DynamicToolCallParams): Promise<DynamicToolResult> {
+    let result = unavailableResult();
+    try {
+      // Kept, and counted for the conversation's line, before anything is waited for.
+      this.#record(botId, (stamp) => {
+        const event: MemoryEventInput = { ...toolCallEvent(call, stamp), visibility: "trace" };
+        this.#noteLookup(this.#lookupLog(botId), call.turnId, event.key, stamp.at);
+        return event;
+      });
+      const outcome = await this.#inTime(this.#answer(botId, call), this.#lookupTimeoutMs);
+      if (outcome) result = outcome.result;
+      this.#lookedUp(botId, outcome);
+    } catch {
+      // Memory never fails a turn: the agent is told that memory could not be checked.
+    }
+    this.#record(botId, (stamp) => ({
+      ...toolResultEvent(call, resultText(result), result.success === false, stamp),
+      visibility: "trace",
+    }));
+    return result;
+  }
+
+  /**
+   * The turns of an agent that looked into memory, by turn id: those its record holds and those
+   * of this run. It returns at once with what is known so far; the record is read once, in the
+   * background, and `onLookupsRead` tells when that added turns.
+   */
+  lookups(botId: string): ReadonlyMap<string, MemoryTurnLookups> {
+    try {
+      // An agent that is gone has no record to read and gets no log.
+      if (this.#providerOf(botId) === null) return this.#lookups.get(botId)?.turns ?? NO_LOOKUPS;
+      const log = this.#lookupLog(botId);
+      if (log.state === "unread") this.#readLookups(botId, log);
+      return log.turns;
+    } catch {
+      return NO_LOOKUPS;
+    }
+  }
+
+  /**
+   * Settles once `lookups` knows what the agent's record holds: when it was read, when it could
+   * not be, or when reading it took too long to wait for. Never rejects. For whoever puts a
+   * conversation together outside a turn; a turn never waits for it.
+   */
+  async lookupsReady(botId: string): Promise<void> {
+    try {
+      this.lookups(botId);
+      await this.#lookups.get(botId)?.ready;
+    } catch {
+      // The conversation is shown without the lines.
+    }
   }
 
   /** A question the agent asked the person through a prompt. */
@@ -502,6 +674,7 @@ export class AgentMemory {
    */
   async forget(botId: string): Promise<boolean> {
     try {
+      this.#lookups.delete(botId);
       const lane = this.#lanes.get(botId);
       if (lane) {
         // What is captured from now on belongs to a new lane, and to the record that comes after.
@@ -540,7 +713,7 @@ export class AgentMemory {
   #lane(botId: string): Lane {
     let lane = this.#lanes.get(botId);
     if (!lane) {
-      lane = { pending: [], writing: null, failing: false, forgotten: false };
+      lane = { pending: [], writing: null, failing: false, unreadable: false, forgotten: false };
       this.#lanes.set(botId, lane);
     }
     return lane;
@@ -573,7 +746,12 @@ export class AgentMemory {
     try {
       for (let event = lane.pending.shift(); event; event = lane.pending.shift()) {
         try {
-          if (await this.#append(botId, lane, event)) lane.failing = false;
+          if (await this.#append(botId, lane, event)) {
+            lane.failing = false;
+            // The record works: the lookups it holds, if they could not be read, are read again.
+            const log = this.#lookups.get(botId);
+            if (log?.state === "failed") log.state = "unread";
+          }
         } catch (error) {
           // The event is lost: it is never retried, so nothing is ever written out of order.
           this.#failed(botId, lane, error);
@@ -610,5 +788,138 @@ export class AgentMemory {
     } catch {
       // Telling about a failure never fails a turn.
     }
+  }
+
+  // --- Lookups -----------------------------------------------------------------------------------
+
+  /** What a memory tool answers from the agent's record. Never rejects. */
+  async #answer(botId: string, call: DynamicToolCallParams): Promise<MemoryToolOutcome> {
+    // Everything captured so far, this call included, is written before the record is read.
+    await this.#lanes.get(botId)?.writing;
+    let registro: Promise<AgentMemoryRegistro> | null = null;
+    try {
+      // An agent that is gone has no record, and asking for one would make it.
+      if (this.#providerOf(botId) !== null) registro = this.#store.registro(botId);
+    } catch (error) {
+      registro = Promise.reject(error);
+    }
+    return runMemoryTool(call.tool, call.arguments, {
+      registro,
+      now: this.#now,
+      timeZone: this.#timeZone,
+    });
+  }
+
+  /** What `work` gives, or null when it does not come within `ms`. `work` must never reject. */
+  async #inTime<T>(work: Promise<T>, ms: number): Promise<T | null> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(resolve, ms, null);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([work, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Takes note of how a lookup went; `outcome` is null when its answer did not come in time. */
+  #lookedUp(botId: string, outcome: MemoryToolOutcome | null): void {
+    const lane = this.#lanes.get(botId);
+    if (!outcome) {
+      this.#unreadable(botId, lane, "timeout");
+    } else if (outcome.unavailable) {
+      this.#unreadable(botId, lane, outcome.code ?? "unknown");
+    } else if (outcome.code) {
+      // The tool failed, not the record: the agent was told, and the person has nothing to do.
+      console.warn(`Memory lookup failed (${outcome.code}).`);
+    } else if (lane) {
+      lane.unreadable = false;
+    }
+  }
+
+  /**
+   * A lookup could not read the record: the first of an episode tells the person, with the same
+   * warning as a failed write. It says nothing when a failed write already told, and for an agent
+   * that is gone.
+   */
+  #unreadable(botId: string, lane: Lane | undefined, code: string): void {
+    if (!lane || lane.forgotten || lane.failing || lane.unreadable) return;
+    lane.unreadable = true;
+    try {
+      console.warn(`Memory record unavailable (${code}).`);
+      this.#onUnavailable(botId);
+    } catch {
+      // Telling about a failure never fails a turn.
+    }
+  }
+
+  #lookupLog(botId: string): LookupLog {
+    let log = this.#lookups.get(botId);
+    if (!log) {
+      log = { turns: new Map(), state: "unread", ready: null };
+      this.#lookups.set(botId, log);
+    }
+    return log;
+  }
+
+  /**
+   * Counts a lookup of a turn, once however often its call is reported: `key` is the key its call
+   * is recorded under. True when it was not counted before.
+   */
+  #noteLookup(log: LookupLog, turnId: string, key: string, at: number): boolean {
+    if (typeof turnId !== "string" || !turnId) return false;
+    let turn = log.turns.get(turnId);
+    if (!turn) {
+      turn = { lookups: 0, firstAt: at, calls: new Set() };
+      log.turns.set(turnId, turn);
+    }
+    if (turn.calls.has(key)) return false;
+    turn.calls.add(key);
+    turn.lookups = turn.calls.size;
+    if (at < turn.firstAt) turn.firstAt = at;
+    return true;
+  }
+
+  /**
+   * Reads, in the background, the lookups the agent's record holds: the calls to a memory tool
+   * that were kept as a trace. Never throws.
+   */
+  #readLookups(botId: string, log: LookupLog): void {
+    let registro: Promise<AgentMemoryRegistro>;
+    try {
+      // An agent that is gone has no record, and asking for one would make it.
+      if (this.#providerOf(botId) === null) return;
+      // Asked for in this very step, so that closing or removing the record waits for this read.
+      registro = this.#store.registro(botId);
+    } catch {
+      log.state = "failed";
+      return;
+    }
+    log.state = "reading";
+    const reading = registro
+      .then((record) => record.events({ kinds: ["tool_call"], visibility: ["trace"] }))
+      .then(
+        (events) => {
+          let found = false;
+          for (const event of events) {
+            if (!event.turnId || !event.tool?.startsWith(MEMORY_TOOL_PREFIX)) continue;
+            if (this.#noteLookup(log, event.turnId, event.key, event.at)) found = true;
+          }
+          log.state = "read";
+          if (!found || this.#lookups.get(botId) !== log) return;
+          try {
+            this.#onLookupsRead?.(botId);
+          } catch {
+            // Showing what was read never fails anything.
+          }
+        },
+        () => {
+          // Tried again once the record works: see #write.
+          log.state = "failed";
+        },
+      );
+    log.ready = this.#inTime(reading, this.#lookupsReadWaitMs).then(() => undefined);
   }
 }

@@ -8,6 +8,7 @@ import {
   memoryLookupMessage,
   memoryLookupMessageId,
   memoryLookupText,
+  memoryLookupTime,
 } from "./lookup-mark";
 
 /** Saturday 19 December 2026, 14:23 in São Paulo. */
@@ -290,5 +291,71 @@ describe("where the line shows in its turn", () => {
         }),
       ]),
     ).toEqual(["memory-lookup-turn-1", "instructions", "answer"]);
+  });
+});
+
+describe("memoryLookupTime", () => {
+  const message = (
+    id: string,
+    turnId: string,
+    author: ConversationMessage["author"],
+    at: number,
+    more: Partial<ConversationMessage> = {},
+  ): ConversationMessage => ({
+    id,
+    turnId,
+    author,
+    text: id,
+    createdAt: new Date(at).toISOString(),
+    status: "completed",
+    ...more,
+  });
+
+  it("is the first lookup's own time when that falls between the question and the answer", () => {
+    const messages = [
+      message("asked", "turn-1", "user", NOW),
+      message("answered", "turn-1", "assistant", NOW + 9 * SECOND),
+      message("other", "turn-2", "assistant", NOW + SECOND),
+    ];
+    expect(memoryLookupTime("turn-1", NOW + 5 * SECOND, messages)).toBe(NOW + 5 * SECOND);
+    expect(memoryLookupTime("turn-3", NOW, messages)).toBe(NOW);
+  });
+
+  it("stays inside the turn when a re-read dates the answer before the lookup, so nothing queued meanwhile splits them", () => {
+    const messages = [
+      message("asked", "turn-1", "user", NOW),
+      message("answered", "turn-1", "assistant", NOW + 1),
+      message("queued", "turn-2", "user", NOW + SECOND),
+      message("answered 2", "turn-2", "assistant", NOW + SECOND + 1),
+    ];
+    for (const turnId of ["turn-1", "turn-2"]) {
+      messages.push(mark(turnId, 1, memoryLookupTime(turnId, NOW + 5 * SECOND, messages)));
+    }
+    const expected = [
+      "asked",
+      "memory-lookup-turn-1",
+      "answered",
+      "queued",
+      "memory-lookup-turn-2",
+      "answered 2",
+    ];
+    // Whatever order they come in: an order that satisfies every pair is the only one.
+    for (let turn = 0; turn < messages.length; turn += 1) {
+      messages.push(messages.shift() as ConversationMessage);
+      const sorted = [...messages];
+      sortConversationMessages(sorted);
+      expect(sorted.map((each) => each.id)).toEqual(expected);
+    }
+  });
+
+  it("comes after a teammate's message and the agent's notes", () => {
+    const messages = [
+      message("teammate", "turn-1", "agent", NOW + SECOND, {
+        exchange: { direction: "incoming" } as ConversationMessage["exchange"],
+      }),
+      message("note", "turn-1", "assistant", NOW + 3 * SECOND, { itemType: "commentary" }),
+    ];
+    expect(memoryLookupTime("turn-1", NOW, messages)).toBe(NOW + 3 * SECOND);
+    expect(memoryLookupTime("turn-1", NOW, messages.slice(0, 1))).toBe(NOW + SECOND);
   });
 });
