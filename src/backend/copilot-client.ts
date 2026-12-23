@@ -792,16 +792,19 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         const name = event.data.toolName;
         if (runtime.ownTools.has(name) || name === ASK_USER_TOOL) return;
         const call = copilotNativeToolCall(event.data);
-        if (!call) return;
+        // A start told again while the call runs is the same call.
+        if (!call || turn.nativeTools.has(call.id)) return;
         turn.nativeTools.set(call.id, call.name);
         this.#emitNativeTool(runtime, turn, call);
         return;
       }
       case "tool.execution_complete": {
         const turn = this.#nativeToolTurn(runtime);
+        // The end of a sub-agent's call is not that of a call here, whatever id it has.
+        if (!turn || event.data.parentToolCallId) return;
         // Only the result of a call reported in this turn: the event itself names no tool.
-        const name = turn?.nativeTools.get(event.data.toolCallId);
-        if (!turn || name === undefined) return;
+        const name = turn.nativeTools.get(event.data.toolCallId);
+        if (name === undefined) return;
         turn.nativeTools.delete(event.data.toolCallId);
         const result = copilotNativeToolResult(event.data, name);
         if (result) this.#emitNativeTool(runtime, turn, result);

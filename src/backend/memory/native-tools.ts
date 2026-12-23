@@ -118,41 +118,96 @@ export function nativeToolInputText(input: unknown): string {
  * - text stays exactly as it is, whatever its length;
  * - content blocks (MCP, ACP, Claude, Copilot) give their text, one block per line; an image,
  *   audio or binary resource is a placeholder such as `[image image/png]`, never its base64;
- * - an MCP result (`content`, `structuredContent`) gives its blocks, or its structured content
- *   when no block has text;
- * - anything else is kept as JSON (see `jsonText`).
+ * - an MCP result (`content`, `structuredContent`) gives its blocks, then its structured content
+ *   unless a block already says it;
+ * - anything else is kept as JSON (see `jsonText`), also a record that has a field its block type
+ *   does not define: the short form would lose it.
  */
 export function nativeToolOutputText(output: unknown): string {
+  return outputText(output, 0);
+}
+
+/** `depth`: how many `content` wrappers were opened to get here. */
+function outputText(output: unknown, depth: number): string {
   if (output === undefined || output === null) return "";
   if (typeof output === "string") return output;
   if (Array.isArray(output)) {
     if (output.length === 0) return "";
-    return output.every(isBlock) ? blocksText(output) : jsonText(output);
+    return output.every(isBlock) ? blocksText(output, depth) : jsonText(output);
   }
   if (!isRecord(output)) return String(output);
-  if (typeof output.type === "string" && BLOCK_TYPES.has(output.type)) return blockText(output);
+  if (typeof output.type === "string" && BLOCK_FIELDS.has(output.type)) {
+    return blockText(output, depth);
+  }
   if (isMcpResult(output)) {
-    const text = blocksText(output.content as Record<string, unknown>[]);
-    const structured = output.structuredContent ?? output.structured_content;
-    return text || (structured === undefined || structured === null ? "" : jsonText(structured));
+    const blocks = output.content as Record<string, unknown>[];
+    return withStructuredContent(
+      blocksText(blocks, depth),
+      output.structuredContent ?? output.structured_content,
+      blocks.map((block) => block.text),
+    );
   }
   return jsonText(output);
 }
 
-const BLOCK_TYPES = new Set([
-  "text",
-  "image",
-  "audio",
-  "resource",
-  "resource_link",
+/**
+ * The text of a result followed by its structured content. MCP asks a tool that returns a
+ * structure to repeat it as JSON text, and some servers wrap a plain text as `{ result: text }`:
+ * a structure one of the texts already says is not repeated.
+ */
+function withStructuredContent(text: string, structured: unknown, texts: unknown[]): string {
+  if (!hasValue(structured)) return text;
+  if (texts.some((part) => typeof part === "string" && saysStructure(part, structured))) {
+    return text;
+  }
+  const json = jsonText(structured);
+  return text && json ? `${text}\n${json}` : text || json;
+}
+
+function saysStructure(text: string, structured: unknown): boolean {
+  if (isRecord(structured) && structured.result === text && Object.keys(structured).length === 1) {
+    return true;
+  }
+  try {
+    return JSON.stringify(JSON.parse(text)) === JSON.stringify(structured);
+  } catch {
+    return false;
+  }
+}
+
+/** Wrappers opened before the rest is kept as JSON: no agent nests more than one or two. */
+const MAX_BLOCK_DEPTH = 32;
+
+/** Notes for the client, not something the tool returned: a block is read without them. */
+const CLIENT_NOTE_FIELDS = ["annotations", "_meta", "icons"];
+
+/** The fields each block type defines (MCP, ACP v1, Claude, Copilot). */
+const BLOCK_FIELDS = new Map<string, string[]>([
+  ["text", ["text"]],
+  ["image", ["data", "mimeType", "mime_type", "media_type", "uri", "url", "source"]],
+  ["audio", ["data", "mimeType", "mime_type", "media_type", "uri", "url", "source"]],
+  ["resource", ["resource", "uri", "text", "blob", "mimeType"]],
+  ["resource_link", ["uri", "name", "mimeType"]],
   // ACP wraps the content of a tool call: content, diff, terminal, session.
-  "content",
-  "diff",
-  "terminal",
-  "session",
+  ["content", ["content"]],
+  ["diff", ["path", "oldText", "newText"]],
+  ["terminal", ["terminalId", "text", "exitCode", "cwd"]],
+  ["session", ["sessionId"]],
   // Copilot: how a shell command ended.
-  "shell_exit",
+  [
+    "shell_exit",
+    ["shellId", "exitCode", "cwd", "outputPreview", "outputFilePath", "outputTruncated"],
+  ],
 ]);
+const SOURCE_FIELDS = ["type", "data", "url", "media_type", "mimeType"];
+const RESOURCE_FIELDS = ["uri", "text", "blob", "mimeType", "mime_type"];
+
+/** Whether the record has no field with a value beyond these and the notes for the client. */
+function hasOnly(record: Record<string, unknown>, fields: string[]): boolean {
+  return Object.keys(record).every(
+    (key) => fields.includes(key) || CLIENT_NOTE_FIELDS.includes(key) || !hasValue(record[key]),
+  );
+}
 
 const MCP_RESULT_KEYS = new Set([
   "content",
@@ -175,45 +230,58 @@ function isMcpResult(value: Record<string, unknown>): boolean {
   );
 }
 
-function blocksText(blocks: Record<string, unknown>[]): string {
+function blocksText(blocks: Record<string, unknown>[], depth: number): string {
   return blocks
-    .map(blockText)
+    .map((block) => blockText(block, depth))
     .filter((text) => text !== "")
     .join("\n");
 }
 
-function blockText(block: Record<string, unknown>): string {
-  return knownBlockText(block) ?? jsonText(block);
+function blockText(block: Record<string, unknown>, depth: number): string {
+  return knownBlockText(block, depth) ?? jsonText(block);
 }
 
 /** Null for a block that is not what its type says (or of an unknown type): it is kept as JSON. */
-function knownBlockText(block: Record<string, unknown>): string | null {
+function knownBlockText(block: Record<string, unknown>, depth: number): string | null {
+  const fields = BLOCK_FIELDS.get(block.type as string);
+  if (!fields || !hasOnly(block, ["type", ...fields])) return null;
   switch (block.type) {
     case "text":
       return typeof block.text === "string" ? block.text : null;
     case "image":
     case "audio": {
       const source = isRecord(block.source) ? block.source : {};
+      if (!hasOnly(source, SOURCE_FIELDS)) return null;
+      const data = [block.data, source.data].filter(hasValue);
+      if (!data.every(isPayload)) return null;
       const url = stringOf(block.url) || stringOf(block.uri) || stringOf(source.url);
-      const given = typeof block.data === "string" || typeof source.data === "string" || url;
-      return given ? placeholder(block.type, mediaType(block), url) : null;
+      const embedded = dataUrlType(url);
+      if (embedded !== null) return placeholder(block.type, mediaType(block) || embedded);
+      return data.length || url ? placeholder(block.type, mediaType(block), url) : null;
     }
     case "resource": {
       const resource = isRecord(block.resource) ? block.resource : block;
+      if (resource !== block && !hasOnly(resource, RESOURCE_FIELDS)) return null;
       const uri = stringOf(resource.uri);
+      if (hasValue(resource.blob)) {
+        if (!isPayload(resource.blob) || hasValue(resource.text)) return null;
+        return placeholder("resource", uri, mediaType(resource));
+      }
       if (typeof resource.text === "string") {
         return uri ? `${placeholder("resource", uri)}\n${resource.text}` : resource.text;
       }
-      return uri || typeof resource.blob === "string"
-        ? placeholder("resource", uri, mediaType(resource))
-        : null;
+      return uri ? placeholder("resource", uri, mediaType(resource)) : null;
     }
     case "resource_link": {
-      const target = stringOf(block.uri) || stringOf(block.name);
-      return target ? placeholder("resource link", target) : null;
+      const uri = stringOf(block.uri);
+      const name = stringOf(block.name);
+      if (!uri && !name) return null;
+      return placeholder("resource link", uri, uri.includes(name) ? "" : name, mediaType(block));
     }
     case "content":
-      return hasValue(block.content) ? nativeToolOutputText(block.content) : null;
+      return hasValue(block.content) && depth < MAX_BLOCK_DEPTH
+        ? outputText(block.content, depth + 1)
+        : null;
     case "diff": {
       if (typeof block.oldText !== "string" && typeof block.newText !== "string") return null;
       const lines = [placeholder("diff", stringOf(block.path))];
@@ -232,15 +300,23 @@ function knownBlockText(block: Record<string, unknown>): string | null {
     case "shell_exit": {
       if (typeof block.exitCode !== "number" && typeof block.outputPreview !== "string")
         return null;
-      const preview = typeof block.outputPreview === "string" ? block.outputPreview : "";
-      const file = stringOf(block.outputFilePath);
-      return [withExitCode(preview, block.exitCode), file ? placeholder("full output", file) : ""]
+      return [withExitCode(stringOf(block.outputPreview), block.exitCode), shellOutputNote(block)]
         .filter((text) => text !== "")
         .join("\n");
     }
     default:
       return null;
   }
+}
+
+/** What Copilot says of a command's output it cut short or moved to a file; "" when neither. */
+function shellOutputNote(block: Record<string, unknown>): string {
+  const file = stringOf(block.outputFilePath);
+  const notes = [
+    block.outputTruncated === true ? "output cut short" : "",
+    file ? `full output ${file}` : "",
+  ].filter((note) => note !== "");
+  return notes.length ? `[${notes.join("; ")}]` : "";
 }
 
 /** `[image image/png]`: what stands for a part that is not text. */
@@ -270,19 +346,40 @@ function stringOf(value: unknown): string {
 }
 
 const DATA_URL = /^data:([^;,]*)[^,]*;base64,/i;
+const NOT_BASE64 = /[^A-Za-z0-9+/_=\r\n-]/;
+/** The smallest image there is takes more; anything shorter is kept as it is. */
+const PAYLOAD_MIN_LENGTH = 32;
 const BASE64_MIN_LENGTH = 2_048;
 const BASE64 = /^[A-Za-z0-9+/_-]+={0,2}$/;
 const BASE64_SAMPLE_LENGTH = 512;
 const BASE64_MIN_SYMBOLS = 24;
+/** Encoded data has each symbol about once in 64; words have a separator every few letters. */
+const BASE64_MAX_SEPARATORS = BASE64_SAMPLE_LENGTH / 16;
+
+/** Whether a field that should hold base64 (an image's data, a resource's blob) really does. */
+function isPayload(value: unknown): boolean {
+  return typeof value === "string" && value.length >= PAYLOAD_MIN_LENGTH && !NOT_BASE64.test(value);
+}
+
+/** The media type of a `data:` URL that holds base64 and nothing else, else null. */
+function dataUrlType(value: string): string | null {
+  const match = DATA_URL.exec(value);
+  return match && !NOT_BASE64.test(value.slice(match[0].length)) ? match[1] : null;
+}
 
 /**
  * Unbroken base64 of some length is encoded binary data (an image a tool generated), not text.
- * Encoded data uses most of the base64 alphabet; a long run of a few characters (a number, hex,
- * one repeated letter) does not, and stays as it is.
+ * Encoded data uses most of the base64 alphabet, evenly; a long run of a few characters (a number,
+ * hex, one repeated letter) does not, nor do words joined by one symbol (a path, a slug): they
+ * stay as they are.
  */
 function isEncodedBinary(value: string): boolean {
   if (value.length < BASE64_MIN_LENGTH || !BASE64.test(value)) return false;
-  return new Set(value.slice(0, BASE64_SAMPLE_LENGTH)).size >= BASE64_MIN_SYMBOLS;
+  const sample = value.slice(0, BASE64_SAMPLE_LENGTH);
+  return (
+    new Set(sample).size >= BASE64_MIN_SYMBOLS &&
+    ["-", "_", "/", "+"].every((symbol) => sample.split(symbol).length <= BASE64_MAX_SEPARATORS)
+  );
 }
 
 /**
@@ -296,46 +393,121 @@ function jsonText(value: unknown): string {
   try {
     json = JSON.stringify(value, binaryAsPlaceholder);
   } catch {
-    // A cycle: a provider payload never has one, but nothing here may throw.
-    const seen = new WeakSet<object>();
+    // Nested deeper than JSON.stringify can follow, or a cycle (no provider payload has one).
     try {
-      json = JSON.stringify(value, (key, item: unknown) => {
-        const replaced = binaryAsPlaceholder(key, item);
-        if (typeof replaced !== "object" || replaced === null) return replaced;
-        if (seen.has(replaced)) return "[repeated]";
-        seen.add(replaced);
-        return replaced;
-      });
+      json = deepJson(value);
     } catch {
       return "";
     }
   }
-  if (json === undefined) return "";
-  return json.replace(/\\(.)/gs, (sequence, character: string) =>
-    character === "n" ? "\n" : character === "t" ? "\t" : character === "r" ? "\r" : sequence,
-  );
+  return json === undefined ? "" : withRealBreaks(json);
 }
 
+/**
+ * `\n`, `\t` and `\r` escapes as the characters they stand for; every other escape stays. A scan,
+ * not a replace with a callback: megabytes of quotes and backslashes must not hold the app.
+ */
+function withRealBreaks(json: string): string {
+  let text = "";
+  let copied = 0;
+  let index = json.indexOf("\\");
+  while (index >= 0) {
+    const real = REAL_BREAKS[json[index + 1]];
+    if (real !== undefined) {
+      text += json.slice(copied, index) + real;
+      copied = index + 2;
+    }
+    index = json.indexOf("\\", index + 2);
+  }
+  return copied === 0 ? json : text + json.slice(copied);
+}
+
+const REAL_BREAKS: Record<string, string | undefined> = { n: "\n", t: "\t", r: "\r" };
+
+/** The JSON `jsonText` writes, without recursion; an object met again is `"[repeated]"`. */
+function deepJson(root: unknown): string {
+  const parts: string[] = [];
+  const seen = new WeakSet<object>();
+  // What is left to write, last first: text as it is, or a value with its key.
+  const rest: Array<string | { key: string; value: unknown }> = [{ key: "", value: root }];
+  while (rest.length > 0) {
+    const next = rest.pop() as (typeof rest)[number];
+    if (typeof next === "string") {
+      parts.push(next);
+      continue;
+    }
+    const given = ownJson(next.value, next.key);
+    // Told by the object given: a placeholder inside a record makes a copy of it.
+    if (typeof given === "object" && given !== null) {
+      if (seen.has(given)) {
+        parts.push('"[repeated]"');
+        continue;
+      }
+      seen.add(given);
+    }
+    const value = binaryAsPlaceholder(next.key, given);
+    if (typeof value !== "object" || value === null) {
+      parts.push(JSON.stringify(value) ?? "null");
+      continue;
+    }
+    const inner: typeof rest = [];
+    if (Array.isArray(value)) {
+      for (const [index, item] of value.entries()) {
+        if (index > 0) inner.push(",");
+        inner.push({ key: String(index), value: item });
+      }
+    } else {
+      for (const [key, item] of Object.entries(value)) {
+        // As JSON.stringify: a field without a JSON value is left out.
+        if (item === undefined || typeof item === "function" || typeof item === "symbol") continue;
+        inner.push(`${inner.length ? "," : ""}${JSON.stringify(key)}:`, { key, value: item });
+      }
+    }
+    parts.push(Array.isArray(value) ? "[" : "{");
+    rest.push(Array.isArray(value) ? "]" : "}");
+    for (let index = inner.length - 1; index >= 0; index -= 1) rest.push(inner[index]);
+  }
+  return parts.join("");
+}
+
+/** A value as its own `toJSON` gives it (a date), as JSON.stringify does. */
+function ownJson(value: unknown, key: string): unknown {
+  return isRecord(value) && typeof value.toJSON === "function" ? value.toJSON(key) : value;
+}
+
+/**
+ * Puts a placeholder where a real binary payload is. A record that is nothing but the payload (an
+ * image block, an embedded resource) becomes the placeholder; with other fields beside it only the
+ * payload does, and a field that is merely named like one stays.
+ */
 function binaryAsPlaceholder(_key: string, value: unknown): unknown {
   if (typeof value === "bigint") return value.toString();
   if (typeof value === "string") {
-    const dataUrl = DATA_URL.exec(value);
-    if (dataUrl) {
-      const kind = /^(image|audio|video)\//i.exec(dataUrl[1])?.[1].toLowerCase();
-      return placeholder(kind ?? "binary data", dataUrl[1]);
+    const embedded = dataUrlType(value);
+    if (embedded !== null) {
+      const kind = /^(image|audio|video)\//i.exec(embedded)?.[1].toLowerCase();
+      return placeholder(kind ?? "binary data", embedded);
     }
     if (isEncodedBinary(value)) return placeholder("binary data", `${value.length} characters`);
     return value;
   }
   if (!isRecord(value)) return value;
-  if ((value.type === "image" || value.type === "audio") && typeof value.data === "string") {
-    return placeholder(value.type, mediaType(value));
+  if ((value.type === "image" || value.type === "audio") && isPayload(value.data)) {
+    return (
+      knownBlockText(value, 0) ?? { ...value, data: placeholder(value.type, mediaType(value)) }
+    );
   }
-  // An image's source (Claude) or an embedded binary resource (MCP, ACP).
-  if (value.type === "base64" && typeof value.data === "string") {
-    return placeholder("binary data", mediaType(value));
+  // An image's source (Claude).
+  if (value.type === "base64" && isPayload(value.data)) {
+    const data = placeholder("binary data", mediaType(value));
+    return hasOnly(value, SOURCE_FIELDS) && !hasValue(value.url) ? data : { ...value, data };
   }
-  if (typeof value.blob === "string") {
+  // An embedded binary resource (MCP, ACP). Nothing says its type, so the blob has to look encoded.
+  if (
+    typeof value.blob === "string" &&
+    isEncodedBinary(value.blob) &&
+    hasOnly(value, ["uri", "blob", "mimeType", "mime_type"])
+  ) {
     return placeholder("resource", stringOf(value.uri), mediaType(value));
   }
   return value;
@@ -590,10 +762,11 @@ export function copilotNativeToolCall(data: unknown): NativeToolCallItem | null 
 
 /**
  * The data of a Copilot `tool.execution_complete` event as a result. The event has no tool name:
- * the caller passes the one from the start event. The output is the text the model was given
- * (`result.content`), then, when that is empty, the detailed text, the content blocks or the
- * structured content; binary results follow as placeholders. A failed tool gives its error
- * message, after any text it returned.
+ * the caller passes the one from the start event. Copilot may shorten the text it gives the model
+ * (`result.content`), so the detailed text is recorded when it is the longer one; without either,
+ * the content blocks. Then come the structured content, what Copilot says of an output it cut
+ * short or moved to a file (Bastion does not read that file), and binary results as placeholders.
+ * A failed tool gives its error message, after any text it returned.
  */
 export function copilotNativeToolResult(data: unknown, name?: string): NativeToolResultItem | null {
   if (!isRecord(data) || typeof data.toolCallId !== "string" || !data.toolCallId) return null;
@@ -609,17 +782,39 @@ export function copilotNativeToolResult(data: unknown, name?: string): NativeToo
 
 function copilotResultText(result: unknown): string {
   if (!isRecord(result)) return nativeToolOutputText(result);
-  const text =
-    stringOf(result.content) ||
-    stringOf(result.detailedContent) ||
-    (Array.isArray(result.contents) ? nativeToolOutputText(result.contents) : "") ||
-    (hasValue(result.structuredContent) ? jsonText(result.structuredContent) : "");
+  const content = stringOf(result.content);
+  const detailed = stringOf(result.detailedContent);
+  const text = detailed.length > content.length ? detailed : content;
+  const blocks = Array.isArray(result.contents) ? result.contents : [];
+  // The blocks say themselves that an output was cut, when they are the result.
+  const notes = text
+    ? blocks
+        .filter((block) => isRecord(block) && block.type === "shell_exit")
+        .filter((block) => !stringOf(block.outputFilePath) || !text.includes(block.outputFilePath))
+        .map(shellOutputNote)
+    : [];
   const binaries = Array.isArray(result.binaryResultsForLlm)
     ? result.binaryResultsForLlm
         .filter(isRecord)
-        .map((binary) => placeholder(stringOf(binary.type) || "binary data", mediaType(binary)))
+        .map((binary) =>
+          placeholder(
+            stringOf(binary.type) || "binary data",
+            mediaType(binary),
+            stringOf(binary.description),
+          ),
+        )
     : [];
-  return [text, ...binaries].filter((part) => part !== "").join("\n");
+  return [
+    withStructuredContent(text || nativeToolOutputText(blocks), result.structuredContent, [
+      content,
+      detailed,
+      ...blocks.map((block) => (isRecord(block) ? block.text : null)),
+    ]),
+    ...notes,
+    ...binaries,
+  ]
+    .filter((part) => part !== "")
+    .join("\n");
 }
 
 // --- ACP (Gemini, Grok) --------------------------------------------------------------------------
@@ -719,25 +914,29 @@ export interface AcpOwnTools {
 
 /**
  * Whether an ACP tool call is one of Bastion's own tools, which are recorded where Bastion
- * answers them. The programmatic name decides when the agent gives one. Without it the tool is
- * read from the call's id (Gemini: `<tool>-<time>-<n>`) and from the title: the word a title
- * starts with (`openbot__send_message: …`), Gemini's `<tool> (<server> MCP Server)`, or, for a
- * call the agent gives no kind (or `other`), a tool name anywhere in it. The title of a call of
- * another kind (execute, read, edit, …) is its subject: a command line that mentions a Bastion
- * tool is still a native call. An agent that names the tool nowhere is not recognised.
+ * answers them. Only the exact forms a call to Bastion's server takes count; a text that merely
+ * mentions a tool is a native call's subject (a search for its name, a file called like it):
+ * - the programmatic name, which decides when the agent gives one: the tool's own, alone or after
+ *   what the agent puts before it (`mcp_bastion_ask_user`);
+ * - the call's id: that name, alone or as `<name>-<time>-<n>` (Gemini);
+ * - for a call the agent gives no kind (or `other`), the title: that name, alone or as
+ *   `<name>: ...` or `<name>(...)`, or Gemini's `<tool> (<server> MCP Server)`.
+ * An agent that names the tool in none of these is not recognised.
  */
 export function isOwnAcpToolCall(state: AcpToolCallState, own: AcpOwnTools): boolean {
-  const names = [...own.names];
+  const names = new Set(own.names);
   const prefixes = [...own.prefixes].filter((prefix) => prefix !== "");
-  const namesOwnTool = (text: string) =>
-    holdsToolName(text, names) || prefixes.some((prefix) => text.startsWith(prefix));
-  if (state.name) return namesOwnTool(state.name);
-  if (namesOwnTool(state.toolCallId)) return true;
+  const isOwnName = (text: string) =>
+    names.has(text) ||
+    prefixes.some((prefix) => text.startsWith(prefix) && names.has(text.slice(prefix.length)));
+  if (state.name) return isOwnName(state.name);
+  if (isOwnName(state.toolCallId.replace(/(?:-\d+){1,2}$/, ""))) return true;
+  if (state.kind !== undefined && state.kind !== "other") return false;
   const title = state.title?.trim() ?? "";
   if (!title) return false;
-  if (own.server && title.includes(`(${own.server} MCP Server)`)) return true;
-  if (namesOwnTool(title.split(/\s/, 1)[0])) return true;
-  return (state.kind === undefined || state.kind === "other") && holdsToolName(title, names);
+  const mark = ` (${own.server} MCP Server)`;
+  if (own.server && title.endsWith(mark) && /^\S+$/.test(title.slice(0, -mark.length))) return true;
+  return isOwnName(/^[^\s:(]+(?=$|[:(])/.exec(title)?.[0] ?? "");
 }
 
 /**

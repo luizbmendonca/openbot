@@ -118,18 +118,58 @@ describe("native tool text", () => {
     expect(nativeToolOutputText([])).toBe("");
   });
 
-  it("reads an MCP result as its blocks, or as its structured content when no block has text", () => {
+  it("reads an MCP result as its blocks and its structured content", () => {
     expect(
       nativeToolOutputText({
         content: [{ type: "text", text: "found 3" }],
         structuredContent: { count: 3 },
         isError: false,
       }),
-    ).toBe("found 3");
+    ).toBe('found 3\n{"count":3}');
     expect(nativeToolOutputText({ content: [], structuredContent: { count: 3 } })).toBe(
       '{"count":3}',
     );
     expect(nativeToolOutputText({ content: [] })).toBe("");
+  });
+
+  it("keeps the structured content of an MCP result beside its text, and only once", () => {
+    // The text may say less than the structure: a model that is given the structure saw the rows.
+    expect(
+      nativeToolOutputText({
+        content: [{ type: "text", text: "3 rows" }],
+        structuredContent: { rows: [{ protocol: "2026/001.234-5", note: "first\nsecond" }] },
+      }),
+    ).toBe('3 rows\n{"rows":[{"protocol":"2026/001.234-5","note":"first\nsecond"}]}');
+    // MCP asks a tool that returns a structure to repeat it as JSON text: it is recorded once.
+    const structured = { rows: [{ id: 1, note: "first\nsecond" }], total: 1 };
+    for (const text of [JSON.stringify(structured), JSON.stringify(structured, null, 2)]) {
+      expect(
+        nativeToolOutputText({
+          content: [{ type: "text", text }],
+          structuredContent: structured,
+        }),
+      ).toBe(text);
+    }
+    // Some servers wrap a plain text the same way.
+    expect(
+      nativeToolOutputText({
+        content: [{ type: "text", text: "3 rows" }],
+        structuredContent: { result: "3 rows" },
+      }),
+    ).toBe("3 rows");
+    // Text that only looks like JSON, or is another value, does not stand for the structure.
+    expect(
+      nativeToolOutputText({
+        content: [{ type: "text", text: "{not json" }],
+        structuredContent: { count: 3 },
+      }),
+    ).toBe('{not json\n{"count":3}');
+    expect(
+      nativeToolOutputText({
+        content: [{ type: "text", text: '{"count":2}' }],
+        structured_content: { count: 3 },
+      }),
+    ).toBe('{"count":2}\n{"count":3}');
   });
 
   it("puts a short placeholder where an image, audio or binary resource is, never its base64", () => {
@@ -241,10 +281,234 @@ describe("native tool text", () => {
     );
   });
 
+  it("keeps a record that only looks like a block, with every field it has", () => {
+    // A field the block type does not define: the short form would drop it.
+    expect(
+      nativeToolOutputText({
+        type: "session",
+        sessionId: "s-1",
+        summary: "protocol 2026/001.234-5",
+      }),
+    ).toBe('{"type":"session","sessionId":"s-1","summary":"protocol 2026/001.234-5"}');
+    expect(
+      nativeToolOutputText({ type: "content", content: "ok", title: "protocol 2026/001.234-5" }),
+    ).toBe('{"type":"content","content":"ok","title":"protocol 2026/001.234-5"}');
+    expect(
+      nativeToolOutputText({
+        type: "image",
+        url: "https://x.test/y.png",
+        alt: "protocol 2026/001.234-5",
+      }),
+    ).toBe('{"type":"image","url":"https://x.test/y.png","alt":"protocol 2026/001.234-5"}');
+    expect(nativeToolOutputText([{ type: "text", text: "3 hits", hits: ["2026/001.234-5"] }])).toBe(
+      '{"type":"text","text":"3 hits","hits":["2026/001.234-5"]}',
+    );
+    expect(
+      nativeToolOutputText({
+        type: "resource_link",
+        uri: "file:///e.pdf",
+        name: "e.pdf",
+        description: "Notice 2026/001.234-5",
+      }),
+    ).toBe(
+      '{"type":"resource_link","uri":"file:///e.pdf","name":"e.pdf","description":"Notice 2026/001.234-5"}',
+    );
+    expect(
+      nativeToolOutputText({
+        type: "resource",
+        resource: { uri: "db://rows/7", text: "row 7", owner: "protocol 2026/001.234-5" },
+      }),
+    ).toBe(
+      '{"type":"resource","resource":{"uri":"db://rows/7","text":"row 7","owner":"protocol 2026/001.234-5"}}',
+    );
+    // Text where the payload should be: there is no payload to stand a placeholder for.
+    expect(
+      nativeToolOutputText({ type: "image", data: "figure-3.png", mimeType: "image/png" }),
+    ).toBe('{"type":"image","data":"figure-3.png","mimeType":"image/png"}');
+    expect(
+      nativeToolOutputText({
+        type: "resource",
+        resource: { uri: "db://rows/7", blob: "2026/001.234-5/notice.pdf" },
+      }),
+    ).toBe(
+      '{"type":"resource","resource":{"uri":"db://rows/7","blob":"2026/001.234-5/notice.pdf"}}',
+    );
+  });
+
+  it("reads a block that carries only what its type defines, whatever notes come with it", () => {
+    // Annotations and `_meta` are for the client, not the tool's text: the block is still read.
+    expect(
+      nativeToolOutputText([
+        { type: "text", text: "plain", annotations: { audience: ["user"] }, _meta: { a: 1 } },
+      ]),
+    ).toBe("plain");
+    // The public Gemini CLI marks its diffs this way.
+    expect(
+      nativeToolOutputText([
+        { type: "diff", path: "/a.ts", oldText: "old", newText: "new", _meta: { kind: "modify" } },
+      ]),
+    ).toBe("[diff /a.ts]\n--- before\nold\n+++ after\nnew");
+    expect(
+      nativeToolOutputText({
+        type: "image",
+        data: BASE64,
+        mimeType: "image/png",
+        uri: "https://x.test/y.png",
+        annotations: null,
+      }),
+    ).toBe("[image image/png https://x.test/y.png]");
+    // A link's name is kept when its address does not already say it.
+    expect(
+      nativeToolOutputText({
+        type: "resource_link",
+        uri: "file:///tmp/x1.pdf",
+        name: "Notice 2026",
+      }),
+    ).toBe("[resource link file:///tmp/x1.pdf Notice 2026]");
+    // An empty field is as good as absent.
+    expect(nativeToolOutputText({ type: "text", text: "alone", citations: null })).toBe("alone");
+  });
+
+  it("never puts the data of an embedded image in its placeholder, nor drops text beside it", () => {
+    const url = `data:image/png;base64,${BASE64}`;
+    expect(nativeToolOutputText({ type: "image", url })).toBe("[image image/png]");
+    expect(nativeToolOutputText({ out: `${url} shows protocol 2026/001.234-5` })).toContain(
+      "shows protocol 2026/001.234-5",
+    );
+  });
+
+  it("reads megabytes of escapes without holding the app", () => {
+    const text = '\\"'.repeat(2_500_000);
+    const started = performance.now();
+    const output = nativeToolOutputText({ out: text });
+    // It took more than a second when each escape was a callback; the margin is for a busy machine.
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(output).toHaveLength(text.length * 2 + '{"out":""}'.length);
+  });
+
+  it("puts a placeholder only where a real payload is inside a structure", () => {
+    // A text field that is merely named like a payload.
+    expect(
+      nativeToolOutputText({
+        container: "contracts",
+        blob: "2026/001.234-5/notice.pdf",
+        size: 120_331,
+        note: "protocol 2026/001.234-5",
+      }),
+    ).toBe(
+      '{"container":"contracts","blob":"2026/001.234-5/notice.pdf","size":120331,"note":"protocol 2026/001.234-5"}',
+    );
+    expect(
+      nativeToolOutputText({ files: [{ uri: "s3://bucket/contracts", blob: "notice" }] }),
+    ).toBe('{"files":[{"uri":"s3://bucket/contracts","blob":"notice"}]}');
+    expect(
+      nativeToolOutputText({
+        results: [
+          { type: "image", data: "figure-3.png", caption: "Figure 3: protocol 2026/001.234-5" },
+        ],
+      }),
+    ).toBe(
+      '{"results":[{"type":"image","data":"figure-3.png","caption":"Figure 3: protocol 2026/001.234-5"}]}',
+    );
+    // A real payload beside other fields: only the payload is replaced.
+    expect(
+      nativeToolOutputText({
+        results: [{ type: "image", data: BASE64, mimeType: "image/png", caption: "Figure 3" }],
+      }),
+    ).toBe(
+      '{"results":[{"type":"image","data":"[image image/png]","mimeType":"image/png","caption":"Figure 3"}]}',
+    );
+    expect(nativeToolOutputText({ container: "contracts", blob: BASE64, size: 3_000 })).toBe(
+      '{"container":"contracts","blob":"[binary data 4000 characters]","size":3000}',
+    );
+    expect(
+      nativeToolOutputText({
+        source: { type: "base64", media_type: "image/png", data: BASE64, label: "scan" },
+      }),
+    ).toBe(
+      '{"source":{"type":"base64","media_type":"image/png","data":"[binary data image/png]","label":"scan"}}',
+    );
+  });
+
+  it("keeps long text made of words, however unbroken it is", () => {
+    const words = [
+      "data",
+      "notices",
+      "Bidding",
+      "Auction",
+      "2026",
+      "Annex",
+      "Terms",
+      "Reference",
+      "Board",
+      "Xerox",
+      "Legal",
+      "Validity",
+      "Homologation",
+      "KPI",
+      "Zone",
+      "Quarter",
+    ];
+    // Mixed case, digits and more than 24 different characters, as encoded data has.
+    const slug = Array.from({ length: 400 }, (_, index) => words[index % words.length]).join("-");
+    expect(slug.length).toBeGreaterThan(2_048);
+    expect(nativeToolOutputText({ slug })).toBe(`{"slug":"${slug}"}`);
+    let path = "";
+    for (let index = 0; path.length < 2_100; index += 1) {
+      path += `/${words[index % words.length]}_${index}`;
+    }
+    expect(nativeToolOutputText({ path })).toBe(`{"path":"${path}"}`);
+  });
+
+  it("never throws on content nested thousands of levels deep, and keeps what it holds", () => {
+    // As it would arrive: parsed from JSON, which accepts any depth.
+    const nested = (open: string, depth: number, leaf: string, close = "}"): unknown =>
+      JSON.parse(`${open.repeat(depth)}${leaf}${close.repeat(depth)}`);
+    const wrapper = '{"type":"content","content":';
+    const leaf = '{"type":"text","text":"the leaf"}';
+    expect(nativeToolOutputText(nested(wrapper, 3, leaf))).toBe("the leaf");
+    for (const depth of [100, 3_000, 20_000]) {
+      expect(nativeToolOutputText(nested(wrapper, depth, leaf))).toContain("the leaf");
+      expect(nativeToolOutputText([nested(wrapper, depth, leaf)])).toContain("the leaf");
+      expect(nativeToolOutputText(nested('{"a":', depth, '"the leaf"'))).toContain('"the leaf"');
+      expect(nativeToolInputText(nested('{"a":', depth, '"the leaf"'))).toContain('"the leaf"');
+    }
+    // Written without recursion, a deep value is the same JSON.
+    const deep = nativeToolOutputText(
+      nested('{"a":[1,', 20_000, '{"b":"x\\ny","c":null,"d":[]}', "]}"),
+    );
+    expect(deep.startsWith('{"a":[1,{"a":[1,')).toBe(true);
+    expect(deep).toContain('[1,{"b":"x\ny","c":null,"d":[]}]}]}');
+    expect(deep.endsWith("]}]}")).toBe(true);
+    expect(deep).toHaveLength(20_000 * '{"a":[1,]}'.length + '{"b":"x\ny","c":null,"d":[]}'.length);
+    // Through each provider's mapping too.
+    const content = nested(wrapper, 20_000, leaf);
+    expect(
+      acpNativeToolResult({ toolCallId: "c", status: "completed", content: [content] })?.output,
+    ).toContain("the leaf");
+    expect(
+      copilotNativeToolResult(
+        { toolCallId: "c", success: true, result: { content: "", contents: [content] } },
+        "tool",
+      )?.output,
+    ).toContain("the leaf");
+    const codex = codexNativeToolItems(
+      { type: "mcpToolCall", id: "m", result: { content: [content] } },
+      true,
+    );
+    expect(codex[1]).toMatchObject({ output: expect.stringContaining("the leaf") });
+  });
+
   it("never throws on a value JSON cannot write", () => {
     const loop: Record<string, unknown> = { name: "loop" };
     loop.self = loop;
     expect(nativeToolOutputText(loop)).toBe('{"name":"loop","self":"[repeated]"}');
+    // Also where a placeholder makes a copy of the record that holds the cycle.
+    const image: Record<string, unknown> = { type: "image", data: BASE64, mimeType: "image/png" };
+    image.self = image;
+    expect(nativeToolOutputText(image)).toBe(
+      '{"type":"image","data":"[image image/png]","mimeType":"image/png","self":"[repeated]"}',
+    );
     expect(nativeToolOutputText({ big: 10n })).toBe('{"big":"10"}');
     expect(
       nativeToolOutputText({
@@ -779,7 +1043,7 @@ describe("Copilot events", () => {
     }
   });
 
-  it("maps tool.execution_complete to a result with the text the model was given", () => {
+  it("maps tool.execution_complete to a result with the tool's text, the longer one of two", () => {
     expect(
       copilotNativeToolResult(
         {
@@ -794,7 +1058,7 @@ describe("Copilot events", () => {
       id: "call_1:result",
       callId: "call_1",
       name: "bash",
-      output: "file-a\nfile-b",
+      output: "file-a\nfile-b\n(2 entries)",
       isError: false,
     });
     const long = copilotNativeToolResult(
@@ -829,6 +1093,103 @@ describe("Copilot events", () => {
         binaryResultsForLlm: [{ type: "image", mimeType: "image/png", data: BASE64 }],
       }),
     ).toBe("Screenshot taken.\n[image image/png]");
+  });
+
+  const copilotOutput = (result: unknown) =>
+    copilotNativeToolResult({ toolCallId: "c", success: true, result }, "tool")?.output;
+
+  it("records the complete text when Copilot also gives a shortened one for the model", () => {
+    const whole = `${"a line of the document\n".repeat(2_000)}protocol 2026/001.234-5\n`;
+    const shortened = `${whole.slice(0, 500)}\n[Output truncated. Use view_range to continue reading.]`;
+    expect(copilotOutput({ content: shortened, detailedContent: whole })).toBe(whole);
+    // The longer text is the complete one, whichever field holds it.
+    expect(copilotOutput({ content: whole, detailedContent: "Read 2,001 lines" })).toBe(whole);
+    expect(copilotOutput({ content: "the same", detailedContent: "the same" })).toBe("the same");
+    expect(copilotOutput({ content: "only this", detailedContent: 7 })).toBe("only this");
+    // A longer text for the model still comes with what the tool returned as a structure.
+    expect(
+      copilotOutput({ content: "2 rows", detailedContent: "2 rows found", structuredContent: [1] }),
+    ).toBe("2 rows found\n[1]");
+  });
+
+  it("says where the whole output is when Copilot cut it short or moved it to a file", () => {
+    const shell = (fields: Record<string, unknown>) => ({
+      type: "shell_exit",
+      shellId: "0",
+      exitCode: 0,
+      ...fields,
+    });
+    // The text the model got is a preview: the record says so, with the path Copilot gave.
+    expect(
+      copilotOutput({
+        content: "first lines of the log",
+        contents: [
+          shell({
+            outputPreview: "first lines of the log",
+            outputTruncated: true,
+            outputFilePath: "/tmp/copilot-tool-output-1765.txt",
+          }),
+        ],
+      }),
+    ).toBe(
+      "first lines of the log\n[output cut short; full output /tmp/copilot-tool-output-1765.txt]",
+    );
+    expect(
+      copilotOutput({
+        content: "first lines of the log",
+        contents: [shell({ outputPreview: "first lines", outputTruncated: true })],
+      }),
+    ).toBe("first lines of the log\n[output cut short]");
+    expect(
+      copilotOutput({
+        content: "the last lines",
+        detailedContent: "the last lines of the log",
+        contents: [shell({ outputFilePath: "/tmp/out.txt" })],
+      }),
+    ).toBe("the last lines of the log\n[full output /tmp/out.txt]");
+    // Copilot's own words already name the file: it is not said twice.
+    expect(
+      copilotOutput({
+        content: "first lines\n[Output truncated. Full output saved to /tmp/out.txt]",
+        contents: [shell({ outputTruncated: true, outputFilePath: "/tmp/out.txt" })],
+      }),
+    ).toBe("first lines\n[Output truncated. Full output saved to /tmp/out.txt]");
+    // Nothing was cut: nothing is added.
+    expect(
+      copilotOutput({
+        content: "all of it",
+        contents: [shell({ outputPreview: "all of it", outputTruncated: false })],
+      }),
+    ).toBe("all of it");
+    // Without a text of its own, the blocks are the result, and say the same.
+    expect(
+      copilotOutput({
+        content: "",
+        contents: [
+          shell({
+            exitCode: 1,
+            outputPreview: "partial",
+            outputTruncated: true,
+            outputFilePath: "/tmp/out.txt",
+          }),
+        ],
+      }),
+    ).toBe("partial\n[exit code 1]\n[output cut short; full output /tmp/out.txt]");
+    expect(nativeToolOutputText([shell({ outputPreview: "partial", outputTruncated: true })])).toBe(
+      "partial\n[output cut short]",
+    );
+  });
+
+  it("keeps what Copilot says of a binary result it gives the model", () => {
+    expect(
+      copilotOutput({
+        content: "Chart drawn.",
+        binaryResultsForLlm: [
+          { type: "image", mimeType: "image/png", data: BASE64, description: "Sales by month" },
+          { type: "resource", mimeType: "application/pdf", byteLength: 9, omittedReason: "size" },
+        ],
+      }),
+    ).toBe("Chart drawn.\n[image image/png Sales by month]\n[resource application/pdf]");
   });
 
   it("marks a failed tool as an error result with its error text", () => {
@@ -1048,12 +1409,41 @@ describe("ACP tool calls", () => {
     // Grok: the name may come only in the title.
     expect(isOwn({ title: "openbot__send_message" })).toBe(true);
     expect(isOwn({ title: "bastion__openbot_browser__open: https://example.com" })).toBe(true);
-    expect(isOwn({ title: "bastion__some_later_tool" })).toBe(true);
     expect(isOwn({ name: "mcp_bastion_ask_user", title: "Ask" })).toBe(true);
     expect(isOwn({ name: "openbot__send_message", title: "Send", kind: "execute" })).toBe(true);
-    // A title that names the tool after other words, on a call of no particular kind.
-    expect(isOwn({ title: "Calling openbot__send_message" })).toBe(true);
-    expect(isOwn({ title: "Calling openbot__send_message", kind: "other" })).toBe(true);
+    expect(isOwn({ toolCallId: "openbot_browser__open" })).toBe(true);
+    expect(isOwn({ toolCallId: "bastion__openbot_browser__open-1765700000000" })).toBe(true);
+    expect(isOwn({ title: 'openbot__send_message(text: "hi")', kind: "other" })).toBe(true);
+    expect(isOwn({ title: "ask_user", kind: "other" })).toBe(true);
+    expect(isOwn({ name: "ask_user", title: "Which one?" })).toBe(true);
+  });
+
+  it("takes only the exact forms of a call to Bastion's server for one, never a mention", () => {
+    // A tool named after other words: the service tells such a call by the answer it gave.
+    expect(isOwn({ title: "Calling openbot__send_message" })).toBe(false);
+    expect(isOwn({ title: "Calling openbot__send_message", kind: "other" })).toBe(false);
+    // A tool Bastion does not serve is answered by nobody else: the call is worth keeping.
+    expect(isOwn({ title: "bastion__some_later_tool" })).toBe(false);
+    // Titles as the public Gemini CLI writes them: a search's pattern, a file's name, a command.
+    for (const call of [
+      { toolCallId: "grep_search-1765-1", title: "'ask_user' within src", kind: "search" },
+      { toolCallId: "glob-1765-2", title: "'**/openbot__send_message*'", kind: "search" },
+      { toolCallId: "read_file-1765-3", title: "openbot_browser__open.md", kind: "read" },
+      { toolCallId: "read_file-1765-4", title: "openbot_browser__open", kind: "read" },
+      { title: "./ask_user.sh --dry-run", kind: "execute" },
+      { title: "ask_user --help", kind: "execute" },
+      { title: "ask_user --help" },
+      { title: "grep -rn ask_user src" },
+      { title: "grep '(bastion MCP Server)' notes.md" },
+      { title: 'Search for "openbot__send_message"', kind: "other" },
+    ]) {
+      expect(isOwn(call), call.title).toBe(false);
+    }
+    // Another server's tools, whatever they are called.
+    expect(isOwn({ toolCallId: "mcp_helpdesk_ask_user-1765-1", kind: "other" })).toBe(false);
+    expect(isOwn({ name: "mcp_helpdesk_ask_user", title: "Ask the helpdesk" })).toBe(false);
+    expect(isOwn({ name: "mcp_bastion_tools_lookup", title: "Lookup" })).toBe(false);
+    expect(isOwn({ title: "ask_user (helpdesk MCP Server)", kind: "other" })).toBe(false);
   });
 
   it("keeps a native call whose text only mentions one of Bastion's tools", () => {

@@ -700,10 +700,20 @@ describe("AcpAgentClient", () => {
     agent.sessions.delete(threadId);
 
     const second = await harness({ agent });
-    await second.client.request("thread/resume", { threadId, ...startParams() });
+    const resumed = await second.client.request("thread/resume", { threadId, ...startParams() });
     expect(second.notifications).toContainEqual({
       method: "warning",
       params: { threadId, message: expect.stringContaining("continues in a new session") },
+    });
+    // The answer says it too, so what records the session does not take it for the earlier one.
+    const replacing = [...agent.sessions.keys()].at(-1) as string;
+    expect(resumed).toEqual({
+      thread: { id: threadId },
+      sessionReplaced: { sessionId: replacing, previousSessionId: threadId },
+    });
+    // It is said once: the thread is open now.
+    expect(await second.client.request("thread/resume", { threadId, ...startParams() })).toEqual({
+      thread: { id: threadId },
     });
     await second.client.request("turn/start", turnStart(threadId, "Hello again", "turn-9"));
     await waitFor(() => Boolean(completion(second, "turn-9")));
@@ -720,6 +730,43 @@ describe("AcpAgentClient", () => {
         params: expect.objectContaining({ threadId, turnId: "turn-9" }),
       }),
     );
+  });
+
+  it("names the session it really replaced when a thread loses its session again", async () => {
+    const agent = new FakeAcpAgent();
+    const first = await harness({ agent });
+    const threadId = await startThread(first);
+    await first.client.stop();
+
+    // A session the agent still has is resumed: nothing was replaced.
+    const second = await harness({ agent });
+    expect(await second.client.request("thread/resume", { threadId, ...startParams() })).toEqual({
+      thread: { id: threadId },
+    });
+    await second.client.stop();
+
+    agent.sessions.clear();
+    const third = await harness({ agent });
+    await third.client.request("thread/resume", { threadId, ...startParams() });
+    const replacement = [...agent.sessions.keys()].at(-1) as string;
+    await third.client.stop();
+
+    // The replacement is resumed like any other, then lost too.
+    const fourth = await harness({ agent });
+    expect(await fourth.client.request("thread/resume", { threadId, ...startParams() })).toEqual({
+      thread: { id: threadId },
+    });
+    await fourth.client.stop();
+    agent.sessions.clear();
+    const fifth = await harness({ agent });
+    expect(
+      await fifth.client.request("thread/resume", { threadId, ...startParams() }),
+    ).toMatchObject({
+      sessionReplaced: {
+        sessionId: [...agent.sessions.keys()].at(-1),
+        previousSessionId: replacement,
+      },
+    });
   });
 
   it("recognizes a replayed turn with attachments and shows it as it was sent", async () => {
@@ -1355,11 +1402,184 @@ describe("AcpAgentClient native tools", () => {
     ]);
   });
 
-  it("reports nothing for a research child, a workflow step or any other one-turn session", async () => {
+  it("tells a call to the question tool by its bare name", async () => {
+    const h = await harness();
+    await runTurn(h, async (context) => {
+      for (const [id, fields] of [
+        ["call_1", { name: "ask_user", title: "Which one?" }],
+        ["call_2", { title: "ask_user" }],
+        ["ask_user-1765700000000-3", { title: "Which one?" }],
+      ] as const) {
+        await context.update(toolCallStarted(id, fields));
+        await context.update(
+          toolCallChanged(id, { status: "completed", content: [toolCallText("B")] }),
+        );
+      }
+      return "end_turn";
+    });
+    expect(toolItems(h)).toEqual([]);
+  });
+
+  it("reports a search, a file or another server's tool named like one of Bastion's", async () => {
+    const h = await harness();
+    const calls = [
+      ["grep_search-1765700000000-1", { title: "'ask_user' within src", kind: "search" }],
+      ["read_file-1765700000000-2", { title: "openbot__send_message.md", kind: "read" }],
+      ["run_shell_command-1765700000000-3", { title: "./ask_user.sh", kind: "execute" }],
+      ["call_4", { title: "grep -rn ask_user src" }],
+      ["mcp_helpdesk_ask_user-1765700000000-5", { title: "{}", kind: "other" }],
+      ["call_6", { name: "mcp_bastion_tools_lookup", title: "Lookup" }],
+    ] as const;
+    await runTurn(h, async (context) => {
+      for (const [id, fields] of calls) {
+        await context.update(toolCallStarted(id, fields));
+        await context.update(
+          toolCallChanged(id, { status: "completed", content: [toolCallText("found")] }),
+        );
+      }
+      return "end_turn";
+    });
+    expect(toolItems(h).map((item) => item.id)).toEqual(
+      calls.flatMap(([id]) => [id, `${id}:result`]),
+    );
+  });
+
+  it("gives a reported call its result whatever its later title says", async () => {
+    const h = await harness();
+    await runTurn(h, async (context) => {
+      await context.update(toolCallStarted("call_1", { title: "Run command" }));
+      await context.update(toolCallChanged("call_1", { title: "ask_user" }));
+      await context.update(
+        toolCallChanged("call_1", { status: "completed", content: [toolCallText("done")] }),
+      );
+      return "end_turn";
+    });
+    expect(toolItems(h).map((item) => item.id)).toEqual(["call_1", "call_1:result"]);
+  });
+
+  it("makes no call of an update that only says how an unknown one ended", async () => {
+    const h = await harness();
+    await runTurn(h, async (context) => {
+      await context.update(
+        toolCallChanged("call_9", { status: "completed", content: [toolCallText("orphan")] }),
+      );
+      return "end_turn";
+    });
+    expect(toolItems(h)).toEqual([]);
+  });
+
+  it("does not take the late end of an earlier turn's call for the next turn's", async () => {
+    const h = await harness();
+    const own = "call_own";
+    h.agent.onPrompt = async (context) => {
+      if (context.text.includes("Wait")) {
+        await context.update(toolCallStarted(SHELL, { title: "sleep 600", kind: "execute" }));
+        // One of Bastion's own, known only by its title.
+        await context.update(toolCallStarted(own, { title: "openbot__send_message" }));
+        await context.cancelled;
+        return "cancelled";
+      }
+      // They end only now, with words that would describe a call of this turn.
+      await context.update(
+        toolCallChanged(SHELL, {
+          title: "sleep 600",
+          kind: "execute",
+          status: "failed",
+          content: [toolCallText("Command was cancelled")],
+        }),
+      );
+      await context.update(
+        toolCallChanged(own, {
+          kind: "other",
+          status: "completed",
+          content: [toolCallText("Sent.")],
+        }),
+      );
+      if (context.text.includes("Again")) {
+        // The same id announced anew is a call of this turn.
+        await context.update(toolCallStarted(SHELL, { title: "pwd", kind: "execute" }));
+        await context.update(
+          toolCallChanged(SHELL, { status: "completed", content: [toolCallText("/w")] }),
+        );
+      }
+      return "end_turn";
+    };
+    const threadId = await startThread(h);
+    await h.client.request("turn/start", turnStart(threadId, "Wait", "turn-1"));
+    await waitFor(() => toolItems(h).length === 1);
+    await h.client.request("turn/interrupt", { threadId, turnId: "turn-1" });
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    await h.client.request("turn/start", turnStart(threadId, "Next", "turn-2"));
+    await waitFor(() => Boolean(completion(h, "turn-2")));
+    expect(toolItems(h).map((item) => item.id)).toEqual([SHELL]);
+
+    await h.client.request("turn/start", turnStart(threadId, "Again", "turn-3"));
+    await waitFor(() => Boolean(completion(h, "turn-3")));
+    expect(
+      completedItems(h)
+        .filter(({ turnId, item }) => turnId === "turn-3" && item.type !== "agentMessage")
+        .map(({ item }) => item.output ?? item.name),
+    ).toEqual(["pwd", "/w"]);
+  });
+
+  it("does not take the late end of a call it saw replayed for news", async () => {
+    const agent = new FakeAcpAgent();
+    const first = await harness({ agent });
+    const threadId = await runTurn(first, async (context) => {
+      await context.update(toolCallStarted(SHELL, { title: "sleep 600", kind: "execute" }));
+      return "end_turn";
+    });
+    await first.client.stop();
+    const second = await harness({ agent });
+    await second.client.request("thread/resume", { threadId, ...startParams() });
+    agent.onPrompt = async (context) => {
+      await context.update(
+        toolCallChanged(SHELL, {
+          title: "sleep 600",
+          status: "completed",
+          content: [toolCallText("slept")],
+        }),
+      );
+      return "end_turn";
+    };
+    await second.client.request("turn/start", turnStart(threadId, "Next", "turn-2"));
+    await waitFor(() => Boolean(completion(second, "turn-2")));
+    expect(toolItems(second)).toEqual([]);
+  });
+
+  it("answers a permission and ends the turn although recording a tool call fails", async () => {
+    const h = await harness();
+    const diagnostics: string[] = [];
+    h.client.on("diagnostic", (message) => diagnostics.push(message));
+    h.client.on("notification", (notification) => {
+      const { item } = (notification.params ?? {}) as { item?: { type: string } };
+      if (item?.type === "toolCall") throw new Error("private words");
+    });
+    let answer: unknown;
+    await runTurn(h, async (context) => {
+      const waiting = { title: "ls", kind: "execute", status: "pending" } as const;
+      await context.update(toolCallStarted(SHELL, waiting));
+      await context.update(toolCallStarted("read_file-1765700000000-2", waiting));
+      answer = await context.requestPermission(PERMISSION_OPTIONS, {
+        toolCallId: SHELL,
+        title: "ls",
+        status: "in_progress",
+      });
+      return "end_turn";
+    });
+    expect(answer).toEqual({ outcome: { outcome: "selected", optionId: "proceed_once" } });
+    expect(completion(h, "turn-1")?.params).toMatchObject({ turn: { status: "completed" } });
+    expect(diagnostics).toHaveLength(2);
+    expect(diagnostics.join()).not.toContain("private words");
+  });
+
+  it("reports nothing for a research child or a workflow step, one-turn session or not", async () => {
     for (const profile of [
       { toolProfile: "research-child" },
       { toolProfile: "workflow-step" },
-      {},
+      { toolProfile: "research-child", ephemeral: true },
+      { toolProfile: "workflow-step", ephemeral: true },
+      { ephemeral: true },
     ]) {
       const h = await harness();
       const threadId = await runTurn(
@@ -1380,7 +1600,7 @@ describe("AcpAgentClient native tools", () => {
           await context.update(textChunk("Done."));
           return "end_turn";
         },
-        { ...profile, ephemeral: true },
+        profile,
       );
       expect(completedItems(h)).toEqual([
         {

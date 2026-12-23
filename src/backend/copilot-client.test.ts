@@ -1117,11 +1117,43 @@ describe("CopilotAgentClient native tools", () => {
     expect(toolItems(notifications).map((item) => item.id)).toEqual(["call_4", "call_4:result"]);
   });
 
-  it("reports nothing for a research child, a workflow step or any other one-turn session", async () => {
+  it("records the whole text of a tool when the one for the model was cut short", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    const whole = `${"a line of the document\n".repeat(4_000)}protocol 2026/001.234-5`;
+    const content = `${whole.slice(0, 2_000)}\n[truncated]`;
+    session().emit(toolStart("call_1", "view", { path: "/work/agent/notice.md" }));
+    session().emit(
+      toolComplete("call_1", { content }, { result: { content, detailedContent: whole } }),
+    );
+    expect(toolItems(notifications)[1]?.output).toBe(whole);
+  });
+
+  it("reports a start told twice once, and never ends a call with a sub-agent's end", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    session().emit(toolStart("call_1", "bash", { command: "ls" }));
+    session().emit(toolStart("call_1", "bash", { command: "ls" }));
+    session().emit(toolComplete("call_1", { content: "child" }, { parentToolCallId: "task-1" }));
+    session().emit(toolComplete("call_1", { content: "file-a" }));
+    // The id used again after its call ended is another call.
+    session().emit(toolStart("call_1", "bash", { command: "pwd" }));
+    session().emit(toolComplete("call_1", { content: "/work/agent" }));
+    expect(toolItems(notifications).map((item) => item.output ?? item.input)).toEqual([
+      { command: "ls" },
+      "file-a",
+      { command: "pwd" },
+      "/work/agent",
+    ]);
+  });
+
+  it("reports nothing for a research child or a workflow step, one-turn session or not", async () => {
     for (const profile of [
       { toolProfile: "research-child" },
       { toolProfile: "workflow-step" },
-      {},
+      { toolProfile: "research-child", ephemeral: true },
+      { toolProfile: "workflow-step", ephemeral: true },
+      { ephemeral: true },
     ]) {
       const { client, sdk, notifications } = await createHarness();
       await client.request("model/list", {});
@@ -1129,7 +1161,6 @@ describe("CopilotAgentClient native tools", () => {
         cwd: "/work/agent",
         model: "copilot:gpt-5.4",
         developerInstructions: "",
-        ephemeral: true,
         ...profile,
         dynamicTools: DYNAMIC_TOOLS,
       });
