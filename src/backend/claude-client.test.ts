@@ -1913,7 +1913,10 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
           ),
       );
     /** The stream says what the session does, which it never does for a sub-agent. */
-    const tells = async (status: "compacting" | null, more: Record<string, unknown> = {}) => {
+    const tells = async (
+      status: "compacting" | "requesting" | null,
+      more: Record<string, unknown> = {},
+    ) => {
       queries[0]?.output.push({ type: "system", subtype: "status", status, ...more } as never);
       await settled();
     };
@@ -1972,6 +1975,8 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     const { client, threadId, run, tells, compacts, asked } = await agentSession();
     await startTurn(client, threadId, TURN);
     const sub = async () => {
+      // Said before each request of the agent, the one that began the sub-agent among them.
+      await tells("requesting");
       await run("PreCompact", { trigger: "auto" });
       expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
     };
@@ -2287,6 +2292,104 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     await client.stop();
   });
 
+  it("gives the agent its text after a short sub-agent that began to compact and only went on", async () => {
+    // As Claude Code 2.1.308 tells it: no summary and no `SessionStart` follow the hook.
+    const { client, says, begins, goesOn, ends, pre, own, tells, asked } = await sessionWithSubs();
+    for (const times of [1, 2]) {
+      await tells("requesting");
+      await begins("sub-1");
+      await goesOn("sub-1");
+      await pre();
+      await goesOn("sub-1");
+      await ends("sub-1");
+      await says({ subtype: "task_notification", task_id: "sub-1", status: "completed" });
+      await tells("requesting");
+      expect(await own()).toBe(1);
+      expect(asked).toHaveLength(times);
+    }
+    await client.stop();
+  });
+
+  it("gives the agent its text after a turn stopped while a sub-agent in the background compacts", async () => {
+    const {
+      client,
+      threadId,
+      queries,
+      says,
+      begins,
+      ends,
+      pre,
+      start,
+      own,
+      tells,
+      compacts,
+      asked,
+    } = await sessionWithSubs();
+    const stopped = async (turn: number) => {
+      queries[0]?.output.push(interruptedResult(threadId, TURN));
+      await settled();
+      await startTurn(client, threadId, `22222222-2222-4222-8222-22222222222${turn}`);
+      await tells("requesting");
+    };
+    const over = async () => {
+      await ends("sub-1", "killed");
+      await says({ subtype: "task_notification", task_id: "sub-1", status: "stopped" });
+    };
+    // Claude Code tells that it stopped the sub-agent before it tells that the turn is over. The
+    // agent may be compacting too when the person stops the turn, or not.
+    for (const [turn, both] of [true, false].entries()) {
+      await begins("sub-1");
+      await pre();
+      await tells("requesting");
+      if (both) await compacts();
+      await over();
+      if (both) await tells(null);
+      await stopped(turn);
+      asked.length = 0;
+      for (const times of [1, 2]) {
+        expect(await own()).toBe(1);
+        expect(asked).toHaveLength(times);
+      }
+    }
+    // Until it is told, the sub-agent may still compact, and its hook is not the agent's.
+    asked.length = 0;
+    await begins("sub-1");
+    await pre();
+    await stopped(3);
+    expect(await own()).toBe(0);
+    await compacts();
+    expect(await start()).toBe(0);
+    expect(await start()).toBe(0);
+    await tells(null);
+    // It compacts again, and the next turn is stopped too.
+    await pre();
+    await stopped(4);
+    expect(await own()).toBe(0);
+    expect(asked).toEqual([]);
+    await over();
+    expect(await own()).toBe(1);
+    await client.stop();
+  });
+
+  it("goes without after the agent's own failed, while a sub-agent whose compaction ended meanwhile lives", async () => {
+    const { client, begins, goesOn, ends, pre, start, own, tells, compacts, asked } =
+      await sessionWithSubs();
+    await begins("sub-1");
+    await compacts();
+    await pre();
+    expect(await start()).toBe(0);
+    await tells(null, { compact_result: "failed" });
+    // The one that ended may have been the agent's own, so the sub-agent's still counts: for longer
+    // than it lasts, never for shorter.
+    await goesOn("sub-1");
+    await tells("requesting");
+    for (let i = 0; i < 2; i += 1) expect(await own()).toBe(0);
+    expect(asked).toEqual([]);
+    await ends("sub-1");
+    for (let i = 0; i < 2; i += 1) expect(await own()).toBe(1);
+    await client.stop();
+  });
+
   it("never gives a sub-agent the text, in thousands of orders", async () => {
     const { client, threadId, queries, run, asked } = await sessionWithSubs();
     /** The stream says something, and the client has read it: without a real pause, for speed. */
@@ -2425,6 +2528,8 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     // It may be said again, and a change of the permission mode is not its end.
     await tells("compacting");
     await tells(null, { permissionMode: "default" });
+    // Nor is the start of a request.
+    await tells("requesting");
     expect(added(await run("SessionStart", { source: "compact" }))).toHaveLength(1);
     await tells(null);
     await tells("compacting");
