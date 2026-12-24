@@ -2042,6 +2042,381 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     await client.stop();
   });
 
+  /** Minutes on the clock that the client reads; nothing waits. */
+  function clock() {
+    const start = Date.now();
+    let minutes = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => start + minutes * 60_000);
+    return (at: number) => {
+      minutes = at;
+    };
+  }
+
+  it("gives the agent its text again 30 minutes after a compaction that never ended began", async () => {
+    const { client, threadId, compacts, run, tells, asked } = await agentSession();
+    await startTurn(client, threadId, TURN);
+    const at = clock();
+    const own = async () => {
+      await compacts();
+      const texts = added(await run("SessionStart", { source: "compact" }));
+      await tells(null, { compact_result: "success" });
+      return texts.length;
+    };
+    try {
+      await run("PreCompact", { trigger: "auto" });
+      const texts: number[] = [];
+      for (const minute of [5, 15, 29, 31, 32]) {
+        at(minute);
+        texts.push(await own());
+      }
+      expect(texts).toEqual([0, 0, 0, 1, 1]);
+      expect(asked).toHaveLength(2);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    await client.stop();
+  });
+
+  /** A session with what its stream tells of a sub-agent's life, as the real programs send it. */
+  async function sessionWithSubs() {
+    const session = await agentSession();
+    const says = async (message: Record<string, unknown>) => {
+      session.queries[0]?.output.push({ type: "system", ...message } as never);
+      await settled();
+    };
+    const begins = (id: string, task_type = "local_agent") =>
+      says({ subtype: "task_started", task_id: id, task_type, description: "" });
+    const goesOn = (id: string) => says({ subtype: "task_progress", task_id: id, usage: {} });
+    const ends = (id: string, status: "completed" | "failed" | "killed" = "completed") =>
+      says({ subtype: "task_updated", task_id: id, patch: { status } });
+    const pre = () => session.run("PreCompact", { trigger: "auto" });
+    const start = async () =>
+      added(await session.run("SessionStart", { source: "compact" })).length;
+    const own = async () => {
+      await session.compacts();
+      const texts = await start();
+      await session.tells(null, { compact_result: "success" });
+      return texts;
+    };
+    await startTurn(session.client, session.threadId, TURN);
+    return { ...session, says, begins, goesOn, ends, pre, start, own };
+  }
+
+  it("gives the agent its text as soon as the sub-agent whose compaction failed is over", async () => {
+    const { client, says, begins, ends, pre, own } = await sessionWithSubs();
+    for (const status of ["completed", "failed", "killed"] as const) {
+      await begins("sub-1");
+      await pre();
+      expect(await own()).toBe(0);
+      await ends("sub-1", status);
+      expect(await own()).toBe(1);
+      // It is forgotten then, and another sub-agent that does not compact changes nothing.
+      await begins("sub-2");
+      expect(await own()).toBe(1);
+      await ends("sub-2");
+    }
+    // Told by the notice alone.
+    await begins("sub-1");
+    await pre();
+    await says({ subtype: "task_notification", task_id: "sub-1", status: "stopped" });
+    expect(await own()).toBe(1);
+    // A command in the background is nobody who compacts.
+    await begins("shell-1", "local_bash");
+    await begins("sub-1");
+    await pre();
+    await ends("sub-1", "failed");
+    expect(await own()).toBe(1);
+    await client.stop();
+  });
+
+  it("gives a sub-agent nothing, however long ago its compaction began", async () => {
+    const { client, begins, goesOn, ends, pre, start, own, tells, compacts, asked } =
+      await sessionWithSubs();
+    const at = clock();
+    try {
+      await begins("sub-1");
+      await pre();
+      at(31);
+      // The agent goes without too: nobody can tell which of the two this one is for.
+      await compacts();
+      expect(await start()).toBe(0);
+      expect(await start()).toBe(0);
+      await tells(null, { compact_result: "success" });
+      expect(asked).toEqual([]);
+      expect(await own()).toBe(1);
+      // One that works again is over with it, though nothing told how it ended. What it did just
+      // before may be told a little after it began.
+      await pre();
+      await goesOn("sub-1");
+      at(60);
+      await goesOn("sub-1");
+      expect(await own()).toBe(0);
+      at(62);
+      expect(await own()).toBe(0);
+      await goesOn("sub-1");
+      expect(await own()).toBe(1);
+      await ends("sub-1");
+      expect(await own()).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    await client.stop();
+  });
+
+  it("gives two sub-agents nothing, in whichever order they and the agent compact", async () => {
+    const { client, begins, ends, pre, start, own, tells, compacts, asked } =
+      await sessionWithSubs();
+    await begins("sub-1");
+    await begins("sub-2");
+    // One before the agent's own and one after it, and the three that end.
+    await pre();
+    await compacts();
+    await pre();
+    for (let i = 0; i < 3; i += 1) expect(await start()).toBe(0);
+    await tells(null, { compact_result: "success" });
+    expect(asked).toEqual([]);
+    expect(await own()).toBe(1);
+    // Of two that began, one failed with its sub-agent: the other may still be under way.
+    await pre();
+    await pre();
+    await ends("sub-1", "failed");
+    expect(await own()).toBe(0);
+    await ends("sub-2", "failed");
+    expect(await own()).toBe(1);
+    await client.stop();
+  });
+
+  it("gives nobody anything while a sub-agent at work could be the one that compacts", async () => {
+    const { client, begins, ends, pre, start, own, tells, compacts, asked } =
+      await sessionWithSubs();
+    await begins("sub-1");
+    // The stream came first: the hook after it may be the sub-agent's.
+    await tells("compacting");
+    await pre();
+    expect(await start()).toBe(0);
+    await tells(null);
+    await ends("sub-1");
+    // The first may be the agent's own, which goes on, and the second that of the other sub-agent.
+    await begins("sub-1");
+    await pre();
+    await ends("sub-1", "failed");
+    await begins("sub-2");
+    expect(await own()).toBe(0);
+    expect(asked).toEqual([]);
+    // Which of the two was the agent's shows when the other sub-agent is gone as well.
+    expect(await own()).toBe(0);
+    await ends("sub-2");
+    expect(await own()).toBe(1);
+    // A sub-agent begins, and compacts, between the agent's hook and what the stream says of it.
+    for (const others of [[], ["sub-3"]]) {
+      for (const id of others) await begins(id);
+      asked.length = 0;
+      await pre();
+      await begins("sub-4");
+      await pre();
+      await tells("compacting");
+      expect(await start()).toBe(0);
+      for (const id of others) await ends(id);
+      await tells(null);
+      for (let i = 0; i < 2; i += 1) expect(await own()).toBe(0);
+      expect(asked).toEqual([]);
+      await ends("sub-4");
+      expect(await own()).toBe(1);
+    }
+    // It is said again after the agent has its text: what comes then is not for the agent.
+    await compacts();
+    expect(await start()).toBe(1);
+    await tells("compacting");
+    expect(await start()).toBe(0);
+    await tells(null);
+    await client.stop();
+  });
+
+  it("counts a compaction that a sub-agent begins while the agent's own is not over yet", async () => {
+    const { client, begins, ends, pre, start, own, tells, compacts, asked } =
+      await sessionWithSubs();
+    const at = clock();
+    try {
+      // Before it another one ended, whose sub-agent is gone since, or whose time has passed.
+      for (const gone of [true, false]) {
+        at(0);
+        if (gone) await begins("sub-1");
+        await pre();
+        at(20);
+        await compacts();
+        for (let i = 0; i < 2; i += 1) expect(await start()).toBe(0);
+        if (gone) await ends("sub-1");
+        else at(40);
+        await pre();
+        await tells(null, { compact_result: "success" });
+        expect(await own()).toBe(0);
+        expect(asked).toEqual([]);
+        await tells(null);
+        at(80);
+        expect(await own()).toBe(1);
+        asked.length = 0;
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+    await client.stop();
+  });
+
+  it("still counts a sub-agent's compaction after the agent's own failed beside it", async () => {
+    const { client, threadId, queries, begins, ends, pre, start, own, tells, compacts, asked } =
+      await sessionWithSubs();
+    await begins("sub-1");
+    // The sub-agent's is under way when the agent's fails, and when it compacts again.
+    await pre();
+    await compacts();
+    await tells(null, { compact_result: "failed" });
+    await compacts();
+    expect(await start()).toBe(0);
+    await tells(null, { compact_result: "failed" });
+    // What ended meanwhile may have been the agent's own, which failed after it.
+    await compacts();
+    expect(await start()).toBe(0);
+    // The turn is cut off, the sub-agent goes on.
+    queries[0]?.output.push(resultMessage(threadId, TURN, "Done"));
+    await settled();
+    await startTurn(client, threadId, "22222222-2222-4222-8222-222222222222");
+    expect(await own()).toBe(0);
+    expect(asked).toEqual([]);
+    await ends("sub-1", "killed");
+    expect(await own()).toBe(1);
+    await client.stop();
+  });
+
+  it("never gives a sub-agent the text, in thousands of orders", async () => {
+    const { client, threadId, queries, run, asked } = await sessionWithSubs();
+    /** The stream says something, and the client has read it: without a real pause, for speed. */
+    const streams = async (message: Record<string, unknown>) => {
+      queries[0]?.output.push(message as never);
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    const says = (message: Record<string, unknown>) => streams({ type: "system", ...message });
+    const tells = (status: "compacting" | null) => says({ subtype: "status", status });
+    let seed = 20261224;
+    const random = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let mixed = Math.imul(seed ^ (seed >>> 15), seed | 1);
+      mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+    };
+    const chance = (of: number) => random() < of;
+    let minutes = 0;
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now + minutes * 60_000);
+    let turns = 0;
+    const seen = { own: 0, given: 0, clean: 0, cleanGiven: 0, sub: 0, late: 0, subGiven: 0 };
+    /** `SessionStart` of whom the order says, and whether it was answered. */
+    const start = async () => {
+      const before = asked.length;
+      const texts = added(await run("SessionStart", { source: "compact" })).length;
+      expect(texts).toBe(asked.length - before);
+      return texts > 0;
+    };
+    try {
+      for (let order = 0; order < 3000; order += 1) {
+        // Without word of the sub-agents' lives, one that ends does so within half an hour.
+        const told = chance(0.7);
+        const subs = Array.from({ length: Math.floor(random() * 3) }, (_, i) => ({
+          id: `sub-${order}-${i}`,
+          alive: true,
+          began: undefined as number | undefined,
+        }));
+        if (told) {
+          for (const { id } of subs) {
+            await says({ subtype: "task_started", task_id: id, task_type: "local_agent" });
+          }
+        }
+        // Whether a sub-agent compacted at all in this order: without one, the agent is sure.
+        let clean = true;
+        let own: "none" | "hook" | "stream" | "started" = "none";
+        for (let step = 0; step < 14; step += 1) {
+          // No time passes between the agent's hook and what the stream tells of it.
+          if (own !== "hook" && chance(0.4)) minutes += Math.floor(random() * 25);
+          const sub = subs[Math.floor(random() * subs.length)];
+          if (sub && !sub.alive && chance(0.3)) {
+            // Another one takes its place.
+            sub.id = `${sub.id}+`;
+            sub.alive = true;
+            if (told) {
+              await says({ subtype: "task_started", task_id: sub.id, task_type: "local_agent" });
+            }
+          }
+          if (sub?.alive && chance(0.6)) {
+            const { id } = sub;
+            if (sub.began === undefined) {
+              if (chance(0.8)) {
+                await run("PreCompact", { trigger: "auto" });
+                sub.began = minutes;
+                clean = false;
+              } else if (chance(0.5)) {
+                if (told) await says({ subtype: "task_progress", task_id: id });
+              } else {
+                sub.alive = false;
+                if (told) {
+                  await says({ subtype: "task_notification", task_id: id, status: "completed" });
+                }
+              }
+            } else if (chance(0.6) && (told || minutes - sub.began < 30)) {
+              seen.sub += 1;
+              if (minutes - sub.began >= 30) seen.late += 1;
+              if (await start()) seen.subGiven += 1;
+              sub.began = undefined;
+            } else if (chance(0.5)) {
+              // It fails, which nothing tells: the sub-agent goes on, or ends with it.
+              sub.began = undefined;
+              if (chance(0.5)) {
+                sub.alive = false;
+                const status = chance(0.5) ? "failed" : "killed";
+                if (told) await says({ subtype: "task_updated", task_id: id, patch: { status } });
+              }
+            }
+          } else if (own === "none") {
+            await run("PreCompact", { trigger: "auto" });
+            own = "hook";
+          } else if (own === "hook") {
+            await tells("compacting");
+            own = "stream";
+          } else if (own === "stream" && chance(0.8)) {
+            seen.own += 1;
+            const given = await start();
+            if (given) seen.given += 1;
+            if (clean) seen.clean += 1;
+            if (clean && given) seen.cleanGiven += 1;
+            own = "started";
+          } else {
+            if (chance(0.8)) await tells(null);
+            else {
+              turns += 1;
+              await streams(resultMessage(threadId, TURN, "Done") as never);
+              await startTurn(client, threadId, `22222222-2222-4222-8222-${turns}`.padEnd(36, "0"));
+            }
+            own = "none";
+          }
+        }
+        // The next order begins with nothing left of this one.
+        if (own === "hook") await tells("compacting");
+        if (own !== "none") await tells(null);
+        for (const { id } of subs) {
+          if (told) await says({ subtype: "task_notification", task_id: id, status: "stopped" });
+        }
+        minutes += 31;
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+    // How often the agent went without: read it here when the rule changes.
+    console.info("Compactions in random orders:", seen);
+    expect(seen.subGiven).toBe(0);
+    expect(seen.late).toBeGreaterThan(50);
+    expect(seen.cleanGiven).toBe(seen.clean);
+    expect(seen.given).toBeGreaterThan(seen.clean);
+    await client.stop();
+  }, 30_000);
+
   it("knows the agent's own whichever comes first, the hook or the stream", async () => {
     const { client, threadId, run, tells, asked } = await agentSession();
     await startTurn(client, threadId, TURN);

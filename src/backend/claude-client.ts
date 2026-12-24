@@ -155,6 +155,8 @@ const HOOK_TEXT_CHARS = 10_000;
 const HOOK_TEXT_PARTS = 2;
 /** A compaction that has not ended after this long failed, and Claude Code told of it to nobody. */
 const COMPACTION_LOST_MS = 30 * 60_000;
+/** Claude Code's background tasks in which no context is compacted on this computer. */
+const TASKS_WITHOUT_CONTEXT = new Set(["local_bash", "monitor_mcp", "monitor_ws", "remote_agent"]);
 
 /** Between text blocks and assistant messages of one turn, so they never run together. */
 const TEXT_SEPARATOR = "\n\n";
@@ -181,6 +183,8 @@ interface ThreadRuntime {
   restarted?: boolean;
   /** Compactions that began and did not end yet, the agent's or a sub-agent's: see `beginCompaction`. */
   begun: BegunCompaction[];
+  /** The sub-agents at work, by the id of their task. */
+  subAgents: Set<string>;
   /** The agent's own compaction, while Claude Code tells that it is compacting. */
   compaction?: OwnCompaction;
 }
@@ -190,15 +194,19 @@ interface BegunCompaction {
   at: number;
   /** Claude Code began it by itself. */
   auto: boolean;
+  /** The sub-agents that were at work then and still may be compacting. */
+  subAgents: Set<string>;
+  /** They are all gone: it is over, or it is the agent's own. */
+  orphan?: boolean;
 }
 
 interface OwnCompaction {
-  /** Claude Code began it by itself; absent until its `PreCompact` came. */
-  auto?: boolean;
-  /** A sub-agent was compacting meanwhile: the hooks cannot tell which of the two they are for. */
+  /** Its entry in `begun`; absent until its `PreCompact` came. */
+  entry?: BegunCompaction;
+  /** A sub-agent may compact meanwhile: the hooks cannot tell which of the two they are for. */
   shared: boolean;
-  /** A `SessionStart` came since it began: it, or the sub-agent's, is done. */
-  ended: boolean;
+  /** How many `SessionStart` came since it began, its own among them. */
+  starts: number;
   /** What its hooks answer, and those that did. */
   parts?: Promise<string[]>;
   answered: Set<number>;
@@ -541,6 +549,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       query: claudeQuery,
       activeTurn: null,
       begun: [],
+      subAgents: new Set(),
       consume: Promise.resolve(),
     };
     // Never leave two queries for one session: whatever the map still holds is closed first.
@@ -578,12 +587,14 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         if (input.hook_event_name !== "SessionStart" || input.source !== "compact") return {};
         if (!runtime || input.agent_id) return {};
         const own = runtime.compaction;
-        // It ends one of those that began, whichever; the other parts run for the same one.
+        // It ends one of those that began; the other parts run for the same one. While the agent
+        // itself compacts, whose it is shows only when that is over.
         if (part === 0) {
-          runtime.begun.shift();
-          if (own) own.ended = true;
+          if (own) own.starts += 1;
+          else endOldest(runtime, 1);
         }
-        if (!own?.auto || own.shared || own.answered.has(part) || !runtime.activeTurn) return {};
+        if (!own?.entry?.auto || own.shared || own.answered.has(part) || !runtime.activeTurn)
+          return {};
         own.answered.add(part);
         own.parts ??= this.#compactionParts(threadId);
         const text = (await own.parts)[part];
@@ -869,6 +880,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         // The same message with no status also tells of a new permission mode.
         else if (message.status === null && !message.permissionMode) endOwnCompaction(runtime);
       }
+      followSubAgents(runtime, message);
       return;
     }
 
@@ -1441,30 +1453,88 @@ function readThreadConfig(
  */
 function beginCompaction(runtime: ThreadRuntime, auto: boolean): void {
   const at = Date.now();
-  runtime.begun = runtime.begun.filter((begun) => at - begun.at < COMPACTION_LOST_MS);
-  runtime.begun.push({ at, auto });
+  // One of a sub-agent that is still at work is kept, however old: it may end yet. And all are
+  // while the agent compacts: a `SessionStart` that is counted already may be that of any.
+  if (!runtime.compaction) {
+    runtime.begun = runtime.begun.filter(
+      (begun) => begun.subAgents.size > 0 || at - begun.at < COMPACTION_LOST_MS,
+    );
+  }
+  const entry: BegunCompaction = { at, auto, subAgents: new Set(runtime.subAgents) };
+  runtime.begun.push(entry);
   const own = runtime.compaction;
   if (!own) return;
-  if (own.auto === undefined) own.auto = auto;
-  else own.shared = true;
+  if (own.entry || runtime.subAgents.size > 0) own.shared = true;
+  else own.entry = entry;
 }
 
 /** The stream says that the session is compacting: the agent itself. It may say so again. */
 function ownCompaction(runtime: ThreadRuntime): void {
+  if (runtime.compaction) return;
+  const last = runtime.begun.at(-1);
+  let others = runtime.begun.slice(0, -1);
+  const alone = runtime.subAgents.size === 0 && others.every((begun) => begun.orphan);
+  // The last to begin is the agent's own, unless a sub-agent's came between the hook and this. So
+  // one that no sub-agent at work can have begun goes before it, and what is left when the agent's
+  // own is over may be of any sub-agent that the last may be of.
+  let entry = last;
+  if (last && last.subAgents.size > 0) {
+    entry = others.findLast((begun) => begun.subAgents.size === 0) ?? last;
+    others = runtime.begun.filter((begun) => begun !== entry);
+    for (const other of others) {
+      if (!other.orphan) for (const id of last.subAgents) other.subAgents.add(id);
+    }
+  }
   runtime.compaction = {
-    auto: runtime.begun.at(-1)?.auto,
-    shared: runtime.begun.length > 1,
-    ended: false,
+    entry,
+    shared: others.length > 0 && !alone,
+    starts: 0,
     answered: new Set(),
   };
 }
 
-/** The agent's own compaction is over, done or failed. */
+/**
+ * The agent's own compaction is over, done or failed: its entry goes, not the oldest. One of the
+ * `SessionStart` that came meanwhile is taken for its own, also when it failed, which can be after
+ * that hook. So a sub-agent's may be counted for longer than it lasts, never for shorter.
+ */
 function endOwnCompaction(runtime: ThreadRuntime): void {
   const own = runtime.compaction;
-  // Without a `SessionStart` it failed, and nothing else will say that it ended.
-  if (own?.auto !== undefined && !own.ended) runtime.begun.pop();
+  if (!own) return;
   runtime.compaction = undefined;
+  runtime.begun = runtime.begun.filter((begun) => begun !== own.entry);
+  endOldest(runtime, own.starts - 1);
+  // What is nobody else's was the agent's, from before this one.
+  runtime.begun = runtime.begun.filter((begun) => !begun.orphan);
+}
+
+/** So many of the compactions that began are over. Nothing tells which: the oldest go. */
+function endOldest(runtime: ThreadRuntime, count: number): void {
+  if (count > 0) runtime.begun = runtime.begun.slice(count);
+}
+
+/**
+ * The stream tells when a sub-agent begins and ends, on every Claude Code. One whose compaction
+ * failed usually ends with it, and no hook tells that.
+ */
+function followSubAgents(runtime: ThreadRuntime, message: SDKMessage & { type: "system" }): void {
+  if (message.subtype === "task_started") {
+    if (!TASKS_WITHOUT_CONTEXT.has(message.task_type ?? "")) runtime.subAgents.add(message.task_id);
+    return;
+  }
+  const over =
+    message.subtype === "task_notification" ||
+    (message.subtype === "task_updated" &&
+      ["completed", "failed", "killed"].includes(message.patch.status ?? ""));
+  if (!over && message.subtype !== "task_progress") return;
+  if (over) runtime.subAgents.delete(message.task_id);
+  const at = Date.now();
+  for (const begun of runtime.begun) {
+    // One that goes on working is not compacting any more. That may be told a little late, so it
+    // counts only for a compaction that is long past.
+    if (!over && at - begun.at < COMPACTION_LOST_MS) continue;
+    if (begun.subAgents.delete(message.task_id) && begun.subAgents.size === 0) begun.orphan = true;
+  }
 }
 
 /** A text for the hooks after a compaction: cut at line breaks, which Claude Code puts back. */
