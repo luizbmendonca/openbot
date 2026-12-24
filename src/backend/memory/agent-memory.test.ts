@@ -2,6 +2,7 @@
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AgentPromptQuestion,
@@ -23,6 +24,7 @@ import {
   MEMORY_STANDING_INSTRUCTIONS,
   MEMORY_UNAVAILABLE_CODE,
   MEMORY_UNAVAILABLE_TEXT,
+  MemoryUpkeep,
   NOTEBOOK_KNOWN_META_KEY,
   RESUME_NOTICE_META_KEY,
   TURN_HEAD_TIMEOUT_MS,
@@ -40,6 +42,7 @@ import {
   type Registro,
   registroPath,
 } from "./registro";
+import { MEMORY_WORK_FILE, MemoryWorkStore } from "./work-store";
 
 /** 2026-12-19 12:00 UTC. */
 const NOON = Date.UTC(2026, 11, 19, 12);
@@ -219,6 +222,17 @@ function flakyStore(): AgentMemoryStore & { failing: boolean; opened: number } {
     close: () => store.close(),
   };
   return flaky;
+}
+
+/** Damages the search index of a closed record, and nothing else of it. */
+function breakSearchIndex(botId: string): void {
+  const database = new DatabaseSync(registroPath(root, botId));
+  try {
+    const damaged = database.prepare("UPDATE events_fts_data SET block = ? WHERE id = 10");
+    expect(damaged.run(Buffer.alloc(64, 0xff)).changes).toBe(1);
+  } finally {
+    database.close();
+  }
 }
 
 describe("AgentMemory capture", () => {
@@ -1432,6 +1446,17 @@ describe("AgentMemory deletion and shutdown", () => {
 });
 
 describe("AgentMemory lookups", () => {
+  /** What each warning was of. */
+  let told: string[];
+  const onUnavailable: AgentMemoryOptions["onUnavailable"] = (botId, what) => {
+    warned.push(botId);
+    told.push(what);
+  };
+
+  beforeEach(() => {
+    told = [];
+  });
+
   it("states the standing paragraph exactly", () => {
     expect(MEMORY_STANDING_INSTRUCTIONS).toBe(
       "Bastion keeps a searchable, dated record of this whole conversation, tool results included. Your context may have been shortened: before saying you do not remember, or when something from earlier seems missing, use bastion_memory.search, then bastion_memory.open for a full entry or bastion_memory.timeline for a period. Say when the information is from and where it came from; if nothing is found, say so and do not guess. Each message starts with a [Bastion clock] line with the current local date and time; the person did not write it.",
@@ -1833,7 +1858,7 @@ describe("AgentMemory lookups", () => {
     expect(warned).toEqual(["chief"]);
   });
 
-  it("warns once when a lookup met the failure first and a write meets it next", async () => {
+  it("tells of a failed write by its own warning when a lookup met the failure first", async () => {
     const flaky = flakyStore();
     let hang = true;
     let give: () => void = () => undefined;
@@ -1848,26 +1873,235 @@ describe("AgentMemory lookups", () => {
           return flaky.registro(botId);
         },
       },
-      { lookupTimeoutMs: 20 },
+      { lookupTimeoutMs: 20, onUnavailable },
     );
     flaky.failing = true;
     // The record hangs while it opens: the lookup gives up, then the opening fails.
     await memory.lookup("chief", lookupCall("search", { query: "x" }));
     expect(warned).toEqual(["chief"]);
+    expect(told).toEqual(["lookup"]);
     hang = false;
     give();
     memory.message(delivery());
     await memory.settled();
-    expect(warned).toEqual(["chief"]);
-    expect(vi.mocked(console.warn)).toHaveBeenCalledTimes(1);
+    // The lookup spoke of reading only: that nothing is recorded is told by itself, and once.
+    expect(told).toEqual(["lookup", "record"]);
+    expect(vi.mocked(console.warn)).toHaveBeenCalledTimes(2);
+    // While writes fail, a lookup that fails says nothing more.
+    memory.message(delivery({ id: "lost" }));
+    await memory.lookup("chief", lookupCall("open", { id: 1 }, { callId: "call-o" }));
+    await memory.settled();
+    expect(told).toEqual(["lookup", "record"]);
 
-    // The episode ends when the record works for both; the next one warns again.
+    // The episode of the writes ends when something said is written; the next one warns again.
     flaky.failing = false;
     await memory.lookup("chief", lookupCall("search", { query: "x" }, { callId: "call-2" }));
+    memory.message(delivery({ id: "kept" }));
+    await memory.settled();
     flaky.failing = true;
     memory.message(delivery({ id: "delivery-2" }));
     await memory.settled();
-    expect(warned).toEqual(["chief", "chief"]);
+    expect(told).toEqual(["lookup", "record", "record"]);
+    expect(warned).toEqual(["chief", "chief", "chief"]);
+  });
+
+  it("tells once that nothing is recorded while only the traces of lookups can be written", async () => {
+    memory = memoryOver(store, { onUnavailable });
+    for (const id of ["m-1", "m-2"]) memory.message(delivery({ id }));
+    await memory.close();
+    breakSearchIndex("chief");
+
+    const lookup = (tool: string, args: object, callId: string) =>
+      memory.lookup("chief", lookupCall(tool, args, { callId }));
+    for (const turn of ["1", "2", "3"]) {
+      memory.message(delivery({ id: `lost-${turn}` }));
+      await memory.settled();
+      expect((await lookup("search", { query: "protocolo" }, `s-${turn}`)).success).toBe(false);
+      expect((await lookup("timeline", { from: "2026-12-19" }, `t-${turn}`)).success).toBe(true);
+      await memory.notebook("chief", {
+        ...lookupCall("list", {}, { callId: `n-${turn}` }),
+        namespace: "bastion_notebook",
+      });
+    }
+    // The record took every call and nothing of what was said.
+    const kinds = (await recorded("chief")).map(({ kind }) => kind);
+    expect(kinds.filter((kind) => kind === "message")).toHaveLength(2);
+    expect(kinds.filter((kind) => kind === "tool_call")).toHaveLength(9);
+    expect(told).toEqual(["record"]);
+  });
+
+  it("ends an episode of failed writes with something said that was added, by a sweep too", async () => {
+    let failing = false;
+    const append = (registro: AgentMemoryRegistro) => (event: MemoryEventInput) =>
+      failing && event.visibility === "search"
+        ? Promise.reject(new MemoryUnavailableError("corrupt"))
+        : registro.append(event);
+    memory = memoryOver(
+      {
+        ...flakyStore(),
+        registro: async (botId) => {
+          const registro = await store.registro(botId);
+          return withAppend(registro, append(registro));
+        },
+      },
+      { onUnavailable },
+    );
+    const said = async (id: string) => {
+      memory.message(delivery({ id }));
+      await memory.settled();
+    };
+    /** One more failure: told only when the episode before it is over. */
+    const fails = async (id: string) => {
+      failing = true;
+      await said(id);
+      failing = false;
+    };
+    await said("kept");
+    await fails("lost-1");
+    expect(told).toEqual(["record"]);
+    // A marker and a call that is only a trace.
+    memory.compacted("chief", { turnId: "turn-1" });
+    await memory.lookup("chief", lookupCall("search", { query: "x" }));
+    // What was there already adds nothing.
+    await said("kept");
+    await fails("lost-2");
+    expect(told).toEqual(["record"]);
+    await said("new");
+    await fails("lost-3");
+    expect(told).toEqual(["record", "record"]);
+    memory.sweep("chief", () => [
+      {
+        event: oldEvent("swept", NOON),
+        original: NOON,
+        places: true,
+        turns: [],
+        fromSession: null,
+      },
+    ]);
+    await memory.settled();
+    await fails("lost-4");
+    expect(told).toEqual(["record", "record", "record"]);
+  });
+
+  it("ends an episode of lookups only when every tool that failed in it works again", async () => {
+    const broken = new Set<string>();
+    const failing = () => Promise.reject(new MemoryUnavailableError("corrupt"));
+    memory = memoryOver(
+      {
+        ...flakyStore(),
+        registro: async (botId) => {
+          const registro = await store.registro(botId);
+          return {
+            ...withAppend(registro, (event) =>
+              broken.has("append") ? failing() : registro.append(event),
+            ),
+            search: (query) => (broken.has("search") ? failing() : registro.search(query)),
+            timeline: (query) => (broken.has("timeline") ? failing() : registro.timeline(query)),
+            notes: () => (broken.has("list") ? failing() : registro.notes()),
+            changeNotes: (decide) =>
+              broken.has("note") ? failing() : registro.changeNotes(decide),
+          };
+        },
+      },
+      { notebook: true, onUnavailable },
+    );
+    let calls = 0;
+    const use = async (tool: "search" | "timeline" | "list" | "note", args?: object) => {
+      calls += 1;
+      const fields = { callId: `call-${calls}` };
+      if (tool === "search" || tool === "timeline") {
+        const given = tool === "search" ? { query: "x" } : { from: "2026-12-19" };
+        return (await memory.lookup("chief", lookupCall(tool, args ?? given, fields))).success;
+      }
+      const given = tool === "list" ? {} : { text: "O protocolo", quote: "Qual era o protocolo" };
+      return (
+        await memory.notebook("chief", {
+          ...lookupCall(tool, args ?? given, fields),
+          namespace: "bastion_notebook",
+        })
+      ).success;
+    };
+    memory.message(delivery());
+    await memory.settled();
+
+    // The search goes on failing: neither a timeline that works nor a message ends its episode.
+    broken.add("search");
+    for (const id of ["m-1", "m-2", "m-3"]) {
+      memory.message(delivery({ id }));
+      expect(await use("search")).toBe(false);
+      expect(await use("timeline")).toBe(true);
+    }
+    expect(told).toEqual(["lookup"]);
+    // Others fail in the same episode, and it lasts until they all work.
+    broken.add("timeline").add("list").add("note");
+    for (const tool of ["timeline", "list", "note"] as const) expect(await use(tool)).toBe(false);
+    broken.clear();
+    expect(await use("search")).toBe(true);
+    expect(await use("list")).toBe(true);
+    broken.add("search");
+    expect(await use("search")).toBe(false);
+    broken.clear();
+    expect(await use("search")).toBe(true);
+    expect(await use("timeline")).toBe(true);
+    // The notebook's is still to work, and a call that is refused says nothing of it.
+    expect(await use("note", { text: "" })).toBe(false);
+    broken.add("search");
+    expect(await use("search")).toBe(false);
+    expect(told).toEqual(["lookup"]);
+    broken.clear();
+    expect(await use("search")).toBe(true);
+    expect(await use("note")).toBe(true);
+    // All work: the next is a new episode, of the notebook's tools as well.
+    broken.add("list");
+    expect(await use("list")).toBe(false);
+    expect(await use("note", { text: "O prazo", quote: "Qual era o protocolo" })).toBe(true);
+    expect(await use("list")).toBe(false);
+    expect(told).toEqual(["lookup", "lookup"]);
+    // One that fails while writes fail too is of the episode that was open.
+    broken.add("append").add("timeline");
+    memory.message(delivery({ id: "lost" }));
+    expect(await use("timeline")).toBe(false);
+    broken.delete("append");
+    memory.message(delivery({ id: "m-4" }));
+    broken.delete("list");
+    expect(await use("list")).toBe(true);
+    expect(await use("timeline")).toBe(false);
+    expect(told).toEqual(["lookup", "lookup", "record"]);
+  });
+
+  it("does not wait for a tool that does not exist to end an episode", async () => {
+    let hang = true;
+    let give: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      give = resolve;
+    });
+    memory = memoryOver(
+      {
+        ...flakyStore(),
+        registro: async (botId) => {
+          if (hang) await gate;
+          return store.registro(botId);
+        },
+      },
+      { lookupTimeoutMs: 20, onUnavailable },
+    );
+    const use = (tool: string, callId: string) =>
+      memory.lookup("chief", lookupCall(tool, { query: "x" }, { callId }));
+    // It would be refused, had the record answered in time.
+    await use("find", "call-1");
+    expect(told).toEqual([]);
+    await use("search", "call-2");
+    await use("find", "call-3");
+    expect(told).toEqual(["lookup"]);
+    hang = false;
+    give();
+    await memory.settled();
+    expect((await use("search", "call-4")).success).toBe(true);
+    vi.spyOn(await store.registro("chief"), "search").mockRejectedValue(
+      new MemoryUnavailableError("corrupt"),
+    );
+    await use("search", "call-5");
+    expect(told).toEqual(["lookup", "lookup"]);
   });
 
   it("warns of a failed write after a lookup timed out and writing worked again", async () => {
@@ -3298,5 +3532,62 @@ describe("what upkeep reads", () => {
     expect(memory.quietFor("chief", 5 * MINUTE)).toBe(false);
     await memory.openForWork("chief");
     expect(memory.quietFor("chief", 5 * MINUTE)).toBe(true);
+  });
+});
+
+describe("MemoryUpkeep", () => {
+  it("reserves no run in a pass that could not read its file, though the file works again", async () => {
+    memory = memoryOver(store, { upkeep: true, now: () => clock });
+    memory.message(delivery());
+    await memory.settled();
+    const file = join(root, MEMORY_WORK_FILE);
+    const work = new MemoryWorkStore(root, { now: () => clock, timeZone: "UTC" });
+    let mended = async () => undefined as undefined;
+    const requests: string[] = [];
+    const upkeep = new MemoryUpkeep({
+      memory: {
+        workRecord: (botId) => memory.workRecord(botId),
+        quietFor: (botId, ms) => memory.quietFor(botId, ms),
+        skipUnread: (botId, switchedOn) => memory.skipUnread(botId, switchedOn),
+        // The step after the pass looked at the file, and before it reserves.
+        openForWork: async (botId) => {
+          await mended();
+          return memory.openForWork(botId);
+        },
+      },
+      store: work,
+      now: () => clock,
+      timeZone: "UTC",
+      runs: true,
+      target: () => ({ provider: "codex", model: { model: "small" } }),
+      idle: () => true,
+      generate: async (_provider, request) => {
+        requests.push(request.prompt);
+        return JSON.stringify({ operations: [] });
+      },
+      recorded: () => ["chief"],
+      changed: () => undefined,
+    });
+    upkeep.start();
+    try {
+      await writeFile(file, "not a file of upkeep");
+      mended = async () => {
+        await rm(file);
+        return undefined;
+      };
+      const codes: unknown[] = [];
+      const ended = (code: unknown) => codes.push(code);
+      // It does not know when upkeep was switched on, so it may not read what is there.
+      expect(await upkeep.run("chief", { ended })).toEqual([]);
+      expect(codes).toEqual(["unusable"]);
+      expect(requests).toEqual([]);
+      expect(await work.read()).toMatchObject({ usable: true, runs: [] });
+      // The next pass reads the file, and sends.
+      mended = async () => undefined;
+      expect(await upkeep.run("chief", { ended })).toHaveLength(1);
+      expect(requests).toHaveLength(1);
+    } finally {
+      await upkeep.stop();
+    }
   });
 });

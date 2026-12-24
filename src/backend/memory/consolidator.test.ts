@@ -601,6 +601,22 @@ describe("the material", () => {
       expect(prompt()).not.toContain("SECRET");
     });
 
+    it("passes for good what was said before only up to the first entry from after", async () => {
+      const switchedOn = on();
+      await sent("SECRET", SYSTEM - 1);
+      const before = await page("SECRET, looked up", { turnId: "secret" });
+      // From after, and not hers: it waits for her next message.
+      await sent("Relatório da rotina.", SYSTEM + 1, { actor: "routine" });
+      await page("SECRET, late", { turnId: "secret" });
+      expect(await pass(scripted(), { switchedOn })).toMatchObject({ code: "no_material" });
+      expect(await cursor()).toBe(before);
+      await sent(NEW, SYSTEM + 2);
+      await pass(scripted(operations()), { switchedOn });
+      expect(prompt()).toContain("Relatório da rotina.");
+      expect(prompt()).toContain(NEW);
+      expect(prompt()).not.toContain("SECRET");
+    });
+
     it("reads what is after a stretch that failed before the switch", async () => {
       await sent("SECRET", SYSTEM - 2);
       await pass(scripted());
