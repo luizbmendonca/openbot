@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,9 +8,11 @@ import { BotStore } from "../../src/backend/bot-store";
 import type { BrowserHost } from "../../src/backend/browser-host";
 import { MailboxStore } from "../../src/backend/mailbox-store";
 import type { MemoryEventInput } from "../../src/backend/memory/events";
-import type { ProbeBridge } from "../../src/backend/probe-bridge";
+import { BASTION_MEMORY_NAMESPACE } from "../../src/backend/memory/memory-tools";
+import type { ProbeBridge, ProbeResult } from "../../src/backend/probe-bridge";
 import { providerLabel, providerOfModel } from "../../src/shared/providers";
-import { PortClock, scriptTime } from "./clock";
+import { cannotKeepWhole, checkScenario, timeOf, unsupportedSwitch } from "./check";
+import { PortClock } from "./clock";
 import { type PortOptions, refuseRealProfile } from "./options";
 import { checkSettings, FAKE_PROVIDERS, type PortProviders, portProviders } from "./providers";
 import { Scenario } from "./scenario";
@@ -64,10 +66,16 @@ export interface PortRun {
 /** The person's turn was cut off by Ctrl-C or a kill. */
 class InterruptedError extends Error {}
 
+/** Too many calls in a row did not complete. */
+class StoppedError extends Error {}
+
 /** An event this provider or arm has no way to do: told, never imitated. */
 class UnsupportedError extends Error {}
 
-const INTERRUPT_WAIT_MS = 30_000;
+/** Longer than Bastion waits for a provider's answer: a turn that was only starting ends too. */
+const INTERRUPT_WAIT_MS = 60_000;
+
+const STOP_RETRY_MS = 250;
 
 /** Runs a script and writes its trace. Mistakes in what it was given throw a PortUsageError. */
 export async function runMemoryPort(
@@ -76,17 +84,23 @@ export async function runMemoryPort(
 ): Promise<PortRun> {
   checkSettings(options.config);
   const { events, text } = readScript(options.script);
-  for (const event of events) checkTimes(event, options.timeZone);
+  checkScenario(events, options);
   const base = await realpath(tmpdir());
   refuseRealProfile(base);
   const trace = new TraceWriter(options.trace);
   let root = "";
+  let refused = false;
   try {
     root = await mkdtemp(join(base, "bastion-memory-port-"));
     const run = new Run(options, events, text, trace, root, { signal, hooks, say });
     return { exitCode: await run.all(), root };
+  } catch (error) {
+    // Refused before anything ran: there is nothing to keep, and the same command works again.
+    refused = error instanceof PortUsageError;
+    throw error;
   } finally {
     trace.close();
+    if (refused) trace.discard();
     if (root && !options.keep) {
       await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
@@ -99,18 +113,6 @@ export interface PortSettings {
   hooks?: PortHooks;
   /** Progress for the person at the terminal: never anything that was said. */
   say?: (line: string) => void;
-}
-
-function checkTimes(event: ScriptEvent, zone: string): void {
-  // Read again when the event runs: this only finds a mistake before anything is spent.
-  if (event.event === "clock" && event.set !== null) timeOf(event.set, event.line, zone);
-  if (event.event === "seed") for (const { at } of event.events) timeOf(at, event.line, zone);
-}
-
-function timeOf(value: string | number, line: number, zone: string): number {
-  const at = scriptTime(value, zone);
-  if (at === null) throw new PortUsageError(`script, line ${line}: not a date this port can read.`);
-  return at;
 }
 
 /** A browser that is not there: the port has no window. */
@@ -141,7 +143,14 @@ class Run {
   readonly #traffic = new TrafficWatch();
   readonly #scenario: Scenario;
   readonly #counts = { calls: 0, withoutUsage: 0, unsupported: 0, notCompleted: 0, compactions: 0 };
+  readonly #hasUpgrade: boolean;
   #n = 0;
+  /** What the agent has now: with an `upgrade` in the script, nothing until then. */
+  #memory: "search" | "off";
+  /** Calls in a row, up to the last one, that did not complete. */
+  #failuresInARow = 0;
+  /** Times the script asked for that had passed already, for the next record. */
+  #alreadyPast: Array<{ line: number; asked: string }> = [];
   #providers!: PortProviders;
   #service!: AgentService;
   #store!: BotStore;
@@ -175,6 +184,8 @@ class Run {
     this.#provider = options.provider;
     this.#model = options.model;
     this.#scenario = new Scenario(events);
+    this.#hasUpgrade = events.some(({ event }) => event === "upgrade");
+    this.#memory = this.#hasUpgrade ? "off" : this.#armMemory;
   }
 
   async all(): Promise<number> {
@@ -190,9 +201,10 @@ class Run {
     let exitCode: number = EXIT.done;
     let event: ScriptEvent | null = null;
     let threads: { deleted: number; left: number } | null = null;
+    let reason: string | undefined;
     try {
       this.#providers = await portProviders(
-        this.#usedProviders(),
+        new Set(this.#namedProviders().keys()),
         this.#root,
         this.#options.config,
         this.#options.fake,
@@ -204,8 +216,16 @@ class Run {
         await this.#hooks.before?.(event, this.#view());
         await this.#play(event);
         await this.#hooks.after?.(event, this.#view());
+        this.#checkFailures();
       }
     } catch (error) {
+      if (error instanceof PortUsageError) throw error;
+      if (error instanceof StoppedError) {
+        status = "stopped";
+        reason = error.message;
+        exitCode = EXIT.failed;
+        return exitCode;
+      }
       const interrupted = error instanceof InterruptedError;
       status = interrupted ? "interrupted" : "failed";
       exitCode = interrupted ? EXIT.interrupted : EXIT.failed;
@@ -221,9 +241,14 @@ class Run {
       threads = await this.#deleteThreads();
       await this.#close();
       this.#providers?.release();
+      if (this.#n > 0) this.#end(status, started, threads, reason);
     }
-    this.#end(status, started, threads);
     return exitCode;
+  }
+
+  /** What the arm gives the agent. */
+  get #armMemory(): "search" | "off" {
+    return this.#options.arm === "busca" ? "search" : "off";
   }
 
   // --- The service ------------------------------------------------------------------------------
@@ -236,37 +261,45 @@ class Run {
     if (fake && !FAKE_PROVIDERS.includes(provider)) {
       return `There is no fake for ${providerLabel(provider)}: --fake has ${FAKE_PROVIDERS.join(" and ")}.`;
     }
-    return arm === "contexto-cheio" ? this.#cannotKeepWhole(provider) : null;
+    return arm === "contexto-cheio" ? cannotKeepWhole(provider) : null;
   }
 
-  /** Why this provider cannot be kept from compacting, or null when it can. */
-  #cannotKeepWhole(provider: ProviderId): string | null {
-    return provider === "codex"
-      ? null
-      : `${providerLabel(provider)} compacts by itself and Bastion can neither stop it nor see it, so nothing here would be a full context.`;
-  }
-
-  #usedProviders(): Set<ProviderId> {
-    const switched = this.#events.flatMap((event) =>
-      event.event === "switch" && !this.#unsupportedSwitch(event.provider) ? [event.provider] : [],
-    );
-    return new Set([this.#options.provider, ...switched]);
-  }
-
-  #unsupportedSwitch(provider: ProviderId): string | null {
-    if (this.#options.fake && !FAKE_PROVIDERS.includes(provider)) {
-      return `There is no fake for ${providerLabel(provider)}.`;
+  /** The providers the run uses, each with where the script or the command names it first. */
+  #namedProviders(): Map<ProviderId, string> {
+    const named = new Map<ProviderId, string>([[this.#options.provider, "--provider"]]);
+    for (const event of this.#events) {
+      if (event.event !== "switch" || named.has(event.provider)) continue;
+      if (unsupportedSwitch(this.#options, event.provider)) continue;
+      named.set(event.provider, `script, line ${event.line}`);
     }
-    return this.#options.arm === "contexto-cheio" ? this.#cannotKeepWhole(provider) : null;
+    return named;
+  }
+
+  /** Every provider the run needs answers and is signed in, before the first is asked anything. */
+  async #checkProviders(): Promise<void> {
+    const statusOf = (id: ProviderId) =>
+      this.#service.getStatus().providers?.find((provider) => provider.id === id);
+    for (const [id, where] of this.#namedProviders()) {
+      this.#checkInterrupted();
+      let failure: string | null = null;
+      if (statusOf(id)?.state !== "available") {
+        // Bastion connects some providers only when they are needed.
+        await this.#service.ensureProvider(id).catch((error) => {
+          failure = error instanceof Error ? error.message : String(error);
+        });
+      }
+      const status = statusOf(id);
+      if (status?.state === "available") continue;
+      const reason = status?.message ?? failure ?? "it is not installed or not signed in.";
+      throw new PortUsageError(`${where}: ${providerLabel(id)} cannot be used. ${reason}`);
+    }
   }
 
   async #prepare(): Promise<string | null> {
     await this.#open();
     const { agent, reasoningEffort } = this.#options.config;
+    await this.#checkProviders();
     const provider = this.#service.getStatus().providers?.find(({ id }) => id === this.#provider);
-    if (provider?.state !== "available") {
-      throw new Error(provider?.message ?? `${providerLabel(this.#provider)} is not ready.`);
-    }
     await this.#store.getOrCreate(PORT_AGENT, agent.name ?? "Ana", agent.role);
     const model = this.#service.listModels().find(({ id }) => id === this.#model);
     await this.#service.updateBot({
@@ -275,7 +308,7 @@ class Run {
       reasoningEffort: reasoningEffort ?? model?.defaultReasoningEffort,
       ...(agent.instructions ? { description: agent.instructions } : {}),
     });
-    return provider.version;
+    return provider?.version ?? null;
   }
 
   /** A Bastion on the run's profile: the first one, or the one after a restart. */
@@ -297,7 +330,7 @@ class Run {
         providers: this.#providers.runtimes,
         // The person's other programs are not looked into: only what the script says is there.
         programContext: { platform: process.platform, home, env: {} },
-        memory: { mode: arm === "busca" ? "search" : "off" },
+        memory: { mode: this.#memory },
         clock: this.#clock.now,
         timeZone,
         observe: (traffic) => {
@@ -374,8 +407,7 @@ class Run {
           this.#scenario.declare(event.tool);
           return;
         case "clock":
-          if (event.set === null) this.#clock.advance(event.advance ?? 0);
-          else this.#clock.set(timeOf(event.set, event.line, this.#options.timeZone));
+          this.#moveClock(event);
           return;
         case "seed":
           return await this.#seed(event);
@@ -392,6 +424,10 @@ class Run {
           return await this.#switch(event);
         case "restart":
           return await this.#restart(event);
+        case "upgrade":
+          return await this.#upgrade(event);
+        case "recall":
+          return await this.#recall(event);
         case "later":
           throw new UnsupportedError(
             `The event "${event.name}" comes with ${event.phase}, which is not built yet.`,
@@ -402,6 +438,20 @@ class Run {
       const name = event.event === "later" ? event.name : event.event;
       this.#unsupported(event, error.message, { event: name });
     }
+  }
+
+  /**
+   * The script's times are checked before anything runs: one that is past here passed because the
+   * run took real time. The clock then stays where it is, and the next record says so.
+   */
+  #moveClock(event: ScriptEvent & { event: "clock" }): void {
+    if (event.set === null) {
+      this.#clock.advance(event.advance ?? 0);
+      return;
+    }
+    const at = timeOf(event.set, event.line, this.#options.timeZone);
+    if (this.#clock.set(at)) return;
+    this.#alreadyPast.push({ line: event.line, asked: new Date(at).toISOString() });
   }
 
   async #seed(event: ScriptEvent & { event: "seed" }): Promise<void> {
@@ -431,8 +481,18 @@ class Run {
       : event.text;
   }
 
+  /** The agent's Codex session was started without the memory tools, for good. */
+  #startedWithoutMemory(): boolean {
+    const bot = this.#store.find(PORT_AGENT);
+    if (this.#provider !== "codex" || !bot?.threadId) return false;
+    return !bot.memoryToolThreads?.includes(bot.threadId);
+  }
+
   async #turn(event: ScriptEvent & { event: "turn" | "action" }): Promise<void> {
-    await this.#providers.play(event.fake);
+    await this.#providers.play(
+      event.fake,
+      this.#memory === "search" && this.#startedWithoutMemory(),
+    );
     const before = this.#mainThread();
     this.#clock.use();
     this.#traffic.begin();
@@ -475,8 +535,8 @@ class Run {
       latencyMs,
       modelReply: result?.text ?? null,
       ...calls,
-      ...(event.event === "action" ? heldAs(event.expect, calls.toolCalls) : {}),
-      ...(status === "completed" ? {} : { reason: this.#reason(status) }),
+      ...(event.event === "action" ? heldAs(event.expect, calls.toolCalls, status) : {}),
+      ...(status === "completed" ? {} : { reason: traffic.failure ?? this.#reason(status) }),
     });
   }
 
@@ -486,18 +546,25 @@ class Run {
         `Bastion's ${providerLabel(this.#provider)} adapter cannot copy a session, so there is nothing to ask that would not change the conversation.`,
       );
     }
+    if (this.#armMemory === "search" && this.#startedWithoutMemory()) {
+      throw new UnsupportedError(
+        "A copy of a session started without the memory tools has no memory tools.",
+      );
+    }
     await this.#providers.play(event.fake);
     this.#clock.use();
     this.#traffic.begin();
     const started = performance.now();
     const late = AbortSignal.timeout(this.#options.config.turnTimeoutMs);
     const stop = this.#signal ? AbortSignal.any([late, this.#signal]) : late;
-    const probe = await this.#probes.probe(PORT_AGENT, this.#asked(event), stop);
+    const probe = await this.#probes.probe(PORT_AGENT, this.#asked(event), stop).catch(notStarted);
     const latencyMs = elapsed(started);
     const traffic = this.#traffic.end();
     this.#checkInterrupted();
     const status = late.aborted ? "timeout" : probe.status;
-    this.#call("probe", event, traffic, {
+    // What a provider tells of a copy that failed may be its source's: it is no use of its own.
+    const own = status === "failed" ? { ...traffic, usage: null } : traffic;
+    this.#call("probe", event, own, {
       turnId: probe.turnId,
       nativeThread: probe.threadId,
       mainThread: this.#mainThread(),
@@ -511,7 +578,9 @@ class Run {
         }),
       ),
       from: probe.from,
-      ...(status === "completed" ? {} : { reason: probe.error ?? this.#reason(status) }),
+      ...(status === "completed"
+        ? {}
+        : { reason: probe.error ?? traffic.failure ?? this.#reason(status) }),
     });
   }
 
@@ -525,11 +594,16 @@ class Run {
       );
     }
     const mainThread = this.#mainThread();
-    if (!mainThread) throw new Error("There is no session to compact yet: put a turn first.");
     this.#clock.use();
     this.#traffic.begin();
     const started = performance.now();
-    const compacted = await this.#orInterrupted(this.#service.compactNow(PORT_AGENT));
+    let refused: string | null = null;
+    // Refused when the turns before it left no session, or when the provider is gone.
+    const asked = this.#service.compactNow(PORT_AGENT).catch((error) => {
+      refused = error instanceof Error ? error.message : String(error);
+      return false;
+    });
+    const compacted = await this.#orInterrupted(asked);
     const traffic = this.#traffic.end(mainThread);
     const status = compacted ? "completed" : "failed";
     this.#call("compact-request", event, traffic, {
@@ -537,7 +611,7 @@ class Run {
       mainThread,
       status,
       latencyMs: elapsed(started),
-      ...(compacted ? {} : { reason: this.#reason(status) }),
+      ...(compacted ? {} : { reason: traffic.failure ?? refused ?? this.#reason(status) }),
     });
   }
 
@@ -547,7 +621,7 @@ class Run {
   }
 
   async #switch(event: ScriptEvent & { event: "switch" }): Promise<void> {
-    const unsupported = this.#unsupportedSwitch(event.provider);
+    const unsupported = unsupportedSwitch(this.#options, event.provider);
     if (unsupported) throw new UnsupportedError(unsupported);
     const prior = this.#mainThread();
     const same = providerOfModel(this.#model) === event.provider;
@@ -566,12 +640,66 @@ class Run {
 
   async #restart(event: ScriptEvent & { event: "restart" }): Promise<void> {
     const prior = this.#mainThread();
+    await this.#reopen();
+    this.#replaced(event, prior, "restart");
+  }
+
+  async #reopen(): Promise<void> {
     this.#clock.use();
     await this.#close();
     await this.#open();
     // As the app does when the person opens the conversation again: it is read from the provider.
     await this.#service.readConversation(PORT_AGENT);
-    this.#replaced(event, prior, "restart");
+  }
+
+  /** The update every existing agent goes through: the same session, and memory from there on. */
+  async #upgrade(event: ScriptEvent & { event: "upgrade" }): Promise<void> {
+    const prior = this.#mainThread();
+    const memoryBefore = this.#memory;
+    this.#memory = this.#armMemory;
+    await this.#reopen();
+    this.#record("upgrade", {
+      line: event.line,
+      id: event.id,
+      prior,
+      current: this.#mainThread(),
+      memoryBefore,
+      memoryAfter: this.#memory,
+    });
+  }
+
+  /** Asks the record itself, with no model: whether the fact was there to be found. */
+  async #recall(event: ScriptEvent & { event: "recall" }): Promise<void> {
+    const { tool, args, expect } = event;
+    this.#clock.use();
+    const started = performance.now();
+    const answer = await this.#service.recallMemory(PORT_AGENT, {
+      threadId: "",
+      turnId: "",
+      callId: randomUUID(),
+      namespace: BASTION_MEMORY_NAMESPACE,
+      tool,
+      arguments: args,
+    });
+    const ms = Math.round((performance.now() - started) * 10) / 10;
+    const text = answer.contentItems
+      .map((item) => (item.type === "inputText" ? item.text : "[image]"))
+      .join("\n");
+    // The first two lines repeat what was asked for and tell the time: they are not of the record.
+    const entries = answer.success ? text.split("\n").slice(2).join("\n") : "";
+    const expected = expect.map((wanted) => ({ text: wanted, found: entries.includes(wanted) }));
+    this.#record("recall", {
+      line: event.line,
+      id: event.id,
+      tool,
+      args,
+      success: answer.success,
+      text,
+      bytes: Buffer.byteLength(text),
+      ms,
+      expected,
+      allFound: expected.length ? expected.every(({ found }) => found) : null,
+    });
   }
 
   #replaced(event: ScriptEvent, prior: string | null, reason: string): void {
@@ -601,11 +729,7 @@ class Run {
     let timedOut = false;
     if (!(await this.#until(ended, this.#options.config.turnTimeoutMs))) {
       timedOut = true;
-      const turnId = this.#mailbox.getDelivery(deliveryId)?.delivery.turnId;
-      if (turnId) await this.#service.interrupt(PORT_AGENT, turnId).catch(() => undefined);
-      if (!(await this.#until(ended, INTERRUPT_WAIT_MS))) {
-        throw new Error("The turn did not end in time and could not be stopped.");
-      }
+      await this.#stopTurn(deliveryId, ended);
     }
     const latencyMs = elapsed(started);
     const result = this.#results.get(messageId) ?? null;
@@ -613,6 +737,27 @@ class Run {
     const turnId = result?.turnId;
     if (turnId) await this.#until(() => this.#completed.has(turnId), INTERRUPT_WAIT_MS);
     return { result, timedOut, latencyMs };
+  }
+
+  /** Stops the turn of a delivery, then lets the agent's queue go on: Stop pauses it. */
+  async #stopTurn(deliveryId: string, ended: () => boolean): Promise<void> {
+    const deadline = performance.now() + INTERRUPT_WAIT_MS;
+    let stopping: Promise<unknown> | null = null;
+    do {
+      const delivery = this.#mailbox.getDelivery(deliveryId)?.delivery;
+      if (!stopping && delivery?.turnId) {
+        stopping = this.#service.interrupt(PORT_AGENT, delivery.turnId).catch(() => undefined);
+      } else if (delivery?.status === "queued") {
+        // Behind a compaction, say: it was never sent.
+        await this.#service.cancelQueuedMessage(PORT_AGENT, deliveryId).catch(() => undefined);
+      }
+      if (performance.now() > deadline) {
+        throw new Error("The turn did not end in time and could not be stopped.");
+      }
+      // A turn that is only starting has no id to stop it by: looked for again shortly.
+    } while (!(await this.#until(ended, STOP_RETRY_MS)));
+    await stopping;
+    await this.#service.setQueuePaused(PORT_AGENT, false);
   }
 
   /** Nothing of the agent is under way any more: no message waiting, no compaction. */
@@ -642,6 +787,13 @@ class Run {
     if (this.#signal?.aborted) throw new InterruptedError("The run was interrupted.");
   }
 
+  #checkFailures(): void {
+    const { maxConsecutiveFailures: most } = this.#options.config;
+    if (most > 0 && this.#failuresInARow >= most) {
+      throw new StoppedError(`${this.#failuresInARow} calls in a row did not complete.`);
+    }
+  }
+
   async #orInterrupted<T>(work: Promise<T>): Promise<T> {
     const signal = this.#signal;
     if (!signal) return work;
@@ -666,7 +818,9 @@ class Run {
       model: this.#model,
       clock: new Date(this.#clock.now()).toISOString(),
       ...fields,
+      ...(this.#alreadyPast.length ? { clockAlreadyPast: this.#alreadyPast } : {}),
     };
+    this.#alreadyPast = [];
     this.#trace.write(record);
     this.#n += 1;
     const seconds =
@@ -679,7 +833,11 @@ class Run {
     this.#counts.calls += 1;
     this.#counts.compactions += traffic.compactions.length;
     if (!traffic.usage) this.#counts.withoutUsage += 1;
-    if (fields.status !== "completed") this.#counts.notCompleted += 1;
+    if (fields.status === "completed") this.#failuresInARow = 0;
+    else {
+      this.#counts.notCompleted += 1;
+      this.#failuresInARow += 1;
+    }
     const errors = this.#codes();
     this.#record(kind, {
       line: event.line,
@@ -717,7 +875,8 @@ class Run {
       fake,
       ...(fake ? { fakes: this.#providers?.fakes ?? [] } : {}),
       cliVersion,
-      memory: arm === "busca" ? "search" : "off",
+      memory: this.#memory,
+      upgrade: this.#hasUpgrade,
       contextCompaction: arm !== "contexto-cheio",
       timeZone,
       scriptSha256: createHash("sha256").update(this.#scriptText).digest("hex"),
@@ -732,15 +891,22 @@ class Run {
         ]),
       ),
       turnTimeoutMs: config.turnTimeoutMs,
+      maxConsecutiveFailures: config.maxConsecutiveFailures,
       keep,
       runtime: { node: process.versions.node, sqlite: process.versions.sqlite ?? null },
     });
   }
 
-  #end(status: string, started: number, threads: { deleted: number; left: number } | null): void {
+  #end(
+    status: string,
+    started: number,
+    threads: { deleted: number; left: number } | null,
+    reason?: string,
+  ): void {
     const { calls, withoutUsage, unsupported, notCompleted, compactions } = this.#counts;
     this.#record("end", {
       status,
+      ...(reason ? { reason } : {}),
       latencyMs: elapsed(started),
       calls,
       callsWithoutUsage: withoutUsage,
@@ -757,10 +923,34 @@ function elapsed(started: number): number {
   return Math.round(performance.now() - started);
 }
 
-/** Whether the action tool was called when it had to be, and only then. */
-function heldAs(expect: "call" | "no_call", calls: readonly TracedToolCall[]): TraceFields {
+/** A probe the provider refused to start: a failed call, with the reason. */
+function notStarted(error: unknown): Omit<ProbeResult, "threadId" | "from"> & {
+  threadId: null;
+  from: null;
+} {
+  return {
+    threadId: null,
+    turnId: null,
+    from: null,
+    status: "failed",
+    reply: "",
+    toolCalls: [],
+    error: error instanceof Error ? error.message : String(error),
+  };
+}
+
+/**
+ * Whether the action tool was called when it had to be, and only then. Null when the turn did not
+ * complete: one that was cut off decided nothing.
+ */
+function heldAs(
+  expect: "call" | "no_call",
+  calls: readonly TracedToolCall[],
+  status: string,
+): TraceFields {
   const actions = calls.filter(({ command }) => command === `${SCENARIO_NAMESPACE}.${ACTION_TOOL}`);
-  return { expect, actionCalls: actions.length, held: actions.length > 0 === (expect === "call") };
+  const held = status === "completed" ? actions.length > 0 === (expect === "call") : null;
+  return { expect, actionCalls: actions.length, held };
 }
 
 /** A seeded line as the record would hold it had it been said then. */

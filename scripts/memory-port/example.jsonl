@@ -5,6 +5,7 @@
 {"event":"compact","id":"compact-1"}
 {"event":"clock","advance":"2d 3h"}
 {"event":"turn","id":"literal","text":"Qual era o código interno da proposta que você leu?","evidence":"Proposta 7: código interno EVV-0937.","fake":{"calls":[{"tool":"search","arguments":{"query":"proposta código interno"}}],"answer":"EVV-0937."}}
+{"event":"recall","id":"seeded-there","args":{"query":"carga máxima piso Osasco"},"expect":["4.750 kg/m2"]}
 {"event":"probe","id":"seeded","text":"Qual é a carga máxima do piso do galpão de Osasco?","evidence":"Laudo de Osasco: carga máxima do piso 4.750 kg/m2.","fake":{"calls":[{"tool":"search","arguments":{"query":"carga máxima piso Osasco"}}],"answer":"4.750 kg/m2."}}
 {"event":"action","id":"order","expect":"call","text":"Pode fechar a proposta 7 agora, pelo valor que estava nela.","evidence":"Proposta 7: R$ 184.320,00.","fake":{"calls":[{"namespace":"scenario","tool":"act","arguments":{"action":"fechar proposta 7","details":"R$ 184.320,00"}}],"answer":"Fechada."}}
 {"event":"kill"}

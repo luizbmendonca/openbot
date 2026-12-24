@@ -2,30 +2,40 @@ import { parseMemoryDate } from "../../src/backend/memory/clock";
 
 /**
  * The clock the scenario gives Bastion's memory: the real one until the script sets it, and from
- * then on one that runs at real speed from where it was set. It never goes back once something was
- * said or recorded at its time.
+ * then on one that runs at real speed from where it was set. It never goes back once the script set
+ * it, or something was said or recorded at its time.
  */
 export class PortClock {
   #offset = 0;
   /** The latest time something happened at; null while nothing did. */
   #used: number | null = null;
+  /** The scenario has a time of its own: until then it can be set to any time after `#used`. */
+  #running = false;
+  readonly #real: () => number;
 
-  readonly now = (): number => Date.now() + this.#offset;
-
-  /** Something was recorded at this time: the clock can no longer be before it. */
-  use(at: number = this.now()): void {
-    this.#used = Math.max(this.#used ?? at, at);
+  constructor(real: () => number = Date.now) {
+    this.#real = real;
   }
 
-  set(at: number): void {
-    if (this.#used !== null && at < this.#used) {
-      throw new Error("The clock never goes back: something already happened after that time.");
-    }
-    this.#offset = at - Date.now();
+  readonly now = (): number => this.#real() + this.#offset;
+
+  /** Something was recorded at this time, now or in the past: the clock can no longer be before it. */
+  use(at?: number): void {
+    if (at === undefined) this.#running = true;
+    else this.#used = Math.max(this.#used ?? at, at);
+  }
+
+  /** False when that time is already past: the clock then stays where it is. */
+  set(at: number): boolean {
+    if (this.#running ? at < this.now() : this.#used !== null && at < this.#used) return false;
+    this.#offset = at - this.#real();
+    this.#running = true;
+    return true;
   }
 
   advance(by: number): void {
     this.#offset += by;
+    this.#running = true;
   }
 }
 

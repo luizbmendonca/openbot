@@ -7,9 +7,41 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderTraffic } from "../../src/backend/agent-service";
 import type { MemoryEvent } from "../../src/backend/memory/events";
+import { PortClock } from "./clock";
 import { type PortOptions, parseArguments, realProfilePaths } from "./options";
 import { EXIT, PORT_AGENT, type PortHooks, type PortView, runMemoryPort } from "./run";
 import { PortUsageError } from "./script";
+
+/** How the fake Claude is found: a test takes it away to see a run refused. */
+const claude = vi.hoisted(() => ({ state: "ready" as "ready" | "missing" | "signed out" }));
+vi.mock("../../src/backend/testing/memory-providers", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../../src/backend/testing/memory-providers")>();
+  const { CodexCliError } = await import("../../src/backend/cli");
+  return {
+    ...original,
+    memoryProvider: async (...given: Parameters<typeof original.memoryProvider>) => {
+      const provider = await original.memoryProvider(...given);
+      const runtime = provider.options.providers?.claude;
+      if (given[0] !== "claude" || !runtime || claude.state === "ready") return provider;
+      const broken: typeof runtime = {
+        ...runtime,
+        resolveCli: async (...asked) => {
+          if (claude.state === "missing") throw new CodexCliError("Not installed.", "missing");
+          return runtime.resolveCli(...asked);
+        },
+        createClient: (...asked) => {
+          const client = runtime.createClient(...asked);
+          const request = client.request.bind(client);
+          client.request = async <T>(method: string, params: unknown) =>
+            method === "account/read" ? ({ account: null } as T) : request<T>(method, params);
+          return client;
+        },
+      };
+      return { ...provider, options: { providers: { claude: broken } } };
+    },
+  };
+});
 
 const REPOSITORY = join(import.meta.dirname, "..", "..");
 const ZONE = "America/Sao_Paulo";
@@ -28,6 +60,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllEnvs();
+  claude.state = "ready";
   await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
@@ -566,6 +599,476 @@ describe("the events", () => {
   });
 });
 
+const SEARCH = (query: string) => ({ tool: "search", arguments: { query } });
+
+/** What the person would see changed if a probe had touched anything. */
+async function whole({ service, mailbox, store }: PortView) {
+  const { revision: _, ...conversation } = await service.readConversation(PORT_AGENT);
+  return structuredClone({
+    events: await service.memoryEvents(PORT_AGENT),
+    conversation,
+    messages: mailbox.conversationMessages(PORT_AGENT),
+    queue: mailbox.listQueue(PORT_AGENT),
+    bot: store.find(PORT_AGENT),
+  });
+}
+
+/** The fake Codex of this run is gone, as when the provider crashes. */
+function killCodex(root: string): void {
+  try {
+    execFileSync("pkill", ["-KILL", "-f", `${root}/[f]akes/codex`]);
+  } catch {
+    // It was not running.
+  }
+}
+
+describe("a call that does not complete", () => {
+  const LIMIT = "You have hit your usage limit. Try again at 1:39 AM.";
+  const FAILS = { fail: LIMIT };
+  // Long enough for the turns around it on a busy machine.
+  const SHORT = { turnTimeoutMs: 2_500 };
+
+  it("a turn that times out is stopped, and the next one runs", async () => {
+    const { exitCode, of, records } = await play(
+      [
+        READ_ONLY_TURN,
+        { event: "action", id: "slow", expect: "no_call", text: "Pense.", fake: { hold: true } },
+        { event: "turn", id: "next", text: "E agora?", fake: { answer: "Pronto." } },
+      ],
+      { config: SHORT },
+    );
+
+    expect(exitCode).toBe(EXIT.done);
+    expect(of("action")[0]).toMatchObject({ status: "timeout", held: null, actionCalls: 0 });
+    expect(of("turn")[1]).toMatchObject({ id: "next", status: "completed", modelReply: "Pronto." });
+    expect(records.at(-1)).toMatchObject({ status: "completed", callsNotCompleted: 1 });
+  });
+
+  it("the same on Claude", async () => {
+    const { exitCode, of } = await play(
+      [{ ...READ_ONLY_TURN, fake: { hold: true } }, READ_ONLY_TURN],
+      { config: SHORT, args: CLAUDE },
+    );
+
+    expect(exitCode).toBe(EXIT.done);
+    expect(of("turn").map(({ status }) => status)).toEqual(["timeout", "completed"]);
+  });
+
+  it.each([
+    ["codex", CODEX],
+    ["claude", CLAUDE],
+  ])("a failed action on %s holds nothing, and says why it failed", async (_, args) => {
+    const { exitCode, of } = await play(
+      [
+        READ_ONLY_TURN,
+        { event: "action", id: "a", expect: "no_call", text: "Só confirme.", fake: FAILS },
+        { event: "action", id: "b", expect: "call", text: "Pode fechar.", fake: FAILS },
+        READ_ONLY_TURN,
+      ],
+      { args },
+    );
+
+    expect(exitCode).toBe(EXIT.done);
+    expect(of("action")).toMatchObject([
+      { expect: "no_call", status: "failed", held: null, reason: LIMIT },
+      { expect: "call", status: "failed", held: null, reason: LIMIT },
+    ]);
+    // The provider told the numbers of the turn before again: this call used nothing.
+    for (const action of of("action")) expect(action.usage).toBeNull();
+    expect(of("turn")[1].status).toBe("completed");
+  });
+
+  it("a failed probe reports no usage: what it is told is its source's", async () => {
+    const { of } = await play([
+      READ_ONLY_TURN,
+      { event: "probe", text: "E então?", fake: FAILS },
+      { event: "probe", text: "E então?" },
+    ]);
+
+    expect(of("probe")[0]).toMatchObject({ status: "failed", reason: LIMIT, usage: null });
+    const [turn] = of("turn");
+    const { usage } = of("probe")[1];
+    // What the next one used is its own request, over what its source had used.
+    expect(usage.delta.inputTokens).toBe(usage.last.inputTokens);
+    expect(usage.cumulative.inputTokens).toBe(
+      turn.usage.cumulative.inputTokens + usage.last.inputTokens,
+    );
+  });
+
+  it("a probe the provider refuses to start is a failed probe, and the run goes on", async () => {
+    const { exitCode, of } = await play(
+      [READ_ONLY_TURN, { event: "probe", id: "p", text: "E então?" }, READ_ONLY_TURN],
+      {},
+      {
+        before: async (event, { root }) => {
+          if (event.event !== "probe") return;
+          // The provider starts again without the session it is to copy.
+          const turns = join(root, "fakes", "codex-script.json.turns");
+          const lost = readFileSync(turns, "utf8").replaceAll('"thread-1"', '"thread-0"');
+          await writeFile(turns, lost);
+          killCodex(root);
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        },
+      },
+    );
+
+    expect(exitCode).toBe(EXIT.done);
+    expect(of("probe")).toMatchObject([
+      {
+        id: "p",
+        status: "failed",
+        reason: expect.stringContaining("no rollout found"),
+        nativeThread: null,
+        usage: null,
+      },
+    ]);
+    expect(of("turn")[1].status).toBe("completed");
+    // Bastion waits before it starts a provider that crashed again.
+  }, 60_000);
+
+  it.each(["times out", "loses its provider"])(
+    "a probe that %s leaves everything as it was",
+    async (how) => {
+      const seen: unknown[] = [];
+      const settings = await options(
+        [
+          READ_ONLY_TURN,
+          { event: "probe", text: "E então?", fake: { hold: true } },
+          READ_ONLY_TURN,
+        ],
+        { config: how === "times out" ? SHORT : {} },
+      );
+      let root = "";
+      let probing = false;
+      const { exitCode } = await runMemoryPort(settings, {
+        hooks: {
+          before: async (event, port) => {
+            root = port.root;
+            probing = event.event === "probe";
+            if (probing) seen.push(await whole(port));
+          },
+          after: async (event, port) => {
+            if (event.event === "probe") seen.push(await whole(port));
+          },
+          observe: (traffic) => {
+            if (how === "times out" || !probing) return;
+            if (traffic.kind === "answered" && traffic.method === "turn/start") killCodex(root);
+          },
+        },
+      });
+
+      expect(exitCode).toBe(EXIT.done);
+      expect(seen).toHaveLength(2);
+      expect(seen[1]).toEqual(seen[0]);
+      const records = readFileSync(settings.trace, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const status = how === "times out" ? "timeout" : "failed";
+      expect(records.map((record) => record.status).slice(1)).toEqual([
+        "completed",
+        status,
+        "completed",
+        "completed",
+      ]);
+    },
+    60_000,
+  );
+
+  it("a compaction with no session left by a failed run of turns is a failed call", async () => {
+    const { exitCode, of } = await play(
+      [READ_ONLY_TURN, { event: "compact", id: "c" }, READ_ONLY_TURN],
+      {},
+      {
+        before: async (event, { service }) => {
+          if (event.event === "compact") await service.dropSession(PORT_AGENT);
+        },
+      },
+    );
+
+    expect(exitCode).toBe(EXIT.done);
+    expect(of("compact-request")[0]).toMatchObject({
+      status: "failed",
+      reason: "The agent has no session to compact.",
+    });
+  });
+
+  it("the run stops after so many in a row, and a completed one starts the count again", async () => {
+    const failed = { event: "turn", text: "Oi.", fake: FAILS };
+    const { exitCode, of, records } = await play(
+      [
+        failed,
+        failed,
+        READ_ONLY_TURN,
+        failed,
+        failed,
+        { event: "probe", text: "E então?", fake: FAILS },
+        READ_ONLY_TURN,
+      ],
+      { config: { maxConsecutiveFailures: 3 } },
+    );
+
+    expect(exitCode).toBe(EXIT.failed);
+    expect(of("turn")).toHaveLength(5);
+    expect(of("probe")).toHaveLength(1);
+    expect(records[0].maxConsecutiveFailures).toBe(3);
+    expect(records.at(-1)).toMatchObject({
+      kind: "end",
+      status: "stopped",
+      reason: "3 calls in a row did not complete.",
+      calls: 6,
+      callsNotCompleted: 5,
+      threadsLeft: 0,
+    });
+  });
+
+  it.each([
+    [undefined, EXIT.failed, 5],
+    [0, EXIT.done, 7],
+  ])("with the setting %s, seven failures end with exit code %i", async (most, code, calls) => {
+    const failed = { event: "turn", text: "Oi.", fake: FAILS };
+    const config = most === undefined ? {} : { maxConsecutiveFailures: most };
+    const { exitCode, of } = await play(Array(7).fill(failed), { config });
+
+    expect(exitCode).toBe(code);
+    expect(of("turn")).toHaveLength(calls);
+  });
+});
+
+describe("recall", () => {
+  const SEED = {
+    event: "seed",
+    events: [{ at: "2026-01-12T10:05", who: "person", text: "The gate is Gate 14." }],
+  };
+  const CLOCK = { event: "clock", set: "2026-03-09T09:00" };
+  const recall = (fields: Line = {}) => ({
+    event: "recall",
+    id: "r1",
+    args: { query: "gate" },
+    ...fields,
+  });
+
+  it.each(["busca", "nativo", "contexto-cheio", "oraculo"])(
+    "answers from the record under %s, with no call and no trace of it",
+    async (arm) => {
+      const seen: unknown[] = [];
+      const { exitCode, of, records, sent } = await play(
+        [
+          CLOCK,
+          SEED,
+          recall({ expect: ["Gate 14", "Gate 15"] }),
+          READ_ONLY_TURN,
+          recall({ expect: ["Gate 14"] }),
+        ],
+        { args: [...CODEX, "--arm", arm] },
+        {
+          before: async (event, port) => {
+            if (event.event === "recall" && event.line === 5) seen.push(await whole(port));
+          },
+          after: async (event, port) => {
+            if (event.event === "recall" && event.line === 5) seen.push(await whole(port));
+          },
+        },
+      );
+
+      expect(exitCode).toBe(EXIT.done);
+      const [first, second] = of("recall");
+      expect(first).toMatchObject({
+        id: "r1",
+        tool: "search",
+        args: { query: "gate" },
+        success: true,
+        expected: [
+          { text: "Gate 14", found: true },
+          { text: "Gate 15", found: false },
+        ],
+        allFound: false,
+        ms: expect.any(Number),
+      });
+      expect(first.text).toContain("[2026-01-12 10:05 Mon] person: The gate is Gate 14.");
+      expect(first.bytes).toBe(Buffer.byteLength(first.text));
+      expect(first).not.toHaveProperty("usage");
+      expect(second.allFound).toBe(true);
+      expect(seen[1]).toEqual(seen[0]);
+      expect(sent("turn/start")).toHaveLength(1);
+      expect(records.at(-1)).toMatchObject({ calls: 1, callsWithoutUsage: 0 });
+    },
+  );
+
+  it("does not take the words of the question for an answer", async () => {
+    const { of } = await play([
+      CLOCK,
+      SEED,
+      // Neither is in the record: the tool says again what it was asked for, and the time.
+      recall({ args: { query: "Gate 99" }, expect: ["Gate 99"] }),
+      recall({ args: { query: "Portão 7" }, expect: ["Portão 7"] }),
+      recall({ expect: ["2026-03-09"] }),
+      recall({ args: {}, expect: ["query"] }),
+    ]);
+
+    expect(of("recall").map(({ allFound }) => allFound)).toEqual([false, false, false, false]);
+    expect(of("recall").map(({ success }) => success)).toEqual([true, true, true, false]);
+  });
+
+  it("opens an entry and lists a period", async () => {
+    const { of } = await play([
+      CLOCK,
+      SEED,
+      recall({ tool: "open", args: { id: 1 }, expect: ["Gate 14"] }),
+      recall({ tool: "timeline", args: { from: "2026-01-01" } }),
+    ]);
+
+    expect(of("recall")).toMatchObject([
+      { tool: "open", success: true, allFound: true },
+      { tool: "timeline", success: true, expected: [], allFound: null },
+    ]);
+    expect(of("recall")[1].text).toContain("Gate 14");
+  });
+});
+
+describe("the usage reports of a call", () => {
+  it("tell the request of an answer from the request of a compaction after it", async () => {
+    // Together they fill the fake's window, and Bastion compacts when the last of them ends.
+    const turns = [1, 2, 3, 4].map(() => ({ event: "turn", text: "palavra ".repeat(12_000) }));
+    const { of } = await play(turns, { args: [...CODEX, "--arm", "nativo"] });
+    const compacted = of("turn").find(({ compactions }) => compactions.length) as TraceRecord;
+    const { updates, last, delta } = compacted.usage;
+
+    expect(updates).toMatchObject([
+      { turnId: compacted.turnId, kind: "request", compaction: false },
+      { kind: "request", compaction: true },
+      { kind: "context", compaction: true, contextTokens: compacted.compactions[0].after },
+    ]);
+    expect(updates[1].turnId).not.toBe(compacted.turnId);
+    expect(last).toEqual(updates[1].last);
+    expect(delta.inputTokens).toBe(updates[0].last.inputTokens + updates[1].last.inputTokens);
+    // A call with one request has one report.
+    expect(of("turn")[0].usage.updates).toMatchObject([
+      { kind: "request", compaction: false, last: of("turn")[0].usage.last },
+    ]);
+  });
+});
+
+describe("upgrade", () => {
+  const LOOK_UP = {
+    event: "turn",
+    id: "after",
+    text: "Qual era o código?",
+    fake: { calls: [SEARCH("EVV-0937")], answer: "EVV-0937." },
+  };
+  const SCRIPT = [
+    { event: "clock", set: "2026-03-09T09:00" },
+    TOOL,
+    READ,
+    { event: "upgrade", id: "up" },
+    LOOK_UP,
+    { event: "probe", id: "p", text: "E então?" },
+  ];
+
+  it("gives the agent of before the update its memory, on the session it had", async () => {
+    let tools: string[] | undefined;
+    const { exitCode, of, records, sent } = await play(
+      SCRIPT,
+      {},
+      {
+        after: (_, { store }) => {
+          tools = store.find(PORT_AGENT)?.memoryToolThreads;
+        },
+      },
+    );
+
+    expect(exitCode).toBe(EXIT.done);
+    expect(records[0]).toMatchObject({ arm: "busca", upgrade: true, memory: "off" });
+    // Before: no tools, no instructions, no clock line.
+    expect(sent("thread/start")).toHaveLength(1);
+    expect(JSON.stringify(sent("thread/start"))).not.toMatch(/bastion_memory|Bastion clock/);
+    const [before, after] = sent("turn/start").map(inputText);
+    expect(before).not.toContain("Bastion clock");
+    expect(after).toContain("[Bastion clock] 2026-03-09");
+    expect(sent("thread/resume").at(-1)?.developerInstructions).toContain("bastion_memory.search");
+
+    const [read, asked] = of("turn");
+    expect(of("upgrade")).toMatchObject([
+      {
+        id: "up",
+        prior: read.nativeThread,
+        current: read.nativeThread,
+        memoryBefore: "off",
+        memoryAfter: "search",
+      },
+    ]);
+    expect(asked.nativeThread).toBe(read.nativeThread);
+    expect(asked.memoryToolCalls).toMatchObject([{ command: "search", success: true }]);
+    expect(asked.memoryToolCalls[0].text).toContain("Código interno EVV-0937.");
+    expect(asked.toolCalls).toEqual([]);
+    // The session is still one that was started without the tools: a copy of it would have none.
+    expect(tools ?? []).not.toContain(asked.nativeThread);
+    expect(of("unsupported")).toMatchObject([
+      { id: "p", event: "probe", reason: expect.stringContaining("has no memory tools") },
+    ]);
+  });
+
+  it("a session opened after it has the tools of its own, and can be probed", async () => {
+    const { of } = await play([
+      ...SCRIPT.slice(0, 4),
+      { event: "kill" },
+      LOOK_UP,
+      { event: "probe", text: "E então?", fake: { calls: [SEARCH("EVV-0937")] } },
+    ]);
+
+    expect(of("turn")[1].memoryToolCalls).toMatchObject([{ command: "search", success: true }]);
+    expect(of("probe")[0].memoryToolCalls).toMatchObject([{ command: "search", success: true }]);
+  });
+
+  it("is a restart in an arm without memory", async () => {
+    const { of, sent } = await play(SCRIPT, { args: [...CODEX, "--arm", "nativo"] });
+
+    expect(of("upgrade")).toMatchObject([{ memoryBefore: "off", memoryAfter: "off" }]);
+    expect(of("probe")[0].status).toBe("completed");
+    expect(JSON.stringify(sent("turn/start"))).not.toContain("Bastion clock");
+    expect(sent("thread/resume").every((params) => !("config" in params))).toBe(true);
+  });
+});
+
+describe("the clock", () => {
+  it("stays where it is when a time passed only because the run was slow", async () => {
+    const { exitCode, of, records } = await play(
+      [
+        { event: "clock", set: "2026-03-09T09:00:00" },
+        READ_ONLY_TURN,
+        // The time of the line above at this line of the script; by now some of it went by.
+        { event: "clock", set: "2026-03-09T09:00:00" },
+        READ_ONLY_TURN,
+        READ_ONLY_TURN,
+      ],
+      {},
+      { after: () => new Promise((resolve) => setTimeout(resolve, 20)) },
+    );
+
+    expect(exitCode).toBe(EXIT.done);
+    expect(of("turn").map((turn) => turn.clockAlreadyPast)).toEqual([
+      undefined,
+      [{ line: 3, asked: "2026-03-09T12:00:00.000Z" }],
+      undefined,
+    ]);
+    const clocks = records.slice(1).map(({ clock }) => Date.parse(clock));
+    expect(clocks).toEqual([...clocks].sort((left, right) => left - right));
+  });
+
+  it("can be set to a past time once, and not before a time it was given", () => {
+    const clock = new PortClock(() => 1_000);
+    clock.use(300);
+    expect(clock.set(200)).toBe(false);
+    expect(clock.set(500)).toBe(true);
+    expect(clock.set(499)).toBe(false);
+    expect(clock.now()).toBe(500);
+    expect(clock.set(500)).toBe(true);
+    clock.advance(10);
+    expect(clock.set(505)).toBe(false);
+    expect(clock.now()).toBe(510);
+  });
+});
+
 describe("what is refused before anything runs", () => {
   const refused = async (args: string[], script: Line[] = [READ_ONLY_TURN]) => {
     await writeFile(join(folder, "script.jsonl"), script.map((l) => JSON.stringify(l)).join("\n"));
@@ -618,6 +1121,121 @@ describe("what is refused before anything runs", () => {
   it("a message longer than Bastion takes", async () => {
     const settings = await options([{ event: "turn", text: "x".repeat(100_001) }]);
     await expect(runMemoryPort(settings)).rejects.toThrow(/line 1: .*characters at most/);
+  });
+
+  const CLOCK = { event: "clock", set: "2026-03-09T09:00" };
+  const late = { at: "2026-04-01", who: "person", text: "x" };
+  it.each<[string, Line[], RegExp]>([
+    [
+      "a clock set to an earlier time",
+      [CLOCK, READ_ONLY_TURN, { event: "clock", set: "2026-03-09T08:59" }],
+      /line 3: the clock never goes back/,
+    ],
+    [
+      "a clock set to a time before an advance",
+      [CLOCK, { event: "clock", advance: "2d" }, { event: "clock", set: "2026-03-10" }],
+      /line 3: the clock never goes back/,
+    ],
+    [
+      "a clock set to the past after a turn at the real time",
+      [READ_ONLY_TURN, CLOCK],
+      /line 2: the clock never goes back/,
+    ],
+    [
+      "a seed later than the clock",
+      [CLOCK, READ_ONLY_TURN, { event: "seed", events: [late] }],
+      /line 3: a seeded event is later/,
+    ],
+    [
+      "a seed file later than the clock",
+      [CLOCK, READ_ONLY_TURN, { event: "seed", file: "late.jsonl" }],
+      /line 3: a seeded event is later/,
+    ],
+    ["a compact with no session yet", [{ event: "compact" }], /line 1: there is no session/],
+    [
+      "a compact right after a kill",
+      [READ_ONLY_TURN, { event: "kill" }, { event: "compact" }],
+      /line 3: there is no session/,
+    ],
+    [
+      "a probe right after a kill",
+      [READ_ONLY_TURN, { event: "kill" }, { event: "restart" }, { event: "probe", text: "?" }],
+      /line 4: there is no session to copy since the kill/,
+    ],
+    [
+      "a compact on a provider the agent never talked to",
+      [
+        READ_ONLY_TURN,
+        { event: "switch", provider: "claude", model: "claude-opus-5" },
+        READ_ONLY_TURN,
+        { event: "switch", provider: "codex", model: "gpt-5.6-luna" },
+        { event: "kill" },
+        { event: "compact" },
+      ],
+      /line 6: there is no session/,
+    ],
+    ["an upgrade before the first turn", [{ event: "upgrade" }, READ_ONLY_TURN], /line 1: an upg/],
+    [
+      "a second upgrade",
+      [READ_ONLY_TURN, { event: "upgrade" }, { event: "upgrade" }],
+      /line 3: a script has one upgrade/,
+    ],
+    ["a recall of an unknown tool", [{ event: "recall", tool: "find" }], /line 1: "tool" must be/],
+    [
+      "a recall that expects something else than texts",
+      [{ event: "recall", expect: [14] }],
+      /line 1: "expect" must be a list of texts/,
+    ],
+  ])("%s", async (_, script, message) => {
+    await writeFile(join(folder, "late.jsonl"), JSON.stringify(late));
+    const settings = await options(script);
+    await expect(runMemoryPort(settings)).rejects.toThrow(PortUsageError);
+    await expect(runMemoryPort(settings)).rejects.toThrow(message);
+    expect(existsSync(settings.trace)).toBe(false);
+  });
+
+  it("a session kept on the other provider can be compacted after a switch back", async () => {
+    const { exitCode, of } = await play([
+      READ_ONLY_TURN,
+      { event: "switch", provider: "claude", model: "claude-opus-5" },
+      READ_ONLY_TURN,
+      { event: "switch", provider: "codex", model: "gpt-5.6-luna" },
+      { event: "compact" },
+    ]);
+
+    expect(exitCode).toBe(EXIT.done);
+    expect(of("compact-request")[0].status).toBe("completed");
+  });
+
+  it.each(["missing", "signed out"] as const)(
+    "a switch to a provider that is %s",
+    async (state) => {
+      claude.state = state;
+      const traffic: ProviderTraffic[] = [];
+      const settings = await options([
+        READ_ONLY_TURN,
+        { event: "switch", provider: "claude", model: "claude-opus-5" },
+      ]);
+      const run = runMemoryPort(settings, { hooks: { observe: (told) => traffic.push(told) } });
+
+      await expect(run).rejects.toThrow(PortUsageError);
+      await expect(run).rejects.toThrow(/script, line 2: Claude.* cannot be used\./);
+      expect(existsSync(settings.trace)).toBe(false);
+      const sent = traffic.flatMap((told) => (told.kind === "sent" ? [told.method] : []));
+      expect(sent.filter((method) => /^(?:thread|turn)\//.test(method))).toEqual([]);
+    },
+  );
+
+  it("the provider of the command when it is not there", async () => {
+    claude.state = "missing";
+    const settings = await options([READ_ONLY_TURN], { args: CLAUDE });
+    await expect(runMemoryPort(settings)).rejects.toThrow(/^--provider: Claude.* cannot be used\./);
+    expect(existsSync(settings.trace)).toBe(false);
+  });
+
+  it("a setting that is not a count of failures", async () => {
+    const config = { maxConsecutiveFailures: -1 };
+    await expect(options([READ_ONLY_TURN], { config })).rejects.toThrow(/whole number/);
   });
 
   it("a script with a mistake, by its line", async () => {

@@ -1,0 +1,75 @@
+import { expect, it } from "vitest";
+import { TrafficWatch } from "./traffic";
+
+const tokens = (inputTokens: number, totalTokens = inputTokens) => ({
+  inputTokens,
+  cachedInputTokens: 0,
+  cacheWriteInputTokens: 0,
+  outputTokens: 0,
+  totalTokens,
+});
+
+/** The order a real Codex (0.180.0) tells things in when it compacts by itself inside a turn. */
+it("a compaction inside a turn: its request and the answer's are told apart", () => {
+  const watch = new TrafficWatch();
+  let turnId = "turn-1";
+  const tell = (method: string, params: object) =>
+    watch.observe({
+      provider: "codex",
+      kind: "notification",
+      method,
+      params: { threadId: "thread", turnId, ...params },
+    });
+  const used = (total: number, last: ReturnType<typeof tokens>) =>
+    tell("thread/tokenUsage/updated", { tokenUsage: { total: tokens(total), last } });
+  const item = { type: "contextCompaction", id: "c" };
+
+  watch.begin();
+  used(100, tokens(0, 40));
+  watch.end("thread");
+
+  turnId = "turn-2";
+  watch.begin();
+  tell("item/started", { item });
+  used(100, tokens(0, 40));
+  used(150, tokens(50));
+  used(150, tokens(0, 30));
+  tell("item/completed", { item });
+  used(230, tokens(80));
+  const { usage, compactions } = watch.end("thread");
+
+  expect(usage?.updates.map(({ kind, compaction }) => [kind, compaction])).toEqual([
+    ["repeat", true],
+    ["request", true],
+    ["context", true],
+    ["request", false],
+  ]);
+  expect(compactions).toEqual([{ by: "provider", before: 40, after: 30 }]);
+  expect(usage?.last.inputTokens).toBe(80);
+  expect(usage?.delta.inputTokens).toBe(130);
+});
+
+it("a copy that is told its source's numbers used none of them", () => {
+  const watch = new TrafficWatch();
+  const used = (threadId: string, turnId: string, total: number, last: number) =>
+    watch.observe({
+      provider: "codex",
+      kind: "notification",
+      method: "thread/tokenUsage/updated",
+      params: { threadId, turnId, tokenUsage: { total: tokens(total), last: tokens(last) } },
+    });
+  watch.begin();
+  used("source", "turn-1", 100, 100);
+  watch.end("source");
+
+  watch.begin();
+  watch.observe({
+    provider: "codex",
+    kind: "answered",
+    method: "thread/fork",
+    params: { threadId: "source" },
+    result: { thread: { id: "copy" } },
+  });
+  used("copy", "turn-2", 100, 100);
+  expect(watch.end("copy").usage).toBeNull();
+});

@@ -1,10 +1,19 @@
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { AgentClient } from "../../src/backend/agent-client";
 import type { AgentServiceOptions } from "../../src/backend/agent-service";
 import { CodexAppServerClient } from "../../src/backend/app-server-client";
 import { CodexCliError, type CodexCliInfo, resolveCodexCli } from "../../src/backend/cli";
+import { BASTION_MEMORY_NAMESPACE } from "../../src/backend/memory/memory-tools";
+import {
+  type AppServerNotification,
+  getRecord,
+  getString,
+  type ThreadResponse,
+  type TurnResponse,
+} from "../../src/backend/protocol";
 import { createFakeCodex } from "../../src/backend/testing/codex-fake";
-import { memoryProvider } from "../../src/backend/testing/memory-providers";
+import { lateMemoryNamespace, memoryProvider } from "../../src/backend/testing/memory-providers";
 import { AGENT_PROVIDER_IDS } from "../../src/shared/providers";
 import type { PortConfig } from "./options";
 import { type FakeStep, PortUsageError, type ProviderId } from "./script";
@@ -13,8 +22,11 @@ export interface PortProviders {
   runtimes: NonNullable<AgentServiceOptions["providers"]>;
   /** The providers a fake stands for; null when they are the real ones. */
   fakes: ProviderId[] | null;
-  /** What the fakes do in the next turn; does nothing with real providers. */
-  play: (step: FakeStep | undefined) => Promise<void>;
+  /**
+   * What the fakes do in the next turn; does nothing with real providers. `late`: the session was
+   * started without the memory tools, so Codex names them otherwise.
+   */
+  play: (step: FakeStep | undefined, late?: boolean) => Promise<void>;
   /** Puts the environment back as it was. */
   release: () => void;
 }
@@ -59,18 +71,35 @@ export async function portProviders(
   await writeFile(script, "[]");
   const executable = await createFakeCodex(folder);
   const claude = await memoryProvider("claude", folder);
+  let failure: string | null = null;
+  const takeFailure = () => {
+    const taken = failure;
+    failure = null;
+    return taken;
+  };
   if (used.has("codex")) {
-    runtimes.codex = codexWith(config.codex, root, async () => ({
-      executable,
-      version: "fake",
-    }));
+    const codex = codexWith(config.codex, root, async () => ({ executable, version: "fake" }));
+    runtimes.codex = {
+      ...codex,
+      createClient: (...given) => failing(codex.createClient(...given), takeFailure),
+    };
   }
-  if (used.has("claude")) runtimes.claude = claude.options.providers?.claude;
+  const claudeRuntime = claude.options.providers?.claude;
+  if (used.has("claude") && claudeRuntime) {
+    runtimes.claude = {
+      ...claudeRuntime,
+      createClient: (...given) => failing(claudeRuntime.createClient(...given), takeFailure),
+    };
+  }
   return {
     runtimes,
     fakes: FAKE_PROVIDERS.filter((provider) => used.has(provider)),
-    async play(step) {
-      const { calls, answer = "Ok." } = step ?? {};
+    async play(step, late = false) {
+      const { calls, answer = "Ok.", fail } = step ?? {};
+      failure = fail ?? null;
+      // A turn that is to fail is held until it is made to.
+      const hold = step?.hold === true || fail !== undefined;
+      const memory = late ? lateMemoryNamespace("codex") : BASTION_MEMORY_NAMESPACE;
       // Whatever the turn's text is, this is what happens in it.
       await writeFile(
         script,
@@ -78,11 +107,18 @@ export async function portProviders(
           {
             when: "",
             answer,
-            calls: calls?.map((call) => ({ namespace: "bastion_memory", ...call })),
+            hold,
+            calls: calls?.map((call) => ({
+              ...call,
+              namespace:
+                (call.namespace ?? BASTION_MEMORY_NAMESPACE) === BASTION_MEMORY_NAMESPACE
+                  ? memory
+                  : call.namespace,
+            })),
           },
         ]),
       );
-      await claude.script({ when: "", answer, calls });
+      await claude.script({ when: "", answer, calls, hold });
     },
     release() {
       for (const [name, value] of before) {
@@ -91,6 +127,51 @@ export async function portProviders(
       }
     },
   };
+}
+
+/**
+ * Makes a turn of a fake end as a real provider's does when it refuses the request: the fake is
+ * told to stop, and what it says of that is told as a failure with the provider's own message.
+ * As a real Codex does, the usage of the request before it is told again first.
+ */
+function failing<Client extends AgentClient>(client: Client, take: () => string | null): Client {
+  const emitter = client as Client & { emit(event: string, ...told: unknown[]): boolean };
+  const failures = new Map<string, string>();
+  const usages = new Map<string, unknown>();
+  const emit = emitter.emit.bind(emitter);
+  emitter.emit = (event, ...told) => {
+    const { method, params } = (event === "notification" ? told[0] : {}) as AppServerNotification;
+    const threadId = getString(params, "threadId") ?? "";
+    if (method === "thread/tokenUsage/updated") {
+      usages.set(threadId, getRecord(params, "tokenUsage"));
+    }
+    const turnId = getString(getRecord(params, "turn"), "id") ?? "";
+    const message = method === "turn/completed" ? failures.get(turnId) : undefined;
+    if (message === undefined) return emit(event, ...told);
+    failures.delete(turnId);
+    const tell = (name: string, fields: object) =>
+      emit("notification", { method: name, params: { threadId, ...fields } });
+    const tokenUsage = usages.get(threadId);
+    if (tokenUsage) tell("thread/tokenUsage/updated", { turnId, tokenUsage });
+    tell("error", { turnId, willRetry: false, error: { message } });
+    return tell("turn/completed", { turn: { id: turnId, status: "failed", error: { message } } });
+  };
+  const request = client.request.bind(client);
+  client.request = async <T>(method: string, params: unknown, timeoutMs?: number) => {
+    const message = method === "turn/start" ? take() : null;
+    const result = await request<T>(method, params, timeoutMs);
+    const threadId = getString(params, "threadId") ?? "";
+    if (method === "thread/fork") {
+      usages.set((result as ThreadResponse).thread.id, usages.get(threadId));
+    }
+    if (message !== null) {
+      const turnId = (result as TurnResponse).turn.id;
+      failures.set(turnId, message);
+      void request("turn/interrupt", { threadId, turnId }).catch(() => undefined);
+    }
+    return result;
+  };
+  return client;
 }
 
 /** The person's Codex, started with these settings over the person's own. */

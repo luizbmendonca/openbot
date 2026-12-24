@@ -21,6 +21,8 @@ export interface PortConfig {
   agent: { name?: string; role?: string; instructions?: string };
   reasoningEffort: AgentReasoningEffort | null;
   turnTimeoutMs: number;
+  /** The run stops after this many calls in a row that did not complete; 0 is never. */
+  maxConsecutiveFailures: number;
 }
 
 export interface PortOptions {
@@ -37,6 +39,7 @@ export interface PortOptions {
 }
 
 const DEFAULT_TURN_TIMEOUT_MS = 15 * 60_000;
+const DEFAULT_MAX_CONSECUTIVE_FAILURES = 5;
 
 const usageError = {
   fail(message: string): never {
@@ -99,15 +102,22 @@ export function readConfig(file: string | null): PortConfig {
     }
   }
   const fields = asObject(given, "The configuration");
-  const known = ["codex", "agent", "reasoningEffort", "turnTimeoutMs"];
+  const known = ["codex", "agent", "reasoningEffort", "turnTimeoutMs", "maxConsecutiveFailures"];
   const unknown = Object.keys(fields).find((name) => !known.includes(name));
   if (unknown) usageError.fail(`Unknown setting "${unknown}" in the configuration.`);
-  const { reasoningEffort = null, turnTimeoutMs = DEFAULT_TURN_TIMEOUT_MS } = fields;
+  const {
+    reasoningEffort = null,
+    turnTimeoutMs = DEFAULT_TURN_TIMEOUT_MS,
+    maxConsecutiveFailures = DEFAULT_MAX_CONSECUTIVE_FAILURES,
+  } = fields;
   if (reasoningEffort !== null && !isReasoningEffort(reasoningEffort)) {
     usageError.fail('Unknown "reasoningEffort" in the configuration.');
   }
   if (typeof turnTimeoutMs !== "number" || !(turnTimeoutMs > 0)) {
     usageError.fail('"turnTimeoutMs" must be a number of milliseconds.');
+  }
+  if (!Number.isSafeInteger(maxConsecutiveFailures) || (maxConsecutiveFailures as number) < 0) {
+    usageError.fail('"maxConsecutiveFailures" must be a whole number, 0 for never.');
   }
   const agent = asObject(fields.agent ?? {}, '"agent"');
   for (const [name, value] of Object.entries(agent)) {
@@ -120,6 +130,7 @@ export function readConfig(file: string | null): PortConfig {
     agent,
     reasoningEffort: reasoningEffort as AgentReasoningEffort | null,
     turnTimeoutMs: turnTimeoutMs as number,
+    maxConsecutiveFailures: maxConsecutiveFailures as number,
   };
 }
 

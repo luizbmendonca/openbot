@@ -18,6 +18,24 @@ export interface CallUsage {
   delta: TokenCounts;
   /** The model's context window, as the provider tells it. */
   window: number | null;
+  /** Every usage report of this call, in the order the provider gave them. */
+  updates: UsageUpdate[];
+}
+
+export interface UsageUpdate {
+  /** The provider's turn: a compaction Bastion asked for has one of its own. */
+  turnId: string | null;
+  /**
+   * `request`: one request to the model. `context`: no request, only the size of the context a
+   * compaction left. `repeat`: the numbers of the report before it told again; nothing was used.
+   */
+  kind: "request" | "context" | "repeat";
+  /** It came while the context was being compacted: the request is not an answer's. */
+  compaction: boolean;
+  /** Tokens in the context after it, when the provider told. */
+  contextTokens: number | null;
+  /** What the provider reported for that request. */
+  last: TokenCounts;
 }
 
 export interface Compaction {
@@ -36,6 +54,8 @@ export interface CallTraffic {
   wireSha256: string | null;
   usage: CallUsage | null;
   compactions: Compaction[];
+  /** The provider's own message when it said that something failed. */
+  failure: string | null;
 }
 
 interface ThreadUse {
@@ -51,6 +71,8 @@ interface Call {
   /** By thread: what it had used when the call began. */
   before: Map<string, TokenCounts>;
   usage: Map<string, CallUsage>;
+  updates: Map<string, UsageUpdate[]>;
+  failures: Map<string, string>;
   /** `open`: the provider said that it began and not yet that it ended. */
   compactions: Array<Compaction & { threadId: string; open: boolean }>;
 }
@@ -106,6 +128,8 @@ export class TrafficWatch {
       payload: null,
       before: new Map([...this.#threads].map(([id, use]) => [id, use.total])),
       usage: new Map(),
+      updates: new Map(),
+      failures: new Map(),
       compactions: [],
     };
   }
@@ -121,6 +145,7 @@ export class TrafficWatch {
       bytes: call?.payload ? Buffer.byteLength(call.payload) : null,
       wireSha256: call?.payload ? createHash("sha256").update(call.payload).digest("hex") : null,
       usage: (thread && call?.usage.get(thread)) || null,
+      failure: (thread && call?.failures.get(thread)) || null,
       compactions: (call?.compactions ?? [])
         .filter((compaction) => compaction.threadId === thread)
         .map(({ by, before, after }) => ({ by, before, after })),
@@ -195,6 +220,15 @@ export class TrafficWatch {
     if (method === "turn/start" && this.#call) {
       this.#call.turnId = getString(getRecord(result, "turn"), "id");
     }
+    if (method === "thread/fork") {
+      // A copy starts from what its source had used: none of that is the copy's.
+      const source = this.#threads.get(getString(params, "threadId") ?? "");
+      const threadId = getString(getRecord(result, "thread"), "id");
+      if (source && threadId) {
+        this.#threads.set(threadId, source);
+        this.#call?.before.set(threadId, source.total);
+      }
+    }
     if (method === "thread/start" && !(isRecord(params) && params.ephemeral === true)) {
       const threadId = getString(getRecord(result, "thread"), "id");
       if (!threadId) return;
@@ -209,6 +243,7 @@ export class TrafficWatch {
     const turnId = getString(params, "turnId") ?? getString(getRecord(params, "turn"), "id");
     if (turnId && !this.#pastTurns.has(turnId)) this.#turns.add(turnId);
     const item = getRecord(params, "item");
+    this.#failed(threadId, turnId, method, params);
     if (method === "thread/tokenUsage/updated") {
       this.#used(threadId, turnId, getRecord(params, "tokenUsage"));
     } else if (item?.type === "contextCompaction") {
@@ -233,6 +268,19 @@ export class TrafficWatch {
     }
   }
 
+  /** Keeps what the provider said of a failure it does not try again. */
+  #failed(threadId: string, turnId: string | null, method: string, params: unknown): void {
+    if (!this.#call || (turnId && this.#pastTurns.has(turnId))) return;
+    const told =
+      method === "turn/completed"
+        ? getRecord(getRecord(params, "turn"), "error")
+        : method === "error" && !(isRecord(params) && params.willRetry === true)
+          ? getRecord(params, "error")
+          : null;
+    const message = getString(told, "message");
+    if (message) this.#call.failures.set(threadId, message);
+  }
+
   #used(threadId: string, turnId: string | null, usage: Record<string, unknown> | null): void {
     if (!usage) return;
     const total = counts(usage.total);
@@ -241,7 +289,9 @@ export class TrafficWatch {
     const context = typeof told === "number" ? told : null;
     const call = this.#call;
     const compaction = call?.compactions.findLast((entry) => entry.threadId === threadId);
-    if (compaction && last.inputTokens === 0) compaction.after ??= context;
+    // The last one stands: a provider may tell the size it had before it says what is left.
+    if (compaction && last.inputTokens === 0) compaction.after = context;
+    const known = this.#threads.get(threadId);
     this.#threads.set(threadId, { total, context });
     // Told again for a turn that is over, as when a thread is resumed: nothing was used.
     if (!call || (turnId && this.#pastTurns.has(turnId))) {
@@ -254,8 +304,27 @@ export class TrafficWatch {
       before = minus(total, last);
       call.before.set(threadId, before);
     }
+    const same = known !== undefined && NAMES.every((name) => known.total[name] === total[name]);
+    const kind =
+      same && (last.inputTokens || known.context === context)
+        ? "repeat"
+        : last.inputTokens
+          ? "request"
+          : "context";
+    const updates = call.updates.get(threadId) ?? [];
+    call.updates.set(threadId, updates);
+    updates.push({
+      turnId,
+      kind,
+      compaction: kind === "context" || this.#asked.has(threadId) || compaction?.open === true,
+      contextTokens: context,
+      last,
+    });
+    // A provider tells the numbers before a request that then fails: this call used none of them.
+    if (updates.every((update) => update.kind === "repeat")) return;
     const window = usage.modelContextWindow;
     call.usage.set(threadId, {
+      updates,
       cumulative: total,
       last: last.inputTokens ? last : (call.usage.get(threadId)?.last ?? last),
       delta: minus(total, before),

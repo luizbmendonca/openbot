@@ -1,4 +1,4 @@
-import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, rmSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import type { MemoryEvent } from "../../src/backend/memory/events";
 import { BASTION_MEMORY_NAMESPACE } from "../../src/backend/memory/memory-tools";
@@ -11,7 +11,9 @@ export const TRACE_KINDS = [
   "probe",
   "action",
   "compact-request",
+  "recall",
   "session-replacement",
+  "upgrade",
   "unsupported",
   "error",
   "end",
@@ -133,10 +135,12 @@ export function environmentSecrets(environment: NodeJS.ProcessEnv): string[] {
  * secrets in it are replaced wherever they would show.
  */
 export class TraceWriter {
+  readonly #path: string;
   readonly #file: number;
   readonly #secrets: string[];
 
   constructor(path: string, environment: NodeJS.ProcessEnv = process.env) {
+    this.#path = path;
     mkdirSync(dirname(path), { recursive: true });
     // Never over a file that is there: an earlier trace is evidence.
     this.#file = openSync(path, "wx", 0o600);
@@ -151,5 +155,10 @@ export class TraceWriter {
 
   close(): void {
     closeSync(this.#file);
+  }
+
+  /** Takes back the file of a run that never began: this one made it, and nothing is in it. */
+  discard(): void {
+    rmSync(this.#path, { force: true });
   }
 }

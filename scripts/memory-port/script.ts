@@ -33,9 +33,16 @@ export type ProviderId = (typeof AGENT_PROVIDER_IDS)[number];
 export const SCENARIO_NAMESPACE = "scenario";
 export const ACTION_TOOL = "act";
 
+/** The memory tools a `recall` can ask. */
+export const RECALL_TOOLS = ["search", "open", "timeline"] as const;
+
 /** What the fakes do in a turn, with `--fake` only. A real provider is never told of it. */
 export interface FakeStep {
   answer?: string;
+  /** The turn makes its calls and does not end until it is stopped. */
+  hold?: boolean;
+  /** The turn fails with this message of the provider's, before it calls or answers anything. */
+  fail?: string;
   /** `namespace` is `bastion_memory` when absent. */
   calls?: Array<{ namespace?: string; tool: string; arguments: unknown }>;
 }
@@ -87,6 +94,13 @@ export type ScriptEvent = { line: number; id: string | null } & (
   | { event: "compact" }
   | { event: "kill" }
   | { event: "restart" }
+  | { event: "upgrade" }
+  | {
+      event: "recall";
+      tool: (typeof RECALL_TOOLS)[number];
+      args: Record<string, unknown>;
+      expect: string[];
+    }
   | { event: "switch"; provider: ProviderId; model: AgentModelId }
   | { event: "clock"; set: string | null; advance: number | null }
   | { event: "later"; name: string; phase: string }
@@ -221,7 +235,17 @@ function readAsked(reader: Reader): Asked {
   const { fake } = reader.fields;
   if (fake !== undefined) {
     if (!isFields(fake)) reader.fail('"fake" must be an object.');
-    const step = new Reader(`${reader.where}, "fake"`, fake as Fields).only("answer", "calls");
+    const step = new Reader(`${reader.where}, "fake"`, fake as Fields).only(
+      "answer",
+      "calls",
+      "hold",
+      "fail",
+    );
+    const { hold } = step.fields;
+    if (hold !== undefined && typeof hold !== "boolean") step.fail('"hold" must be true or false.');
+    if (step.optional("fail") !== undefined && Object.keys(step.fields).length > 1) {
+      step.fail('a turn that fails does nothing else: give "fail" alone.');
+    }
     for (const call of step.fields.calls === undefined ? [] : step.list("calls")) {
       if (!isFields(call) || typeof call.tool !== "string") step.fail('each call needs "tool".');
     }
@@ -311,8 +335,21 @@ export function readScript(file: string): { events: ScriptEvent[]; text: string 
       case "compact":
       case "kill":
       case "restart":
+      case "upgrade":
         reader.only("event", "id");
         return { ...common, event: name };
+      case "recall": {
+        reader.only("event", "id", "tool", "args", "expect");
+        const { tool = "search", args = {} } = value;
+        const known = RECALL_TOOLS.find((candidate) => candidate === tool);
+        if (!known) return reader.fail(`"tool" must be one of ${RECALL_TOOLS.join(", ")}.`);
+        if (!isFields(args)) return reader.fail('"args" must be an object.');
+        const expected = value.expect === undefined ? [] : reader.list("expect");
+        if (!expected.every((text) => typeof text === "string" && text.trim())) {
+          reader.fail('"expect" must be a list of texts.');
+        }
+        return { ...common, event: "recall", tool: known, args, expect: expected as string[] };
+      }
       case "switch": {
         reader.only("event", "id", "provider", "model");
         const { provider, model } = readModel(reader, value.provider, value.model);
