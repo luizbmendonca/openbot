@@ -367,6 +367,8 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         },
         onEvent,
       });
+      // Stopped while the session was being opened: the prompt would be paid for and thrown away.
+      if (request.signal?.aborted) throw new Error("Copilot generation was stopped.");
       await session.send({ prompt: request.prompt });
       await answered;
       return [...texts.values()].join(TEXT_SEPARATOR);

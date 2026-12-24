@@ -5,15 +5,17 @@ import {
   type AgentReasoningEffort,
 } from "../../shared/ipc";
 import { providerOfModel } from "../../shared/providers";
-import { firstJsonObject, type OneShotRequest, type OneShotUsage } from "../agent-setup-drafter";
+import type { OneShotRequest, OneShotUsage } from "../agent-setup-drafter";
 import { isRecord } from "../protocol";
 import { CLOCK_LINE_PREFIX, formatClockLine, formatMemoryStamp } from "./clock";
-import type { MemoryEventPart } from "./events";
+import type { MemoryEvent, MemoryEventPart } from "./events";
 import {
   gatherEvidence,
+  lastPlaceOf,
   type MemoryNote,
   type NoteContext,
   type NoteEvidence,
+  type NoteEvidenceReader,
   type NoteKind,
   type NoteOutcome,
   type NoteWrite,
@@ -52,6 +54,12 @@ export const MEMORY_WORK_TIMEOUT_MS = 60_000;
 /** The same material is tried this many times, this far apart; then the cursor passes it. */
 export const MEMORY_WORK_TRIES = 3;
 export const MEMORY_WORK_RETRY_MS = 30 * 60_000;
+/**
+ * The longest answer that is read at all. Eight operations with every text at its limit and every
+ * character written as an escape take about 80,000 characters; an answer to this prompt takes a
+ * few thousand. What is longer is a model that repeats itself.
+ */
+export const MEMORY_WORK_ANSWER_CHARS = 100_000;
 /** An estimate of tokens: characters by this, plus what the provider adds of its own. */
 const CHARS_PER_TOKEN = 3;
 const OVERHEAD_TOKENS = 2_000;
@@ -217,9 +225,16 @@ async function writeTries(registro: MemoryWorkRegistro, tries: Tries): Promise<v
   await registro.setMeta(MEMORY_WORK_TRIES_KEY, JSON.stringify(tries)).catch(() => undefined);
 }
 
+/** Lets the app's own work run in between: the record is read, and entries prepared, in its thread. */
+function turnOfTheLoop(): Promise<void> {
+  return new Promise((done) => setImmediate(done));
+}
+
 // --- The material --------------------------------------------------------------------------------
 
 interface Material {
+  /** The cursor they were read after. */
+  after: number;
   entries: MemoryEventPart[];
   /** Their lines in the request. */
   lines: string[];
@@ -259,7 +274,13 @@ async function gatherMaterial(
   upTo: number,
 ): Promise<Material> {
   const { registro, provider, timeZone, turnOver = () => true, signal } = pass;
-  const material: Material = { entries: [], lines: [], through: cursor, full: false };
+  const material: Material = {
+    after: cursor,
+    entries: [],
+    lines: [],
+    through: cursor,
+    full: false,
+  };
   let size = 0;
   for (let more = true; more && !signal?.aborted; ) {
     const page = await registro.eventsAfter({
@@ -289,7 +310,7 @@ async function gatherMaterial(
     material.through = Math.min(page.through, upTo);
     more = page.more && page.through < upTo;
     // A long stretch with nothing to read must not hold the app's own work.
-    if (more) await new Promise((done) => setImmediate(done));
+    if (more) await turnOfTheLoop();
   }
   return material;
 }
@@ -311,7 +332,10 @@ const KIND_ORDER: Readonly<Record<NoteKind, number>> = { decision: 0, commitment
 const NOTEBOOK_QUOTE_CHARS = 120;
 const ENDED_CHARS = 1_000;
 
-/** The lines between the `<notebook>` tags. `since` is when the period of the entries begins. */
+/**
+ * The lines between the `<notebook>` tags: the notes in force, and those that start later, which a
+ * change of plans must be able to name. `since` is when the period of the entries begins.
+ */
 function notebookLines(
   notes: readonly MemoryNote[],
   since: number,
@@ -327,40 +351,46 @@ function notebookLines(
     if (ended.length > ENDED_CHARS) break;
     ended += `${ended ? ", " : ""}n${id}`;
   }
-  const lines = notes
-    .filter(({ id }) => statuses.get(id)?.state === "in_force")
+  const listed = notes
+    .flatMap((note) => {
+      const state = statuses.get(note.id)?.state;
+      return state === "in_force" || state === "later" ? [{ note, state }] : [];
+    })
     // As in the agent's own block: what it was asked to note first, then the newest.
     .sort(
-      (left, right) =>
+      ({ note: left }, { note: right }) =>
         Number(left.origin !== "agent") - Number(right.origin !== "agent") ||
         KIND_ORDER[left.kind] - KIND_ORDER[right.kind] ||
         right.id - left.id,
-    )
-    .map((note) => {
-      const shown = withoutForeignQuotes(note, provider);
-      const options = {
-        zone: timeZone,
-        state: "in_force",
-        quoteChars: NOTEBOOK_QUOTE_CHARS,
-      } as const;
-      const line = asData(noteLine(shown, options));
-      return `- ${shown === note ? line : line.replace(/: ""(?=\)| \(to |$)/g, "")}`;
-    });
+    );
+  const lines = listed.map(({ note, state }) => {
+    const shown = withoutForeignQuotes(note, provider);
+    const options = { zone: timeZone, state, quoteChars: NOTEBOOK_QUOTE_CHARS };
+    const line = asData(noteLine(shown, options));
+    return `- ${shown === note ? line : line.replace(/: ""(?=\)| \(to |$)/g, "")}`;
+  });
   const last = ended ? [`no longer in force: ${ended}`] : [];
-  const rest = (count: number) => (count ? [`- ${count} more in force, not listed here.`] : []);
+  const rest = (from: number) => {
+    const later = listed.slice(from).filter(({ state }) => state === "later").length;
+    const inForce = listed.length - from - later;
+    return [
+      ...(inForce ? [`- ${inForce} more in force, not listed here.`] : []),
+      ...(later ? [`- ${later} more that start later, not listed here.`] : []),
+    ];
+  };
   const sizeOf = (all: readonly string[]) => all.reduce((sum, line) => sum + line.length + 1, 0);
   let shown = lines.length;
   let size = sizeOf([...lines, ...last]);
-  // The count is never longer than the one that counts them all.
+  // The counts are never longer than the ones that count them all.
   const room =
-    MEMORY_WORK_NOTEBOOK_CHARS - (size > MEMORY_WORK_NOTEBOOK_CHARS ? sizeOf(rest(shown)) : 0);
+    MEMORY_WORK_NOTEBOOK_CHARS - (size > MEMORY_WORK_NOTEBOOK_CHARS ? sizeOf(rest(0)) : 0);
   while (shown > 0 && size > room) {
     shown -= 1;
     size -= lines[shown].length + 1;
   }
   return [
     ...(lines.length ? lines.slice(0, shown) : ["- The notebook is empty."]),
-    ...rest(lines.length - shown),
+    ...rest(shown),
     ...last,
   ];
 }
@@ -405,20 +435,62 @@ interface Operation {
   due: string | null;
 }
 
-/**
- * Reading an object out of a text tries every pair of braces: harmless for an answer, minutes for
- * a long run of braces that holds none.
- */
-const BRACE_PAIRS_MAX = 100_000;
+/** How a JSON object begins. A brace in prose or in code seldom does. */
+const OBJECT_BEGINS = /\{\s*["}]/y;
+/** Pieces that look like an object and are not one: an answer has a few, noise has thousands. */
+const OBJECTS_TRIED = 100;
 
-function count(text: string, mark: string): number {
-  return text.split(mark).length - 1;
+/**
+ * The first JSON object in a text that holds more than it: a fence, a sentence before or after.
+ * One walk over the text, whatever is in it: no character is read as part of two objects.
+ */
+function objectWithin(text: string): Record<string, unknown> | null {
+  let start = -1;
+  let depth = 0;
+  let inString = false;
+  let tried = 0;
+  for (let at = 0; at < text.length; at += 1) {
+    const sign = text[at];
+    if (start === -1) {
+      OBJECT_BEGINS.lastIndex = at;
+      if (sign !== "{" || !OBJECT_BEGINS.test(text)) continue;
+      start = at;
+      depth = 1;
+    } else if (inString) {
+      if (sign === "\\") at += 1;
+      else if (sign === '"') inString = false;
+      else if (sign === "\n") {
+        // No JSON string holds a line break: this was no object. The next one may be.
+        inString = false;
+        start = -1;
+      }
+    } else if (sign === '"') inString = true;
+    else if (sign === "{") depth += 1;
+    else if (sign === "}") {
+      depth -= 1;
+      if (depth) continue;
+      const value = parsedObject(text.slice(start, at + 1));
+      tried += 1;
+      if (value || tried === OBJECTS_TRIED) return value;
+      start = -1;
+    }
+  }
+  return null;
+}
+
+function parsedObject(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The operations of an answer, or null when it is not one. */
 function operationsOf(answer: string): unknown[] | null {
-  if (count(answer, "{") * count(answer, "}") > BRACE_PAIRS_MAX) return null;
-  const operations = firstJsonObject(answer)?.operations;
+  if (answer.length > MEMORY_WORK_ANSWER_CHARS) return null;
+  const operations = (parsedObject(answer.trim()) ?? objectWithin(answer))?.operations;
   return Array.isArray(operations) ? operations : null;
 }
 
@@ -430,12 +502,12 @@ function readOperation(value: unknown, index: number): Operation {
     field === undefined || field === null || typeof field === "string"
       ? (field ?? null)
       : JSON.stringify(field);
-  const { op, source_id: source } = fields;
+  const { op, note, source_id: source } = fields;
   return {
     index,
     op: op === "add" || op === "replace" || op === "withdraw" ? op : null,
-    // No note has the id 0.
-    noteId: parseNoteId(fields.note) ?? 0,
+    // `n3`, "3" and `3`, but not "#3", which is an entry. No note has the id 0.
+    noteId: typeof note === "string" && /^\s*#/.test(note) ? 0 : (parseNoteId(note) ?? 0),
     // `123`, "123" and "#123", but not "n123", which is a note.
     sourceId: typeof source === "string" && /^\s*n/i.test(source) ? null : parseNoteId(source),
     quote: text(fields.quote),
@@ -451,8 +523,28 @@ function readOperation(value: unknown, index: number): Operation {
 interface Candidate {
   operation: Operation;
   evidence: NoteEvidence;
-  /** Where the quotation begins in its entry, to order two of the same entry. */
+  /** Where the quotation begins and ends in its entry, to order two of the same entry. */
   place: number;
+  end: number;
+}
+
+/**
+ * Reads each entry once, however often it is asked for. The notebook prepares an entry's text once
+ * per object, and both the reading and the preparing of a long one take a while.
+ */
+function readingOnce(registro: MemoryWorkRegistro): NoteEvidenceReader {
+  const entries = new Map<number, MemoryEvent>();
+  return {
+    eventsByIds: async (ids) => {
+      const unread = ids.filter((id) => !entries.has(id));
+      if (unread.length) {
+        for (const entry of await registro.eventsByIds(unread)) entries.set(entry.id, entry);
+      }
+      return ids.flatMap((id) => entries.get(id) ?? []);
+    },
+    eventId: (key) => registro.eventId(key),
+    recentEvents: (query) => registro.recentEvents(query),
+  };
 }
 
 /** Reads the entries the operations rest on, and orders them by those: the newest words first. */
@@ -461,21 +553,27 @@ async function candidatesOf(
   registro: MemoryWorkRegistro,
   stopped: () => boolean,
 ): Promise<Candidate[]> {
+  const reader = readingOnce(registro);
   const candidates: Candidate[] = [];
   for (const operation of operations) {
     const { sourceId, quote, kind } = operation;
     const evidence: NoteEvidence =
       sourceId === null || stopped()
         ? { source: null, refersTo: null }
-        : await gatherEvidence(registro, { quote, sourceId, kind: kind ?? "decision" }, stopped);
-    const place = evidence.source
-      ? normalizeQuote(evidence.source.text).lastIndexOf(normalizeQuote(quote))
-      : -1;
-    candidates.push({ operation, evidence, place });
+        : await gatherEvidence(reader, { quote, sourceId, kind: kind ?? "decision" }, stopped);
+    const { source, questions } = evidence;
+    // Only looked for when there is something to compare it with: the entry can be very long.
+    const shared = operations.filter((other) => other.sourceId === sourceId).length > 1;
+    const place = source && shared ? lastPlaceOf(source, quote, questions) : -1;
+    const end = place === -1 ? -1 : place + normalizeQuote(quote).length;
+    candidates.push({ operation, evidence, place, end });
+    await turnOfTheLoop();
   }
   return candidates.sort(
     (left, right) =>
       (right.operation.sourceId ?? 0) - (left.operation.sourceId ?? 0) ||
+      // Of two quotations where one holds the other, the longer one says what came after it.
+      right.end - left.end ||
       right.place - left.place ||
       left.operation.index - right.operation.index,
   );
@@ -678,6 +776,7 @@ async function prepare(pass: MemoryWorkPass, result: MemoryWorkResult): Promise<
     if (!material.full) return { ...result, code: "no_material" };
     cursor = material.through;
     await registro.setMeta(MEMORY_WORK_CURSOR, String(cursor));
+    await turnOfTheLoop();
   }
 
   const prompt = promptOf(material, await registro.notes(), pass, now());
@@ -728,12 +827,19 @@ async function run(
   const stopped = () => signal?.aborted === true;
   let sent = false;
   try {
-    if (stopped()) throw new Stopped();
+    // Another pass may have read the same entries since this one did: they are not paid for twice.
+    // A cursor that cannot be read any more is the next pass's to tell.
+    const unmoved = await registro.getMeta(MEMORY_WORK_CURSOR).then(
+      (cursor) => cursor !== null && Number(cursor) === material.after,
+      () => false,
+    );
+    if (stopped() || !unmoved) throw new Stopped();
     sent = true;
     const answer = await generated(pass, prompt, (usage) => {
       told.usage ??= readUsage(usage);
     });
     result.answerChars = answer.length;
+    if (stopped()) throw new Stopped();
     if (!answer.trim()) throw new Failure("answer_empty");
     const operations = operationsOf(answer);
     if (!operations) throw new Failure("answer_invalid");
@@ -785,7 +891,8 @@ async function run(
   }
   if (told.usage) Object.assign(result, told.usage);
   else if (sent) {
-    result.inputTokens = tokensFor(result.requestChars);
+    // As it was set aside, plus what came back: cut or not reported, it was not cheaper.
+    result.inputTokens = tokensFor(result.requestChars) + OVERHEAD_TOKENS;
     result.outputTokens = tokensFor(result.answerChars);
     result.estimated = true;
   }
@@ -809,7 +916,8 @@ function idle(pass: MemoryWorkPass): boolean {
 }
 
 function readUsage({ inputTokens, outputTokens }: OneShotUsage): OneShotUsage | null {
-  const valid = (tokens: number) => Number.isFinite(tokens) && tokens >= 0;
+  // A number that is no count of tokens says nothing, and must not reach the day's account.
+  const valid = (tokens: number) => tokens >= 0 && Number.isSafeInteger(Math.ceil(tokens));
   if (!valid(inputTokens) || !valid(outputTokens) || inputTokens + outputTokens <= 0) return null;
   return { inputTokens: Math.ceil(inputTokens), outputTokens: Math.ceil(outputTokens) };
 }
@@ -843,7 +951,6 @@ async function generated(
         signal?.addEventListener("abort", onAbort, { once: true });
       }),
     ]);
-    if (signal?.aborted) throw new Stopped();
     return typeof answer === "string" ? answer : "";
   } finally {
     clearTimeout(timer);

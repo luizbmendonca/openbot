@@ -474,6 +474,10 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     try {
       this.#readModels(runtime, response);
       await this.#applyModel(runtime, request.model);
+      // Stopped while the session was being opened: the prompt would be paid for and thrown away.
+      if (request.signal?.aborted) {
+        throw new Error(`${this.#profile.label} generation was stopped.`);
+      }
       const result = await peer.request("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: wrapInstructions(request.system, request.prompt) }],

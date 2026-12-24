@@ -1270,6 +1270,35 @@ describe("AcpAgentClient", () => {
   });
 });
 
+describe("AcpAgentClient generateOnce aborted before its prompt", () => {
+  it.each(["before the session is asked for", "while its model is being set"])(
+    "sends nothing: %s",
+    async (when) => {
+      const h = await harness();
+      const controller = new AbortController();
+      if (when.startsWith("before")) controller.abort();
+      else h.agent.onSetModel = () => controller.abort();
+      const prompted = vi.fn();
+      h.agent.onPrompt = async () => {
+        prompted();
+        return "end_turn";
+      };
+      await expect(
+        h.client.generateOnce({
+          model: "gemini:auto",
+          system: "s",
+          prompt: "p",
+          cwd: root,
+          signal: controller.signal,
+        }),
+      ).rejects.toThrow("generation was stopped.");
+      expect(prompted).not.toHaveBeenCalled();
+      expect(h.agent.requests.map(({ method }) => method)).toContain("session/new");
+      expect(h.agent.requests.map(({ method }) => method)).not.toContain("session/prompt");
+    },
+  );
+});
+
 describe("AcpAgentClient native tools", () => {
   const SHELL = "run_shell_command-1765700000000-1";
   const PERMISSION_OPTIONS = [

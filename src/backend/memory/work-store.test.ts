@@ -118,6 +118,24 @@ describe("the day's account", () => {
     expect(await readdir(root)).toEqual([MEMORY_WORK_FILE]);
   });
 
+  it("writes no cost that would make the file unusable, and keeps what was set aside", async () => {
+    for (const wrong of [
+      { inputTokens: 1e17 },
+      { outputTokens: Number.NaN },
+      { inputTokens: -1 },
+      { accepted: 0.5 },
+    ]) {
+      const id = await begun(100);
+      expect(await store.settle(id, cost(1_000, wrong))).toBe(false);
+      expect((await usable()).runs.at(-1)).toMatchObject({
+        outcome: "stopped",
+        inputTokens: 100,
+        estimated: true,
+      });
+    }
+    expect(await usable(open())).toMatchObject({ usedTokens: 400 });
+  });
+
   it("keeps what was set aside for a run that a crash cut", async () => {
     await begun(9_000);
     await afterCrash();

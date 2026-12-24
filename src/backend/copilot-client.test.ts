@@ -1335,6 +1335,33 @@ describe("CopilotAgentClient generateOnce", () => {
     expect(sdk.deleted).toHaveLength(2);
   });
 
+  it("sends nothing when it is aborted while its session opens", async () => {
+    const { client, sdk } = await createHarness();
+    const controller = new AbortController();
+    const createSession = sdk.createSession.bind(sdk);
+    sdk.createSession = async (config) => {
+      const session = await createSession(config);
+      controller.abort();
+      return session;
+    };
+    const used: unknown[] = [];
+    await expect(
+      client.generateOnce({
+        model: "copilot:auto",
+        system: "s",
+        prompt: "p",
+        cwd: "/",
+        signal: controller.signal,
+        onUsage: (usage) => used.push(usage),
+      }),
+    ).rejects.toThrow("Copilot generation was stopped.");
+    const session = sdk.sessions[0] as FakeSession;
+    expect(session.sent).toEqual([]);
+    expect(session.disconnected).toBe(true);
+    expect(sdk.deleted).toHaveLength(1);
+    expect(used).toEqual([]);
+  });
+
   it("rejects an already aborted request without an unhandled rejection", async () => {
     const { client, sdk } = await createHarness();
     const unhandled: unknown[] = [];

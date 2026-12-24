@@ -236,14 +236,16 @@ export class MemoryWorkStore {
 
   /**
    * Replaces what was set aside for a run by what it cost. Never rejects; false when it could not
-   * be written: what was set aside then stays as spent.
+   * be written, or holds a number that would make the file unusable: what was set aside then stays
+   * as spent.
    */
   async settle(id: string, result: MemoryWorkSettlement): Promise<boolean> {
     try {
       return await this.#change((state) => {
         const run = state.runs.find((candidate) => candidate.id === id);
         if (!run) return false;
-        Object.assign(run, {
+        const settled = {
+          ...run,
           outcome: result.outcome,
           inputTokens: Math.ceil(result.inputTokens),
           outputTokens: Math.ceil(result.outputTokens),
@@ -251,7 +253,9 @@ export class MemoryWorkStore {
           accepted: result.accepted,
           discarded: result.discarded,
           endedAt: this.#now(),
-        });
+        };
+        if (!isStoredRun(settled)) return false;
+        Object.assign(run, settled);
         return true;
       });
     } catch {
