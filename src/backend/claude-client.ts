@@ -183,7 +183,7 @@ interface ThreadRuntime {
   restarted?: boolean;
   /** Compactions that began and did not end yet, the agent's or a sub-agent's: see `beginCompaction`. */
   begun: BegunCompaction[];
-  /** The sub-agents at work, by the id of their task. */
+  /** The sub-agents at work, by the id of their task: of a hook or the stream, whichever tells first. */
   subAgents: Set<string>;
   /** The type of every task that the stream told of when it began, by its id. */
   tasks: Map<string, string | undefined>;
@@ -575,6 +575,9 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
    * the others the agent's own is told by the stream alone, which says that the session is
    * compacting (see `ownCompaction`), never for a sub-agent.
    *
+   * `SubagentStart` tells of each sub-agent before its first request, also of an "observer" that
+   * calls no tool, which is in no message of the stream.
+   *
    * It shows the model a hook's text up to a length, and of a longer one only the start. So the
    * text goes in as many hooks as the longest needs, which it puts together again with line breaks,
    * in the order they answer.
@@ -584,6 +587,13 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       const runtime = this.#threads.get(threadId);
       if (runtime && input.hook_event_name === "PreCompact" && !input.agent_id) {
         beginCompaction(runtime, input.trigger === "auto");
+      }
+      return {};
+    };
+    const begins: HookCallback = async (input) => {
+      // The agents of a workflow count as the workflow's one task, which alone the stream ends.
+      if (input.hook_event_name === "SubagentStart" && input.agent_type !== "workflow-subagent") {
+        this.#threads.get(threadId)?.subAgents.add(input.agent_id);
       }
       return {};
     };
@@ -610,6 +620,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       };
     };
     return {
+      SubagentStart: [{ hooks: [begins] }],
       PreCompact: [{ hooks: [before] }],
       SessionStart: [{ hooks: Array.from({ length: HOOK_TEXT_PARTS }, (_, part) => after(part)) }],
     };
@@ -1527,8 +1538,10 @@ function endOldest(runtime: ThreadRuntime, count: number): void {
  * The stream tells when a sub-agent begins and ends, on every Claude Code. One whose compaction
  * failed usually ends with it, and no hook tells that.
  *
- * An "observer" agent it tells of only while it works, never when it begins or ends. Once one was
- * seen, a compaction is over only when a `SessionStart` or the agent's own accounts for it.
+ * An "observer" agent it tells of only when it calls a tool, never when it begins or ends. Once one
+ * was seen, a compaction is over only when a `SessionStart` or the agent's own accounts for it. One
+ * that only a hook told of (see `#compactionHooks`) stays at work for good: with it the agent goes
+ * without for as long as a compaction that began beside it is not accounted for.
  */
 function followSubAgents(runtime: ThreadRuntime, message: SDKMessage & { type: "system" }): void {
   if (message.subtype === "task_started") {

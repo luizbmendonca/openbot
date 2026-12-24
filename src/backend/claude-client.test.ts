@@ -1898,7 +1898,10 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     });
     const { client, threadId, queries } = harness;
     const hooks = (queries[0]?.options as Options | undefined)?.hooks;
-    const run = (event: "PreCompact" | "SessionStart", input: Record<string, unknown>) =>
+    const run = (
+      event: "PreCompact" | "SessionStart" | "SubagentStart",
+      input: Record<string, unknown>,
+    ) =>
       Promise.all(
         (hooks?.[event] ?? [])
           .flatMap((matcher) => matcher.hooks)
@@ -2094,6 +2097,9 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     const goesOn = (id: string) => says({ subtype: "task_progress", task_id: id, usage: {} });
     const ends = (id: string, status: "completed" | "failed" | "killed" = "completed") =>
       says({ subtype: "task_updated", task_id: id, patch: { status } });
+    /** The hook that Claude Code runs before a sub-agent's first request, whoever it is. */
+    const hooked = (id: string, agent_type = "general-purpose") =>
+      session.run("SubagentStart", { agent_id: id, agent_type });
     const pre = () => session.run("PreCompact", { trigger: "auto" });
     const start = async () =>
       added(await session.run("SessionStart", { source: "compact" })).length;
@@ -2104,7 +2110,7 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
       return texts;
     };
     await startTurn(session.client, session.threadId, TURN);
-    return { ...session, says, begins, goesOn, ends, pre, start, own };
+    return { ...session, says, begins, goesOn, ends, hooked, pre, start, own };
   }
 
   it("gives the agent its text as soon as the sub-agent whose compaction failed is over", async () => {
@@ -2392,12 +2398,15 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
   });
 
   /**
-   * Random orders in one session. With `observer`, one more sub-agent works in each of them, which
-   * the stream tells of only while it works: as the real programs do, before it first compacts.
+   * Random orders in one session. With `observer`, one more sub-agent is in each of them, of which
+   * the stream never says that it began or ended. One that "works" calls a tool before it first
+   * compacts, and the stream tells of that. One that "watches" calls none, so nothing but the hook
+   * tells of it; the real programs run that hook for every sub-agent, before the stream is read.
+   * For one that "works" it is left out here, so that what the stream tells is tested by itself.
    */
   async function randomOrders(
     { client, threadId, queries, run, asked }: Awaited<ReturnType<typeof sessionWithSubs>>,
-    { orders, seed, observer = false }: { orders: number; seed: number; observer?: boolean },
+    { orders, seed, observer }: { orders: number; seed: number; observer?: "works" | "watches" },
   ) {
     /** The stream says something, and the client has read it: without a real pause, for speed. */
     const streams = async (message: Record<string, unknown>) => {
@@ -2428,7 +2437,7 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     try {
       for (let order = 0; order < orders; order += 1) {
         // Without word of the sub-agents' lives, one that ends does so within half an hour.
-        const told = chance(0.7) || observer;
+        const told = chance(0.7) || observer !== undefined;
         const subs = Array.from({ length: Math.floor(random() * 3) }, (_, i) => ({
           id: `sub-${order}-${i}`,
           told,
@@ -2439,9 +2448,14 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
           subs.push({ id: `observer-${order}`, told: false, alive: true, began: undefined });
         }
         const begins = async (sub: { id: string; told: boolean }) => {
+          if (sub.told || observer === "watches") {
+            await run("SubagentStart", { agent_id: sub.id, agent_type: "general-purpose" });
+          }
           if (sub.told) {
             await says({ subtype: "task_started", task_id: sub.id, task_type: "local_agent" });
-          } else if (observer) await says({ subtype: "task_progress", task_id: sub.id });
+          } else if (observer === "works") {
+            await says({ subtype: "task_progress", task_id: sub.id });
+          }
         };
         for (const sub of subs) await begins(sub);
         // Whether a sub-agent compacted at all in this order: without one, the agent is sure.
@@ -2465,7 +2479,9 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
                 sub.began = minutes;
                 clean = false;
               } else if (chance(0.5)) {
-                if (sub.told || observer) await says({ subtype: "task_progress", task_id: id });
+                if (sub.told || observer === "works") {
+                  await says({ subtype: "task_progress", task_id: id });
+                }
               } else {
                 sub.alive = false;
                 if (sub.told) {
@@ -2536,21 +2552,25 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     await session.client.stop();
   }, 30_000);
 
-  it("never gives it to one that the stream does not tell of, alone or beside others", async () => {
-    const seen = { own: 0, given: 0, clean: 0, cleanGiven: 0, sub: 0, late: 0, subGiven: 0 };
-    // What was seen of it counts for the rest of its session, so each order has its own.
-    for (let seed = 1; seed <= 1000; seed += 1) {
-      const session = await sessionWithSubs();
-      const one = await randomOrders(session, { orders: 1, seed, observer: true });
-      for (const key of Object.keys(seen) as (keyof typeof seen)[]) seen[key] += one[key];
-      await session.client.stop();
-    }
-    console.info("Compactions beside one that is not told of:", seen);
-    expect(seen.subGiven).toBe(0);
-    expect(seen.late).toBeGreaterThan(50);
-    expect(seen.cleanGiven).toBe(seen.clean);
-    expect(seen.given).toBeGreaterThan(seen.clean);
-  }, 60_000);
+  it.each(["works", "watches"] as const)(
+    "never gives it to one that the stream does not tell of and that %s, alone or beside others",
+    async (observer) => {
+      const seen = { own: 0, given: 0, clean: 0, cleanGiven: 0, sub: 0, late: 0, subGiven: 0 };
+      // What was seen of it counts for the rest of its session, so each order has its own.
+      for (let seed = 1; seed <= 1000; seed += 1) {
+        const session = await sessionWithSubs();
+        const one = await randomOrders(session, { orders: 1, seed, observer });
+        for (const key of Object.keys(seen) as (keyof typeof seen)[]) seen[key] += one[key];
+        await session.client.stop();
+      }
+      console.info(`Compactions beside one that is not told of and ${observer}:`, seen);
+      expect(seen.subGiven).toBe(0);
+      expect(seen.late).toBeGreaterThan(50);
+      expect(seen.cleanGiven).toBe(seen.clean);
+      expect(seen.given).toBeGreaterThan(seen.clean);
+    },
+    60_000,
+  );
 
   it("gives a sub-agent nothing that is seen at work but was never told of", async () => {
     // As Claude Code 2.1.228 and 2.1.308 tell of an "observer" agent: no `task_started`, no end.
@@ -2585,6 +2605,98 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
       }
       await client.stop();
     }
+  });
+
+  it("gives an observer that only watches nothing, though no message of the stream names it", async () => {
+    // As Claude Code 2.1.228 and 2.1.308 do with one that calls no tool: only the hook tells of it.
+    // There may be two, each beside the sub-agent that it observes.
+    for (const count of [1, 2]) {
+      const { client, hooked, begins, ends, pre, start, own, tells, compacts, asked } =
+        await sessionWithSubs();
+      const at = clock();
+      const all = Array.from({ length: count }, (_, i) => i);
+      try {
+        for (const i of all) {
+          await hooked(`sub-${i}`, "worker");
+          await begins(`sub-${i}`);
+          await hooked(`observer-${i}`, "watcher");
+        }
+        // While nobody else compacts, the agent has its text.
+        expect(await own()).toBe(1);
+        for (const minutes of [0, 31]) {
+          asked.length = 0;
+          for (const _ of all) await pre();
+          if (minutes === 0) for (const i of all) await ends(`sub-${i}`);
+          at(minutes);
+          await compacts();
+          for (let i = 0; i <= count; i += 1) expect(await start()).toBe(0);
+          await tells(null, { compact_result: "success" });
+          expect(asked).toEqual([]);
+          expect(await own()).toBe(1);
+        }
+      } finally {
+        vi.restoreAllMocks();
+      }
+      await client.stop();
+    }
+  });
+
+  it("gives it nothing either when it begins, and compacts, while the agent compacts", async () => {
+    // The agent's hook came before all of it, or comes after what the stream says.
+    for (const first of ["hook", "stream"]) {
+      const { client, hooked, pre, start, own, tells, asked } = await sessionWithSubs();
+      if (first === "hook") await pre();
+      await tells("compacting");
+      await hooked("observer-1", "watcher");
+      await pre();
+      expect(await start()).toBe(0);
+      if (first === "stream") await pre();
+      expect(await start()).toBe(0);
+      await tells(null, { compact_result: "success" });
+      expect(asked).toEqual([]);
+      // Which of the hooks was the agent's shows only when it came before the stream.
+      expect(await own()).toBe(first === "hook" ? 1 : 0);
+      await client.stop();
+    }
+  });
+
+  it("gives the agent its text once those are over that the stream does tell of, late as it may", async () => {
+    const { client, hooked, begins, ends, pre, start, own, tells, compacts, asked } =
+      await sessionWithSubs();
+    // The hook of one comes just before another compacts, or it does itself, and the stream is read
+    // only then. Neither compaction ends.
+    await hooked("sub-1");
+    await begins("sub-1");
+    await hooked("sub-2");
+    await pre();
+    await pre();
+    await begins("sub-2");
+    await ends("sub-1", "failed");
+    // It may be that of the second, which is at work.
+    await compacts();
+    expect(await start()).toBe(0);
+    await tells(null, { compact_result: "failed" });
+    expect(asked).toEqual([]);
+    await ends("sub-2", "failed");
+    for (let i = 0; i < 2; i += 1) expect(await own()).toBe(1);
+    // An agent of a workflow is never told of by itself: it is over with the workflow.
+    await begins("flow-1", "local_workflow");
+    await hooked("agent-1", "workflow-subagent");
+    await pre();
+    expect(await own()).toBe(0);
+    await ends("flow-1");
+    for (let i = 0; i < 2; i += 1) expect(await own()).toBe(1);
+    // With all of them over, one that nothing ends counts for half an hour, as in any session.
+    const at = clock();
+    try {
+      await pre();
+      expect(await own()).toBe(0);
+      at(31);
+      expect(await own()).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    await client.stop();
   });
 
   it("gives it nothing either when it is first seen at work after it began to compact", async () => {
@@ -2661,6 +2773,31 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
       expect(await own()).toBe(0);
       await ends("flow-1");
       expect(await own()).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    await client.stop();
+  });
+
+  it("gives it nothing however long ago its compaction began, whatever its workflow goes on with", async () => {
+    const { client, begins, goesOn, pre, start, own, tells, compacts, asked } =
+      await sessionWithSubs();
+    const at = clock();
+    try {
+      await begins("flow-1", "local_workflow");
+      let minutes = 0;
+      for (const longer of [61, 6 * 60, 48 * 60]) {
+        asked.length = 0;
+        await pre();
+        minutes += longer;
+        at(minutes);
+        await goesOn("flow-1");
+        await compacts();
+        for (let i = 0; i < 2; i += 1) expect(await start()).toBe(0);
+        await tells(null, { compact_result: "success" });
+        expect(asked).toEqual([]);
+        expect(await own()).toBe(1);
+      }
     } finally {
       vi.restoreAllMocks();
     }
