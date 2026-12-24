@@ -2,9 +2,9 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type MemoryEventInput, messageKey, toolCallKey, toolResultKey } from "./events";
+import { MEMORY_SECRET_PLACEHOLDER } from "./agent-memory";
+import { type MemoryEventInput, messageKey, promptKey, toolCallKey, toolResultKey } from "./events";
 import { runMemoryTool } from "./memory-tools";
 import type { MemoryNote } from "./notebook";
 import {
@@ -17,7 +17,7 @@ import {
   type NotebookToolRegistro,
   runNotebookTool,
 } from "./notebook-tools";
-import { MemoryStore, type Registro, registroPath } from "./registro";
+import { MemoryStore, type Registro } from "./registro";
 
 /** The five notebook tools against a real record. The rules themselves: notebook.test.ts. */
 
@@ -129,7 +129,7 @@ describe("the declarations", () => {
     expect(shape).toEqual({
       note: noted,
       replace: ["note", ...noted],
-      withdraw: ["note", "quote", "source_id?"],
+      withdraw: ["note", "quote", "source_id?", "refers_to_id?", "refers_to_quote?"],
       done: ["note", "quote?", "source_id?"],
       list: ["include?", "query?"],
     });
@@ -146,7 +146,7 @@ describe("the declarations", () => {
       "Replace a note when its value changed: the old one leaves the notebook and stays readable as past. note is its id (n3). quote is the exact new sentence. Only the person's own words can replace something the person said. Use it as soon as the person states a new value, even if they do not ask you to note it.",
     );
     expect(withdraw.description).toBe(
-      "Take a note out of the notebook because the person said it no longer holds, or cancelled a commitment. quote is their exact sentence.",
+      "Take a note out of the notebook because the person said it no longer holds, or cancelled a commitment. quote is their exact sentence. If the person only agreed when you proposed to drop it, quote their words and give your proposal in refers_to_id and refers_to_quote.",
     );
     expect(done.description).toBe("Mark a commitment as done, once it is.");
     expect(list.description).toBe(
@@ -268,6 +268,73 @@ describe("whose words", () => {
     );
   });
 
+  it("refuses the old sentence of a value that left, and what a note already says", async () => {
+    await noteCeiling();
+    expect(await no("note", { text: "the project ceiling is R$ 35 MIL.", quote: CEILING })).toBe(
+      "Nothing was noted: n1 already says that.",
+    );
+    await entry(NEW_CEILING);
+    await ok("replace", { note: "n1", text: "R$ 40 mil", quote: NEW_CEILING });
+    const gone =
+      "Nothing was noted: that sentence is the source of n1, which is no longer in force. If the person says it again, quote the new message.";
+    expect(await no("note", { text: "R$ 35 mil", quote: CEILING })).toBe(gone);
+    expect(await no("note", { text: "R$ 35 mil", quote: CEILING, source_id: 1 })).toBe(gone);
+    await entry(CEILING);
+    expect(await ok("replace", { note: "n2", text: "R$ 35 mil", quote: CEILING })).toMatch(
+      /^Replaced n2\. In force now: n3 /,
+    );
+  });
+
+  it("refuses a piece of a sentence, and a piece of a number", async () => {
+    await entry("o teto do projeto subiu para 400 mil");
+    expect(await no("note", { text: "Teto: R$ 90 mil", quote: "teto" })).toBe(
+      "Nothing was noted: that quotation is only a piece of a sentence. Quote the person's whole sentence.",
+    );
+    expect(await no("note", { text: "x", quote: "o teto do projeto subiu para 40" })).toBe(
+      NOT_FOUND,
+    );
+  });
+
+  it("withdraws on a bare agreement only with what it agreed to", async () => {
+    await noteCeiling();
+    const offer = "Posso tirar o teto do caderno?";
+    const asked = await answered(offer);
+    await entry("ok");
+    const args = { note: "n1", quote: "ok" };
+    expect(await no("withdraw", args)).toBe(
+      "Nothing was noted: say what the person agreed to, with refers_to_id and refers_to_quote.",
+    );
+    expect(await no("withdraw", { ...args, refers_to_id: asked })).toBe(
+      "Nothing was noted: say what the person agreed to, with refers_to_id and refers_to_quote.",
+    );
+    await ok("withdraw", { ...args, refers_to_id: asked, refers_to_quote: offer });
+    const closing = (await registro.notes())[0].sources.filter(({ act }) => act === "close");
+    expect(closing.map(({ role, eventId }) => [role, eventId]).sort()).toEqual([
+      ["refers_to", asked],
+      ["statement", asked + 1],
+    ]);
+  });
+
+  it("takes an answer to the agent's question for hers, without the question's header", async () => {
+    // As agent-memory.ts records the two.
+    const questions = [{ header: "Teto de 90 mil" }, { header: "Senha", isSecret: true }];
+    await entry(JSON.stringify({ questions }), {
+      key: promptKey("t1:7", "q"),
+      kind: "tool_call",
+      actor: "agent",
+      tool: "request_user_input",
+    });
+    await entry(`Teto de 90 mil: só 35 mil\nSenha: ${MEMORY_SECRET_PLACEHOLDER}`, {
+      key: promptKey("t1:7", "a"),
+    });
+    for (const quote of ["Teto de 90 mil", "Teto de 90 mil: só 35 mil", "[secret]", "secret"]) {
+      expect(await no("note", { text: "x", quote }), quote).toBe(NOT_FOUND);
+    }
+    expect(await ok("note", { text: "Ceiling: 35", quote: "só 35 mil" })).toMatch(
+      /#2: "só 35 mil"/,
+    );
+  });
+
   it("refuses to change a note on a sentence older than its own", async () => {
     const old = await entry("o teto do projeto era outro valor");
     await noteCeiling();
@@ -302,7 +369,7 @@ describe("dates", () => {
     expect(
       await ok("replace", { note: "n1", text: "Ceiling: R$ 50 mil", quote, from: "2027-01-01" }),
     ).toBe(
-      `Noted: n2 decision, starts on 2027-01-01: Ceiling: R$ 50 mil. Source: person, 2026-12-24 12:02, #2: "${quote}"\nn1 stays in force until then. Tell the person.`,
+      `Noted: n2 decision, starts on 2027-01-01: Ceiling: R$ 50 mil. Source: person, 2026-12-24 12:02, #2: "${quote}"\nn1 stays in force until then.\nTell the person what changed.`,
     );
     const lines = (await ok("list", {})).split("\n");
     expect(lines[0]).toMatch(/^- n2 decision, starts on 2027-01-01: /);
@@ -317,39 +384,113 @@ describe("dates", () => {
     const later = { text: "Ceiling: R$ 50 mil", quote, from: "2027-01-01" };
     await ok("note", later);
     expect(await ok("replace", { note: "n1", ...later, from: "2027-02-01" })).toMatch(
-      /\nn1 had not started yet; from then on this one takes its place\. Tell the person\.$/,
+      /^Noted: n2 [^\n]*\nn1 had not started and is cancelled\.\nTell the person what changed\.$/,
     );
   });
 
-  it("H2: says which scheduled note takes the new one's place", async () => {
+  it("says which scheduled note takes the new one's place", async () => {
     await noteCeiling();
     const january = "a partir de janeiro o teto passa a R$ 50 mil";
     await entry(january);
     await ok("replace", { note: "n1", text: "R$ 50 mil", quote: january, from: "2027-01-01" });
     await entry(NEW_CEILING);
-    // What the rules will write by themselves: n2, not started, also replaces the new note, n3.
-    const linking: NotebookToolRegistro = {
-      notes: () => registro.notes(),
-      eventsByIds: (ids) => registro.eventsByIds(ids),
-      recentEvents: (query) => registro.recentEvents(query),
-      changeNotes: async (decide) => {
-        const change = await registro.changeNotes(decide);
-        const db = new DatabaseSync(registroPath(root, "chief"));
-        db.exec("INSERT OR IGNORE INTO note_replaces (note_id, replaced_id) VALUES (2, 3)");
-        db.close();
-        return change;
-      },
-    };
-    const text = await ok(
-      "replace",
-      { note: "n1", text: "Ceiling: R$ 40 mil", quote: NEW_CEILING },
-      { registro: linking },
-    );
+    const text = await ok("replace", {
+      note: "n1",
+      text: "Ceiling: R$ 40 mil",
+      quote: NEW_CEILING,
+    });
     expect(text.split("\n")).toEqual([
       `Replaced n1. In force now: n3 decision, since 2026-12-24: Ceiling: R$ 40 mil. Source: person, 2026-12-24 12:03, #3: "${NEW_CEILING}"`,
-      "n2 replaces it from 2027-01-01.",
+      "n2 takes its place on 2027-01-01.",
       "Tell the person what changed.",
     ]);
+  });
+
+  describe("the replace answer with schedules", () => {
+    const JANUARY = "a partir de janeiro o teto passa a R$ 50 mil";
+    const MARCH = "a partir de março o teto passa a R$ 60 mil";
+    const TELL_CHANGE = "Tell the person what changed.";
+    /** Replaces a note on a new sentence, and gives the lines after the first. */
+    async function replaced(note: string, quote: string, from?: string): Promise<string[]> {
+      await entry(quote);
+      const text = await ok("replace", { note, text: quote, quote, ...(from ? { from } : {}) });
+      const [first, ...rest] = text.split("\n");
+      expect(first.startsWith(from ? "Noted: n" : `Replaced ${note}. In force now: n`)).toBe(true);
+      return rest;
+    }
+
+    it("a target that had not started, and the value in force that gives way", async () => {
+      await noteCeiling();
+      await replaced("n1", JANUARY, "2027-01-01");
+      expect(await replaced("n1", NEW_CEILING)).toEqual([
+        "n2 takes its place on 2027-01-01.",
+        TELL_CHANGE,
+      ]);
+      expect(await replaced("n2", "os R$ 50 mil valem desde já")).toEqual([
+        "n2 had not started and is cancelled.",
+        "n3 is no longer in force either.",
+        TELL_CHANGE,
+      ]);
+      expect(await ok("list", { include: "past" })).toMatch(
+        /^- PAST, replaced by n4 on 2026-12-24: n3 /,
+      );
+    });
+
+    it("a rival that would start at the same instant", async () => {
+      await noteCeiling();
+      await replaced("n1", JANUARY, "2027-01-01");
+      expect(await replaced("n1", "em janeiro o teto vai a R$ 52 mil", "2027-01-01")).toEqual([
+        "n2, which was to start on 2027-01-01, is cancelled.",
+        "n1 stays in force until then.",
+        TELL_CHANGE,
+      ]);
+    });
+
+    it("what holds until the new note starts, and what takes its place", async () => {
+      await noteCeiling();
+      await replaced("n1", JANUARY, "2027-01-01");
+      expect(await replaced("n1", MARCH, "2027-03-01")).toEqual([
+        "n2 starts on 2027-01-01 and stays in force until then.",
+        TELL_CHANGE,
+      ]);
+      expect(await replaced("n1", NEW_CEILING)).toEqual([
+        "n2 takes its place on 2027-01-01.",
+        "n3 takes its place on 2027-03-01.",
+        TELL_CHANGE,
+      ]);
+      now = Date.UTC(2027, 0, 1, 3);
+      expect(await ok("list", { include: "past", query: "n4" })).toMatch(
+        /^- PAST, replaced by n2 on 2027-01-01: n4 /,
+      );
+    });
+
+    it("a refusal over another value names that value", async () => {
+      const PRESENT = "Teto da planilha: 35 mil reais";
+      await page(PRESENT);
+      await ok("note", { text: PRESENT, quote: PRESENT, kind: "fact" });
+      await replaced("n1", JANUARY, "2027-01-01");
+      const planned = "Teto da planilha em março: 90 mil reais";
+      await page(planned);
+      expect(
+        await no("replace", { note: "n1", text: planned, quote: planned, from: "2027-03-01" }),
+      ).toBe(
+        "Nothing was changed: n2 rests on the person's own words, and only their words can change it.",
+      );
+    });
+
+    it("is the same when the call comes again", async () => {
+      await noteCeiling();
+      await replaced("n1", JANUARY, "2027-01-01");
+      await entry(MARCH);
+      const args = { note: "n2", text: MARCH, quote: MARCH, from: "2027-03-01" };
+      const first = await ok("replace", args, { callId: "again" });
+      expect(first.split("\n").slice(1)).toEqual([
+        "n2 had not started and is cancelled.",
+        "n1 stays in force until then.",
+        TELL_CHANGE,
+      ]);
+      expect(await ok("replace", args, { callId: "again" })).toBe(first);
+    });
   });
 
   it("refuses a date that is not one with phase 01's words", async () => {
@@ -388,10 +529,10 @@ describe("dates", () => {
 
 describe("withdraw and done", () => {
   const PROMISE = "me lembre de pagar o fornecedor amanhã";
-  const promise = async () => {
+  const promise = async (text = "Pay the supplier") => {
     await entry(PROMISE);
     return ok("note", {
-      text: "Pay the supplier",
+      text,
       quote: PROMISE,
       kind: "commitment",
       due: "2026-12-25",
@@ -415,7 +556,7 @@ describe("withdraw and done", () => {
     expect(await promise()).toBe(
       `Noted: n1 commitment, due 2026-12-25: Pay the supplier. Source: person, 2026-12-24 12:01, #1: "${PROMISE}"\n${TELL}`,
     );
-    await promise();
+    await promise("Pay the other supplier");
     await entry("já paguei o fornecedor");
     expect(await ok("done", { note: "n1", quote: "já paguei o fornecedor" })).toBe(
       "Done: n1 is closed.",
@@ -454,7 +595,7 @@ describe("withdraw and done", () => {
   it("marks only a commitment as done", async () => {
     await noteCeiling();
     expect(await no("done", { note: "n1" }, { callEventId: 1 })).toBe(
-      "Nothing was noted: note is n1, which is not a commitment: only a commitment can be done.",
+      "Nothing was changed: note is n1, which is not a commitment: only a commitment can be done.",
     );
   });
 });
@@ -471,7 +612,7 @@ describe("arguments", () => {
     }
     for (const note of ["three", "99999999999999999999999", 1e300, 1.5, -1, 0, {}, true]) {
       expect(await no("withdraw", { note, quote })).toBe(
-        "Nothing was noted: note must be the id of a note, such as n3.",
+        "Nothing was changed: note must be the id of a note, such as n3.",
       );
     }
   });
@@ -497,8 +638,27 @@ describe("arguments", () => {
       expect(await no("note", { ...good, ...change })).toBe(`Nothing was noted: ${wrong}.`);
     }
     expect(await no("list", { include: "old" })).toBe(
-      "Nothing was noted: include must be current, past or all.",
+      "Nothing was listed: include must be current, past or all.",
     );
+  });
+
+  it("say what was not done, by tool", async () => {
+    await noteCeiling();
+    const cases: Array<[string, object, string]> = [
+      ["note", { quote: "x" }, "Nothing was noted: text is missing."],
+      ["replace", { text: "x", quote: "x" }, "Nothing was noted: note is missing."],
+      ["withdraw", { note: "n1" }, "Nothing was changed: quote is missing."],
+      [
+        "withdraw",
+        { note: "n1", quote: "..." },
+        "Nothing was changed: quote has no letter or digit.",
+      ],
+      ["done", { note: "n1", quote: 5 }, "Nothing was changed: quote must be a text."],
+      ["list", { query: 5 }, "Nothing was listed: query must be a text."],
+    ];
+    for (const [tool, args, text] of cases) expect(await no(tool, args)).toBe(text);
+    expect(await no("withdraw", "{")).toMatch(/^Nothing was changed: invalid arguments\. Pass/);
+    expect(await no("list", [1])).toMatch(/^Nothing was listed: invalid arguments\. Pass/);
   });
 
   it("may come as JSON text, with ids as text", async () => {
@@ -660,6 +820,7 @@ describe("a notebook that cannot be used", () => {
       notes: () => registro.notes(),
       eventsByIds: (ids) => registro.eventsByIds(ids),
       recentEvents: (query) => registro.recentEvents(query),
+      eventId: (key) => registro.eventId(key),
       changeNotes: async (decide) => {
         await new Promise<void>((resolve) => {
           release = resolve;
@@ -684,6 +845,7 @@ describe("a notebook that cannot be used", () => {
       notes: () => registro.notes(),
       eventsByIds: (ids) => registro.eventsByIds(ids),
       recentEvents: (query) => registro.recentEvents(query),
+      eventId: (key) => registro.eventId(key),
       changeNotes: async (decide) => {
         const change = await registro.changeNotes(decide);
         await new Promise((resolve) => setTimeout(resolve, 150));
@@ -705,6 +867,7 @@ describe("a notebook that cannot be used", () => {
         .mockRejectedValue(new Error("secret")),
       eventsByIds: (ids) => registro.eventsByIds(ids),
       recentEvents: (query) => registro.recentEvents(query),
+      eventId: (key) => registro.eventId(key),
       changeNotes: (decide) => registro.changeNotes(decide),
     };
     const outcome = await run(

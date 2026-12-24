@@ -338,7 +338,8 @@ describe("writing notes", () => {
     } as NoteWrite);
     expect(twice).toMatchObject([{ added: false, note: { closure: { how: "withdrawn" } } }]);
     // The same call through the rules: the second finds the first's note.
-    const request = { text: "Teto", quote: "O teto do projeto é R$ 35 mil" };
+    await registro.append(said("O teto do projeto continua em R$ 35 mil"));
+    const request = { text: "Teto", quote: "O teto do projeto continua em R$ 35 mil" };
     expect((await note(registro, "a", request)).written).toMatchObject([{ added: true }]);
     expect(await note(registro, "a", request)).toMatchObject({
       value: { ok: true, existing: { id: 2 } },
@@ -459,7 +460,8 @@ describe("finding a quotation in a record", () => {
     expect(await note(registro, "a", request)).toMatchObject({
       written: [{ note: { basis: "person", sources: [{ eventId: id }] } }],
     });
-    expect(await note(registro, "b", { ...request, sourceId: other, kind: "fact" })).toMatchObject({
+    const same = { ...request, text: "Limite da página", sourceId: other, kind: "fact" as const };
+    expect(await note(registro, "b", same)).toMatchObject({
       written: [
         { note: { basis: "other", sources: [{ eventId: other, entry: { kind: "tool_result" } }] } },
       ],

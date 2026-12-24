@@ -72,6 +72,16 @@ const SOURCE_ID = {
 } as const;
 const NOTE_ID = string("The note's id, as its line shows it: n3.");
 
+const REFERS_TO = {
+  refers_to_id: {
+    type: "integer",
+    description: `When the person only agreed: the entry that holds what they agreed to, ${ENTRY_ID}. Pass it with refers_to_quote.`,
+  },
+  refers_to_quote: string(
+    "When the person only agreed: the exact sentence they agreed to, copied word for word from the entry refers_to_id names.",
+  ),
+} as const;
+
 const noteProperties = (kindWhenOmitted: string) =>
   ({
     text: string(
@@ -86,13 +96,7 @@ const noteProperties = (kindWhenOmitted: string) =>
       description: `decision (only the person's own words), fact or commitment. ${kindWhenOmitted}`,
     },
     source_id: SOURCE_ID,
-    refers_to_id: {
-      type: "integer",
-      description: `When the person only agreed: the entry that holds what they agreed to, ${ENTRY_ID}. Pass it with refers_to_quote.`,
-    },
-    refers_to_quote: string(
-      "When the person only agreed: the exact sentence they agreed to, copied word for word from the entry refers_to_id names.",
-    ),
+    ...REFERS_TO,
     from: string(
       `The first day or minute the note holds, as ${DATE_SHAPES}. ${LOCAL_TIME} Omit it when the person gave none.`,
     ),
@@ -145,7 +149,7 @@ export const BASTION_NOTEBOOK_DYNAMIC_TOOLS = {
       type: "function",
       name: "withdraw",
       description:
-        "Take a note out of the notebook because the person said it no longer holds, or cancelled a commitment. quote is their exact sentence.",
+        "Take a note out of the notebook because the person said it no longer holds, or cancelled a commitment. quote is their exact sentence. If the person only agreed when you proposed to drop it, quote their words and give your proposal in refers_to_id and refers_to_quote.",
       inputSchema: {
         type: "object",
         properties: {
@@ -154,6 +158,7 @@ export const BASTION_NOTEBOOK_DYNAMIC_TOOLS = {
             "The exact sentence that takes it out, copied word for word from this conversation.",
           ),
           source_id: SOURCE_ID,
+          ...REFERS_TO,
         },
         required: ["note", "quote"],
         additionalProperties: false,
@@ -210,7 +215,7 @@ export function isNotebookToolCall(call: { namespace: string | null }): boolean 
 /** What the tools ask of an agent's record. */
 export type NotebookToolRegistro = Pick<
   Registro,
-  "notes" | "changeNotes" | "eventsByIds" | "recentEvents"
+  "notes" | "changeNotes" | "eventsByIds" | "recentEvents" | "eventId"
 >;
 
 export interface NotebookToolContext {
@@ -260,13 +265,30 @@ class Ended {
   constructor(readonly outcome: NotebookToolOutcome) {}
 }
 
+/** An argument that cannot be used: `text` says which and why, after the tool's own beginning. */
+class BadArgument {
+  constructor(
+    readonly text: string,
+    readonly code: string | null = null,
+  ) {}
+}
+
+/** How the answer to a bad argument begins, by tool. */
+const NOTHING_DONE: Record<NotebookToolName, string> = {
+  note: "Nothing was noted",
+  replace: "Nothing was noted",
+  withdraw: "Nothing was changed",
+  done: "Nothing was changed",
+  list: "Nothing was listed",
+};
+
 const answer = (text: string): NotebookToolOutcome => ({
   success: true,
   text,
   unavailable: null,
   code: null,
 });
-const refused = (text: string, code: string | null = null): NotebookToolOutcome => ({
+const refusedOutcome = (text: string, code: string | null = null): NotebookToolOutcome => ({
   success: false,
   text,
   unavailable: null,
@@ -358,14 +380,16 @@ async function answerCall(
   );
   const callEventId = Promise.resolve(context.callEventId ?? null).catch(() => null);
   if (typeof tool !== "string" || !Object.hasOwn(TOOLS, tool)) {
-    return refused(
+    return refusedOutcome(
       `Unknown notebook tool "${shown(tool)}". The notebook tools are note, replace, withdraw, done and list.`,
     );
   }
   const name = tool as NotebookToolName;
-  const { values, ignored } = readArguments(name, args);
+  let ignored: string | null = null;
   let outcome: NotebookToolOutcome;
   try {
+    const { values, ...read } = readArguments(name, args);
+    ignored = read.ignored;
     const call = TOOLS[name](values);
     const { registro, failure } = await record;
     if (!registro) return failure;
@@ -380,7 +404,10 @@ async function answerCall(
       callEventId,
     );
   } catch (error) {
-    outcome = failed(error);
+    outcome =
+      error instanceof BadArgument
+        ? refusedOutcome(`${NOTHING_DONE[name]}: ${error.text}`, error.code)
+        : failed(error);
   }
   return ignored && outcome.text !== NOTEBOOK_TOOL_UNAVAILABLE_TEXT
     ? { ...outcome, text: `${outcome.text}\n${ignored}` }
@@ -440,10 +467,8 @@ function readArguments(
     }
   }
   if (!isRecord(values)) {
-    throw new Ended(
-      refused(
-        `Nothing was noted: invalid arguments. Pass an object with the parameters of ${tool}: ${parameters.join(", ")}.`,
-      ),
+    throw new BadArgument(
+      `invalid arguments. Pass an object with the parameters of ${tool}: ${parameters.join(", ")}.`,
     );
   }
   const unknown = Object.keys(values).filter((name) => !parameters.includes(name));
@@ -457,9 +482,9 @@ function readArguments(
   };
 }
 
-/** `Nothing was noted: <argument> <what is wrong>.` */
-function badArgument(argument: string, wrong: string, code: string | null = null) {
-  return refused(`Nothing was noted: ${argument} ${wrong}.`, code);
+/** `<argument> <what is wrong>.` */
+function badArgument(argument: string, wrong: string, code: string | null = null): BadArgument {
+  return new BadArgument(`${argument} ${wrong}.`, code);
 }
 
 /** An argument left out: absent, null or a text without anything in it. */
@@ -472,13 +497,13 @@ function isAbsent(value: unknown): boolean {
 function readText(values: Values, name: string): string | null {
   const value = values[name];
   if (isAbsent(value)) return null;
-  if (typeof value !== "string") throw new Ended(badArgument(name, "must be a text"));
+  if (typeof value !== "string") throw badArgument(name, "must be a text");
   return value;
 }
 
 function readRequired(values: Values, name: string): string {
   const value = readText(values, name);
-  if (value === null) throw new Ended(badArgument(name, "is missing"));
+  if (value === null) throw badArgument(name, "is missing");
   return value;
 }
 
@@ -489,28 +514,25 @@ function readEntryId(values: Values, name: string): number | null {
   const digits = typeof value === "string" ? /^#?\s*(\d+)$/.exec(value.trim()) : null;
   const id = digits ? Number(digits[1]) : value;
   if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) return id;
-  throw new Ended(badArgument(name, `must be ${ENTRY_ID}`));
+  throw badArgument(name, `must be ${ENTRY_ID}`);
 }
 
 function readNoteId(values: Values): number {
-  if (isAbsent(values.note)) throw new Ended(badArgument("note", "is missing"));
+  if (isAbsent(values.note)) throw badArgument("note", "is missing");
   const id = parseNoteId(values.note);
-  if (id === null) throw new Ended(badArgument("note", "must be the id of a note, such as n3"));
+  if (id === null) throw badArgument("note", "must be the id of a note, such as n3");
   return id;
 }
 
 /** Phase 01's text for a date that is not one. */
-function invalidDate(value: unknown, code: string | null = null): NotebookToolOutcome {
-  return refused(
-    `Nothing was noted: Invalid date "${shown(value)}". Use ${DATE_SHAPES} (local time).`,
-    code,
-  );
+function invalidDate(value: unknown, code: string | null = null): BadArgument {
+  return new BadArgument(`Invalid date "${shown(value)}". Use ${DATE_SHAPES} (local time).`, code);
 }
 
 function readDate(values: Values, name: string): string | null {
   const value = values[name];
   if (isAbsent(value)) return null;
-  if (typeof value !== "string") throw new Ended(invalidDate(value));
+  if (typeof value !== "string") throw invalidDate(value);
   return value;
 }
 
@@ -520,9 +542,7 @@ function readWord<T extends string>(values: Values, name: string, words: readonl
   if (isAbsent(value)) return null;
   const word = words.find((one) => typeof value === "string" && one === value.trim().toLowerCase());
   if (word) return word;
-  throw new Ended(
-    badArgument(name, `must be ${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`),
-  );
+  throw badArgument(name, `must be ${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`);
 }
 
 function readNote(values: Values): NoteRequest {
@@ -542,11 +562,16 @@ function readNote(values: Values): NoteRequest {
 // --- Refusals ------------------------------------------------------------------------------------
 
 const noSuchNote = (noteId: number | null) =>
-  refused(`Nothing was changed: there is no note n${noteId} in force.`, "no_such_note");
+  refusedOutcome(`Nothing was changed: there is no note n${noteId} in force.`, "no_such_note");
 
-/** The exact answer to each reason the rules refuse for. `noteId` is the note the call names. */
-function refusalText(refusal: NoteRefusal, noteId: number | null): NotebookToolOutcome {
+/**
+ * The exact answer to each reason the rules refuse for. `named` is the note the call names; the
+ * reason can be about another.
+ */
+function refusalOf(refusal: NoteRefusal, named: number | null): Ended | BadArgument {
   const { reason, source } = refusal;
+  const noteId = refusal.note?.id ?? named;
+  const refused = (text: string, code: string) => new Ended(refusedOutcome(text, code));
   const argument = refusal.argument ?? "quote";
   const wrong = (what: string) => badArgument(argument, what, reason);
   switch (reason) {
@@ -575,8 +600,20 @@ function refusalText(refusal: NoteRefusal, noteId: number | null): NotebookToolO
         "Nothing was noted: say what the person agreed to, with refers_to_id and refers_to_quote.",
         reason,
       );
+    case "quote_fragment":
+      return refused(
+        "Nothing was noted: that quotation is only a piece of a sentence. Quote the person's whole sentence.",
+        reason,
+      );
+    case "duplicate_source":
+      return refused(
+        `Nothing was noted: that sentence is the source of n${noteId}, which is no longer in force. If the person says it again, quote the new message.`,
+        reason,
+      );
+    case "duplicate_text":
+      return refused(`Nothing was noted: n${noteId} already says that.`, reason);
     case "no_such_note":
-      return noSuchNote(noteId);
+      return new Ended(noSuchNote(noteId));
     case "date_invalid":
       return invalidDate(refusal.value ?? "", reason);
     case "kind_invalid":
@@ -662,7 +699,7 @@ async function write(
   if (!value) throw new Ended(unusable("timeout"));
   if ("success" in value) throw new Ended(value);
   const { outcome, now } = value;
-  if (!outcome.ok) throw new Ended(refusalText(outcome, noteId));
+  if (!outcome.ok) throw refusalOf(outcome, noteId);
   const note = written[0]?.note ?? outcome.existing;
   if (!note) throw new Ended(unusable("internal"));
   if (outcome.existing && !value.lives) {
@@ -683,26 +720,6 @@ async function kindOf(registro: NotebookToolRegistro, noteId: number): Promise<N
 function ruleContext(environment: Environment, notes: MemoryNote[], now: number) {
   const { turnId, callId } = environment.context;
   return { notes, now, zone: environment.zone, key: toolNoteKey(turnId, callId), turnId };
-}
-
-/**
- * The notes after the write, for what else the answer has to say. They are not needed to say what
- * was written, so a failure or a wait here costs that line and nothing else.
- */
-async function notesAfter(registro: NotebookToolRegistro): Promise<MemoryNote[]> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      registro.notes(),
-      new Promise<MemoryNote[]>((resolve) => {
-        timer = setTimeout(() => resolve([]), 1_000);
-      }),
-    ]);
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function note(values: Values): Call {
@@ -734,39 +751,33 @@ function replace(values: Values): Call {
     const kind = request.kind ?? (await kindOf(registro, noteId));
     const evidence = await gatherEvidence(registro, { ...request, kind }, late);
     const {
-      note: now,
+      note: written,
       plan,
-      now: at,
+      now,
     } = await write(environment, noteId, (notes, instant) =>
       planReplace(request, { ...ruleContext(environment, notes, instant), evidence }),
     );
-    const state = stateAlone(now, at, zone);
-    const after = await notesAfter(registro);
-    const statuses = noteStatuses(after, at, zone);
-    // A change already scheduled for the old note takes the new one's place on its day too.
-    const scheduled = after
-      .filter(
-        ({ id, replaces }) => replaces.includes(now.id) && statuses.get(id)?.state === "later",
-      )
-      .map(({ id, validFrom }) => `n${id} replaces it from ${shownNoteDate(validFrom ?? "")}.`);
-    const line = noteLine(now, { zone, state });
-    if (state !== "later") {
-      return answer(
-        [
-          `Replaced n${noteId}. In force now: ${line}`,
-          ...scheduled,
-          "Tell the person what changed.",
-        ].join("\n"),
-      );
-    }
+    const stateOf = (one: MemoryNote) => stateAlone(one, now, zone);
+    const starts = (one: MemoryNote) => shownNoteDate(one.validFrom ?? "");
+    const state = stateOf(written);
+    const line = noteLine(written, { zone, state });
+    const { cancelled = [], givesWay = [], holds = [], takesPlace = [] } = plan.effects ?? {};
     return answer(
       [
-        `Noted: ${line}`,
-        ...scheduled,
-        // One that has not started is not in force, so it cannot stay so.
-        plan.targetState === "later"
-          ? `n${noteId} had not started yet; from then on this one takes its place. Tell the person.`
-          : `n${noteId} stays in force until then. Tell the person.`,
+        state === "later" ? `Noted: ${line}` : `Replaced n${noteId}. In force now: ${line}`,
+        ...cancelled.map((one) =>
+          one.id === noteId
+            ? `n${one.id} had not started and is cancelled.`
+            : `n${one.id}, which was to start on ${starts(one)}, is cancelled.`,
+        ),
+        ...givesWay.map(({ id }) => `n${id} is no longer in force either.`),
+        ...holds.map((one) =>
+          stateOf(one) === "later"
+            ? `n${one.id} starts on ${starts(one)} and stays in force until then.`
+            : `n${one.id} stays in force until then.`,
+        ),
+        ...takesPlace.map((one) => `n${one.id} takes its place on ${starts(one)}.`),
+        "Tell the person what changed.",
       ].join("\n"),
     );
   };
@@ -774,17 +785,19 @@ function replace(values: Values): Call {
 
 function withdraw(values: Values): Call {
   const noteId = readNoteId(values);
-  const quote = readRequired(values, "quote");
-  const sourceId = readEntryId(values, "source_id");
+  const request = {
+    noteId,
+    quote: readRequired(values, "quote"),
+    sourceId: readEntryId(values, "source_id"),
+    refersToId: readEntryId(values, "refers_to_id"),
+    refersToQuote: readText(values, "refers_to_quote"),
+  };
   return async (environment) => {
     const { registro, late } = environment;
     const kind = await kindOf(registro, noteId);
-    const evidence = await gatherEvidence(registro, { quote, sourceId, kind }, late);
+    const evidence = await gatherEvidence(registro, { ...request, kind }, late);
     await write(environment, noteId, (notes, now) =>
-      planWithdraw(
-        { noteId, quote, sourceId },
-        { ...ruleContext(environment, notes, now), evidence },
-      ),
+      planWithdraw(request, { ...ruleContext(environment, notes, now), evidence }),
     );
     return answer(
       `Withdrawn: n${noteId} is no longer in force. It stays readable as past. Tell the person.`,

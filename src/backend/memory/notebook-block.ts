@@ -369,7 +369,8 @@ export function notebookNoticeLine(
 /**
  * `[Bastion commitments]`: what is due today (the local day) or overdue, the earliest first; null
  * when nothing is. One the agent closed on something other than the person's words stays listed
- * until the end of that day, so that a page or a file cannot silence it.
+ * until the end of that day or of its due day, the later of the two, so that a page or a file
+ * cannot silence it, before its day either.
  */
 export function commitmentsBlock(options: NotebookView): NotebookBlock | null {
   const { now, zone } = settled(options.now, options.zone);
@@ -381,11 +382,10 @@ export function commitmentsBlock(options: NotebookView): NotebookBlock | null {
       const date = shownNoteDate(note.due);
       if (date.slice(0, 10) > today) return [];
       const state = statuses.get(note.id)?.state;
-      const closedByAgent =
-        state === "done" &&
-        note.closure?.by === "agent" &&
-        wall(note.closure.at, zone).day === today;
-      return state === "in_force" || closedByAgent ? [{ note, date, closedByAgent }] : [];
+      const closedOn =
+        state === "done" && note.closure?.by === "agent" ? wall(note.closure.at, zone).day : null;
+      const kept = closedOn !== null && (closedOn >= today || date.slice(0, 10) === today);
+      return state === "in_force" || kept ? [{ note, date, closedOn }] : [];
     })
     .sort(
       (left, right) =>
@@ -393,9 +393,12 @@ export function commitmentsBlock(options: NotebookView): NotebookBlock | null {
         left.note.id - right.note.id,
     );
   if (!due.length) return null;
-  const lines = due.map(({ note, date, closedByAgent }) => {
+  const lines = due.map(({ note, date, closedOn }) => {
     const when = date.slice(0, 10) === today ? "today" : "overdue";
-    const marked = closedByAgent ? " (marked done by you today)" : "";
+    const marked =
+      closedOn === null
+        ? ""
+        : ` (marked done by you ${closedOn === today ? "today" : `on ${closedOn}`})`;
     return `- n${note.id} due ${date} (${when})${marked}: ${bodyOf(note, zone, NOTEBOOK_BLOCK_QUOTE_CHARS)}`;
   });
   const shown = fitting(lines.slice(0, NOTEBOOK_COMMITMENTS_LINES), NOTEBOOK_COMMITMENTS_CHARS);

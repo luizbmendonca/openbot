@@ -282,6 +282,16 @@ describe("the changes", () => {
     expect(notebookNoticeLine({ ...same, knownIds: null })).toBeNull();
   });
 
+  it("tell which scheduled note took the place of one given after it", async () => {
+    await noted("o teto do projeto é R$ 35 mil");
+    await corrected("n1", "em janeiro o teto vai a R$ 40 mil", { from: "2027-01-01" });
+    await corrected("n1", "o teto agora é R$ 38 mil");
+    now = at("2027-01-01", "00:00");
+    const lines = notebookChangesBlock({ ...(await view()), knownIds: [3] })?.lines ?? [];
+    expect(lines[1]).toMatch(/^\+ n2 decision, since 2027-01-01: /);
+    expect(lines[2]).toBe("- n3 is no longer in force: replaced by n2.");
+  });
+
   it("tell a note with a future start on its day", async () => {
     await noted("em janeiro a sede muda para Santos", { from: "2027-01-01" });
     expect(notebookChangesBlock({ ...(await view()), knownIds: [] })).toBeNull();
@@ -349,6 +359,20 @@ describe("the commitments", () => {
     ]);
     now = at("2026-12-24", "23:59");
     expect(commitmentsBlock(await view())).not.toBeNull();
+    now += MINUTE;
+    expect(commitmentsBlock(await view())).toBeNull();
+  });
+
+  it("closed by the agent before its day is still listed on that day", async () => {
+    await promise("Pay the supplier", "2026-12-26T18:00");
+    await tool("done", { note: "n1" });
+    expect(commitmentsBlock(await view())).toBeNull();
+    now = at("2026-12-25", "10:00");
+    expect(commitmentsBlock(await view())).toBeNull();
+    now = at("2026-12-26", "23:59");
+    expect(commitmentsBlock(await view())?.lines[1]).toBe(
+      '- n1 due 2026-12-26 18:00 (today) (marked done by you on 2026-12-24): Pay the supplier. Source: person, 2026-12-24 14:20, #1: "Pay the supplier, me lembre disso"',
+    );
     now += MINUTE;
     expect(commitmentsBlock(await view())).toBeNull();
   });

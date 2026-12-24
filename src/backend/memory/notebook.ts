@@ -1,3 +1,4 @@
+import { isRecord } from "../protocol";
 import { parseMemoryDate } from "./clock";
 import {
   MEMORY_ACTORS,
@@ -38,8 +39,8 @@ export type NoteSourceRole = (typeof NOTE_SOURCE_ROLES)[number];
 /** Characters of a note's text, and of a quotation, counted as Unicode code points. */
 export const NOTE_TEXT_CHARS = 300;
 export const NOTE_QUOTE_CHARS = 500;
-/** A person's quotation with fewer letters and digits than this says nothing on its own. */
-export const NOTE_AGREEMENT_CHARS = 15;
+/** A quotation with fewer letters and digits than this must be a whole sentence or line. */
+export const NOTE_FRAGMENT_CHARS = 15;
 /** Without an entry id, a quotation is looked for in this many entries of the person, or others. */
 export const NOTE_ENTRIES_SOUGHT = 400;
 
@@ -125,6 +126,49 @@ export function workNoteKey(runId: string, index: number): string {
   return `work:${runId}:${index}`;
 }
 
+/**
+ * What people say to agree or refuse, in Portuguese and English. It says nothing without what it
+ * answers, so a quotation made only of words found here needs that too. Case, accents and
+ * punctuation do not matter. A word that asks for something by itself (`cancela`, `stop`) has no
+ * place here.
+ */
+export const NOTE_AGREEMENT_PHRASES: readonly string[] = [
+  // Portuguese
+  ..."sim|não|ok|okay|pode|pode ser|pode sim|pode deixar|deixa assim|isso|isso mesmo|é isso aí".split(
+    "|",
+  ),
+  ..."faça isso|faz isso|pode fazer|faça assim|pode fechar|pode seguir|segue|prosseguir|continue".split(
+    "|",
+  ),
+  ..."combinado|fechado|feito|perfeito|de acordo|concordo|discordo|aceito|recuso|aprovado|aprovada".split(
+    "|",
+  ),
+  ..."confirmo|confirmado|confirmada|certo|certeza|com certeza|correto|exato|exatamente|claro".split(
+    "|",
+  ),
+  ..."tá|está|tá bom|tudo bem|beleza|blz|ótimo|legal|show|valeu|obrigado|obrigada|por favor".split(
+    "|",
+  ),
+  ..."por mim|quero|topo|vamos|vamos lá|bora|vai|manda|manda ver|pode mandar|positivo|negativo".split(
+    "|",
+  ),
+  ..."de jeito nenhum|nem pensar|melhor não|acho que sim|acho que não|é".split("|"),
+  // English
+  ..."yes|yeah|yep|yup|no|nope|nah|not|don't|sure|fine|right|all right|alright|correct|exactly".split(
+    "|",
+  ),
+  ..."absolutely|definitely|of course|please|thanks|thank you|do it|do that|do this|go ahead".split(
+    "|",
+  ),
+  ..."go for it|let's go|proceed|sounds good|looks good|that works|works for me|fine by me".split(
+    "|",
+  ),
+  ..."agreed|I agree|I do|I don't|I think so|deal|done|perfect|great|good|cool|nice|approved".split(
+    "|",
+  ),
+  ..."confirmed|accepted|it is|that's right|no way|no thanks".split("|"),
+];
+
 /** The id in `n3`, `3`, `"3"` or `#3`; null for anything else. */
 export function parseNoteId(value: unknown): number | null {
   if (typeof value === "string") {
@@ -154,49 +198,179 @@ export interface NoteStatus {
   replacedBy: number | null;
 }
 
+/** When a note begins: as it is written, or at a start its dates put after that. */
+interface Beginning {
+  at: number;
+  scheduled: boolean;
+}
+
+/** What the dates and the links of a record's notes say, whatever the present is. */
+class NoteReading {
+  readonly #zone: string;
+  readonly #notes: readonly MemoryNote[];
+  /** Many notes name the same days, and reading a date asks Intl for the zone's offsets. */
+  readonly #instants = new Map<string, number | null>();
+  readonly #beginnings = new Map<MemoryNote, Beginning>();
+  /** Every note that takes part in a replacement, with all it replaces, directly or not. */
+  #replaced: Map<number, { index: number; all: Uint32Array }> | null = null;
+
+  constructor(notes: readonly MemoryNote[], zone: string) {
+    this.#notes = notes;
+    this.#zone = zone;
+  }
+
+  instantOf(date: string, bound: "from" | "to"): number | null {
+    const key = `${bound} ${date}`;
+    let instant = this.#instants.get(key);
+    if (instant === undefined) {
+      instant = parseMemoryDate(date, this.#zone, bound);
+      this.#instants.set(key, instant);
+    }
+    return instant;
+  }
+
+  beginningOf(note: MemoryNote): Beginning {
+    let beginning = this.#beginnings.get(note);
+    if (!beginning) {
+      const start = note.validFrom === null ? null : this.instantOf(note.validFrom, "from");
+      beginning =
+        start !== null && start > note.knownAt
+          ? { at: start, scheduled: true }
+          : { at: note.knownAt, scheduled: false };
+      this.#beginnings.set(note, beginning);
+    }
+    return beginning;
+  }
+
+  /**
+   * Whether a note has ever been the current one. One that began as it was written has, whatever
+   * the clock says since; a scheduled one has when its start came before anything closed it.
+   */
+  hasBegun(note: MemoryNote, now: number): boolean {
+    const { at, scheduled } = this.beginningOf(note);
+    return !scheduled || (at <= now && !(note.closure && note.closure.at < at));
+  }
+
+  /** Of two rivals, whether `one` is the later: the one that holds once both have begun. */
+  isLater(one: MemoryNote, other: MemoryNote): boolean {
+    const [left, right] = [this.beginningOf(one), this.beginningOf(other)];
+    const together = (!left.scheduled && !right.scheduled) || left.at === right.at;
+    return together ? one.id > other.id : left.at > right.at;
+  }
+
+  /**
+   * Whether two notes are values of one thing with neither in the place of the other: both
+   * replace, directly or through others, some same note, and neither replaces the other.
+   */
+  areRivals(one: MemoryNote, other: MemoryNote): boolean {
+    this.#replaced ??= this.#links();
+    const [left, right] = [this.#replaced.get(one.id), this.#replaced.get(other.id)];
+    if (!left || !right || one.id === other.id) return false;
+    if (holdsBit(left.all, right.index) || holdsBit(right.all, left.index)) return false;
+    return left.all.some((word, index) => (word & right.all[index]) !== 0);
+  }
+
+  #links(): Map<number, { index: number; all: Uint32Array }> {
+    const linked = new Set(
+      this.#notes.flatMap(({ id, replaces }) => (replaces.length ? [id, ...replaces] : [])),
+    );
+    const byId = this.#notes.filter(({ id }) => linked.has(id)).sort((a, b) => a.id - b.id);
+    const links = new Map<number, { index: number; all: Uint32Array }>();
+    const size = Math.ceil(byId.length / 32);
+    // A note only replaces older ones, whose own links are then known.
+    byId.forEach(({ id, replaces }, index) => {
+      const all = new Uint32Array(size);
+      for (const older of replaces) {
+        const link = links.get(older);
+        if (!link) continue;
+        all[link.index >>> 5] |= 1 << (link.index & 31);
+        link.all.forEach((word, at) => {
+          all[at] |= word;
+        });
+      }
+      links.set(id, { index, all });
+    });
+    return links;
+  }
+}
+
+function holdsBit(words: Uint32Array, index: number): boolean {
+  return (words[index >>> 5] & (1 << (index & 31))) !== 0;
+}
+
+/**
+ * The replacing notes, those about one thing together, where there can be rivals: only among notes
+ * that lead back to one that was replaced more than once.
+ */
+function severalValues(replacers: readonly MemoryNote[]): MemoryNote[][] {
+  const direct = new Map<number, number[]>();
+  for (const { id, replaces } of replacers) {
+    for (const older of replaces) direct.set(older, [...(direct.get(older) ?? []), id]);
+  }
+  if (![...direct.values()].some((ids) => ids.length > 1)) return [];
+  const byId = new Map(replacers.map((note) => [note.id, note]));
+  const seen = new Set<number>();
+  const groups: MemoryNote[][] = [];
+  for (const { id } of replacers) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const group: MemoryNote[] = [];
+    let several = false;
+    // Everything a link leads to, in both directions. The list grows while it is walked.
+    const linked = [id];
+    for (const one of linked) {
+      const note = byId.get(one);
+      const after = direct.get(one) ?? [];
+      if (note) group.push(note);
+      several ||= after.length > 1;
+      for (const next of [...(note?.replaces ?? []), ...after]) {
+        if (seen.has(next)) continue;
+        seen.add(next);
+        linked.push(next);
+      }
+    }
+    if (several) groups.push(group);
+  }
+  return groups;
+}
+
 /**
  * The status of every note at `now`, by id, over all the notes of a record.
  *
- * A note is in force when it has started, has not expired, is not closed and is not replaced by a
- * note that has ever started. So a replacement with a future start leaves the present value in
- * force until then, one cancelled before its start never took effect, and one that started and
- * later expired or was withdrawn does not bring the old value back. A commitment does not expire.
+ * A note is in force when it has started, has not expired, is not closed, is not replaced by a
+ * note that has ever started, and has no later rival that has. So a replacement with a future
+ * start leaves the present value in force until then, one cancelled before its start never took
+ * effect, and one that started and later expired or was withdrawn does not bring the old value
+ * back. Rivals are values given for one thing side by side, such as "40 from January" and "38
+ * now", both in place of 35: the last to start holds, so two are never in force together. A
+ * commitment does not expire.
  *
- * `now` is the present: a note is not left out for having been written after it.
+ * `now` is the present: a note is not left out for having been written after it, and a closed one
+ * stays closed on a clock that was set back.
  */
 export function noteStatuses(
   notes: readonly MemoryNote[],
   now: number,
   zone: string,
 ): Map<number, NoteStatus> {
-  // Many notes name the same days, and reading a date asks Intl for the zone's offsets.
-  const instants = new Map<string, number | null>();
-  const instantOf = (date: string, bound: "from" | "to"): number | null => {
-    const key = `${bound} ${date}`;
-    let instant = instants.get(key);
-    if (instant === undefined) {
-      instant = parseMemoryDate(date, zone, bound);
-      instants.set(key, instant);
-    }
-    return instant;
-  };
-  /** Null for a note without a start: it has always been started. */
-  const startOf = (note: MemoryNote) =>
-    note.validFrom === null ? null : instantOf(note.validFrom, "from");
-
+  const reading = new NoteReading(notes, zone);
   const replaced = new Map<number, { at: number; by: number }>();
-  for (const note of notes) {
-    if (!note.replaces.length) continue;
-    const start = startOf(note);
-    if (start !== null) {
-      if (start > now) continue;
-      // Cancelled before it started: it never took the place of anything.
-      if (note.closure && note.closure.at < start) continue;
-    }
-    const at = start === null ? note.knownAt : Math.max(start, note.knownAt);
-    for (const id of note.replaces) {
-      const earlier = replaced.get(id);
-      if (!earlier || at < earlier.at) replaced.set(id, { at, by: note.id });
+  const replace = (id: number, at: number, by: number) => {
+    const earlier = replaced.get(id);
+    if (!earlier || at < earlier.at) replaced.set(id, { at, by });
+  };
+  const replacers = notes.filter((note) => note.replaces.length);
+  for (const note of replacers) {
+    if (!reading.hasBegun(note, now)) continue;
+    for (const id of note.replaces) replace(id, reading.beginningOf(note).at, note.id);
+  }
+  for (const values of severalValues(replacers)) {
+    for (const note of values.filter((value) => reading.hasBegun(value, now))) {
+      for (const other of values) {
+        if (reading.isLater(note, other) && reading.areRivals(note, other)) {
+          replace(other.id, reading.beginningOf(note).at, note.id);
+        }
+      }
     }
   }
 
@@ -208,19 +382,15 @@ export function noteStatuses(
     };
     const replacement = replaced.get(note.id);
     if (replacement) ended("replaced", replacement.at, replacement.by);
-    if (note.closure && note.closure.at <= now) ended(note.closure.how, note.closure.at);
+    if (note.closure) ended(note.closure.how, note.closure.at);
     if (note.kind !== "commitment" && note.validUntil !== null) {
-      const end = instantOf(note.validUntil, "to");
+      const end = reading.instantOf(note.validUntil, "to");
       if (end !== null && end <= now) ended("expired", end);
     }
-    const start = startOf(note);
+    const { at, scheduled } = reading.beginningOf(note);
     statuses.set(
       note.id,
-      status ?? {
-        state: start !== null && start > now ? "later" : "in_force",
-        at: null,
-        replacedBy: null,
-      },
+      status ?? { state: scheduled && at > now ? "later" : "in_force", at: null, replacedBy: null },
     );
   }
   return statuses;
@@ -256,9 +426,14 @@ function asStored(text: string): string {
   return text.replace(/\0|\p{Cs}/gu, "\uFFFD");
 }
 
+/** A text with its letters composed and nothing around it. */
+function composed(text: string): string {
+  return asStored(text).normalize("NFC").trim();
+}
+
 /** Composed letters, and every run of white space as one space: what two texts are compared by. */
 function comparable(text: string): string {
-  return asStored(text).normalize("NFC").replace(/\s+/g, " ").trim();
+  return composed(text).replace(/\s+/g, " ");
 }
 
 /** A quotation as it is compared and stored: without one pair of quotation marks around it. */
@@ -279,8 +454,92 @@ function characters(text: string): number {
   return count;
 }
 
-/** An entry's words, comparable: the names of attached files are Bastion's, not its author's. */
-function wordsOf(entry: Pick<MemoryEvent, "kind" | "text">): string {
+/** A stretch of an entry that is its author's: a quotation is found inside one, never across two. */
+interface Passage {
+  words: string;
+  /** `words` with `\n` in place of each space that holds a line break. */
+  lines: () => string;
+}
+
+function passage(text: string): Passage {
+  const whole = composed(text);
+  let lines: string | null = null;
+  return {
+    words: whole.replace(/\s+/g, " "),
+    lines: () => {
+      lines ??= whole.replace(/\s+/g, (space) => (/[\n\r\u2028\u2029]/.test(space) ? "\n" : " "));
+      return lines;
+    },
+  };
+}
+
+/** What stands in the record for a secret answer: MEMORY_SECRET_PLACEHOLDER of agent-memory.ts. */
+const SECRET_ANSWER = "[secret]";
+
+/** The entry of an agent's question, as far as reading its answer needs it. */
+export type NoteQuestionEntry = Pick<MemoryEvent, "key" | "text">;
+
+/** The key of the question an entry answers (see promptKey()); null when it answers none. */
+function questionKeyOf(entry: Pick<MemoryEvent, "kind" | "key">): string | null {
+  return entry.kind === "message" && entry.key.startsWith("prompt:") && entry.key.endsWith(":a")
+    ? `${entry.key.slice(0, -1)}q`
+    : null;
+}
+
+/**
+ * The person's own words in an answer to the agent's question. With several questions each answer
+ * follows its question's header, which is the agent's text and may hold line breaks: whatever
+ * could be a header is left out. Nothing is hers when the question is not known.
+ */
+function answersIn(text: string, question: NoteQuestionEntry | null): string[] {
+  let headers: string[];
+  try {
+    const asked: unknown = JSON.parse(question?.text ?? "null");
+    if (!isRecord(asked) || !Array.isArray(asked.questions)) return [];
+    headers = asked.questions.map((one) => {
+      if (!isRecord(one) || typeof one.header !== "string") throw new TypeError("no header");
+      return `${asStored(one.header)}: `;
+    });
+  } catch {
+    return [];
+  }
+  let answers = [text];
+  if (headers.length > 1) {
+    answers = [];
+    let from: number | null = null;
+    let read = 0;
+    for (let line = 0; ; ) {
+      const ends = headers
+        .filter((one) => text.startsWith(one, line))
+        .map((one) => line + one.length);
+      if (ends.length) {
+        if (from !== null && read < line) answers.push(text.slice(from, line));
+        read = Math.max(read, ...ends);
+        from = read;
+      }
+      const end = text.indexOf("\n", line);
+      if (end === -1) break;
+      line = end + 1;
+    }
+    if (from !== null) answers.push(text.slice(from));
+  }
+  return answers.filter((answer) => answer.trim() && answer.trim() !== SECRET_ANSWER);
+}
+
+type QuotedEntry = Pick<MemoryEvent, "kind" | "key" | "text">;
+
+/** An entry can be very long, and is looked into more than once: it is prepared once. */
+const prepared = new WeakMap<
+  QuotedEntry,
+  { text: string; question: NoteQuestionEntry | null; passages: Passage[] }
+>();
+
+/** An entry's words: the names of attached files are Bastion's, not its author's. */
+function passagesOf(entry: QuotedEntry, questions: readonly NoteQuestionEntry[] = []): Passage[] {
+  const questionKey = questionKeyOf(entry);
+  const question = questions.find(({ key }) => key === questionKey) ?? null;
+  const known = prepared.get(entry);
+  if (known && known.text === entry.text && known.question === question) return known.passages;
   let { text } = entry;
   if (entry.kind === "message") {
     const line = text.lastIndexOf("\n") + 1;
@@ -288,22 +547,67 @@ function wordsOf(entry: Pick<MemoryEvent, "kind" | "text">): string {
       text = text.slice(0, Math.max(0, line - 1));
     }
   }
-  return comparable(text);
+  const passages = (questionKey === null ? [text] : answersIn(text, question)).map(passage);
+  prepared.set(entry, { text: entry.text, question, passages });
+  return passages;
 }
 
-/** Where a normalized quotation begins in comparable words. */
+/**
+ * Where a normalized quotation begins in comparable words. It begins and ends where no letter or
+ * digit touches it, so it is never a piece of a word or of a number: `40` is not in `400`, in
+ * `40.000` or in `40,5`.
+ */
 function placesOf(quote: string, words: string, most = Number.POSITIVE_INFINITY): number[] {
   const places: number[] = [];
   if (!quote) return places;
+  const [digitFirst, digitLast] = [/^\p{Nd}/u.test(quote), /\p{Nd}$/u.test(quote)];
   for (
     let at = words.indexOf(quote);
     at !== -1 && places.length < most;
     at = words.indexOf(quote, at + 1)
   ) {
-    // An accent that has no composed letter follows it: cut there, the last letter is another.
-    if (!/^\p{M}/u.test(words.slice(at + quote.length, at + quote.length + 2))) places.push(at);
+    const before = words.slice(Math.max(0, at - 3), at);
+    const after = words.slice(at + quote.length, at + quote.length + 3);
+    // An accent that has no composed letter follows it, and is part of it.
+    if (/[\p{L}\p{N}\p{M}]$/u.test(before) || /^[\p{L}\p{N}\p{M}]/u.test(after)) continue;
+    if (digitFirst && /\p{Nd}[.,]$/u.test(before)) continue;
+    if (digitLast && /^[.,]\p{Nd}/u.test(after)) continue;
+    places.push(at);
   }
   return places;
+}
+
+/** Whether nothing but signs stands between a place in `lines` and the end of its sentence. */
+function endsSentence(lines: string, from: number, step: 1 | -1): boolean {
+  for (let at = from; at >= 0 && at < lines.length; at += step) {
+    const sign = lines[at];
+    if (sign === "\n" || sign === "!" || sign === "?" || sign === "…") return true;
+    if (sign === ".") {
+      const within = /\p{Nd}$/u.test(lines.slice(Math.max(0, at - 2), at));
+      if (!within || !/^\p{Nd}/u.test(lines.slice(at + 1, at + 3))) return true;
+      continue;
+    }
+    // Half of a surrogate pair is a letter only together with the other half.
+    const whole = step === 1 ? lines.slice(at, at + 2) : lines.slice(Math.max(0, at - 1), at + 1);
+    if ((step === 1 ? /^[\p{L}\p{N}]/u : /[\p{L}\p{N}]$/u).test(whole)) return false;
+  }
+  return true;
+}
+
+/** Whether a short quotation is only a piece of the sentence, or of the line, it is in. */
+function isFragment(
+  entry: QuotedEntry,
+  quote: string,
+  questions: readonly NoteQuestionEntry[] | undefined,
+): boolean {
+  if (lettersIn(quote) >= NOTE_FRAGMENT_CHARS) return false;
+  const first = quote.search(/[\p{L}\p{N}]/u);
+  const last = quote.length - (/[^\p{L}\p{N}]*$/u.exec(quote)?.[0].length ?? 0);
+  return !passagesOf(entry, questions).some(({ words, lines }) =>
+    placesOf(quote, words).some(
+      (at) => endsSentence(lines(), at + first - 1, -1) && endsSentence(lines(), at + last, 1),
+    ),
+  );
 }
 
 /**
@@ -314,12 +618,18 @@ export function canBeSource(entry: Pick<MemoryEvent, "visibility">): boolean {
   return entry.visibility === "search";
 }
 
-/** Whether the exact quotation is in this entry, and the entry can be a source. */
+/**
+ * Whether the exact quotation is in this entry, and the entry can be a source. For an answer to
+ * the agent's question, `questions` must hold that question's own entry.
+ */
 export function holdsQuote(
-  entry: Pick<MemoryEvent, "kind" | "text" | "visibility">,
+  entry: QuotedEntry & Pick<MemoryEvent, "visibility">,
   quote: string,
+  questions?: readonly NoteQuestionEntry[],
 ): boolean {
-  return canBeSource(entry) && placesOf(normalizeQuote(quote), wordsOf(entry), 1).length > 0;
+  if (!canBeSource(entry)) return false;
+  const sought = normalizeQuote(quote);
+  return passagesOf(entry, questions).some(({ words }) => placesOf(sought, words, 1).length > 0);
 }
 
 /** Whose words an entry holds. Only a message by the person holds hers. */
@@ -332,6 +642,19 @@ export function comparePositions(left: MemoryPosition, right: MemoryPosition): n
   return left.at - right.at || left.id - right.id;
 }
 
+/**
+ * Which of two entries was said first. Two live ones were recorded as they were said, so the id
+ * tells, even when the clock ran ahead for a while and was then put right.
+ */
+function compareSaid(
+  left: MemoryPosition & Pick<MemoryEvent, "origin">,
+  right: MemoryPosition & Pick<MemoryEvent, "origin">,
+): number {
+  return left.origin === "live" && right.origin === "live"
+    ? left.id - right.id
+    : comparePositions(left, right);
+}
+
 // --- Finding the entries a quotation comes from --------------------------------------------------
 
 export interface NoteEvidence {
@@ -339,6 +662,11 @@ export interface NoteEvidence {
   source: MemoryEvent | null;
   /** The entry it refers to. */
   refersTo: MemoryEvent | null;
+  /**
+   * For each of the two that is the person's answer to the agent's question, that question's own
+   * entry (`prompt:<id>:q`). Without it none of the answer can be quoted.
+   */
+  questions?: readonly NoteQuestionEntry[];
 }
 
 export interface NoteEvidenceRequest {
@@ -351,7 +679,7 @@ export interface NoteEvidenceRequest {
 }
 
 /** What is asked of a record here; a Registro provides it. */
-export type NoteEvidenceReader = Pick<Registro, "eventsByIds" | "recentEvents">;
+export type NoteEvidenceReader = Pick<Registro, "eventsByIds" | "recentEvents" | "eventId">;
 
 const OTHER_ACTORS: readonly MemoryActor[] = MEMORY_ACTORS.filter((actor) => actor !== "person");
 
@@ -365,14 +693,35 @@ export async function gatherEvidence(
   request: NoteEvidenceRequest,
   stopped: () => boolean = () => false,
 ): Promise<NoteEvidence> {
+  const none: NoteEvidence = { source: null, refersTo: null };
+  // What is not a text or an id is refused by the check, with that argument's reason.
+  if (typeof request.quote !== "string") return none;
   const quote = normalizeQuote(request.quote);
-  if (quoteProblem(quote)) return { source: null, refersTo: null };
+  if (quoteProblem(quote)) return none;
   const { sourceId, refersToId } = request;
-  const ids = [sourceId, refersToId].filter((id): id is number => typeof id === "number");
+  const ids = [sourceId, refersToId].filter((id): id is number => isEntryId(id));
   const named = ids.length ? await reader.eventsByIds(ids) : [];
   const byId = (id: number | null | undefined) => named.find((entry) => entry.id === id) ?? null;
   const refersTo = byId(refersToId);
-  if (typeof sourceId === "number") return { source: byId(sourceId), refersTo };
+  const questions: NoteQuestionEntry[] = [];
+  const readQuestion = async (entry: MemoryEvent | null) => {
+    const key = entry && questionKeyOf(entry);
+    if (!key || questions.some((question) => question.key === key)) return;
+    const id = await reader.eventId(key);
+    if (id !== null) questions.push(...(await reader.eventsByIds([id])));
+  };
+  const gathered = async (source: MemoryEvent | null): Promise<NoteEvidence> => {
+    for (const entry of [source, refersTo]) {
+      await readQuestion(entry);
+      // Prepared here, not inside the transaction the check runs in: it can be very long.
+      if (entry) passagesOf(entry, questions);
+    }
+    const used = questions.filter(({ key }) =>
+      [source, refersTo].some((entry) => entry && questionKeyOf(entry) === key),
+    );
+    return { source, refersTo, ...(used.length ? { questions: used } : {}) };
+  };
+  if (sourceId !== null && sourceId !== undefined) return gathered(byId(sourceId));
 
   const newest = async (query: Pick<MemoryRecentQuery, "kinds" | "actors">) => {
     let left = NOTE_ENTRIES_SOUGHT;
@@ -388,7 +737,8 @@ export async function gatherEvidence(
         });
       for (const { head, tail: _, ...entry } of page.events) {
         const found = { ...entry, text: head };
-        if (holdsQuote(found, quote)) return found;
+        await readQuestion(found);
+        if (holdsQuote(found, quote, questions)) return found;
       }
       left -= page.events.length;
       before = page.next;
@@ -400,7 +750,7 @@ export async function gatherEvidence(
   const source =
     (await newest({ kinds: ["message"], actors: ["person"] })) ??
     (request.kind === "fact" ? await newest({ actors: OTHER_ACTORS }) : null);
-  return { source, refersTo };
+  return gathered(source);
 }
 
 // --- Checks --------------------------------------------------------------------------------------
@@ -424,8 +774,10 @@ export type NoteRefusalReason =
   | "refers_to_not_before"
   /** A decision that does not rest on the person's own words; `source` says whose they are. */
   | "not_person"
-  /** A short agreement that does not say to what. */
+  /** Only words of agreement or refusal, without what they answer. */
   | "bare_agreement"
+  /** A short quotation that is only a piece of its sentence. */
+  | "quote_fragment"
   /** The note rests on the person's words, and these are not hers. */
   | "person_words_needed"
   /** The words are older than the ones the note rests on. */
@@ -443,11 +795,14 @@ export type NoteRefusalReason =
   /** Consolidator: no entry named, or one that was not sent to it. */
   | "source_missing"
   | "source_not_sent"
-  /** Consolidator: a note in force says the same. */
+  /** A note in force says the same: `note`. */
   | "duplicate_text"
-  /** Consolidator: a note, a past one perhaps, already rests on these words. */
+  /**
+   * These words are the source of a note that is no longer in force: `note`. For what the
+   * consolidator adds, of any note.
+   */
   | "duplicate_source"
-  /** Consolidator: the same answer already replaced or withdrew this note. */
+  /** Consolidator: the same answer already replaced or closed this note. */
   | "note_taken";
 
 export type NoteArgument =
@@ -471,13 +826,31 @@ export interface NoteRefusal {
   value?: string;
   /** The entry the quotation is from, for `not_person` and `person_words_needed`. */
   source?: MemoryEvent;
-  /** The note asked about, when there is one. */
+  /**
+   * The note the reason is about: the one asked for, one that holds the same words, or another
+   * value of the same thing that the new note would have to end as well.
+   */
   note?: MemoryNote;
+}
+
+/** What a replacement does to the notes besides the new one, once it is written. */
+export interface NoteEffects {
+  /** Closed before they started: the note replaced comes first when it is one, then by start. */
+  cancelled: MemoryNote[];
+  /** In force until now, besides the note replaced, and no longer. */
+  givesWay: MemoryNote[];
+  /** For a new note that starts later: what is in force right before, begun already or not. */
+  holds: MemoryNote[];
+  /** Scheduled values that will take the new note's place, by their start. */
+  takesPlace: MemoryNote[];
 }
 
 export interface NotePlan {
   ok: true;
-  /** What to write, through `Registro.changeNotes`. Empty when `existing` is given. */
+  /**
+   * What to write, through `Registro.changeNotes`: the new note first, then the closures. Empty
+   * when `existing` is given.
+   */
   writes: NoteWrite[];
   /** The note this same call already wrote. */
   existing: MemoryNote | null;
@@ -485,6 +858,8 @@ export interface NotePlan {
   target: MemoryNote | null;
   /** The status of `target` before this write: `later` when it had not started. */
   targetState: "in_force" | "later" | null;
+  /** Of a replacement only; null for the others. */
+  effects: NoteEffects | null;
 }
 
 export type NoteOutcome = NotePlan | NoteRefusal;
@@ -530,6 +905,9 @@ export interface NoteWithdrawRequest {
   noteId: number;
   quote: string;
   sourceId?: number | null;
+  /** What was proposed, when the person only agreed to it. */
+  refersToId?: number | null;
+  refersToQuote?: string | null;
 }
 
 export interface NoteDoneRequest {
@@ -551,43 +929,81 @@ function quoteProblem(normalized: string): "quote_empty" | "quote_too_long" | nu
   return characters(normalized) > NOTE_QUOTE_CHARS ? "quote_too_long" : null;
 }
 
+function isEntryId(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
 /** The entry a quotation is from, or why it cannot be taken. */
 function checkedSource(
   request: Pick<NoteRequest, "quote" | "sourceId">,
   context: NoteContext,
 ): { ok: true; quote: string; source: MemoryEvent } | NoteRefusal {
+  if (typeof request.quote !== "string") return refusal("quote_empty", { argument: "quote" });
   const quote = normalizeQuote(request.quote);
   const problem = quoteProblem(quote);
   if (problem) return refusal(problem, { argument: "quote" });
   const sourceId = request.sourceId ?? null;
   const { consolidator } = context;
-  if (consolidator) {
-    if (sourceId === null) return refusal("source_missing", { argument: "source_id" });
-    if (!consolidator.sent.has(sourceId)) {
-      return refusal("source_not_sent", { argument: "source_id" });
-    }
+  if (sourceId === null ? consolidator : !isEntryId(sourceId)) {
+    return refusal("source_missing", { argument: "source_id" });
   }
-  const { source } = context.evidence;
-  if (!source || (sourceId !== null && source.id !== sourceId) || !holdsQuote(source, quote)) {
+  if (sourceId !== null && consolidator && !consolidator.sent.has(sourceId)) {
+    return refusal("source_not_sent", { argument: "source_id" });
+  }
+  const { source, questions } = context.evidence;
+  if (
+    !source ||
+    (sourceId !== null && source.id !== sourceId) ||
+    !holdsQuote(source, quote, questions)
+  ) {
     return refusal("quote_not_found", { argument: "quote" });
   }
   return { ok: true, quote, source };
 }
 
-/** What the quotation refers to, required of a short agreement by the person. */
-function checkedReference(
-  request: NoteRequest,
+let agreementWords: ReadonlySet<string> | null = null;
+
+/** Whether a quotation only agrees or refuses: see NOTE_AGREEMENT_PHRASES. */
+function isBareAgreement(quote: string): boolean {
+  agreementWords ??= new Set(NOTE_AGREEMENT_PHRASES.flatMap((phrase) => plain(phrase).split(" ")));
+  return plain(quote)
+    .split(" ")
+    .every((word) => agreementWords?.has(word));
+}
+
+/**
+ * Whether the quotation says something by itself, and what it refers to, which an agreement by
+ * the person needs. Gives all the sources of what is written.
+ */
+function checkedSupport(
+  request: Pick<NoteRequest, "refersToId" | "refersToQuote">,
   quote: string,
   source: MemoryEvent,
-  evidence: NoteEvidence,
+  context: NoteContext,
 ): { ok: true; sources: NoteSourceInput[] } | NoteRefusal {
+  const { evidence, consolidator } = context;
+  const bare = isBareAgreement(quote);
+  if (bare && consolidator) return refusal("bare_agreement", { argument: "quote" });
+  if (!bare && isFragment(source, quote, evidence.questions)) {
+    return refusal("quote_fragment", { argument: "quote" });
+  }
+  const statement: NoteSourceInput = { role: "statement", eventId: source.id, quote };
   const id = request.refersToId ?? null;
-  const given = request.refersToQuote?.trim() ? request.refersToQuote : null;
+  const given =
+    typeof request.refersToQuote === "string" && !request.refersToQuote.trim()
+      ? null
+      : (request.refersToQuote ?? null);
+  if (id !== null && !isEntryId(id)) {
+    return refusal("refers_to_not_found", { argument: "refers_to_id" });
+  }
+  if (given !== null && typeof given !== "string") {
+    return refusal("refers_to_not_found", { argument: "refers_to_quote" });
+  }
   if (id === null || given === null) {
-    if (basisOf(source) === "person" && lettersIn(quote) < NOTE_AGREEMENT_CHARS) {
-      return refusal("bare_agreement");
+    if (bare && basisOf(source) === "person") {
+      return refusal("bare_agreement", { argument: "quote" });
     }
-    if (id === null && given === null) return { ok: true, sources: [] };
+    if (id === null && given === null) return { ok: true, sources: [statement] };
     return refusal("refers_to_incomplete", {
       argument: id === null ? "refers_to_id" : "refers_to_quote",
     });
@@ -596,13 +1012,13 @@ function checkedReference(
   const problem = quoteProblem(referred);
   if (problem) return refusal(problem, { argument: "refers_to_quote" });
   const entry = evidence.refersTo;
-  if (!entry || entry.id !== id || !holdsQuote(entry, referred)) {
+  if (!entry || entry.id !== id || !holdsQuote(entry, referred, evidence.questions)) {
     return refusal("refers_to_not_found", { argument: "refers_to_quote" });
   }
-  if (comparePositions(entry, source) >= 0) {
+  if (compareSaid(entry, source) >= 0) {
     return refusal("refers_to_not_before", { argument: "refers_to_id" });
   }
-  return { ok: true, sources: [{ role: "refers_to", eventId: id, quote: referred }] };
+  return { ok: true, sources: [statement, { role: "refers_to", eventId: id, quote: referred }] };
 }
 
 interface NoteDates {
@@ -628,6 +1044,12 @@ function checkedDates(
     ["until", validUntil, request.until],
     ["due", due, request.due],
   ] as const) {
+    if (value !== null && value !== undefined && typeof value !== "string") {
+      return refusal("date_invalid", {
+        argument,
+        value: typeof value === "object" ? "" : String(value),
+      });
+    }
     if (date !== null && parseMemoryDate(date, zone, "from") === null) {
       return refusal("date_invalid", { argument, value: value ?? "" });
     }
@@ -654,10 +1076,49 @@ function changeable(
   if (state !== "in_force" && state !== "later") {
     return refusal("no_such_note", { argument: "note", note });
   }
-  const taken = context.consolidator?.planned?.some((write) =>
-    write.type === "close" ? write.noteId === noteId : write.replaces.includes(noteId),
-  );
+  const planned = context.consolidator?.planned ?? [];
+  const taken =
+    planned.some((write) =>
+      write.type === "close" ? write.noteId === noteId : write.replaces.includes(noteId),
+    ) ||
+    (planned.length > 0 &&
+      isPast(noteStatuses(withPlanned(context), context.now, context.zone).get(noteId)));
   return taken ? refusal("note_taken", { argument: "note", note }) : { ok: true, note, state };
+}
+
+function isPast(status: NoteStatus | undefined): boolean {
+  return status !== undefined && status.state !== "in_force" && status.state !== "later";
+}
+
+/** The notes as some writes will leave them. A new one gets the next id, as in the record. */
+function afterWrites(notes: readonly MemoryNote[], writes: readonly NoteWrite[]): MemoryNote[] {
+  const after = [...notes];
+  let last = notes.reduce((highest, { id }) => Math.max(highest, id), 0);
+  const sources = (write: NoteWrite, act: NoteSource["act"]): NoteSource[] =>
+    write.sources.map((source) => ({ ...source, act, entry: null }));
+  for (const write of writes) {
+    if (write.type === "create") {
+      const { type: _, ...fields } = write;
+      last += 1;
+      after.push({ ...fields, id: last, sources: sources(write, "create"), closure: null });
+      continue;
+    }
+    const at = after.findIndex(({ id }) => id === write.noteId);
+    const note = after[at];
+    if (!note || note.closure) continue;
+    const { how, by, at: instant, turnId, runId } = write;
+    after[at] = {
+      ...note,
+      closure: { how, by, at: instant, turnId, runId },
+      sources: [...note.sources, ...sources(write, "close")],
+    };
+  }
+  return after;
+}
+
+/** The notes with what earlier operations of the consolidator's answer will do to them. */
+function withPlanned({ notes, consolidator }: NoteContext): readonly MemoryNote[] {
+  return consolidator?.planned?.length ? afterWrites(notes, consolidator.planned) : notes;
 }
 
 /** Whether these words may change this note: whose they are, and that they are not older. */
@@ -672,7 +1133,7 @@ function mayChange(
   if (!consolidator && note.basis !== "person") return null;
   const statement = statementOf(note);
   if (!statement?.entry) return null;
-  const order = comparePositions(source, statement.entry);
+  const order = compareSaid(source, statement.entry);
   return order < 0 || (consolidator && order === 0)
     ? refusal("older_source", { note, source })
     : null;
@@ -699,16 +1160,48 @@ function sameText(left: string, right: string): boolean {
 }
 
 /** Whether two quotations of one entry share words of it. */
-function overlap(entry: MemoryEvent, quote: string, other: string): boolean {
+function overlap({ source, questions }: NoteEvidence, quote: string, other: string): boolean {
+  if (!source) return false;
   if (quote.includes(other) || other.includes(quote)) return true;
-  const words = wordsOf(entry);
-  const others = placesOf(other, words);
-  let next = 0;
-  // Both lists are in order: one pass over the two.
-  return placesOf(quote, words).some((at) => {
-    while (next < others.length && others[next] + other.length <= at) next += 1;
-    return next < others.length && others[next] < at + quote.length;
+  return passagesOf(source, questions).some(({ words }) => {
+    const others = placesOf(other, words);
+    let next = 0;
+    // Both lists are in order: one pass over the two.
+    return placesOf(quote, words).some((at) => {
+      while (next < others.length && others[next] + other.length <= at) next += 1;
+      return next < others.length && others[next] < at + quote.length;
+    });
   });
+}
+
+/**
+ * What a new note may not repeat: words that are the source of a note no longer in force, for a
+ * value that left comes back only when the person says it again; and, for one that replaces
+ * nothing, the text of a note in force.
+ */
+function repeated(
+  text: string,
+  quote: string,
+  source: MemoryEvent,
+  replaces: boolean,
+  context: NoteContext,
+): NoteRefusal | null {
+  const notes = withPlanned(context);
+  const statuses = noteStatuses(notes, context.now, context.zone);
+  const left = notes.find((note) => {
+    const statement = statementOf(note);
+    return (
+      statement?.eventId === source.id &&
+      isPast(statuses.get(note.id)) &&
+      overlap(context.evidence, quote, normalizeQuote(statement.quote))
+    );
+  });
+  if (left) return refusal("duplicate_source", { argument: "quote", note: left });
+  if (replaces) return null;
+  const same = notes.find(
+    (note) => statuses.get(note.id)?.state === "in_force" && sameText(note.text, text),
+  );
+  return same ? refusal("duplicate_text", { argument: "text", note: same }) : null;
 }
 
 /** What the consolidator may not add: what a note says already, or drew from the same words. */
@@ -726,7 +1219,8 @@ function duplicate(
     ...planned.flatMap(({ sources }) => sources),
   ];
   return rests.some(
-    (other) => other.eventId === source.id && overlap(source, quote, normalizeQuote(other.quote)),
+    (other) =>
+      other.eventId === source.id && overlap(context.evidence, quote, normalizeQuote(other.quote)),
   )
     ? refusal("duplicate_source")
     : null;
@@ -739,6 +1233,7 @@ function planCreation(
 ): NoteOutcome {
   const kind = request.kind ?? target?.note.kind ?? "decision";
   if (!NOTE_KINDS.includes(kind)) return refusal("kind_invalid", { argument: "kind" });
+  if (typeof request.text !== "string") return refusal("text_empty", { argument: "text" });
   // Control characters too: a note is always one line, wherever it is shown.
   const text = asStored(request.text.replace(/[\s\p{Cc}]+/gu, " ").trim());
   if (!text) return refusal("text_empty", { argument: "text" });
@@ -756,12 +1251,13 @@ function planCreation(
   }
   const basis = basisOf(source);
   if (kind === "decision" && basis !== "person") return refusal("not_person", { source });
-  const reference = checkedReference(request, quote, source, context.evidence);
-  if (!reference.ok) return reference;
-  if (consolidator && !target) {
-    const refused = duplicate(text, quote, source, context);
-    if (refused) return refused;
-  }
+  const support = checkedSupport(request, quote, source, context);
+  if (!support.ok) return support;
+  const refused =
+    consolidator && !target
+      ? duplicate(text, quote, source, context)
+      : repeated(text, quote, source, target !== null, context);
+  if (refused) return refused;
 
   let replaces: number[] = [];
   if (target) {
@@ -769,75 +1265,204 @@ function planCreation(
     const inherited = target.state === "later" ? target.note.replaces : [];
     replaces = [...new Set([target.note.id, ...inherited])].sort((left, right) => left - right);
   }
-  return {
+  const creation: NoteCreation = {
+    type: "create",
+    key: context.key,
+    kind,
+    text,
+    basis,
+    origin: consolidator ? "consolidator" : "agent",
+    validFrom: dates.validFrom,
+    validUntil: dates.validUntil,
+    due: dates.due,
+    knownAt: context.now,
+    turnId: context.turnId ?? null,
+    runId: context.runId ?? null,
+    sources: support.sources,
+    replaces,
+  };
+  const plan = {
     ok: true,
-    writes: [
-      {
-        type: "create",
-        key: context.key,
-        kind,
-        text,
-        basis,
-        origin: consolidator ? "consolidator" : "agent",
-        validFrom: dates.validFrom,
-        validUntil: dates.validUntil,
-        due: dates.due,
-        knownAt: context.now,
-        turnId: context.turnId ?? null,
-        runId: context.runId ?? null,
-        sources: [{ role: "statement", eventId: source.id, quote }, ...reference.sources],
-        replaces,
-      },
-    ],
     existing: null,
     target: target?.note ?? null,
     targetState: target?.state ?? null,
+  } as const;
+  if (!target) return { ...plan, writes: [creation], effects: null };
+
+  const rivals = checkedRivals(creation, source, context);
+  if (!rivals.ok) return rivals;
+  const closures = [...(target.state === "later" ? [target.note] : []), ...rivals.cancelled].map(
+    ({ id }) => closureOf(id, "withdrawn", closerOf(source), support.sources, context),
+  );
+  const after = afterWrites(withPlanned(context), [creation, ...closures]);
+  return {
+    ...plan,
+    writes: [creation, ...closures],
+    effects: effectsOf(
+      after,
+      rivals.newId,
+      target.note.id,
+      new Set(closures.map(({ noteId }) => noteId)),
+      context,
+    ),
+  };
+}
+
+/**
+ * The other values already given for what a new note is about, `40 from January` when it says `38
+ * now`. Those it will take over from must accept its words as the note it replaces does. Closed at
+ * once are the one that would start at the same instant, for the last said wins, and one that would
+ * take the place of the person's words on something else's.
+ */
+function checkedRivals(
+  creation: NoteCreation,
+  source: MemoryEvent,
+  context: NoteContext,
+): { ok: true; newId: number; cancelled: MemoryNote[] } | NoteRefusal {
+  const before = withPlanned(context);
+  const after = afterWrites(before, [creation]);
+  const written = after[after.length - 1];
+  const reading = new NoteReading(after, context.zone);
+  const statuses = noteStatuses(before, context.now, context.zone);
+  const { at, scheduled } = reading.beginningOf(written);
+  const cancelled: MemoryNote[] = [];
+  for (const rival of before) {
+    if (isPast(statuses.get(rival.id)) || !reading.areRivals(written, rival)) continue;
+    if (reading.isLater(written, rival)) {
+      const refused = mayChange(rival, source, Boolean(context.consolidator));
+      if (refused) return refused;
+      const start = reading.beginningOf(rival);
+      if (!scheduled || !start.scheduled || start.at !== at) continue;
+    } else if (rival.basis === "person" || creation.basis !== "person") {
+      continue;
+    }
+    // One that the same answer plans has no id yet to be closed by.
+    if (!context.notes.some(({ id }) => id === rival.id)) {
+      return refusal("note_taken", { argument: "note", note: rival });
+    }
+    cancelled.push(rival);
+  }
+  return { ok: true, newId: written.id, cancelled };
+}
+
+/** What a replacement did, read from the notes it leaves. */
+function effectsOf(
+  after: readonly MemoryNote[],
+  newId: number,
+  targetId: number,
+  closed: ReadonlySet<number>,
+  { now, zone }: Pick<NoteContext, "now" | "zone">,
+): NoteEffects {
+  const reading = new NoteReading(after, zone);
+  const byStart = (left: MemoryNote, right: MemoryNote) =>
+    reading.beginningOf(left).at - reading.beginningOf(right).at || left.id - right.id;
+  const written = after.find(({ id }) => id === newId);
+  if (!written) return { cancelled: [], givesWay: [], holds: [], takesPlace: [] };
+  const statuses = noteStatuses(after, now, zone);
+  const endedByNew = (status: NoteStatus | undefined) =>
+    status?.state === "replaced" && status.replacedBy === newId;
+  const holds: MemoryNote[] = [];
+  if (statuses.get(newId)?.state === "later") {
+    const start = reading.beginningOf(written).at;
+    const [until, then] = [start - 1, start].map((instant) => noteStatuses(after, instant, zone));
+    holds.push(
+      ...after.filter(({ id }) => until.get(id)?.state === "in_force" && endedByNew(then.get(id))),
+    );
+  }
+  return {
+    cancelled: after
+      .filter(({ id }) => closed.has(id))
+      .sort(
+        (left, right) =>
+          Number(right.id === targetId) - Number(left.id === targetId) || byStart(left, right),
+      ),
+    givesWay: after.filter(
+      ({ id }) => id !== targetId && !closed.has(id) && endedByNew(statuses.get(id)),
+    ),
+    holds: holds.sort(byStart),
+    takesPlace: after
+      .filter(
+        (note) =>
+          statuses.get(note.id)?.state === "later" &&
+          reading.areRivals(note, written) &&
+          reading.isLater(note, written),
+      )
+      .sort(byStart),
   };
 }
 
 /** The same call again: its note is there, and what it asked for is done. */
-function alreadyWritten({ notes, key }: NoteContext): NotePlan | null {
+function alreadyWritten(context: NoteContext, targetId: number | null): NotePlan | null {
+  const { notes, key } = context;
   const existing = notes.find((note) => note.key === key);
-  return existing ? { ok: true, writes: [], existing, target: null, targetState: null } : null;
+  if (!existing) return null;
+  const from = statementOf(existing);
+  // What the call closed with its note: at the same instant, in the same turn, on the same words.
+  const closed = notes.filter(
+    ({ closure, sources }) =>
+      closure?.how === "withdrawn" &&
+      closure.at === existing.knownAt &&
+      closure.turnId === existing.turnId &&
+      closure.runId === existing.runId &&
+      sources.some(
+        ({ act, eventId, quote }) =>
+          act === "close" && eventId === from?.eventId && quote === from.quote,
+      ),
+  );
+  return {
+    ok: true,
+    writes: [],
+    existing,
+    target: null,
+    targetState: null,
+    effects:
+      targetId === null
+        ? null
+        : effectsOf(notes, existing.id, targetId, new Set(closed.map(({ id }) => id)), context),
+  };
 }
 
 /** Whether a new note may be written, and what to write. */
 export function planNote(request: NoteRequest, context: NoteContext): NoteOutcome {
-  return alreadyWritten(context) ?? planCreation(request, context, null);
+  return alreadyWritten(context, null) ?? planCreation(request, context, null);
 }
 
 /** Whether a note may take the place of another, and what to write. */
 export function planReplace(request: NoteReplaceRequest, context: NoteContext): NoteOutcome {
-  const written = alreadyWritten(context);
+  const written = alreadyWritten(context, request.noteId);
   if (written) return written;
   const target = changeable(request.noteId, context);
   return target.ok ? planCreation(request, context, target) : target;
+}
+
+function closerOf(source: MemoryEvent): NoteCloser {
+  return basisOf(source) === "person" ? "person" : "agent";
+}
+
+function closureOf(
+  noteId: number,
+  how: NoteClosing,
+  by: NoteCloser,
+  sources: NoteSourceInput[],
+  { now, turnId = null, runId = null }: NoteContext,
+): NoteClosureWrite {
+  return { type: "close", noteId, how, by, at: now, turnId, runId, sources };
 }
 
 function closing(
   target: { note: MemoryNote; state: "in_force" | "later" },
   how: NoteClosing,
   by: NoteCloser,
-  source: Omit<NoteSourceInput, "role">,
+  sources: NoteSourceInput[],
   context: NoteContext,
 ): NotePlan {
   return {
     ok: true,
-    writes: [
-      {
-        type: "close",
-        noteId: target.note.id,
-        how,
-        by,
-        at: context.now,
-        turnId: context.turnId ?? null,
-        runId: context.runId ?? null,
-        sources: [{ role: "statement", ...source }],
-      },
-    ],
+    writes: [closureOf(target.note.id, how, by, sources, context)],
     existing: null,
     target: target.note,
     targetState: target.state,
+    effects: null,
   };
 }
 
@@ -850,14 +1475,16 @@ export function planWithdraw(request: NoteWithdrawRequest, context: NoteContext)
   const { quote, source } = checked;
   const refused = mayChange(target.note, source, Boolean(context.consolidator));
   if (refused) return refused;
-  const by = basisOf(source) === "person" ? "person" : "agent";
-  return closing(target, "withdrawn", by, { eventId: source.id, quote }, context);
+  const support = checkedSupport(request, quote, source, context);
+  if (!support.ok) return support;
+  return closing(target, "withdrawn", closerOf(source), support.sources, context);
 }
 
 /**
  * Whether a commitment may be marked done, and what to write. Closed by the person only when the
- * quotation is hers and is not older than the commitment. Any other quotation, one that is not in
- * the record included, proves nothing: it is then the agent that says so, in the call itself.
+ * quotation is hers, says something by itself and is not older than the commitment. Any other
+ * quotation, one that is not in the record included, proves nothing: it is then the agent that says
+ * so, in the call itself.
  */
 export function planDone(request: NoteDoneRequest, context: NoteContext): NoteOutcome {
   const target = changeable(request.noteId, context);
@@ -866,16 +1493,22 @@ export function planDone(request: NoteDoneRequest, context: NoteContext): NoteOu
   if (note.kind !== "commitment") {
     return refusal("not_a_commitment", { argument: "note", note });
   }
-  const { source } = context.evidence;
+  if (typeof (request.quote ?? "") !== "string") {
+    return refusal("quote_empty", { argument: "quote" });
+  }
+  const { source, questions } = context.evidence;
   const quote = normalizeQuote(request.quote ?? "");
   const statement = statementOf(note)?.entry;
   const said =
     source !== null &&
     quoteProblem(quote) === null &&
     basisOf(source) === "person" &&
-    holdsQuote(source, quote) &&
-    (!statement || comparePositions(source, statement) >= 0);
-  return said
-    ? closing(target, "done", "person", { eventId: source.id, quote }, context)
-    : closing(target, "done", "agent", { eventId: request.callEventId, quote: "" }, context);
+    holdsQuote(source, quote, questions) &&
+    !isBareAgreement(quote) &&
+    !isFragment(source, quote, questions) &&
+    (!statement || compareSaid(source, statement) >= 0);
+  const [by, from] = said
+    ? (["person", { eventId: source.id, quote }] as const)
+    : (["agent", { eventId: request.callEventId, quote: "" }] as const);
+  return closing(target, "done", by, [{ role: "statement", ...from }], context);
 }
