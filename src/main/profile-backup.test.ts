@@ -1379,6 +1379,7 @@ describe("agent memory in a backup", () => {
     expect(await memoryStats(join(staged.stagingDir, "userData"))).toEqual({
       agents: 1,
       events: 0,
+      notes: 0,
       bytes: 0,
       unreadable: 0,
     });

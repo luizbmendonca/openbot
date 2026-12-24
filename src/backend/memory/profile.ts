@@ -3,7 +3,7 @@ import { lstat, mkdir, open, readdir, rename, rm, writeFile } from "node:fs/prom
 import { basename, dirname, join } from "node:path";
 import {
   copyRegistro,
-  countRegistroEvents,
+  countRegistro,
   isMemoryBotId,
   MEMORY_FOLDER,
   MEMORY_STATE_FILE,
@@ -222,6 +222,8 @@ export interface MemoryStats {
   agents: number;
   /** Events in the registros that could be read. */
   events: number;
+  /** Notes in their notebooks, past ones included. */
+  notes: number;
   /** What the registros that are files, and their side files, take on disk. */
   bytes: number;
   /**
@@ -262,7 +264,7 @@ async function registroAt(
  * nothing and never rejects: what cannot be read is counted in `unreadable`.
  */
 export async function memoryStats(userDataPath: string): Promise<MemoryStats> {
-  const stats: MemoryStats = { agents: 0, events: 0, bytes: 0, unreadable: 0 };
+  const stats: MemoryStats = { agents: 0, events: 0, notes: 0, bytes: 0, unreadable: 0 };
   const root = join(userDataPath, MEMORY_FOLDER);
   let names: string[];
   try {
@@ -285,7 +287,9 @@ export async function memoryStats(userDataPath: string): Promise<MemoryStats> {
     // The store made the file and never got to write to it: an empty record, with no event.
     if (found.size === 0) continue;
     try {
-      stats.events += await countRegistroEvents(found.path);
+      const { events, notes } = await countRegistro(found.path);
+      stats.events += events;
+      stats.notes += notes;
     } catch {
       stats.unreadable += 1;
     }

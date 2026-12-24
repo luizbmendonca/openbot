@@ -45,6 +45,10 @@ export const MEMORY_MARKER_TYPES = [
   "session_resumed",
   "session_replaced",
   "provider_switch",
+  /** Bastion was closed and opened again. */
+  "app_restarted",
+  /** The provider stopped while a turn of the agent was running. */
+  "provider_stopped",
 ] as const;
 export type MemoryMarkerType = (typeof MEMORY_MARKER_TYPES)[number];
 
@@ -116,6 +120,20 @@ export interface MemoryEntry extends MemoryEventHead {
   excerpt: string;
 }
 
+/** Where an event stands in the record's order: by time, then by id. A head is one. */
+export interface MemoryPosition {
+  at: number;
+  id: number;
+}
+
+/** A recorded event with the two ends of its text; `length` tells whether that is all of it. */
+export interface MemoryEventPart extends MemoryEventHead {
+  /** The first characters of the text, as many as were asked for. */
+  head: string;
+  /** Its last ones. They repeat part of `head` when the text is short. */
+  tail: string;
+}
+
 /** What `normalizeMemoryEvent` returns: every field present, links as null when absent. */
 export interface NormalizedMemoryEvent {
   key: string;
@@ -161,15 +179,18 @@ export function markerKey(type: MemoryMarkerType, discriminator: string | number
 
 /**
  * The visibility a new event gets: a marker shows in timelines only, a memory tool's own call and
- * result are a trace, everything else is searchable.
+ * result are a trace, everything else is searchable. A notebook tool's call and result show in
+ * timelines only: they repeat what notes say, and a search would return the value of a note that
+ * is no longer in force.
  */
 export function visibilityFor(
   kind: MemoryEventKind,
-  options: { memoryTool?: boolean } = {},
+  options: { memoryTool?: boolean; notebookTool?: boolean } = {},
 ): MemoryVisibility {
   if (kind === "marker") return "timeline";
-  if (options.memoryTool && (kind === "tool_call" || kind === "tool_result")) return "trace";
-  return "search";
+  if (kind !== "tool_call" && kind !== "tool_result") return "search";
+  if (options.memoryTool) return "trace";
+  return options.notebookTool ? "timeline" : "search";
 }
 
 /** Whether a search may return an event of this visibility. */

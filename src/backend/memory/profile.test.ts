@@ -370,7 +370,13 @@ describe("snapshotRegistro", () => {
     await copy.registro.append(said(1));
     expect((await copy.registro.search({ query: "peroba" })).total).toBe(1);
     // In the counts it is a record that could be read, with no event.
-    expect(await memoryStats(userData)).toEqual({ agents: 1, events: 0, bytes: 0, unreadable: 0 });
+    expect(await memoryStats(userData)).toEqual({
+      agents: 1,
+      events: 0,
+      notes: 0,
+      bytes: 0,
+      unreadable: 0,
+    });
     expect((await listRegistros(userData)).map((file) => file.botId)).toEqual(["scout"]);
     expect((await stat(source)).size).toBe(0);
   });
@@ -541,7 +547,13 @@ describe("a registro left with its log", () => {
 
 describe("memoryStats", () => {
   it("counts nothing where there is no memory", async () => {
-    expect(await memoryStats(root)).toEqual({ agents: 0, events: 0, bytes: 0, unreadable: 0 });
+    expect(await memoryStats(root)).toEqual({
+      agents: 0,
+      events: 0,
+      notes: 0,
+      bytes: 0,
+      unreadable: 0,
+    });
     expect(await listRegistros(root)).toEqual([]);
     expect(await listing(root)).toEqual([]);
   });
@@ -562,7 +574,7 @@ describe("memoryStats", () => {
     expect(before.scout).toEqual(["registro.sqlite"]);
 
     const stats = await memoryStats(userData);
-    expect(Object.keys(stats).sort()).toEqual(["agents", "bytes", "events", "unreadable"]);
+    expect(Object.keys(stats).sort()).toEqual(["agents", "bytes", "events", "notes", "unreadable"]);
     for (const value of Object.values(stats)) expect(value).toBeTypeOf("number");
     expect(stats).toMatchObject({ agents: 2, events: 16, unreadable: 0 });
     const files = await listRegistros(userData);
@@ -582,6 +594,46 @@ describe("memoryStats", () => {
     expect(await listing(dirname(registroPath(userData, "scout")))).toEqual(before.scout);
     expect((await readFile(registroPath(userData, "scout"))).equals(before.scoutBytes)).toBe(true);
     expect(await chief.events()).toHaveLength(13);
+  });
+
+  it("counts notes, and none in a record that has no notebook or one it cannot read", async () => {
+    const { userData, store } = await seeded(5);
+    const chief = await store.registro("chief");
+    const scout = await store.registro("scout");
+    await scout.append(said(1));
+    for (const [registro, key] of [
+      [chief, "a"],
+      [chief, "b"],
+      [scout, "a"],
+    ] as const) {
+      await registro.changeNotes(() => ({
+        value: null,
+        writes: [
+          {
+            type: "create",
+            key,
+            kind: "fact",
+            text: "nota privada",
+            basis: "person",
+            origin: "agent",
+            validFrom: null,
+            validUntil: null,
+            due: null,
+            knownAt: NOON,
+            turnId: null,
+            runId: null,
+            sources: [{ role: "statement", eventId: 1, quote: "mensagem" }],
+            replaces: [],
+          },
+        ],
+      }));
+    }
+    expect(await memoryStats(userData)).toMatchObject({ events: 6, notes: 3, unreadable: 0 });
+    await store.close();
+    const db = new DatabaseSync(registroPath(userData, "scout"));
+    db.exec("DROP TABLE notes");
+    db.close();
+    expect(await memoryStats(userData)).toMatchObject({ events: 6, notes: 2, unreadable: 0 });
   });
 
   it("counts what it cannot read and still answers", async () => {
@@ -616,7 +668,13 @@ describe("memoryStats", () => {
     const odd = join(root, "odd");
     await mkdir(odd);
     await writeFile(join(odd, MEMORY_FOLDER), "a file where the folder should be");
-    expect(await memoryStats(odd)).toEqual({ agents: 0, events: 0, bytes: 0, unreadable: 1 });
+    expect(await memoryStats(odd)).toEqual({
+      agents: 0,
+      events: 0,
+      notes: 0,
+      bytes: 0,
+      unreadable: 1,
+    });
     await expect(listRegistros(odd)).rejects.toBeInstanceOf(MemoryUnavailableError);
   });
 
@@ -655,6 +713,7 @@ describe("memoryStats", () => {
       agents: 7,
       // Only the one registro that is a file in the profile: nothing behind a link is read.
       events: 5,
+      notes: 0,
       bytes: (await stat(registroPath(userData, "chief"))).size,
       unreadable: 6,
     });
@@ -672,7 +731,13 @@ describe("memoryStats", () => {
     const linked = join(root, "linked-profile");
     await mkdir(linked);
     await symlink(memory, join(linked, MEMORY_FOLDER), "dir");
-    expect(await memoryStats(linked)).toEqual({ agents: 0, events: 0, bytes: 0, unreadable: 1 });
+    expect(await memoryStats(linked)).toEqual({
+      agents: 0,
+      events: 0,
+      notes: 0,
+      bytes: 0,
+      unreadable: 1,
+    });
   });
 
   it.skipIf(process.platform === "win32")(
@@ -711,6 +776,7 @@ describe("memoryStats", () => {
         expect(await memoryStats(userData)).toEqual({
           agents: 0,
           events: 0,
+          notes: 0,
           bytes: 0,
           unreadable: 1,
         });

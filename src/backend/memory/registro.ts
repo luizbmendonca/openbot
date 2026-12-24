@@ -18,9 +18,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isNewerStateVersion } from "../../shared/state-version";
 import { isRecord } from "../protocol";
 import {
+  isMemoryTime,
   isMemoryType,
   isSearchable,
+  MEMORY_ACTORS,
   MEMORY_EVENT_KINDS,
+  MEMORY_MARKER_TYPES,
+  MEMORY_ORIGINS,
   MEMORY_TYPE_RULES,
   MEMORY_VISIBILITIES,
   type MemoryActor,
@@ -29,14 +33,38 @@ import {
   type MemoryEventHead,
   type MemoryEventInput,
   type MemoryEventKind,
+  type MemoryEventPart,
+  type MemoryMarkerType,
   type MemoryMeta,
   type MemoryOrigin,
+  type MemoryPosition,
   type MemoryType,
   type MemoryVisibility,
+  markerKey,
   type NormalizedMemoryEvent,
   normalizeMemoryEvent,
 } from "./events";
 import type { RecordedEvent } from "./history-import";
+import {
+  type MemoryNote,
+  NOTE_BASES,
+  NOTE_CLOSERS,
+  NOTE_CLOSINGS,
+  NOTE_KINDS,
+  NOTE_ORIGINS,
+  NOTE_SOURCE_ROLES,
+  type NoteBasis,
+  type NoteCloser,
+  type NoteClosing,
+  type NoteClosureWrite,
+  type NoteCreation,
+  type NoteKind,
+  type NoteOrigin,
+  type NoteSource,
+  type NoteSourceInput,
+  type NoteSourceRole,
+  type NoteWrite,
+} from "./notebook";
 
 /**
  * The storage of agent memory: one append-only SQLite database per agent, in
@@ -78,6 +106,22 @@ export const MEMORY_NEIGHBOUR_EXCERPT_CHARS = 280;
 export const MEMORY_TIMELINE_LIMIT = 40;
 export const MEMORY_TIMELINE_LIMIT_MAX = 80;
 export const MEMORY_TIMELINE_EXCERPT_CHARS = 160;
+/** Events one bounded read returns, unless it asks for fewer or more, and the most it may ask. */
+export const MEMORY_READ_LIMIT = 100;
+export const MEMORY_READ_LIMIT_MAX = 1_000;
+/** Characters of each text a bounded read returns, unless it asks otherwise. */
+export const MEMORY_READ_HEAD_CHARS = 300;
+/**
+ * Events one bounded read passes over at most, whatever it finds. The store works on the main
+ * process and no query of it can be interrupted: a read that needs more goes on in another call.
+ */
+export const MEMORY_READ_WALK = 5_000;
+/** A bounded read stops before the event whose text takes the texts it read past this size. */
+export const MEMORY_READ_BYTES = 1_000_000;
+
+/** Version of the notebook tables this build reads and writes, kept under this key of `meta`. */
+export const NOTEBOOK_VERSION = 1;
+export const NOTEBOOK_VERSION_KEY = "notebook_version";
 
 // --- Failure -------------------------------------------------------------------------------------
 
@@ -116,6 +160,25 @@ export class MemoryUnavailableError extends Error {
   ) {
     super(UNAVAILABLE_TEXT[code], options);
     this.name = "MemoryUnavailableError";
+  }
+}
+
+export type NotebookProblem = "newer_version" | "corrupt";
+
+const NOTEBOOK_TEXT: Record<NotebookProblem, string> = {
+  newer_version: "The notebook was written by a newer version.",
+  corrupt: "The notebook is damaged.",
+};
+
+/**
+ * Only the notebook of a record cannot be used: events are still recorded, searched and read. Its
+ * tables are left as they are.
+ */
+export class NotebookUnavailableError extends MemoryUnavailableError {
+  constructor(readonly problem: NotebookProblem) {
+    super(problem);
+    this.name = "NotebookUnavailableError";
+    this.message = NOTEBOOK_TEXT[problem];
   }
 }
 
@@ -322,6 +385,56 @@ PRAGMA user_version = ${MEMORY_STATE_VERSION};
 /** What every registro has, whichever build made it. */
 const SCHEMA_OBJECTS = ["events", "meta", "events_fts"] as const;
 
+/**
+ * The notebook. These tables came after the first released registro and did not raise its version:
+ * a build that does not know them leaves them alone, and still reads and writes the events. So
+ * they are not in SCHEMA_OBJECTS either, and have a version of their own in `meta`.
+ *
+ * A row of `notes` is never updated: a correction, a withdrawal, an expiry or a completion is
+ * another row, or the clock. A source points at the event it was taken from.
+ */
+const NOTEBOOK_SCHEMA = `
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  basis TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  valid_from TEXT,
+  valid_until TEXT,
+  due TEXT,
+  known_at INTEGER NOT NULL,
+  turn_id TEXT,
+  run_id TEXT
+);
+CREATE TABLE IF NOT EXISTS note_sources (
+  note_id INTEGER NOT NULL,
+  act TEXT NOT NULL,
+  role TEXT NOT NULL,
+  event_id INTEGER NOT NULL,
+  quote TEXT NOT NULL,
+  PRIMARY KEY (note_id, act, role)
+);
+CREATE INDEX IF NOT EXISTS note_sources_event ON note_sources (event_id);
+CREATE TABLE IF NOT EXISTS note_replaces (
+  note_id INTEGER NOT NULL,
+  replaced_id INTEGER NOT NULL,
+  PRIMARY KEY (note_id, replaced_id)
+);
+CREATE TABLE IF NOT EXISTS note_closures (
+  note_id INTEGER PRIMARY KEY,
+  how TEXT NOT NULL,
+  by TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  turn_id TEXT,
+  run_id TEXT
+);
+INSERT INTO meta (key, value) VALUES ('${NOTEBOOK_VERSION_KEY}', '${NOTEBOOK_VERSION}')
+  ON CONFLICT (key) DO NOTHING;
+`;
+const NOTEBOOK_TABLES = ["notes", "note_sources", "note_replaces", "note_closures"] as const;
+
 /** Events a memory tool may show: all but the traces of the memory tools themselves. */
 const SHOWN = "e.visibility <> 'trace'";
 
@@ -357,6 +470,44 @@ const NEIGHBOURS_AFTER =
 const SUMMARY =
   "SELECT count(*) AS entries, min(e.at) AS first_at, max(e.at) AS last_at " +
   `FROM events e WHERE ${SHOWN}`;
+/**
+ * The bounded reads: first which events, by index and with the size of each text, which SQLite
+ * knows without reading the text (octet_length); then the texts, one event at a time.
+ */
+const PICKED = "e.at, e.seq AS id, octet_length(e.text) AS bytes";
+const PART_BY_ID =
+  `SELECT ${HEAD_COLUMNS}, substr(e.text, 1, ?) AS head, substr(e.text, -?, ?) AS tail ` +
+  "FROM events e WHERE e.seq = ?";
+const WHOLE_BY_ID = `SELECT ${HEAD_COLUMNS}, e.text FROM events e WHERE e.seq = ?`;
+/** The last event a walk of the record passes over: from `events_at` alone. */
+const WALK_BACK_END =
+  "SELECT at, seq AS id FROM events WHERE (at, seq) < (?, ?) ORDER BY at DESC, seq DESC " +
+  "LIMIT 1 OFFSET ?";
+const LAST_ID = "SELECT max(seq) AS id FROM events";
+
+const NOTE_ROWS =
+  "SELECT id, key, kind, text, basis, origin, valid_from, valid_until, due, known_at, turn_id, " +
+  "run_id FROM notes ORDER BY id";
+const NOTE_SOURCE_ROWS =
+  "SELECT s.note_id, s.act, s.role, s.event_id, s.quote, e.seq AS id, e.key, e.at, e.kind, " +
+  "e.actor, e.visibility, e.origin, e.turn_id, e.call_id, e.tool, e.provider, e.meta " +
+  "FROM note_sources s LEFT JOIN events e ON e.seq = s.event_id " +
+  "ORDER BY s.note_id, s.act DESC, s.role DESC";
+const NOTE_REPLACES_ROWS =
+  "SELECT note_id, replaced_id FROM note_replaces ORDER BY note_id, replaced_id";
+const NOTE_CLOSURE_ROWS = "SELECT note_id, how, by, at, turn_id, run_id FROM note_closures";
+const FIND_NOTE = "SELECT id FROM notes WHERE id = ?";
+const FIND_NOTE_BY_KEY = "SELECT id FROM notes WHERE key = ?";
+const FIND_CLOSURE = "SELECT note_id FROM note_closures WHERE note_id = ?";
+const FIND_EVENT = "SELECT seq FROM events WHERE seq = ?";
+const INSERT_NOTE =
+  "INSERT INTO notes (key, kind, text, basis, origin, valid_from, valid_until, due, known_at, " +
+  "turn_id, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+const INSERT_NOTE_SOURCE =
+  "INSERT INTO note_sources (note_id, act, role, event_id, quote) VALUES (?, ?, ?, ?, ?)";
+const INSERT_NOTE_REPLACES = "INSERT INTO note_replaces (note_id, replaced_id) VALUES (?, ?)";
+const INSERT_NOTE_CLOSURE =
+  "INSERT INTO note_closures (note_id, how, by, at, turn_id, run_id) VALUES (?, ?, ?, ?, ?, ?)";
 const META_GET = "SELECT value FROM meta WHERE key = ?";
 const META_SET =
   "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value";
@@ -396,7 +547,47 @@ function prepareDatabase(db: sqlite.DatabaseSync): void {
   db.exec("PRAGMA synchronous = NORMAL");
   // Sorting stays in memory: no conversation text in a temporary file outside the profile.
   db.exec("PRAGMA temp_store = MEMORY");
-  if (fresh) db.exec(`BEGIN IMMEDIATE;${SCHEMA}COMMIT;`);
+  if (fresh) {
+    db.exec(`BEGIN IMMEDIATE;${SCHEMA}${NOTEBOOK_SCHEMA}COMMIT;`);
+    return;
+  }
+  try {
+    if (notebookState(db) === "absent") addNotebook(db);
+  } catch {
+    // The events can be used without a notebook. A lock or a full disk may be gone when the
+    // notebook is used, which tries again; damage is reported by the read that meets it.
+  }
+}
+
+/** Whether a registro has the notebook's tables, and whether this build can use them. Only reads. */
+function notebookState(db: sqlite.DatabaseSync): "ready" | "absent" | NotebookProblem {
+  const version = db.prepare(META_GET).get(NOTEBOOK_VERSION_KEY)?.value;
+  if (version === undefined) return "absent";
+  if (typeof version !== "string" || !/^[1-9]\d*$/.test(version)) return "corrupt";
+  if (Number(version) > NOTEBOOK_VERSION) return "newer_version";
+  const { found } = db
+    .prepare(
+      `SELECT count(*) AS found FROM sqlite_master WHERE type = 'table' AND name IN (${marks(NOTEBOOK_TABLES.length)})`,
+    )
+    .get(...NOTEBOOK_TABLES) ?? { found: 0 };
+  // The tables and the version were written together. A table that is gone took its notes with it:
+  // made again, its ids would start over and old sources would point at new notes.
+  return Number(found) === NOTEBOOK_TABLES.length ? "ready" : "corrupt";
+}
+
+/** Gives a registro made before the notebook its tables, all of them or none. */
+function addNotebook(db: sqlite.DatabaseSync): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`${NOTEBOOK_SCHEMA}COMMIT;`);
+  } catch (error) {
+    try {
+      if (db.isTransaction) db.exec("ROLLBACK");
+    } catch {
+      // The first failure is the one to report.
+    }
+    throw error;
+  }
 }
 
 // --- Rows ----------------------------------------------------------------------------------------
@@ -418,6 +609,10 @@ function metaOf(value: sqlite.SQLOutputValue | undefined): MemoryMeta {
 }
 
 function headOf(row: Row): MemoryEventHead {
+  return { ...entryOf(row), length: Number(row.length) };
+}
+
+function entryOf(row: Row): Omit<MemoryEventHead, "length"> {
   return {
     id: Number(row.id),
     key: String(row.key),
@@ -431,7 +626,6 @@ function headOf(row: Row): MemoryEventHead {
     tool: textOrNull(row.tool),
     provider: textOrNull(row.provider),
     meta: metaOf(row.meta),
-    length: Number(row.length),
   };
 }
 
@@ -623,6 +817,77 @@ export interface MemoryEventFilter extends MemoryPeriod {
   withoutText?: boolean;
 }
 
+/** Which events a bounded read returns. What is absent, null or empty selects everything. */
+export interface MemoryReadFilter {
+  kinds?: readonly MemoryEventKind[] | null;
+  actors?: readonly MemoryActor[] | null;
+  origins?: readonly MemoryOrigin[] | null;
+  visibility?: readonly MemoryVisibility[] | null;
+  /** Events to return: MEMORY_READ_LIMIT by default, at most MEMORY_READ_LIMIT_MAX. */
+  limit?: number | null;
+  /** Characters from the start of each text: MEMORY_READ_HEAD_CHARS by default, null for all. */
+  headChars?: number | null;
+  /** Characters from its end: none by default. */
+  tailChars?: number | null;
+}
+
+export interface MemoryRecentQuery extends MemoryReadFilter {
+  /** Only markers of these types, which are found without passing over other events. */
+  markerTypes?: readonly MemoryMarkerType[] | null;
+  /** Only events before this position in the record's order; an event is a position. */
+  before?: MemoryPosition | null;
+  /** Only events after this position. */
+  after?: MemoryPosition | null;
+  /** Only events whose id is above this one. */
+  aboveId?: number | null;
+}
+
+export interface MemoryRecentPage {
+  /** Newest first. */
+  events: MemoryEventPart[];
+  /**
+   * Null when nothing older is left to look at. Otherwise the read stopped, at its limit or at its
+   * bound (then with fewer events than asked for, or none): `before: next` continues it.
+   */
+  next: MemoryPosition | null;
+}
+
+export interface MemoryAfterQuery extends MemoryReadFilter {
+  /** Only events whose id is above this one. */
+  id: number;
+  /**
+   * Characters of all texts together, as cut by headChars and tailChars: the read stops before the
+   * event that takes them past it, but returns at least one.
+   */
+  maxChars?: number | null;
+}
+
+export interface MemoryAfterPage {
+  /** In the order they were recorded. */
+  events: MemoryEventPart[];
+  /** Every event up to this id was looked at, those the filter leaves out included. */
+  through: number;
+  /** There are events above `through`: `id: through` continues the read. */
+  more: boolean;
+}
+
+/** What a caller of `changeNotes` decided, with the notes in front of it. */
+export interface NoteChange<T> {
+  /** Handed back to the caller. */
+  value: T;
+  /** Written in this order, all or none. Empty: nothing changes, `meta` apart. */
+  writes: readonly NoteWrite[];
+  /** Values of `meta` written with them. */
+  meta?: Readonly<Record<string, string>>;
+}
+
+export interface NoteWritten {
+  /** The note created or closed, as it is after all the writes. */
+  note: MemoryNote;
+  /** False when the key, or a closure of the note, was already there: this write wrote nothing. */
+  added: boolean;
+}
+
 export interface MemorySummary {
   /** Events a memory tool can show (traces are not counted). */
   entries: number;
@@ -665,6 +930,38 @@ export interface Registro {
     turnIds?: readonly string[] | null;
   }): Promise<RecordedEvent[]>;
   summary(): Promise<MemorySummary>;
+  /**
+   * The newest events that match, before a position, with the ends of their texts. Bounded: it
+   * passes over at most MEMORY_READ_WALK events and reads about MEMORY_READ_BYTES of text. Traces
+   * included, as in every read down to `lastEventId`: for Bastion's own use.
+   */
+  recentEvents(query?: MemoryRecentQuery): Promise<MemoryRecentPage>;
+  /** The events recorded after one, in the order of their ids. Bounded like `recentEvents`. */
+  eventsAfter(query: MemoryAfterQuery): Promise<MemoryAfterPage>;
+  /**
+   * Whole events by id, in the order asked for, without the ids that no event has. At most
+   * MEMORY_READ_LIMIT_MAX ids. The texts are whole however long: ask for the few that are needed.
+   */
+  eventsByIds(ids: readonly number[]): Promise<MemoryEvent[]>;
+  /** The id of the event recorded with this key, or null. */
+  eventId(key: string): Promise<number | null>;
+  /** The highest id recorded; 0 when nothing is. */
+  lastEventId(): Promise<number>;
+  /**
+   * Why the notebook of this record cannot be used, or null when it can. The two methods below
+   * reject with a NotebookUnavailableError for as long as there is a problem; all others work.
+   */
+  notebookProblem(): Promise<NotebookProblem | null>;
+  /** Every note, past ones included, by id, with its sources, replacements and closure. */
+  notes(): Promise<MemoryNote[]>;
+  /**
+   * Changes the notebook in one transaction. `decide` gets every note as it is now and says what
+   * to write: nothing can change between what it saw and what is written. It must be synchronous
+   * and must not call this record. When it throws, or a write fails, nothing is written.
+   */
+  changeNotes<T>(
+    decide: (notes: MemoryNote[]) => NoteChange<T>,
+  ): Promise<{ value: T; written: NoteWritten[] }>;
   /** A value kept beside the events, such as the flag of a finished import; null when unset. */
   getMeta(key: string): Promise<string | null>;
   setMeta(key: string, value: string): Promise<void>;
@@ -725,6 +1022,51 @@ function addValues<T extends string>(
   }
   conditions.sql.push(`${column} IN (${marks(chosen.length)})`);
   conditions.params.push(...chosen);
+}
+
+function addReadFilter(conditions: Conditions, filter: MemoryReadFilter): void {
+  addValues(conditions, "e.kind", MEMORY_EVENT_KINDS, filter.kinds, "kind");
+  addValues(conditions, "e.actor", MEMORY_ACTORS, filter.actors, "actor");
+  addValues(conditions, "e.origin", MEMORY_ORIGINS, filter.origins, "origin");
+  addValues(conditions, "e.visibility", MEMORY_VISIBILITIES, filter.visibility, "visibility");
+}
+
+function checkedPosition(position: MemoryPosition | null | undefined): MemoryPosition | null {
+  if (position === undefined || position === null) return null;
+  if (!Number.isSafeInteger(position.at) || !Number.isSafeInteger(position.id)) {
+    throw new TypeError("Invalid memory position.");
+  }
+  return position;
+}
+
+function checkedId(id: unknown): number {
+  if (!Number.isSafeInteger(id)) throw new TypeError("Invalid memory event id.");
+  return Number(id);
+}
+
+/** More than any text has: SQLite holds at most 2^31 - 1 bytes, and cuts with 32-bit numbers. */
+const TEXT_CHARS_MAX = 2_147_483_647;
+
+/** How many characters of a text to read from its start and from its end. */
+function partSize({ headChars, tailChars }: MemoryReadFilter): [head: number, tail: number] {
+  return [
+    headChars === null
+      ? TEXT_CHARS_MAX
+      : bounded(headChars, MEMORY_READ_HEAD_CHARS, 0, TEXT_CHARS_MAX),
+    bounded(tailChars, 0, 0, TEXT_CHARS_MAX),
+  ];
+}
+
+/** The first rows whose texts together stay within MEMORY_READ_BYTES: at least one. */
+function withinBytes(rows: readonly Row[]): Row[] {
+  let bytes = 0;
+  const kept: Row[] = [];
+  for (const row of rows) {
+    bytes += Number(row.bytes);
+    if (kept.length && bytes > MEMORY_READ_BYTES) break;
+    kept.push(row);
+  }
+  return kept;
 }
 
 /** A whole number from an optional argument, kept within its bounds. */
@@ -997,6 +1339,26 @@ function storedEvent(input: MemoryEventInput): StoredEvent {
     }
   }
   return { ...event, metaJson };
+}
+
+/** One of the values a column of the notebook holds, or a TypeError that names the field only. */
+function noteValue<T extends string>(allowed: readonly T[], value: T, label: string): T {
+  if (!allowed.includes(value)) throw new TypeError(`Invalid note ${label}.`);
+  return value;
+}
+
+function noteText(value: unknown, label: string): string {
+  if (typeof value !== "string" || !value) throw new TypeError(`Invalid note ${label}.`);
+  return storable(value);
+}
+
+function optionalNoteText(value: unknown, label: string): string | null {
+  return value === null || value === undefined ? null : noteText(value, label);
+}
+
+function noteTime(value: unknown): number {
+  if (!isMemoryTime(value)) throw new TypeError("Invalid note time.");
+  return Math.trunc(value);
 }
 
 /** Opens the database at `path`, which must have passed inspectRegistroFile. */
@@ -1278,6 +1640,134 @@ class SqliteRegistro implements Registro {
     });
   }
 
+  recentEvents(query: MemoryRecentQuery = {}): Promise<MemoryRecentPage> {
+    return this.#run(() => {
+      const limit = bounded(query.limit, MEMORY_READ_LIMIT, 1, MEMORY_READ_LIMIT_MAX);
+      const before = checkedPosition(query.before);
+      const after = checkedPosition(query.after);
+      const filter: Conditions = { sql: [], params: [] };
+      addReadFilter(filter, query);
+      if (query.aboveId !== undefined && query.aboveId !== null) {
+        filter.sql.push("+e.seq > ?");
+        filter.params.push(checkedId(query.aboveId));
+      }
+      let edge: MemoryPosition | null = null;
+      let rows: Row[];
+      if (query.markerTypes?.length) {
+        rows = this.#markers(query.markerTypes, filter, before, after, limit);
+      } else {
+        // The walk along events_at ends here, found or not. Its end is looked up first.
+        const start = before ?? { at: Number.MAX_SAFE_INTEGER, id: Number.MAX_SAFE_INTEGER };
+        const end = this.#statement(WALK_BACK_END).get(start.at, start.id, MEMORY_READ_WALK - 1);
+        if (end) edge = { at: Number(end.at), id: Number(end.id) };
+        if (edge && after && (edge.at - after.at || edge.id - after.id) <= 0) edge = null;
+        const sql = ["(e.at, e.seq) < (?, ?)"];
+        const params = [start.at, start.id];
+        const least = edge ?? after;
+        if (least) {
+          sql.push(`(e.at, e.seq) ${edge ? ">=" : ">"} (?, ?)`);
+          params.push(least.at, least.id);
+        }
+        rows = this.#db
+          .prepare(
+            `SELECT ${PICKED} FROM events e WHERE ${[...sql, ...filter.sql].join(" AND ")} ` +
+              "ORDER BY e.at DESC, e.seq DESC LIMIT ?",
+          )
+          .all(...params, ...filter.params, limit);
+      }
+      const kept = withinBytes(rows);
+      const events = this.#parts(kept, partSize(query));
+      const last = events.at(-1);
+      const stopped = last && (kept.length < rows.length || rows.length === limit);
+      return { events, next: stopped ? { at: last.at, id: last.id } : edge };
+    });
+  }
+
+  eventsAfter(query: MemoryAfterQuery): Promise<MemoryAfterPage> {
+    return this.#run(() => {
+      const id = checkedId(query.id);
+      const limit = bounded(query.limit, MEMORY_READ_LIMIT, 1, MEMORY_READ_LIMIT_MAX);
+      const most = bounded(query.maxChars, Number.MAX_SAFE_INTEGER, 1, Number.MAX_SAFE_INTEGER);
+      const [head, tail] = partSize(query);
+      const highest = this.#lastId();
+      // Ids only increase: this many ids hold at most this many events.
+      const end = Math.min(highest, Math.max(id, 0) + MEMORY_READ_WALK);
+      const filter: Conditions = { sql: [], params: [] };
+      addReadFilter(filter, query);
+      const rows = this.#db
+        .prepare(
+          `SELECT ${PICKED} FROM events e ` +
+            `WHERE ${["e.seq > ?", "e.seq <= ?", ...filter.sql].join(" AND ")} ORDER BY e.seq LIMIT ?`,
+        )
+        .all(id, end, ...filter.params, limit);
+      const events: MemoryEventPart[] = [];
+      let characters = 0;
+      let whole = rows.length < limit;
+      for (const row of withinBytes(rows)) {
+        const [event] = this.#parts([row], [head, tail]);
+        if (!event) continue;
+        characters += Math.min(event.length, head) + Math.min(event.length, tail);
+        if (events.length && characters > most) break;
+        events.push(event);
+      }
+      if (events.length < rows.length) whole = false;
+      const through = whole ? Math.max(id, end) : (events.at(-1)?.id ?? id);
+      return { events, through, more: through < highest };
+    });
+  }
+
+  eventsByIds(ids: readonly number[]): Promise<MemoryEvent[]> {
+    return this.#run(() => {
+      if (ids.length > MEMORY_READ_LIMIT_MAX) throw new TypeError("Too many memory event ids.");
+      return ids.flatMap((id) => {
+        const row = Number.isSafeInteger(id) ? this.#statement(WHOLE_BY_ID).get(id) : undefined;
+        return row ? [{ ...headOf(row), text: String(row.text) }] : [];
+      });
+    });
+  }
+
+  eventId(key: string): Promise<number | null> {
+    return this.#run(() => this.#find(storable(String(key))));
+  }
+
+  lastEventId(): Promise<number> {
+    return this.#run(() => this.#lastId());
+  }
+
+  notebookProblem(): Promise<NotebookProblem | null> {
+    return this.#run(() => this.#notebookProblem());
+  }
+
+  notes(): Promise<MemoryNote[]> {
+    return this.#run(() => {
+      this.#useNotebook();
+      return this.#notes();
+    });
+  }
+
+  changeNotes<T>(
+    decide: (notes: MemoryNote[]) => NoteChange<T>,
+  ): Promise<{ value: T; written: NoteWritten[] }> {
+    return this.#run(() => {
+      this.#useNotebook();
+      return this.#transaction(() => {
+        const { value, writes, meta } = decide(this.#notes());
+        const results = writes.map((write) =>
+          write.type === "close" ? this.#closeNote(write) : this.#createNote(write),
+        );
+        for (const [key, text] of Object.entries(meta ?? {})) this.#setMeta(key, text);
+        if (!results.length) return { value, written: [] };
+        const notes = new Map(this.#notes().map((note) => [note.id, note]));
+        const written = results.map(({ id, added }) => {
+          const note = notes.get(id);
+          if (!note) throw new MemoryUnavailableError("io");
+          return { note, added };
+        });
+        return { value, written };
+      });
+    });
+  }
+
   getMeta(key: string): Promise<string | null> {
     return this.#run(() => {
       const row = this.#statement(META_GET).get(storable(String(key)));
@@ -1286,12 +1776,195 @@ class SqliteRegistro implements Registro {
   }
 
   setMeta(key: string, value: string): Promise<void> {
-    return this.#run(() => {
-      if (typeof key !== "string" || !key || typeof value !== "string") {
-        throw new TypeError("Invalid memory meta.");
-      }
-      this.#statement(META_SET).run(storable(key), storable(value));
+    return this.#run(() => this.#setMeta(key, value));
+  }
+
+  #setMeta(key: string, value: string): void {
+    if (typeof key !== "string" || !key || typeof value !== "string") {
+      throw new TypeError("Invalid memory meta.");
+    }
+    this.#statement(META_SET).run(storable(key), storable(value));
+  }
+
+  #lastId(): number {
+    return Number(this.#statement(LAST_ID).get()?.id ?? 0);
+  }
+
+  /**
+   * The newest markers of some types. Their keys begin with the type, so the index of the keys
+   * finds them; the `+` keeps SQLite from walking the whole record in reading order instead.
+   */
+  #markers(
+    types: readonly MemoryMarkerType[],
+    filter: Conditions,
+    before: MemoryPosition | null,
+    after: MemoryPosition | null,
+    limit: number,
+  ): Row[] {
+    const sql = ["e.key >= ?", "e.key < ?", "e.kind = 'marker'", ...filter.sql];
+    const params = [...filter.params];
+    for (const [position, operator] of [
+      [before, "<"],
+      [after, ">"],
+    ] as const) {
+      if (!position) continue;
+      sql.push(`(+e.at, +e.seq) ${operator} (?, ?)`);
+      params.push(position.at, position.id);
+    }
+    const statement = this.#db.prepare(
+      `SELECT ${PICKED} FROM events e WHERE ${sql.join(" AND ")} ` +
+        "ORDER BY +e.at DESC, +e.seq DESC LIMIT ?",
+    );
+    return [...new Set(types)]
+      .flatMap((type) => {
+        if (!MEMORY_MARKER_TYPES.includes(type)) throw new TypeError("Invalid memory marker type.");
+        const prefix = markerKey(type, "");
+        // The character after ":" ends the range of the keys that begin with the prefix.
+        return statement.all(prefix, `${prefix.slice(0, -1)};`, ...params, limit);
+      })
+      .sort(
+        (left, right) => Number(right.at) - Number(left.at) || Number(right.id) - Number(left.id),
+      )
+      .slice(0, limit);
+  }
+
+  #parts(rows: readonly Row[], [head, tail]: [number, number]): MemoryEventPart[] {
+    return rows.flatMap(({ id }) => {
+      const row = this.#statement(PART_BY_ID).get(head, tail, tail, id);
+      return row ? [{ ...headOf(row), head: String(row.head), tail: String(row.tail) }] : [];
     });
+  }
+
+  /** Why the notebook cannot be used. One that could not be added when the record opened is now. */
+  #notebookProblem(): NotebookProblem | null {
+    const state = notebookState(this.#db);
+    if (state === "absent") addNotebook(this.#db);
+    return state === "ready" || state === "absent" ? null : state;
+  }
+
+  #useNotebook(): void {
+    const problem = this.#notebookProblem();
+    if (problem) throw new NotebookUnavailableError(problem);
+  }
+
+  #notes(): MemoryNote[] {
+    const notes = new Map<number, MemoryNote>();
+    for (const row of this.#statement(NOTE_ROWS).all()) {
+      const id = Number(row.id);
+      notes.set(id, {
+        id,
+        key: String(row.key),
+        kind: String(row.kind) as NoteKind,
+        text: String(row.text),
+        basis: String(row.basis) as NoteBasis,
+        origin: String(row.origin) as NoteOrigin,
+        validFrom: textOrNull(row.valid_from),
+        validUntil: textOrNull(row.valid_until),
+        due: textOrNull(row.due),
+        knownAt: Number(row.known_at),
+        turnId: textOrNull(row.turn_id),
+        runId: textOrNull(row.run_id),
+        sources: [],
+        replaces: [],
+        closure: null,
+      });
+    }
+    if (!notes.size) return [];
+    for (const row of this.#statement(NOTE_SOURCE_ROWS).all()) {
+      notes.get(Number(row.note_id))?.sources.push({
+        act: String(row.act) as NoteSource["act"],
+        role: String(row.role) as NoteSourceRole,
+        eventId: Number(row.event_id),
+        quote: String(row.quote),
+        entry: row.id === null ? null : entryOf(row),
+      });
+    }
+    for (const row of this.#statement(NOTE_REPLACES_ROWS).all()) {
+      notes.get(Number(row.note_id))?.replaces.push(Number(row.replaced_id));
+    }
+    for (const row of this.#statement(NOTE_CLOSURE_ROWS).all()) {
+      const note = notes.get(Number(row.note_id));
+      if (!note) continue;
+      note.closure = {
+        how: String(row.how) as NoteClosing,
+        by: String(row.by) as NoteCloser,
+        at: Number(row.at),
+        turnId: textOrNull(row.turn_id),
+        runId: textOrNull(row.run_id),
+      };
+    }
+    return [...notes.values()];
+  }
+
+  /** Writes a note with its sources and replacements. Call inside a transaction. */
+  #createNote(note: NoteCreation): { id: number; added: boolean } {
+    const key = noteText(note.key, "key");
+    const existing = this.#statement(FIND_NOTE_BY_KEY).get(key);
+    if (existing) return { id: Number(existing.id), added: false };
+    const id = Number(
+      this.#statement(INSERT_NOTE).run(
+        key,
+        noteValue(NOTE_KINDS, note.kind, "kind"),
+        noteText(note.text, "text"),
+        noteValue(NOTE_BASES, note.basis, "basis"),
+        noteValue(NOTE_ORIGINS, note.origin, "origin"),
+        optionalNoteText(note.validFrom, "date"),
+        optionalNoteText(note.validUntil, "date"),
+        optionalNoteText(note.due, "date"),
+        noteTime(note.knownAt),
+        optionalNoteText(note.turnId, "turn id"),
+        optionalNoteText(note.runId, "run id"),
+      ).lastInsertRowid,
+    );
+    this.#addSources(id, "create", note.sources);
+    for (const replaced of note.replaces) {
+      this.#requireNote(replaced, id);
+      this.#statement(INSERT_NOTE_REPLACES).run(id, replaced);
+    }
+    return { id, added: true };
+  }
+
+  /** Closes a note. Call inside a transaction. */
+  #closeNote(closure: NoteClosureWrite): { id: number; added: boolean } {
+    const id = closure.noteId;
+    this.#requireNote(id);
+    if (this.#statement(FIND_CLOSURE).get(id)) return { id, added: false };
+    this.#statement(INSERT_NOTE_CLOSURE).run(
+      id,
+      noteValue(NOTE_CLOSINGS, closure.how, "closing"),
+      noteValue(NOTE_CLOSERS, closure.by, "closer"),
+      noteTime(closure.at),
+      optionalNoteText(closure.turnId, "turn id"),
+      optionalNoteText(closure.runId, "run id"),
+    );
+    this.#addSources(id, "close", closure.sources);
+    return { id, added: true };
+  }
+
+  #requireNote(id: number, except?: number): void {
+    if (!Number.isSafeInteger(id) || id === except || !this.#statement(FIND_NOTE).get(id)) {
+      throw new TypeError("Invalid note id.");
+    }
+  }
+
+  /** Every note and closure rests on an entry of this record. */
+  #addSources(id: number, act: NoteSource["act"], sources: readonly NoteSourceInput[]): void {
+    if (!sources.some(({ role }) => role === "statement")) {
+      throw new TypeError("Invalid note sources.");
+    }
+    for (const { role, eventId, quote } of sources) {
+      if (!Number.isSafeInteger(eventId) || !this.#statement(FIND_EVENT).get(eventId)) {
+        throw new TypeError("Invalid note source.");
+      }
+      if (typeof quote !== "string") throw new TypeError("Invalid note quote.");
+      this.#statement(INSERT_NOTE_SOURCE).run(
+        id,
+        act,
+        noteValue(NOTE_SOURCE_ROLES, role, "source role"),
+        eventId,
+        storable(quote),
+      );
+    }
   }
 
   /**
@@ -1656,18 +2329,30 @@ function countEvents(db: sqlite.DatabaseSync): number {
 }
 
 /**
- * How many events a registro file holds, read on a connection of its own (the store may have the
+ * How many notes a registro holds, past ones included: 0 for one without a notebook. A notebook
+ * that cannot be read takes nothing from the count of the events.
+ */
+function countNotes(db: sqlite.DatabaseSync): number {
+  try {
+    return Number(db.prepare("SELECT count(*) AS notes FROM notes").get()?.notes ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * How many events and notes a registro file holds, read on a connection of its own (the store may have the
  * file open). Rejects with a MemoryUnavailableError when the file cannot be read as a registro of
  * a version this build knows. Changes nothing on disk.
  */
-export async function countRegistroEvents(path: string): Promise<number> {
+export async function countRegistro(path: string): Promise<{ events: number; notes: number }> {
   let reader: sqlite.DatabaseSync | null = null;
   try {
     reader = await openReader(path);
     if (userVersion(reader) > MEMORY_STATE_VERSION) {
       throw new MemoryUnavailableError("newer_version");
     }
-    return countEvents(reader);
+    return { events: countEvents(reader), notes: countNotes(reader) };
   } catch (error) {
     throw unavailable(error, "cannot_open");
   } finally {

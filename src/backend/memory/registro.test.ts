@@ -172,6 +172,10 @@ describe("events", () => {
     expect(visibilityFor("tool_result", { memoryTool: true })).toBe("trace");
     expect(visibilityFor("marker")).toBe("timeline");
     expect(visibilityFor("message", { memoryTool: true })).toBe("search");
+    // A notebook tool's own call and result show in timelines, and a search never returns them.
+    expect(visibilityFor("tool_call", { notebookTool: true })).toBe("timeline");
+    expect(visibilityFor("tool_result", { notebookTool: true })).toBe("timeline");
+    expect(visibilityFor("message", { notebookTool: true })).toBe("search");
   });
 
   it("never counts another agent, a routine or research as the person", () => {
