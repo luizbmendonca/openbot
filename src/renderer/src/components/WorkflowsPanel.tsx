@@ -121,6 +121,11 @@ function capitalized(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** "Routine", then "Routine 2", "Routine 3"… */
+function routineLabel(index: number): string {
+  return index === 0 ? "Routine" : `Routine ${index + 1}`;
+}
+
 /** "Version 2 active, draft not activated", "Version 1 active" or "Not activated yet". */
 export function describeVersion(workflow: Pick<Workflow, "active" | "draft">): string {
   if (!workflow.active) return "Not activated yet";
@@ -957,8 +962,9 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
               <li class="workflow-block" data-testid="workflow-input-block">
                 <h2>Use routine result</h2>
                 <label>
-                  <span>{index === 0 ? "Routine" : `Routine ${index + 1}`}</span>
+                  <span>{routineLabel(index)}</span>
                   <select
+                    aria-label={routineLabel(index)}
                     ref={(element) => {
                       routineSelects[index] = element;
                     }}
@@ -1089,6 +1095,7 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
             <label>
               <span>Agent</span>
               <select
+                aria-label="Agent"
                 ref={agentSelect}
                 value={current().botId}
                 onChange={(event) => update({ botId: event.currentTarget.value })}

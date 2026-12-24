@@ -582,6 +582,22 @@ describe("WorkflowsPanel with several routines", () => {
     return form;
   }
 
+  it("names each routine select and the agent select exactly by their visible label", async () => {
+    const form = await twoRoutines();
+    const selects = within(form).getAllByRole("combobox");
+    // A label that wraps a select also holds the text of its options, and Playwright's getByLabel
+    // reads that whole text. The select names itself so an exact match finds each one.
+    expect(selects[0]).toHaveAttribute("aria-label", "Routine");
+    expect(selects[1]).toHaveAttribute("aria-label", "Routine 2");
+    expect(within(form).getByRole("combobox", { name: "Routine" })).toBe(selects[0]);
+    expect(within(form).getByRole("combobox", { name: "Routine 2" })).toBe(selects[1]);
+    const agent = within(form).getByRole("combobox", { name: "Agent" });
+    expect(agent).toHaveAttribute("aria-label", "Agent");
+    expect(agent).toHaveValue("writer");
+    expect(within(form).getByLabelText("Routine", { exact: true })).toBe(selects[0]);
+    expect(within(form).getByLabelText("Routine 2", { exact: true })).toBe(selects[1]);
+  });
+
   it("adds a routine, waits for all with default zone and deadline, previews the next round and activates", async () => {
     const form = await twoRoutines();
     expect(within(form).getAllByRole("heading", { name: "Use routine result" })).toHaveLength(2);
