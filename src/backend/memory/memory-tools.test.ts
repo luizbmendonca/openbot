@@ -2077,7 +2077,35 @@ describe("failure", () => {
         result: { contentItems: [{ type: "inputText", text: SOFT }], success: false },
         unavailable: false,
         code: "internal",
+        consulted: false,
       });
+    }
+  });
+
+  it("says whether the record was read to answer", async () => {
+    const registro = await conversation("ana");
+    const consulted = async (tool: string, args: unknown, record: typeof registro | null) =>
+      (await call(record, tool, args)).outcome.consulted;
+    for (const [tool, args] of [
+      ["search", { query: "licitação" }],
+      ["search", { query: "nada-disso", unknown: 1 }],
+      ["open", { id: 1 }],
+      ["open", { id: 9_999 }],
+      ["timeline", { from: "2026-12-17" }],
+      ["timeline", { from: "2026-12-17", after: 9_999 }],
+    ] as const) {
+      expect(await consulted(tool, args, registro)).toBe(true);
+      expect(await consulted(tool, args, null)).toBe(false);
+    }
+    for (const [tool, args] of [
+      ["forget", { id: 1 }],
+      ["search", {}],
+      ["search", { query: "x", types: ["nobody"] }],
+      ["open", { id: "abc" }],
+      ["timeline", { from: "ontem" }],
+      ["timeline", { from: "2026-12-18", to: "2026-12-17" }],
+    ] as const) {
+      expect(await consulted(tool, args, registro)).toBe(false);
     }
   });
 

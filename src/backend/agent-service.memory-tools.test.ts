@@ -258,6 +258,23 @@ describe.sequential("AgentService memory tools", () => {
       }
     });
 
+    it("shows no line for a call that was refused before the record was read", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await bench.start(provider, fixed);
+      await bastion.agent("chief");
+      const refused = { tool: "timeline", arguments: { from: "ontem" } };
+      await bastion.turn("chief", "Look badly", { calls: [refused] });
+      await bastion.turn("chief", "Look again", { calls: [refused, search("x")] });
+      expect((await provider.answers())[0]?.text).toContain('Invalid date "ontem"');
+      const lines = async (running: Bastion) =>
+        lookupLines((await running.agents.readConversation("chief")).messages).map(
+          (line) => line.text,
+        );
+      expect(await lines(bastion)).toEqual(["Consulted memory"]);
+      await bastion.agents.stop();
+      expect(await lines(await bench.start(provider, fixed))).toEqual(["Consulted memory"]);
+    });
+
     it("never returns a lookup from a later one", async () => {
       const provider = await bench.provider(name);
       const bastion = await bench.start(provider, fixed);

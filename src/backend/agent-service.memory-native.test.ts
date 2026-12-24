@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MEMORY_UNAVAILABLE_CODE } from "./memory/agent-memory";
 import type { MemoryEvent } from "./memory/events";
+import { NATIVE_TOOL_GRACE_MS } from "./memory/native-capture";
 import { toolCallChanged, toolCallStarted, toolCallText } from "./testing/acp-agent-fake";
 import { waitFor } from "./testing/agent-service-fakes";
 import {
@@ -119,6 +120,51 @@ describe.sequential("AgentService native tools in memory", () => {
       const answer = record.findIndex((event) => event.text === "Read.");
       expect(answer).toBeGreaterThan(record.findIndex((event) => event.callId === "n-2"));
       expect(memoryErrors(bastion)).toEqual([]);
+    });
+
+    it("keeps a file searchable that quotes what a search of the same turn found", async () => {
+      const provider = await bench.provider(name);
+      const { native } = provider;
+      const bastion = await bench.start(provider);
+      await bastion.agent("chief");
+      const passage =
+        "O prazo de entrega da proposta termina na sexta-feira e o envelope deve ser lacrado e assinado pelo representante legal.";
+      await bastion.turn("chief", passage);
+      // Small enough to be compared with the answer, and most of it is not in there.
+      const file = `# Notas\n${"Linha comum do arquivo.\n".repeat(40)}Código ZEBRAQUARTZO\n${passage}\nfim`;
+      await bastion.turn("chief", "Check the deadline", {
+        calls: [
+          search("envelope lacrado"),
+          native.called("n-1", "cat notas.md"),
+          native.returned("n-1", "cat notas.md", file),
+        ],
+      });
+      await bastion.turn("chief", "What was the code?", { calls: [search("zebraquartzo")] });
+      const [first, second] = await provider.answers();
+      expect(first?.text).toContain(passage);
+      expect(second?.text).toContain("ZEBRAQUARTZO");
+      expect(second?.text).toContain(`tool ${native.shell} result`);
+      const record = searchable(await recordAfterStop(bastion));
+      expect(brief(record)).toEqual([
+        ["tool_call", native.shell],
+        ["tool_result", native.shell],
+      ]);
+      expect(record[1]?.text).toBe(file);
+    });
+
+    it("keeps a call searchable that was given a file called like the memory tools", async () => {
+      const provider = await bench.provider(name);
+      const { native } = provider;
+      const bastion = await bench.start(provider);
+      await bastion.agent("chief");
+      const file = "notes/bastion_memory.md";
+      await bastion.turn("chief", "Open it", {
+        calls: [native.called("n-1", file), native.returned("n-1", file, "the person's own file")],
+      });
+      expect(brief(searchable(await recordAfterStop(bastion)))).toEqual([
+        ["tool_call", native.shell],
+        ["tool_result", native.shell],
+      ]);
     });
 
     it("records a failed native tool as an error result", async () => {
@@ -384,6 +430,30 @@ describe.sequential("AgentService native tools in memory", () => {
         ]);
       },
     );
+  });
+
+  it("records what still waits when the ACP agent dies in its turn", async () => {
+    const provider = await bench.provider("gemini");
+    const bastion = await bench.start(provider);
+    await bastion.agent("chief");
+    const acp = provider.acp;
+    if (!acp) throw new Error("No ACP agent.");
+    let told = false;
+    acp.onPrompt = async (context) => {
+      // It does not say what the tool was given: the call waits for its result.
+      await context.update(toolCallStarted("op-1", { title: "Working" }));
+      told = true;
+      return new Promise(() => undefined);
+    };
+    await bastion.agents.sendMessage({ botId: "chief", text: "Long task" });
+    await waitFor(() => told);
+    // Longer than a moment: nothing but its result or the end of the turn settles it.
+    await new Promise((resolve) => setTimeout(resolve, NATIVE_TOOL_GRACE_MS + 200));
+    expect(tools(await bench.record("chief"))).toEqual([]);
+    acp.kill();
+    // Bastion goes on running: it is not its closing that records the call.
+    await waitFor(async () => tools(await bench.record("chief")).length > 0);
+    expect(brief(searchable(await bench.record("chief")))).toEqual([["tool_call", "Working"]]);
   });
 
   it("records nothing of what an ACP agent replays when its session is loaded again", async () => {

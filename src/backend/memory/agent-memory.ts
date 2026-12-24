@@ -678,7 +678,7 @@ export class AgentMemory {
       });
       const outcome = await this.#inTime(this.#answer(botId, call), this.#lookupTimeoutMs);
       if (outcome) result = outcome.result;
-      consulted = outcome !== null && !outcome.unavailable && outcome.code === null;
+      consulted = outcome?.consulted === true;
       // Counted in the log the call was made under: an agent forgotten meanwhile has another.
       if (consulted && made) this.#noteLookup(made.log, call.turnId, made.key, made.at);
       this.#lookedUp(botId, outcome);
@@ -1243,7 +1243,8 @@ export class AgentMemory {
     } else if (outcome.code) {
       // The tool failed, not the record: the agent was told, and the person has nothing to do.
       console.warn(`Memory lookup failed (${outcome.code}).`);
-    } else if (lane) {
+    } else if (lane && outcome.consulted) {
+      // A call that was refused says nothing about the record.
       lane.unreadable = false;
     }
   }

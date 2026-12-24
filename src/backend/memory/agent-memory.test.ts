@@ -1537,6 +1537,15 @@ describe("AgentMemory lookups", () => {
     await search("failed", "falha");
     await search("both", "falha");
     await search("both", "nada");
+    // Refused by the tools before the record is read.
+    const wrong = [
+      lookupCall("timeline", { from: "ontem" }, { turnId: "wrong", callId: "w-1" }),
+      lookupCall("forget", { id: 1 }, { turnId: "wrong", callId: "w-2" }),
+      lookupCall("search", { limit: 3 }, { turnId: "wrong", callId: "w-3" }),
+    ];
+    for (const made of wrong) await memory.lookup("chief", made);
+    // The record was read to know that it holds no such entry.
+    await memory.lookup("chief", lookupCall("open", { id: 999 }, { turnId: "no-entry" }));
     // Refused, as a service in mode off does.
     const refused = lookupCall("search", { query: "x" }, { turnId: "refused" });
     memory.toolCalled("chief", refused);
@@ -1547,12 +1556,30 @@ describe("AgentMemory lookups", () => {
     const expected = [
       ["nothing-found", 1],
       ["both", 1],
+      ["no-entry", 1],
     ];
     expect(counted()).toEqual(expected);
     await memory.close();
     memory = memoryOver(store);
     await memory.lookupsReady("chief");
     expect(counted()).toEqual(expected);
+  });
+
+  it("does not take a refused call for a sign that the record works again", async () => {
+    memory = memoryOver({
+      ...flakyStore(),
+      registro: async (botId) => {
+        const registro = await store.registro(botId);
+        return {
+          ...withAppend(registro, (event) => registro.append(event)),
+          search: () => Promise.reject(new MemoryUnavailableError("corrupt")),
+        };
+      },
+    });
+    await memory.lookup("chief", lookupCall("search", { query: "x" }, { callId: "c-1" }));
+    await memory.lookup("chief", lookupCall("timeline", { from: "ontem" }, { callId: "c-2" }));
+    await memory.lookup("chief", lookupCall("search", { query: "x" }, { callId: "c-3" }));
+    expect(warned).toEqual(["chief"]);
   });
 
   it("warns once when a lookup met the failure first and a write meets it next", async () => {
@@ -1792,12 +1819,13 @@ describe("the provider's own tools", () => {
       memory.turnEnded("chief", "turn-1", "interrupted");
       const events = await recorded("chief");
       expect(events.filter((event) => event.visibility === "search").map((e) => e.tool)).toEqual([
+        // Its arguments name a memory tool, and nobody called that one: see "is not needed for a
+        // tool that calls the others" in native-capture.test.ts for one that was called.
+        "use_tool",
         "Shell",
         "openbot.list_agents",
       ]);
-      expect(events.filter((event) => event.visibility === "trace").map((e) => e.tool)).toEqual([
-        "use_tool",
-      ]);
+      expect(events.filter((event) => event.visibility === "trace")).toEqual([]);
     });
 
     it("lets a lookup find what a native tool returned earlier in the turn", async () => {
@@ -1847,12 +1875,14 @@ describe("the provider's own tools", () => {
     expect(events[1]?.tool).toBe("Bash");
   });
 
-  it("keeps a native copy of a memory answer as a trace, whatever stands around it", async () => {
+  it("keeps a native copy of a memory answer as a trace, not a long output that only holds it", async () => {
     memory.message(delivery({ text: TEXT }));
     const found = textOf(await memory.lookup("chief", lookupCall("search", { query: "edital" })));
     told(
       native("n-1", "Bash", { command: "cat saida.log" }),
-      returned("n-1", `${"outra linha\n".repeat(500)}${found}\nfim`),
+      returned("n-1", `$ cat saida.log\n${found}\nfim`),
+      native("n-3", "Bash", { command: "cat tudo.log" }),
+      returned("n-3", `${"outra linha\n".repeat(500)}${found}\nfim`),
       native("n-2", "bastion_memory.search", { query: "edital" }),
       returned("n-2", "anything"),
     );
@@ -1860,6 +1890,8 @@ describe("the provider's own tools", () => {
     expect(natives.map((event) => [event.tool, event.kind, event.visibility])).toEqual([
       ["Bash", "tool_call", "search"],
       ["Bash", "tool_result", "trace"],
+      ["Bash", "tool_call", "search"],
+      ["Bash", "tool_result", "search"],
       ["bastion_memory.search", "tool_call", "trace"],
       ["bastion_memory.search", "tool_result", "trace"],
     ]);

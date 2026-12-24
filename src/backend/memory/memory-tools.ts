@@ -223,12 +223,19 @@ export interface MemoryToolOutcome {
    * (the record is not at fault then, and `unavailable` is false). Null otherwise. Never a text.
    */
   code: string | null;
+  /**
+   * The answer comes from the record, be it that it holds nothing. False when the record could not
+   * be read, and for a call refused before it was (an unknown tool, a date that is not one).
+   */
+  consulted: boolean;
 }
 
 /** The answer of a tool before it becomes a result. */
 interface Answer {
   success: boolean;
   text: string;
+  /** The record was read to give it. */
+  consulted: boolean;
 }
 
 interface Environment {
@@ -238,8 +245,15 @@ interface Environment {
   cap: number;
 }
 
-const answered = (text: string): Answer => ({ success: true, text });
-const refused = (text: string): Answer => ({ success: false, text });
+const answered = (text: string): Answer => ({ success: true, text, consulted: true });
+/** The call was refused as it was made: the record was not read. */
+const refused = (text: string): Answer => ({ success: false, text, consulted: false });
+/** The record was read and holds no such entry. */
+const noEntry = (id: number): Answer => ({
+  success: false,
+  text: `No entry #${id} in memory.`,
+  consulted: true,
+});
 
 function toResult(answer: Answer): DynamicToolResult {
   return { contentItems: [{ type: "inputText", text: answer.text }], success: answer.success };
@@ -252,7 +266,12 @@ function unavailableCode(error: unknown): string | null {
 }
 
 function unavailableOutcome(code: string, unavailable = true): MemoryToolOutcome {
-  return { result: toResult(refused(MEMORY_TOOL_UNAVAILABLE_TEXT)), unavailable, code };
+  return {
+    result: toResult(refused(MEMORY_TOOL_UNAVAILABLE_TEXT)),
+    unavailable,
+    code,
+    consulted: false,
+  };
 }
 
 /**
@@ -283,6 +302,7 @@ export async function runMemoryTool(
         ),
         unavailable: false,
         code: null,
+        consulted: false,
       };
     }
     if (!record.registro) return unavailableOutcome(record.code);
@@ -292,7 +312,12 @@ export async function runMemoryTool(
       zone: isTimeZone(context.timeZone) ? context.timeZone : systemTimeZone(),
       cap: readCap(context.maxChars),
     });
-    return { result: toResult(answer), unavailable: false, code: null };
+    return {
+      result: toResult(answer),
+      unavailable: false,
+      code: null,
+      consulted: answer.consulted,
+    };
   } catch (error) {
     const code = unavailableCode(error);
     return code ? unavailableOutcome(code) : unavailableOutcome("internal", false);
@@ -832,7 +857,7 @@ async function timeline(args: unknown, environment: Environment): Promise<Answer
     limit: within(asked, MEMORY_TOOL_LIMITS.timelineLimit, 1, MEMORY_TOOL_LIMITS.timelineLimitMax),
     after,
   });
-  if (page === null) return refused(`No entry #${after} in memory.`);
+  if (page === null) return noEntry(after as number);
   const span = `between ${period.from?.text} and ${period.to?.text ?? "now"}`;
   const kinds = types ? ` (types ${types.join(", ")})` : "";
   if (!page.entries.length) {
@@ -886,7 +911,7 @@ async function open(args: unknown, environment: Environment): Promise<Answer> {
     after: within(after, openNeighbours, 0, openNeighboursMax),
     offset: Math.max(0, offset ?? 0),
   });
-  if (!opened) return refused(`No entry #${id} in memory.`);
+  if (!opened) return noEntry(id);
   return answered(openedText(opened, read.ignored, environment));
 }
 

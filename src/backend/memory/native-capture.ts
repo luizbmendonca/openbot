@@ -19,7 +19,14 @@ import {
  * their calls are recorded as they arrive. An ACP agent may show a title of its own instead of the
  * tool's name, so its calls are compared with the calls Bastion answered in the same turn, by
  * name, arguments and answer. Either side may arrive first, and what is recorded cannot be taken
- * back, so an ACP call waits for its result, a result for a moment, and neither past the turn.
+ * back, so what may be a copy waits: a result for a moment, or until Bastion answered the call it
+ * may be a copy of; a call for a moment too, or until its result when it does not say what it was
+ * given or resembles a call Bastion got. Nothing waits past the turn, nor beyond WAITING_LENGTH.
+ *
+ * Losing what a tool returned from search is worse than finding a passage twice: a result is a copy
+ * only when at least half of it is Bastion's answer. So two things may stay searchable: a reworked
+ * or partial copy of a memory answer that an ACP agent shows under a title of its own, and the
+ * call to a memory tool that such an agent tells of more than a moment before Bastion gets it.
  *
  * Pure code, no storage: `write` receives what is to be recorded.
  */
@@ -35,10 +42,26 @@ const REMEMBERED_TURNS = 4;
 
 /** Below this many letters and digits a text proves nothing by itself: many tools say "done". */
 const TELLING_LENGTH = 16;
-/** From this many on, a passage of an answer is a copy of it whatever its share of the answer. */
+/** From this many on, a passage of an answer can be a copy of it whatever its share of the answer. */
 const PASSAGE_LENGTH = 64;
 /** The part of an answer looked for to find where a shortened copy starts or ends. */
 const ANCHOR_LENGTH = 32;
+
+/**
+ * An output longer than this many times an answer, and LAYOUT_LENGTH, cannot be half made of it and
+ * is not compared: comparing megabytes would hold the app. The letters of an answer take at most
+ * six times their length when JSON escapes each one, the most any wrapping seen adds.
+ */
+const COMPARED_TIMES = 8;
+/** What an agent may put around an answer too short to be measured by its own length. */
+const LAYOUT_LENGTH = 1_000;
+/** Arguments up to this length are kept once their call is recorded, to tell its result by. */
+const KEPT_ARGUMENTS_LENGTH = 4_000;
+/**
+ * How much text of a turn may wait to be told from Bastion's, in characters. A memory answer has
+ * 24,000 at most, so this holds every copy worth waiting for; beyond it, the largest is recorded.
+ */
+export const WAITING_LENGTH = 4_000_000;
 
 /** The time and provider of an item when it arrived: it may be recorded a moment later. */
 export interface NativeToolStamp {
@@ -88,7 +111,10 @@ interface OwnCall {
 /** A native call and its result, as far as they arrived. */
 interface NativeCall {
   name: string;
+  /** What the tool was given; null once the comparison is over or when it is too long to keep. */
   input: unknown;
+  /** The native call does not say what the tool was given, so nothing speaks against it. */
+  silent: boolean;
   /** Not recorded yet. */
   call: { item: NativeToolCallItem; stamp: NativeToolStamp } | null;
   result: { item: NativeToolResultItem; stamp: NativeToolStamp } | null;
@@ -104,6 +130,8 @@ interface NativeCall {
   essence: string | null;
   waited: boolean;
   timer: NodeJS.Timeout | null;
+  /** The length of what waits of it, as counted in its turn's `waiting`. */
+  waiting: number;
 }
 
 interface Turn {
@@ -113,13 +141,15 @@ interface Turn {
   own: Map<string, OwnCall>;
   native: Map<string, NativeCall>;
   order: number;
+  /** The length of everything that waits. */
+  waiting: number;
 }
 
 /** What tells that a native call is one of Bastion's. */
 interface Likeness {
   named: boolean;
   sameArguments: boolean;
-  /** The native call does not say what the tool was given, so nothing speaks against it. */
+  /** See NativeCall. */
   silent: boolean;
 }
 
@@ -155,6 +185,7 @@ export class NativeToolCapture {
         native.calledAt = ++turn.order;
         native.name = item.name;
         native.input = item.input;
+        native.silent = isSilent(item.input);
         native.call = { item, stamp };
       } else {
         if (native.resultSeen) continue;
@@ -166,6 +197,7 @@ export class NativeToolCapture {
       this.#settle(botId, turn, native);
       if (native.call || native.result) this.#wait(botId, turn, native);
     }
+    this.#limitWaiting(botId, turn);
   }
 
   /** The agent called one of Bastion's tools. Call it before that call is recorded. */
@@ -224,7 +256,14 @@ export class NativeToolCapture {
     }
     let turn = turns.get(turnId);
     if (!turn) {
-      turn = { id: turnId, holds: holds ?? true, own: new Map(), native: new Map(), order: 0 };
+      turn = {
+        id: turnId,
+        holds: holds ?? true,
+        own: new Map(),
+        native: new Map(),
+        order: 0,
+        waiting: 0,
+      };
       turns.set(turnId, turn);
       for (const [id, oldest] of turns) {
         if (turns.size <= REMEMBERED_TURNS) break;
@@ -255,6 +294,26 @@ export class NativeToolCapture {
       }
     }, this.#graceMs);
     native.timer.unref?.();
+    turn.waiting -= native.waiting;
+    native.waiting =
+      lengthWithin(native.call?.item.input, WAITING_LENGTH + 1) +
+      (native.result?.item.output.length ?? 0);
+    turn.waiting += native.waiting;
+  }
+
+  /**
+   * Records as native what is too much to wait, the largest first: a copy of a memory answer is
+   * small, so it is the last to go.
+   */
+  #limitWaiting(botId: string, turn: Turn): void {
+    while (turn.waiting > WAITING_LENGTH) {
+      let largest: NativeCall | null = null;
+      for (const native of turn.native.values()) {
+        if (native.waiting > (largest?.waiting ?? 0)) largest = native;
+      }
+      if (!largest) return;
+      this.#write(botId, turn, largest, "search", "search");
+    }
   }
 
   /**
@@ -274,7 +333,7 @@ export class NativeToolCapture {
       // never Bastion's; another's is recorded once it is clear that it is none.
       const alike = this.#alike(turn, native);
       if (alike.length === 0) {
-        if (passed && (!turn.holds || !isSilent(native.input))) {
+        if (passed && (!turn.holds || !native.silent)) {
           this.#write(botId, turn, native, "search", "search");
         }
         return;
@@ -308,7 +367,7 @@ export class NativeToolCapture {
     if (!passed) return;
     const undecided = this.#alike(turn, native).some(({ own }) => own.answer === null);
     // A call that says nothing of what it was given may still be the next one Bastion gets.
-    const mayBeNext = cleared && !native.waited && isSilent(native.input);
+    const mayBeNext = cleared && !native.waited && native.silent;
     if (turn.holds && (undecided || mayBeNext)) return;
     this.#write(botId, turn, native, "search", "search");
   }
@@ -343,6 +402,15 @@ export class NativeToolCapture {
     native.call = null;
     native.result = null;
     native.essence = null;
+    turn.waiting -= native.waiting;
+    native.waiting = 0;
+    // Files are written through arguments: megabytes that the turn need not keep.
+    if (
+      native.resultSeen ||
+      lengthWithin(native.input, KEPT_ARGUMENTS_LENGTH + 1) > KEPT_ARGUMENTS_LENGTH
+    ) {
+      native.input = null;
+    }
     for (const { part, visibility } of waiting) {
       if (!part || visibility === "drop") continue;
       this.#options.write(botId, {
@@ -360,6 +428,7 @@ function newNativeCall(): NativeCall {
   return {
     name: "",
     input: null,
+    silent: true,
     call: null,
     result: null,
     callSeen: false,
@@ -371,6 +440,7 @@ function newNativeCall(): NativeCall {
     essence: null,
     waited: false,
     timer: null,
+    waiting: 0,
   };
 }
 
@@ -379,15 +449,38 @@ function stopWaiting(native: NativeCall): void {
   native.timer = null;
 }
 
+/** The length of the texts in a value, counted no further than `limit`. */
+function lengthWithin(value: unknown, limit: number): number {
+  if (typeof value === "string") return Math.min(value.length, limit);
+  if (typeof value !== "object" || value === null) return 1;
+  let length = 1;
+  for (const [key, held] of Object.entries(value)) {
+    if (length >= limit) break;
+    length += key.length + lengthWithin(held, limit - length);
+  }
+  return Math.min(length, limit);
+}
+
 // --- Likeness ------------------------------------------------------------------------------------
 
-const MEMORY_NAME = /bastion[_-]memory/i;
+/**
+ * `bastion_memory` as the name of a tool or of its server: alone, or before one of its tools. Not
+ * a file or a folder called like it, which a title may name (`bastion_memory.md`).
+ */
+const MEMORY_NAME =
+  /bastion[_-]memory(?:__\w|[_.:/-]{1,2}(?:search|open|timeline)(?!\w|\.\w)|(?![\w/\\-]|\.\w))/i;
 /** A field of the arguments that is a tool's name, for an agent whose one tool calls the others. */
 const TOOL_NAME_FIELD = /^[\w.:/-]{1,120}$/;
 
-/** What the call calls itself: its name, and the tool named in its arguments. */
+/** What the call calls itself: its name, and the title an ACP agent shows beside it. */
+function titlesOf(native: NativeCall): string[] {
+  const title = native.silent && isRecord(native.input) ? native.input.title : null;
+  return typeof title === "string" ? [native.name, title] : [native.name];
+}
+
+/** The same, and the tool named in its arguments. */
 function namesOf(native: NativeCall): string[] {
-  const names = [native.name];
+  const names = titlesOf(native);
   if (isRecord(native.input)) {
     for (const value of Object.values(native.input)) {
       if (typeof value === "string" && TOOL_NAME_FIELD.test(value)) names.push(value);
@@ -396,9 +489,9 @@ function namesOf(native: NativeCall): string[] {
   return names;
 }
 
+/** Never the arguments: a call that is given the name reads or looks for something called so. */
 function namesMemory(native: NativeCall): boolean {
-  if (MEMORY_NAME.test(native.name)) return true;
-  return namesOf(native).some((name) => /(^|[^A-Za-z0-9])bastion_memory(__|\.)\w+$/.test(name));
+  return titlesOf(native).some((name) => MEMORY_NAME.test(name));
 }
 
 /** The fields the ACP adapter fills when the agent does not say what the tool was given. */
@@ -410,12 +503,12 @@ function isSilent(input: unknown): boolean {
 }
 
 function likenessOf(native: NativeCall, own: OwnCall): Likeness {
-  const { namespace, tool } = own.call;
+  const { namespace, tool, memory } = own.call;
   const names = namespace ? [`${namespace}__${tool}`, `${namespace}.${tool}`] : [tool];
   return {
-    named: namesOf(native).some((name) => holdsToolName(name, names)),
+    named: (memory ? titlesOf(native) : namesOf(native)).some((name) => holdsToolName(name, names)),
     sameArguments: hasArguments(native.input, own.call.arguments),
-    silent: isSilent(native.input),
+    silent: native.silent,
   };
 }
 
@@ -454,12 +547,18 @@ function sameFields(left: Record<string, unknown>, right: Record<string, unknown
 
 // --- Copies --------------------------------------------------------------------------------------
 
-/** Whether a native result is the answer Bastion gave to this call, shown again by the provider. */
+/**
+ * Whether a native result is the answer Bastion gave to this call, shown again by the provider: the
+ * same call by its name and arguments, or a result at least half of which is that answer. The same
+ * for a memory answer: a file that quotes what a search found is not a copy of the search.
+ */
 function isCopy(native: NativeCall, own: OwnCall, likeness: Likeness): boolean {
   if (own.answer === null || !native.result) return false;
   if (likeness.named && likeness.sameArguments) return true;
+  const { output: shown } = native.result.item;
+  if (shown.length > own.answer.length * COMPARED_TIMES + LAYOUT_LENGTH) return false;
   own.essence ??= essence(own.answer);
-  native.essence ??= essence(native.result.item.output);
+  native.essence ??= essence(shown);
   const answer = own.essence;
   const output = native.essence;
   if (!answer || !output) return false;
@@ -473,10 +572,9 @@ function isCopy(native: NativeCall, own: OwnCall, likeness: Likeness): boolean {
       (likeness.silent && native.calledAt < own.calledAt && native.resultAt > own.answeredAt)
     );
   }
-  // The whole answer inside what the agent wraps it in. What a memory lookup gave is never
-  // searchable again, however much stands around it.
+  // The whole answer inside what the agent wraps it in.
   if (answer.length >= TELLING_LENGTH && output.includes(answer)) {
-    return own.call.memory || answer.length * 2 >= output.length;
+    return answer.length * 2 >= output.length;
   }
   // A part of the answer: the agent shows only some of it.
   if (output.length >= TELLING_LENGTH && answer.includes(output)) {
@@ -485,8 +583,7 @@ function isCopy(native: NativeCall, own: OwnCall, likeness: Likeness): boolean {
   }
   // The start of the answer, its end or both, beside a note that it was cut short.
   const covered = sharedEnds(output, answer);
-  if (covered < PASSAGE_LENGTH) return false;
-  return own.call.memory || covered * 2 >= output.length;
+  return covered >= PASSAGE_LENGTH && covered * 2 >= output.length;
 }
 
 /** How much of the output is the start and the end of the answer. */
@@ -509,7 +606,8 @@ function sharedEnds(output: string, answer: string): number {
 
 /**
  * The letters and digits of a text. The same answer comes back wrapped in JSON, once or more, with
- * its quotes and line breaks escaped, or laid out in another way: none of that is compared.
+ * its quotes and line breaks escaped, as HTML, or laid out in another way: none of that is
+ * compared.
  */
 function essence(text: string): string {
   return (
@@ -519,6 +617,8 @@ function essence(text: string): string {
       .replace(/\\(?:u([0-9a-fA-F]{4})|[nrtbf])/g, (_escape, code: string | undefined) =>
         code ? String.fromCharCode(Number.parseInt(code, 16)) : "",
       )
+      // The five basic HTML entities all stand for punctuation, also when escaped again.
+      .replace(/&(?:amp;)*(?:amp|lt|gt|quot|apos|#0?39|#x27);/gi, "")
       .replace(/[^\p{L}\p{N}]+/gu, "")
   );
 }
