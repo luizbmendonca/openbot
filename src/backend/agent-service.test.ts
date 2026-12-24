@@ -44,6 +44,8 @@ import { WorkflowStore } from "./workflow-store";
 let root: string;
 let logPath: string;
 let service: AgentService | null = null;
+/** What a test started beside the service and writes on its own: awaited once the service stops. */
+let settleWriters: (() => Promise<void>) | null = null;
 const originalCodexPath = process.env.OPENBOT_CODEX_PATH;
 const originalClaudePath = process.env.OPENBOT_CLAUDE_PATH;
 const originalCopilotPath = process.env.OPENBOT_COPILOT_PATH;
@@ -64,6 +66,10 @@ beforeEach(async () => {
 afterEach(async () => {
   await service?.stop();
   service = null;
+  // A workflow's state and a step's chat reach the disk after they change in memory. Let them land
+  // before the folder is removed: a file written during the removal makes it fail (ENOTEMPTY).
+  await settleWriters?.();
+  settleWriters = null;
   if (originalCodexPath === undefined) delete process.env.OPENBOT_CODEX_PATH;
   else process.env.OPENBOT_CODEX_PATH = originalCodexPath;
   if (originalClaudePath === undefined) delete process.env.OPENBOT_CLAUDE_PATH;
@@ -2530,6 +2536,11 @@ describe.sequential("AgentService workflow steps (Codex)", () => {
       botExists: (botId) => agent.isAgent(botId),
       steps: agent.attachWorkflowSteps(chats),
     });
+    const started = workflows;
+    settleWriters = async () => {
+      await started.stop();
+      await chats.flush();
+    };
     const events: AgentEvent[] = [];
     agent.on("event", (event) => events.push(event));
     await agent.initialize();
