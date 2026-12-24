@@ -10,8 +10,10 @@ remote conversation store.
 - `~/OpenBot/Downloads` contains files downloaded by the embedded browser.
 - `~/Library/Application Support/OpenBot` contains agent metadata, message queues, attachment drafts,
   the shared browser profile, cookies, and application preferences.
-- `memory/` in that same folder contains the memory record of each agent and of each standalone thread.
-  See [Agent memory](#agent-memory).
+- `memory/` in that same folder contains the memory record of each agent and of each standalone thread,
+  with its notebook. See [Agent memory](#agent-memory).
+- `memory-work.json`, also there, contains the settings of [memory upkeep](#memory-upkeep) and what it
+  used in the day: agent ids, model names, times and counts, never a text or an agent's name.
 - `~/.codex` is owned by Codex CLI and contains its login and thread data. OpenBot does not copy or
   manage Codex credentials.
 - `~/.claude` is owned by Claude CLI and contains its login and session data. OpenBot does not copy
@@ -36,8 +38,9 @@ agent can search it later. The record is one database file per agent or thread:
   it.
 - **A secret that a command prints stays in the record**, and in backups made after that. The same
   goes for a password or key you type in a message. If that happens, change the secret.
-- It stays on your computer. What an agent finds when it searches its own record goes to its provider,
-  like the rest of its conversation.
+- The file stays on your computer. Parts of it go to the agent's provider: what the agent finds when it
+  searches its own record, its [notebook](#notebook), the [resume notice](#resume-notice), and the
+  excerpts that [memory upkeep](#memory-upkeep) sends.
 - A backup includes it, unless that record is over 1 GB or cannot be copied; OpenBot then tells you.
   So do the automatic copies made before an update, unless memory is over 200 MB or cannot be copied,
   and the folders a restore sets aside.
@@ -45,6 +48,89 @@ agent can search it later. The record is one database file per agent or thread:
   them too if you want nothing to remain.
 
 [docs/PROFILE.md](docs/PROFILE.md) lists every file and copy.
+
+### Notebook
+
+Each agent and each standalone thread also has a small notebook of decisions, facts and commitments
+(something promised for a date).
+
+- Each note is one short text with its dates, the exact words it rests on, and which entry of the
+  record they come from.
+- The agent can write and change notes, for example when you ask it to remember something. Memory upkeep
+  can add, replace and withdraw notes too. The app has no list of the notes: ask the agent for them.
+- The notebook is in the same file as the record, so what is said above about backups, copies and
+  encryption holds for it too. A note that was replaced, was withdrawn or has expired stays in the file
+  as a past one. Deleting the agent or the thread removes the notebook with the record.
+- It goes to the agent's provider as part of the agent's turns: the notes in force, as many as fit, in a
+  new session and after an interruption; between those, what changed; and commitments that are due or
+  overdue.
+
+### Resume notice
+
+After an interruption, OpenBot puts a notice before the next message the agent gets. An interruption is
+when the provider compacts the conversation or stops during a turn, OpenBot is closed and opened again,
+the provider's session is lost, or you switch the agent to another provider. Gemini and Grok do not say
+that they compacted: OpenBot guesses it from the use they report. A message that starts with `/` goes
+without the notice, and so does one for which it is not ready in time; a later message then carries it.
+When Codex or Claude compacts in the middle of a turn, OpenBot can also give the notice during that turn.
+
+- OpenBot builds it from the agent's record on your computer, without a model. It holds what happened,
+  your latest requests, the actions the agent already took with the start of their results, and what
+  was left open.
+- It goes to the agent's provider with the message. The conversation on screen does not show it.
+- **After a switch, the new provider gets it.** It then carries short excerpts of what the agent's tools
+  were given and returned under the earlier provider, up to 110 characters of each. The notebook goes to
+  the new provider too, with the start of the words its notes rest on.
+
+The notebook and the resume notice have no switch of their own. Deleting the agent does not take
+back what was already sent to the provider.
+
+### Memory upkeep
+
+While an agent is idle, OpenBot can read what was said since the last time and update the agent's
+notebook. For this it sends excerpts of the conversation to a model of the agent's own provider, usually a
+small one, in a request of its own, outside the conversation. **It is on by default.**
+
+**When.** After you wrote something new and nothing was recorded for the agent for five minutes, with no
+work under way or waiting for it. If a message comes for the agent during a request, OpenBot cuts the
+request off and takes no notes from it; the same excerpts can be sent again later. A request that fails is
+tried again too, and after three failures OpenBot leaves those excerpts out.
+
+**What is sent.** Your messages, the agent's answers, what other agents, routines and research sent it, and
+the agent's tool calls with their results. A message is cut at 8,000 characters and anything else at 2,000,
+with about 24,000 in one request; the rest waits for another one. The notes in force and those that start
+later go with them, as many as fit in 6,000 characters. Tool calls and results recorded under another
+provider are left out, but the text of a note made from one still goes. **OpenBot does not remove private
+text from the excerpts**: a password you typed in a message can be in them.
+
+**To whom.** The agent's current provider, and nobody else, with this model:
+
+| Provider | Model |
+| --- | --- |
+| Codex | Luna (`gpt-5.6-luna`) |
+| Claude | Claude Haiku 4.5 |
+| GitHub Copilot | The one with the lowest billing multiplier, or Auto when none is known |
+| Gemini | The first listed with "flash" in its name |
+| Grok | The first listed with "fast" or "mini" in its name |
+
+When the provider does not offer such a model, OpenBot uses the agent's own, which may cost more.
+
+**What it costs.** Your provider counts this use like any other use of your account. **Daily limit** is one
+total for all agents and threads, counted in tokens sent and received: 100,000 a day unless you choose
+50,000, 200,000 or 500,000. OpenBot starts a request only when what it expects to use fits in what is left
+of the day. One request can use more than expected, so a day can end over the limit. The count is an
+estimate, which can be too low, when the provider does not report its use: always with Gemini and Grok, and
+with the others when a request is cut off. The screen then says "about". The limit does not cover the
+notebook and the resume notice, which are part of the agent's turns.
+
+**How to turn it off.** Open an agent's **Context** tab and, under **Memory upkeep**, switch off **Keep
+notes up to date in the background**. The switch is for all your agents and threads. Turning it off also
+cuts off a request under way. Notes you ask an agent for work either way. What was said while it was off is
+not sent later, when you turn it on again; neither is what was said before OpenBot had memory upkeep. Notes
+made in the meantime are part of the notebook and go with the next request.
+
+A backup includes `memory-work.json`, and so do the automatic copies made before an update. When you delete
+an agent or a thread, its id leaves that file; what it used that day stays in the count.
 
 ## Network connections
 
@@ -64,6 +150,8 @@ Network traffic may also occur when:
 
 - the local Codex App Server connects to OpenAI;
 - the local Claude Agent SDK connects to Anthropic through Claude CLI;
+- [memory upkeep](#memory-upkeep) sends excerpts of a conversation to that agent's own provider while the
+  agent is idle;
 - you or an agent visits a page in the embedded browser;
 - a locally installed Codex plugin connects to its service;
 - an installed build checks GitHub Releases for updates;
@@ -87,13 +175,15 @@ any plugin safety hand-offs remain controlled by macOS and that plugin.
 
 ## Exports
 
-The account menu can save a backup: a local ZIP containing agent profiles, conversation snapshots,
-agent memory, queues, email history, managed message attachments, and agent workspace files. It is not
-encrypted. It intentionally excludes CLI credentials, browser cookies, the Gmail app password, and the
-access of servers connected directly.
+The account menu can save a backup: a local ZIP containing agent profiles, conversation snapshots, agent
+memory with its notebooks, the settings and daily use of memory upkeep, queues, email history, managed
+message attachments, and agent workspace files. It is not encrypted. It intentionally excludes CLI
+credentials, browser cookies, the Gmail app password, and the access of servers connected directly.
 
 The diagnostics export contains application and CLI versions, capability states, aggregate queue
-counts, and four numbers about agent memory: records, events, bytes, and records that could not be read. It contains no conversations, visited URLs, account email, file contents, or local file paths.
+counts, and six numbers about agent memory: records, events, notes, bytes, records that could not be read,
+and today's runs of memory upkeep. It contains no conversations, text of notes, visited URLs, account
+email, file contents, or local file paths.
 
 ## Delete your data
 

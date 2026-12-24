@@ -26,12 +26,19 @@ messaging in one desktop app.
   open. See [docs/WORKFLOWS.md](docs/WORKFLOWS.md).
 - A persistent embedded browser that agents can open, inspect, and control.
 - Optional Computer Use integration for macOS through a locally installed Codex plugin.
+- Agent memory on your computer: a searchable record of each conversation, a notebook of decisions,
+  facts and commitments, and a notice that tells the agent where it was after an interruption. While an
+  agent is idle, memory upkeep can add notes to its notebook, usually with a small model of the agent's own
+  provider. It is on by default, has a daily limit, and can be turned off. See
+  [Privacy](PRIVACY.md#agent-memory).
 - Per-agent model, reasoning, profile, notification, browser, and panel state.
 - Complete local backup and restore from the account menu.
 - No OpenBot cloud backend, account system, telemetry service, or copied CLI credentials.
 
 OpenBot is local-first, not offline-only. Codex connects to OpenAI, Claude connects to Anthropic,
-visited pages use the network, and installed plugins may connect to their own services.
+visited pages use the network, and installed plugins may connect to their own services. Memory upkeep
+sends excerpts of an agent's conversation to that agent's own provider in the background: see
+[what it sends, what it costs and how to turn it off](PRIVACY.md#memory-upkeep).
 
 ## Install
 
@@ -170,8 +177,9 @@ SolidJS renderer
 - `~/OpenBot/Shared` — files intentionally shared between agents.
 - `~/OpenBot/Downloads` — embedded-browser downloads.
 - Electron `userData` (`~/Library/Application Support/OpenBot`) — bot metadata, queues, drafts,
-  routines, workflows, research, email sends, attachment indexes, and agent memory, a record of each
-  conversation. See [docs/PROFILE.md](docs/PROFILE.md).
+  routines, workflows, research, email sends, attachment indexes, and agent memory: a record of each
+  conversation with the agent's notebook, and the settings and daily use of memory upkeep. See
+  [docs/PROFILE.md](docs/PROFILE.md).
 - `~/.codex` — login and thread history managed exclusively by Codex CLI.
 - `~/.claude` — login and session history managed exclusively by Claude CLI.
 
