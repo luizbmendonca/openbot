@@ -25,6 +25,11 @@ export interface NativeToolCallItem {
   name: string;
   /** The arguments as the provider gave them; null when it gave none. */
   input: unknown;
+  /**
+   * What an ACP agent says the call does (`execute`, `read`), when `name` is only its title and
+   * the input does not hold the kind itself. See `isAcpTitleToolName`.
+   */
+  kind?: string;
 }
 
 /** What a provider-native tool returned. An interrupted call has none. */
@@ -973,7 +978,17 @@ export function acpNativeToolCall(state: AcpToolCallState): NativeToolCallItem {
         ...(state.kind ? { kind: state.kind } : {}),
         ...(state.locations?.length ? { locations: state.locations } : {}),
       };
-  return nativeToolCall(state.toolCallId, state.name || state.title || state.kind, input);
+  const call = nativeToolCall(state.toolCallId, state.name || state.title || state.kind, input);
+  const titled = !state.name && state.title && state.kind && hasValue(state.rawInput);
+  return titled ? { ...call, kind: state.kind } : call;
+}
+
+/**
+ * Whether the title of an ACP call may be the name of its tool: a call the agent gives a kind is
+ * titled by what it does (`grep -rn name src/`), and a name in it is only its subject.
+ */
+export function isAcpTitleToolName(kind: unknown): boolean {
+  return kind === undefined || kind === null || kind === "other";
 }
 
 /**
@@ -1020,7 +1035,7 @@ export function isOwnAcpToolCall(state: AcpToolCallState, own: AcpOwnTools): boo
     prefixes.some((prefix) => text.startsWith(prefix) && names.has(text.slice(prefix.length)));
   if (state.name) return isOwnName(state.name);
   if (isOwnName(state.toolCallId.replace(/(?:-\d+){1,2}$/, ""))) return true;
-  if (state.kind !== undefined && state.kind !== "other") return false;
+  if (!isAcpTitleToolName(state.kind)) return false;
   const title = state.title?.trim() ?? "";
   if (!title) return false;
   const mark = ` (${own.server} MCP Server)`;

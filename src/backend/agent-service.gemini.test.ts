@@ -554,7 +554,10 @@ describe.sequential("AgentService with Gemini", () => {
     await service.sendMessage({ botId: "scout", text: "Hello" });
     await waitFor(() => service?.listQueue("scout").deliveries[0]?.status === "completed");
     const threadId = store.list().find((bot) => bot.id === "scout")?.threadId;
-    expect(await readdir(join(root, "acp"))).toEqual([`${threadId}.json`]);
+    // The end of the turn is told before its ledger is saved: until then a temporary file is there.
+    await expect
+      .poll(() => readdir(join(root, "acp")), { interval: 10, timeout: 3_000 })
+      .toEqual([`${threadId}.json`]);
     await service.deleteBot("scout");
     expect(await readdir(join(root, "acp"))).toEqual([]);
   });

@@ -2,6 +2,7 @@ import { isRecord } from "../protocol";
 import type { MemoryVisibility } from "./events";
 import {
   holdsToolName,
+  isAcpTitleToolName,
   type NativeToolCallItem,
   type NativeToolItem,
   type NativeToolResultItem,
@@ -59,9 +60,12 @@ const LAYOUT_LENGTH = 1_000;
 const KEPT_ARGUMENTS_LENGTH = 4_000;
 /**
  * How much text of a turn may wait to be told from Bastion's, in characters. A memory answer has
- * 24,000 at most, so this holds every copy worth waiting for; beyond it, the largest is recorded.
+ * 24,000 at most, so this holds every copy worth waiting for; beyond it, what came first is
+ * recorded as native.
  */
 export const WAITING_LENGTH = 4_000_000;
+/** What is longer than this cannot be a copy of a memory answer: see COMPARED_TIMES. */
+const LARGEST_COPY_LENGTH = 24_000 * COMPARED_TIMES + LAYOUT_LENGTH;
 
 /** The time and provider of an item when it arrived: it may be recorded a moment later. */
 export interface NativeToolStamp {
@@ -111,6 +115,8 @@ interface OwnCall {
 /** A native call and its result, as far as they arrived. */
 interface NativeCall {
   name: string;
+  /** What the call calls itself: see `titlesOf`. */
+  titles: string[];
   /** What the tool was given; null once the comparison is over or when it is too long to keep. */
   input: unknown;
   /** The native call does not say what the tool was given, so nothing speaks against it. */
@@ -186,12 +192,14 @@ export class NativeToolCapture {
         native.name = item.name;
         native.input = item.input;
         native.silent = isSilent(item.input);
+        native.titles = titlesOf(item, native.silent);
         native.call = { item, stamp };
       } else {
         if (native.resultSeen) continue;
         native.resultSeen = true;
         native.resultAt = ++turn.order;
         native.name ||= item.name ?? "";
+        if (!native.callSeen) native.titles = [native.name];
         native.result = { item, stamp };
       }
       this.#settle(botId, turn, native);
@@ -302,17 +310,16 @@ export class NativeToolCapture {
   }
 
   /**
-   * Records as native what is too much to wait, the largest first: a copy of a memory answer is
-   * small, so it is the last to go.
+   * Records as native what is too much to wait, the oldest first. What is small enough to be a copy
+   * of a memory answer goes on waiting for as long as it is not itself too much.
    */
   #limitWaiting(botId: string, turn: Turn): void {
     while (turn.waiting > WAITING_LENGTH) {
-      let largest: NativeCall | null = null;
-      for (const native of turn.native.values()) {
-        if (native.waiting > (largest?.waiting ?? 0)) largest = native;
-      }
-      if (!largest) return;
-      this.#write(botId, turn, largest, "search", "search");
+      const waiting = [...turn.native.values()].filter((native) => native.waiting > 0);
+      const oldest =
+        waiting.find((native) => native.waiting > LARGEST_COPY_LENGTH) ?? waiting.at(0);
+      if (!oldest) return;
+      this.#write(botId, turn, oldest, "search", "search");
     }
   }
 
@@ -405,6 +412,7 @@ export class NativeToolCapture {
     turn.waiting -= native.waiting;
     native.waiting = 0;
     // Files are written through arguments: megabytes that the turn need not keep.
+    // Accepted limit: without them a short answer told late may be recorded a second time.
     if (
       native.resultSeen ||
       lengthWithin(native.input, KEPT_ARGUMENTS_LENGTH + 1) > KEPT_ARGUMENTS_LENGTH
@@ -427,6 +435,7 @@ export class NativeToolCapture {
 function newNativeCall(): NativeCall {
   return {
     name: "",
+    titles: [],
     input: null,
     silent: true,
     call: null,
@@ -464,24 +473,45 @@ function lengthWithin(value: unknown, limit: number): number {
 // --- Likeness ------------------------------------------------------------------------------------
 
 /**
- * `bastion_memory` as the name of a tool or of its server: alone, or before one of its tools. Not
- * a file or a folder called like it, which a title may name (`bastion_memory.md`).
+ * The memory namespace as a provider writes it: `bastion_memory`, alone, or after `mcp` or the
+ * name Bastion's MCP server has in an ACP session.
  */
-const MEMORY_NAME =
-  /bastion[_-]memory(?:__\w|[_.:/-]{1,2}(?:search|open|timeline)(?!\w|\.\w)|(?![\w/\\-]|\.\w))/i;
+const MEMORY_SERVER = String.raw`(?:mcp[_./:]{1,2})?(?:bastion(?:-app(?:-\d+)?)?[_./:]{1,2})?bastion[_-]memory`;
+/**
+ * Exactly that as the name of a tool or of its server: before a tool anywhere in the text, alone
+ * only where the text starts or as the server's mark. Not a longer name that holds it
+ * (`my_bastion_memory`), nor a file or a folder called like it (`bastion_memory.md`), nor a text
+ * that only mentions it (`grep -rn bastion_memory src/`).
+ */
+const MEMORY_NAME = new RegExp(
+  [
+    String.raw`(?<![\w./\\-])${MEMORY_SERVER}(?:__\w+|[_.:/-]{1,2}(?:search|open|timeline))(?![\w/\\]|\.\w)`,
+    String.raw`^[\s@"'\x60(\[]*${MEMORY_SERVER}(?![\w/\\-]|\.\w)`,
+    String.raw`\(${MEMORY_SERVER} MCP Server\)\s*$`,
+  ].join("|"),
+  "i",
+);
 /** A field of the arguments that is a tool's name, for an agent whose one tool calls the others. */
 const TOOL_NAME_FIELD = /^[\w.:/-]{1,120}$/;
 
-/** What the call calls itself: its name, and the title an ACP agent shows beside it. */
-function titlesOf(native: NativeCall): string[] {
-  const title = native.silent && isRecord(native.input) ? native.input.title : null;
-  return typeof title === "string" ? [native.name, title] : [native.name];
+/**
+ * What the call calls itself: its name, and the title an ACP agent shows beside it. A title counts
+ * only for a call without a kind, also when the adapter gives it as the name.
+ */
+function titlesOf(call: NativeToolCallItem, silent: boolean): string[] {
+  // A silent input is what the adapter wrote of the call: its title and its kind.
+  const said = silent && isRecord(call.input) ? call.input : {};
+  const title = typeof said.title === "string" ? said.title : null;
+  if (isAcpTitleToolName(call.kind ?? said.kind)) {
+    return title === null ? [call.name] : [call.name, title];
+  }
+  return call.kind !== undefined || call.name === title ? [] : [call.name];
 }
 
 /** The same, and the tool named in its arguments. */
 function namesOf(native: NativeCall): string[] {
-  const names = titlesOf(native);
-  if (isRecord(native.input)) {
+  const names = [...native.titles];
+  if (!native.silent && isRecord(native.input)) {
     for (const value of Object.values(native.input)) {
       if (typeof value === "string" && TOOL_NAME_FIELD.test(value)) names.push(value);
     }
@@ -491,7 +521,7 @@ function namesOf(native: NativeCall): string[] {
 
 /** Never the arguments: a call that is given the name reads or looks for something called so. */
 function namesMemory(native: NativeCall): boolean {
-  return titlesOf(native).some((name) => MEMORY_NAME.test(name));
+  return native.titles.some((name) => MEMORY_NAME.test(name));
 }
 
 /** The fields the ACP adapter fills when the agent does not say what the tool was given. */
@@ -505,8 +535,9 @@ function isSilent(input: unknown): boolean {
 function likenessOf(native: NativeCall, own: OwnCall): Likeness {
   const { namespace, tool, memory } = own.call;
   const names = namespace ? [`${namespace}__${tool}`, `${namespace}.${tool}`] : [tool];
+  const given = memory ? native.titles.filter((name) => MEMORY_NAME.test(name)) : namesOf(native);
   return {
-    named: (memory ? titlesOf(native) : namesOf(native)).some((name) => holdsToolName(name, names)),
+    named: given.some((name) => holdsToolName(name, names)),
     sameArguments: hasArguments(native.input, own.call.arguments),
     silent: native.silent,
   };
@@ -551,6 +582,7 @@ function sameFields(left: Record<string, unknown>, right: Record<string, unknown
  * Whether a native result is the answer Bastion gave to this call, shown again by the provider: the
  * same call by its name and arguments, or a result at least half of which is that answer. The same
  * for a memory answer: a file that quotes what a search found is not a copy of the search.
+ * Accepted limit: each answer is measured alone, so a result of several joined stays searchable.
  */
 function isCopy(native: NativeCall, own: OwnCall, likeness: Likeness): boolean {
   if (own.answer === null || !native.result) return false;

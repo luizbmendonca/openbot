@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { extname } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { type AcpCliInfo, nodeCliSpawnEnv } from "./cli";
+import { loopbackDirectEnv } from "./loopback-env";
 import { isRecord, type RequestId } from "./protocol";
 
 /**
@@ -206,7 +207,7 @@ export class AcpRpcPeer {
  * never recorded.
  */
 export const defaultAcpTransportFactory: AcpTransportFactory = (cli, extraEnv = {}) => {
-  const env = { ...nodeCliSpawnEnv(cli.executable), ...extraEnv };
+  const env = loopbackDirectEnv({ ...nodeCliSpawnEnv(cli.executable), ...extraEnv });
   const shim =
     process.platform === "win32" &&
     [".cmd", ".bat"].includes(extname(cli.executable).toLowerCase());

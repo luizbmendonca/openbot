@@ -10,7 +10,7 @@ import {
   writeRestorePending,
 } from "../main/profile-backup";
 import { LoopbackMcpBridge } from "./acp-mcp-bridge";
-import { MEMORY_UNAVAILABLE_CODE, MEMORY_UNAVAILABLE_TEXT } from "./memory/agent-memory";
+import { MEMORY_UNAVAILABLE_CODE } from "./memory/agent-memory";
 import { fakeClaudeRuntime, protocolMessages, waitFor } from "./testing/agent-service-fakes";
 import { type Bastion, lookupLines, MemoryBench } from "./testing/memory-bench";
 import {
@@ -324,7 +324,8 @@ describe.sequential("when the bridge fails", () => {
     type: "error",
     botId: "chief",
     code: MEMORY_UNAVAILABLE_CODE,
-    message: MEMORY_UNAVAILABLE_TEXT,
+    message:
+      "Bastion could not give this agent its memory search right now. The conversation continues; the agent may not find what was said earlier.",
   };
 
   it("resumes without it when it cannot start, warns once, and has it back at the next start", async () => {

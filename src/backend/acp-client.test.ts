@@ -1163,6 +1163,20 @@ describe("AcpAgentClient", () => {
       }
     });
 
+    it("removes what an interrupted write left beside a deleted thread's ledger", async () => {
+      for (const remove of [
+        (h: Harness, threadId: string) => h.client.forgetThread(threadId),
+        (_: Harness, threadId: string) => removeAcpLedger(directory(), threadId),
+      ]) {
+        const h = await harness();
+        const threadId = await startThread(h);
+        await writeFile(join(directory(), `${threadId}.json.tmp`), '{"cwd":"/');
+        await remove(h, threadId);
+        expect(await readdir(directory())).toEqual([]);
+        await h.client.stop();
+      }
+    });
+
     it("keeps a replaced session when the app ended while its ledger was written", async () => {
       const agent = new FakeAcpAgent();
       const zero = await harness({ agent });
@@ -1282,6 +1296,7 @@ describe("AcpAgentClient native tools", () => {
           id: SHELL,
           name: "ls -la",
           input: { command: "ls -la", description: "List files" },
+          kind: "execute",
         },
       },
       {
@@ -1446,6 +1461,7 @@ describe("AcpAgentClient native tools", () => {
         id: "call_9",
         name: "Search the web",
         input: { query: "bastion memory" },
+        kind: "fetch",
       },
       {
         type: "toolResult",

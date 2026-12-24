@@ -142,6 +142,7 @@ import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import { MemoryStore } from "./memory";
 import {
   AgentMemory,
+  MEMORY_SEARCH_UNAVAILABLE_TEXT,
   MEMORY_STANDING_INSTRUCTIONS,
   MEMORY_UNAVAILABLE_CODE,
   MEMORY_UNAVAILABLE_TEXT,
@@ -3330,7 +3331,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#memoryRoutesFailed.add(threadId);
     // Nothing of the failure is said: its text can hold the route.
     console.warn("Memory tools unavailable (bridge).");
-    this.#emitError(MEMORY_UNAVAILABLE_CODE, MEMORY_UNAVAILABLE_TEXT, botId);
+    this.#emitError(MEMORY_UNAVAILABLE_CODE, MEMORY_SEARCH_UNAVAILABLE_TEXT, botId);
   }
 
   /**

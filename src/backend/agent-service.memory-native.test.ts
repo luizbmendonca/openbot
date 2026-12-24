@@ -410,6 +410,31 @@ describe.sequential("AgentService native tools in memory", () => {
       expect(memoryErrors(bastion)).toEqual([]);
     });
 
+    it.each([
+      ["without its arguments", {}],
+      ["with its arguments", { rawInput: { command: "grep -rn bastion_memory src/" } }],
+    ])("keeps in search a command whose title mentions the memory, %s", async (_case, given) => {
+      const provider = await bench.provider("gemini");
+      const bastion = await bench.start(provider);
+      await bastion.agent("chief");
+      const acp = provider.acp;
+      if (!acp) throw new Error("No ACP agent.");
+      const id = "run_shell_command-1765700000000-1";
+      const title = "grep -rn bastion_memory src/";
+      acp.onPrompt = async (context) => {
+        await context.update(toolCallStarted(id, { title, kind: "execute", ...given }));
+        await context.update(
+          toolCallChanged(id, { status: "completed", ...text("src/a.ts:12: ZEBRA") }),
+        );
+        return "end_turn";
+      };
+      await bastion.turn("chief", "Look");
+      expect(brief(searchable(await recordAfterStop(bastion)))).toEqual([
+        ["tool_call", title],
+        ["tool_result", title],
+      ]);
+    });
+
     const restarted = async () => bench.start(await bench.provider("gemini"));
 
     it.each([

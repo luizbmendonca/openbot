@@ -1430,10 +1430,13 @@ describe("ACP tool calls", () => {
       id: "run_shell_command-1765700000000-1",
       name: "ls -la",
       input: { command: "ls -la" },
+      // The name is only a title: what the call does is kept beside it.
+      kind: "execute",
     });
     expect(acpNativeToolCall({ ...state, name: "run_shell_command" }).name).toBe(
       "run_shell_command",
     );
+    expect(acpNativeToolCall({ ...state, name: "run_shell_command" })).not.toHaveProperty("kind");
     expect(acpNativeToolCall({ toolCallId: "c", kind: "fetch" }).name).toBe("fetch");
     expect(acpNativeToolCall({ toolCallId: "c" })).toStrictEqual({
       type: "toolCall",

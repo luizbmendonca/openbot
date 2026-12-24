@@ -76,6 +76,12 @@ export const MEMORY_UNAVAILABLE_CODE = "memory_unavailable";
 /** Its text: always the same, with nothing of the conversation or of the failure in it. */
 export const MEMORY_UNAVAILABLE_TEXT =
   "Bastion could not record this conversation in memory. The conversation continues; what is said now may not be searchable later.";
+/**
+ * The text of the same event when only the memory tools cannot be given to the agent's session:
+ * the conversation is still recorded.
+ */
+export const MEMORY_SEARCH_UNAVAILABLE_TEXT =
+  "Bastion could not give this agent its memory search right now. The conversation continues; the agent may not find what was said earlier.";
 /** In the details of a memory tool's result: the record did not answer it. */
 const NOT_CONSULTED = "notConsulted";
 /** How many turns' texts are read from a record at a time. */

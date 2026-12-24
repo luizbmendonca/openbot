@@ -4,6 +4,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CapturedNativeTool, NativeToolCapture, WAITING_LENGTH } from "./native-capture";
+import { type AcpToolCallState, acpNativeToolCall } from "./native-tools";
 
 /** The rules of the comparison by themselves; what a service records is tested with the service. */
 
@@ -166,6 +167,90 @@ describe("the name of the memory tools", () => {
     expect(seen()).toEqual(NATIVE);
   });
 
+  it.each([
+    "mcp__bastion_memory__timeline",
+    "mcp_bastion-app_bastion_memory__open",
+    "mcp_bastion_memory_open",
+    "@bastion_memory/search",
+    "search (bastion_memory MCP Server)",
+    'Tool: bastion_memory.search({"query":"x"})',
+    "bastion_memory - search (MCP)",
+  ])("hides a call that is called %s, of no kind or another", (title) => {
+    for (const kind of [undefined, "other"]) {
+      const toolCallId = `n-${kind}`;
+      capture.items("chief", "t", [acpNativeToolCall({ toolCallId, title, kind })], {
+        at: 1,
+        provider: "gemini",
+      });
+      acp.result(toolCallId, "anything");
+    }
+    expect(seen()).toEqual([...COPY, ...COPY]);
+  });
+
+  /** A call as the ACP adapter tells of it, and its result. */
+  const shown = (state: Omit<AcpToolCallState, "toolCallId">, output = "a real output") => {
+    const call = acpNativeToolCall({ toolCallId: "n", ...state });
+    capture.items("chief", "t", [call], { at: 1, provider: "gemini" });
+    acp.result("n", output);
+    end();
+  };
+
+  it.each([
+    "grep -rn bastion_memory src/",
+    'rg "bastion_memory" docs',
+    "sqlite3 bastion_memory 'select 1'",
+    "psql -d bastion_memory",
+    "grep -rn bastion_memory.search src/",
+    "cat mcp__bastion_memory__search",
+    "Read bastion_memory__notes.md",
+  ])("is not in the title of a call of a kind: %s", (title) => {
+    shown({ title, kind: "execute" });
+    expect(seen()).toEqual(NATIVE);
+    written = [];
+    capture.forget("chief");
+    shown({ title, kind: "execute", rawInput: { command: title } });
+    expect(seen()).toEqual(NATIVE);
+  });
+
+  it("is not in such a title either when the agent searched its memory in the turn", () => {
+    asked();
+    shown({ title: "grep -rn bastion_memory__search src/", kind: "execute" });
+    answered();
+    expect(seen()).toEqual(NATIVE);
+  });
+
+  it("is not a bare mention in the title of a call of no kind", () => {
+    shown({ title: "grep -rn bastion_memory src/" });
+    expect(seen()).toEqual(NATIVE);
+  });
+
+  it("still leaves out of search what a call titled so, of a kind, shows of a memory answer", () => {
+    asked();
+    answered();
+    shown({ title: "bastion_memory__search", kind: "search" }, ANSWER);
+    expect(written.at(-1)?.visibility).toBe("trace");
+  });
+
+  it.each([
+    "my_bastion_memory",
+    "mcp__my_bastion_memory__search",
+    "mcp__bastion_memory_tools__run",
+    "my-bastion_memory.search",
+    "bastion_memory_notes.search",
+  ])("is not a longer one that holds it: %s", (name) => {
+    for (const provider of ["codex", "claude", "copilot", "gemini"]) {
+      written = [];
+      capture.forget("chief");
+      // Also beside a call to the memory given the same.
+      asked({ query: "x" });
+      answered();
+      on(provider).call("n", name, { q: 1 });
+      on(provider).result("n", "a real output");
+      end();
+      expect(seen()).toEqual(NATIVE);
+    }
+  });
+
   it("is not needed for a tool that calls the others: its arguments are Bastion's", () => {
     acp.call("n", "use_tool", {
       tool_name: "bastion_memory__search",
@@ -204,7 +289,7 @@ describe("what waits", () => {
     ]);
   });
 
-  it("is bounded in size: the largest is recorded as native, a copy still waits", () => {
+  it("is bounded in size: the oldest is recorded as native, a copy still waits", () => {
     acp.call("copy", "Working", { title: "Working" });
     asked();
     acp.result("copy", ANSWER);
@@ -215,7 +300,7 @@ describe("what waits", () => {
     expect(seen()).toEqual([]);
     acp.result("n-2", `${part}y`);
     expect(seen()).toEqual(NATIVE);
-    expect(written.map(({ item }) => item.id)).toEqual(["n-2", "n-2:result"]);
+    expect(written.map(({ item }) => item.id)).toEqual(["n-1", "n-1:result"]);
     // There is room again.
     acp.call("n-3", "Reading", { title: "Reading" });
     acp.result("n-3", "z".repeat(WAITING_LENGTH / 4));
@@ -224,6 +309,32 @@ describe("what waits", () => {
     expect(seen().slice(2, 4)).toEqual(COPY);
     end();
     expect(written).toHaveLength(8);
+  });
+
+  it("goes in the order of the turn beyond that size, and nothing is lost", () => {
+    asked();
+    const ids = [0, 1, 2, 3, 4, 5].flatMap((index) => [`n-${index}`, `n-${index}:result`]);
+    for (let index = 0; index < 6; index += 1) {
+      acp.call(`n-${index}`, "Reading", { title: "Reading" });
+      acp.result(`n-${index}`, String(index).repeat(900_000 + index * 1_000));
+    }
+    expect(written.map(({ item }) => item.id)).toEqual(ids.slice(0, 4));
+    end();
+    expect(written.map(({ item }) => item.id)).toEqual(ids);
+    expect(new Set(written.map(({ visibility }) => visibility))).toEqual(new Set(["search"]));
+  });
+
+  it("goes in the order of the turn also when all of it is small enough to be a copy", () => {
+    asked();
+    const count = Math.ceil(WAITING_LENGTH / 150_000) + 2;
+    const ids = Array.from({ length: count }, (_, index) => [`s-${index}`, `s-${index}:result`]);
+    for (const [id = ""] of ids) {
+      acp.call(id, "Reading", { title: "Reading" });
+      acp.result(id, "s".repeat(150_000));
+    }
+    expect(written.map(({ item }) => item.id)).toEqual(ids.slice(0, 3).flat());
+    end();
+    expect(written.map(({ item }) => item.id)).toEqual(ids.flat());
   });
 
   it("is bounded in the size of the arguments too", () => {
@@ -259,6 +370,18 @@ describe("what is kept of a recorded call", () => {
       expect(await kept(provider, "y".repeat(100_000), end)).toBe(false);
     },
   );
+
+  it("is that it says what it was given, also once its long arguments are let go", () => {
+    acp.call("n", "Reading", { path: "a.txt", content: "y".repeat(5_000) });
+    vi.advanceTimersByTime(GRACE_MS);
+    expect(seen()).toEqual([["toolCall", "search"]]);
+    // Bastion's own call falls between the two, with the same short answer.
+    asked();
+    answered("Done.");
+    acp.result("n", "Done.");
+    end();
+    expect(seen()).toEqual(NATIVE);
+  });
 
   it("is its short arguments, until its result came", async () => {
     expect(await kept("gemini", "y", end)).toBe(true);
