@@ -437,18 +437,16 @@ describe.sequential("a session that its provider refuses to resume", () => {
 
 describe.sequential("a Claude session that is gone, which shows only as a failed turn", () => {
   it.each([
-    { exits: true, slow: 0, kind: "agent" },
-    { exits: true, slow: 60, kind: "agent" },
-    { exits: false, slow: 60, kind: "agent" },
-    { exits: true, slow: 0, kind: "thread" },
+    { slow: 0, kind: "agent" },
+    { slow: 60, kind: "agent" },
+    { slow: 0, kind: "thread" },
   ] as const)(
-    "is replaced for the next message (client exits: $exits, start recorded late by $slow, $kind)",
-    async ({ exits, slow, kind }) => {
+    "is replaced for the next message (start recorded late by $slow, $kind)",
+    async ({ slow, kind }) => {
       const provider = await bench.provider("claude");
       if (!provider.claude) throw new Error("No fake Claude.");
       const { botId, lost } = await earlier(provider, kind);
       provider.claude.missing.add(lost);
-      provider.claude.exitsOnMissing = exits;
       if (slow) slowStarts(slow);
 
       const bastion = await bench.start(provider, TRANSCRIPT_ONLY);
@@ -488,7 +486,7 @@ describe.sequential("a Claude session that is gone, which shows only as a failed
     },
   );
 
-  it("lets a message that was waiting go on by itself, not on the client that is exiting", async () => {
+  it("lets a message that was waiting go on by itself, on the client that goes on", async () => {
     const provider = await bench.provider("claude");
     const { lost } = await earlier(provider);
     provider.claude?.missing.add(lost);
@@ -499,7 +497,8 @@ describe.sequential("a Claude session that is gone, which shows only as a failed
     await bastion.agents.setQueuePaused("chief", false);
     await bastion.ended("chief", second.deliveries[0]?.id);
     expect(statusOf(bastion, first.deliveries[0]?.id)).toBe("failed");
-    expect(provider.claude?.clients).toHaveLength(3);
+    // The one before the restart, and the one that lost the session and is still there.
+    expect(provider.claude?.clients).toHaveLength(2);
     const sent = await provider.turnTexts();
     expect(sent).toHaveLength(3);
     expectTranscript(sent[2], NEXT);
@@ -539,7 +538,6 @@ describe.sequential("dropping a Claude session that is gone", () => {
   it("leaves nothing on a client that goes on, however many sessions it lost", async () => {
     const provider = await bench.provider("claude");
     if (!provider.claude) throw new Error("No fake Claude.");
-    provider.claude.exitsOnMissing = false;
     const bastion = await bench.start(provider);
     const botIds = Array.from({ length: 12 }, (_, index) => `agent-${index}`);
     for (const botId of botIds) {
@@ -551,28 +549,27 @@ describe.sequential("dropping a Claude session that is gone", () => {
     for (const botId of botIds) await failedMessage(bastion, "Are you there?", botId);
     await waitFor(() => botIds.every((botId) => bastion.store.find(botId)?.threadId === null));
     expect(provider.claude.client?.listenerCount("exit")).toBe(before);
-    // Each queue goes on by itself after the wait.
+    // Each queue goes on by itself.
     await Promise.all(botIds.map((botId) => bastion.turn(botId, NEXT)));
     expect(provider.claude.client?.listenerCount("exit")).toBe(before);
   });
 
-  it("lets the queue go on as soon as the client exited, without the rest of the wait", async () => {
+  it("lets the queue go on at once: the client does not exit, so nothing waits for it", async () => {
     const provider = await bench.provider("claude");
-    const codex = await bench.provider("codex");
     const { lost } = await earlier(provider);
     provider.claude?.missing.add(lost);
-    const bastion = await bench.start(provider, codex.options);
-    // The wait never ends by itself here: only the exit can end it.
+    const bastion = await bench.start(provider);
+    // A wait begun for the lost session would never end by itself here.
     const after = globalThis.setTimeout;
     let waits = 0;
     vi.spyOn(globalThis, "setTimeout").mockImplementation(((work: () => void, ms?: number) => {
-      const waiting = ms === 1_000 && new Error().stack?.includes("#dropMissingSession");
+      const waiting = new Error().stack?.includes("#dropMissingSession");
       if (waiting) waits += 1;
       return after(work, waiting ? 600_000 : ms);
     }) as typeof setTimeout);
     await failedMessage(bastion, "Are you there?");
     await bastion.turn("chief", NEXT);
-    expect(waits).toBe(1);
+    expect(waits).toBe(0);
     expectTranscript((await provider.turnTexts()).at(-1), NEXT);
   });
 
@@ -610,18 +607,30 @@ describe.sequential("dropping a Claude session that is gone", () => {
 
   it("holds the queue until the last who holds it lets go", async () => {
     const provider = await bench.provider("claude");
-    const { lost } = await earlier(provider);
-    if (!provider.claude) throw new Error("No fake Claude.");
-    provider.claude.missing.add(lost);
-    provider.claude.exitsOnMissing = false;
     const bastion = await bench.start(provider);
-    await failedMessage(bastion, "Are you there?");
+    await bastion.agent("chief");
+    await bastion.turn("chief", FIRST, { answer: ANSWER });
+    const clear = BotStore.prototype.clearThreadId;
+    let saved: () => void = () => undefined;
+    vi.spyOn(BotStore.prototype, "clearThreadId").mockImplementationOnce(async function (
+      this: BotStore,
+      id,
+    ) {
+      const cleared = await clear.call(this, id);
+      await new Promise<void>((resolve) => {
+        saved = resolve;
+      });
+      return cleared;
+    });
+    // One drop is still being saved. Another that begins and ends meanwhile frees nothing.
+    const first = bastion.agents.dropSession("chief");
     await waitFor(() => bastion.store.find("chief")?.threadId === null);
-    // The queue waits for the client to exit. A drop that begins and ends meanwhile frees nothing.
     const sent = await bastion.agents.sendMessage({ botId: "chief", text: NEXT });
     expect(await bastion.agents.dropSession("chief")).toBeNull();
     await pause(150);
     expect(statusOf(bastion, sent.deliveries[0]?.id)).toBe("queued");
+    saved();
+    await first;
     await bastion.ended("chief", sent.deliveries[0]?.id);
   });
 });

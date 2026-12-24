@@ -52,8 +52,6 @@ export function fakeClaudeRuntime(root: string) {
     resumeError: null as Error | null,
     /** Sessions Claude no longer has: it takes their resume and fails their turns (see onTurn). */
     missing: new Set<string>(),
-    /** Whether the client exits after such a turn, as the real one does some 60 ms later. */
-    exitsOnMissing: true,
     runtime: null as unknown as NonNullable<AgentServiceOptions["providers"]>["claude"],
   };
   state.runtime = {

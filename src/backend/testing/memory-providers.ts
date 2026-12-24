@@ -6,6 +6,7 @@ import type { AgentProvider } from "../agent-client";
 import type { AgentServiceOptions } from "../agent-service";
 import { BASTION_MEMORY_NAMESPACE } from "../memory/memory-tools";
 import { nativeToolCall, nativeToolResult } from "../memory/native-tools";
+import { BASTION_NOTEBOOK_NAMESPACE } from "../memory/notebook-tools";
 import {
   contextUse,
   type FakeAcpAgent,
@@ -81,6 +82,8 @@ export interface OpenedSession {
   id: string | null;
   /** The names of its memory tools, as the provider got them. */
   memoryTools: string[];
+  /** The names of its notebook tools, the same way. */
+  notebookTools: string[];
   /** The standing instructions it was given. */
   instructions: string;
 }
@@ -110,11 +113,14 @@ export interface MemoryProvider {
 }
 
 /**
- * How the model names the memory tools of a session that was started without them. Codex keeps the
- * tools a session was started with, so there they are those of Bastion's MCP server.
+ * How the model names the tools of this namespace in a session that was started without them. Codex
+ * keeps the tools a session was started with, so there they are those of Bastion's MCP server.
  */
-export function lateMemoryNamespace(provider: AgentProvider): string {
-  return provider === "codex" ? `mcp__${BASTION_MEMORY_NAMESPACE}` : BASTION_MEMORY_NAMESPACE;
+export function lateMemoryNamespace(
+  provider: AgentProvider,
+  namespace: string = BASTION_MEMORY_NAMESPACE,
+): string {
+  return provider === "codex" ? `mcp__${namespace}` : namespace;
 }
 
 export const MEMORY_PROVIDERS = ["codex", "claude", "copilot", "gemini"] as const;
@@ -130,20 +136,28 @@ const bridged = (call: ScriptedCall) =>
 
 const isTelling = (step: ScriptedCall | ScriptedTelling): step is ScriptedTelling => "told" in step;
 
-/** The memory tools among the namespaces of a thread/start or thread/resume request. */
-function namespaceTools(params: unknown): string[] {
+/** The tools of one of the namespaces of a thread/start or thread/resume request. */
+function namespaceTools(params: unknown, name: string): string[] {
   const { dynamicTools = [] } = (params ?? {}) as {
     dynamicTools?: Array<{ name: string; tools?: Array<{ name: string }> }>;
   };
   return dynamicTools
-    .filter((namespace) => namespace.name === BASTION_MEMORY_NAMESPACE)
+    .filter((namespace) => namespace.name === name)
     .flatMap((namespace) => (namespace.tools ?? []).map((tool) => tool.name));
 }
 
-/** The memory tools among the names a bridge gives: `bastion_memory__search`. */
-function bridgedTools(names: string[]): string[] {
-  const prefix = `${BASTION_MEMORY_NAMESPACE}__`;
-  return names.filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length));
+/** The memory and the notebook tools among the names a bridge gives: `bastion_memory__search`. */
+function bridgedTools(
+  names: string[],
+  mark = "__",
+): Pick<OpenedSession, "memoryTools" | "notebookTools"> {
+  const [memoryTools, notebookTools] = [BASTION_MEMORY_NAMESPACE, BASTION_NOTEBOOK_NAMESPACE].map(
+    (namespace) =>
+      names
+        .filter((name) => name.startsWith(namespace + mark))
+        .map((name) => name.slice(namespace.length + mark.length)),
+  ) as [string[], string[]];
+  return { memoryTools, notebookTools };
 }
 
 function openedSession(request: { method?: unknown; params?: unknown }): OpenedSession {
@@ -151,7 +165,8 @@ function openedSession(request: { method?: unknown; params?: unknown }): OpenedS
   return {
     how: request.method === "thread/start" ? "started" : "resumed",
     id: params.threadId ?? null,
-    memoryTools: namespaceTools(params),
+    memoryTools: namespaceTools(params, BASTION_MEMORY_NAMESPACE),
+    notebookTools: namespaceTools(params, BASTION_NOTEBOOK_NAMESPACE),
     instructions: params.developerInstructions ?? "",
   };
 }
@@ -230,21 +245,26 @@ async function codex(root: string): Promise<MemoryProvider> {
       const read = async <T>(path: string, none: T): Promise<T> =>
         readFile(path, "utf8").then(JSON.parse, () => none);
       const own = new Map(await read<Array<[string, string[]]>>(`${scriptPath}.tools`, []));
-      const [served, , listed] = await read<[string, string, string[]] | []>(
-        `${scriptPath}.tools.mcp`,
-        [],
-      );
+      const served = (await readFile(`${scriptPath}.tools.mcp`, "utf8").catch(() => ""))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as [string, string, string[]]);
       return (await protocolMessages(logPath)).filter(opensSession).map((request) => {
         const session = openedSession(request);
         if (session.how === "started") return session;
         // A resumed Codex session has the tools it was started with, whatever the request says,
         // and those of the MCP servers the request gives.
         const { config } = request.params as { config?: { mcp_servers?: Record<string, unknown> } };
-        const bridged = config?.mcp_servers?.[BASTION_MEMORY_NAMESPACE] && served === session.id;
-        const started = (own.get(session.id ?? "") ?? [])
-          .filter((name) => name.startsWith(BASTION_MEMORY_NAMESPACE))
-          .map((name) => name.slice(BASTION_MEMORY_NAMESPACE.length));
-        return { ...session, memoryTools: [...started, ...(bridged ? (listed ?? []) : [])] };
+        const listed = (namespace: string) =>
+          config?.mcp_servers?.[namespace]
+            ? (served.findLast(([id, name]) => id === session.id && name === namespace)?.[2] ?? [])
+            : [];
+        const started = bridgedTools(own.get(session.id ?? "") ?? [], "");
+        return {
+          ...session,
+          memoryTools: [...started.memoryTools, ...listed(BASTION_MEMORY_NAMESPACE)],
+          notebookTools: [...started.notebookTools, ...listed(BASTION_NOTEBOOK_NAMESPACE)],
+        };
       });
     },
   };
@@ -260,7 +280,7 @@ function claude(root: string): MemoryProvider {
     const client = fake.client;
     const { threadId, input, clientUserMessageId } = params as Record<string, unknown>;
     // What the real CLI was seen to do with a session it does not have: the turn fails with this
-    // sentence before any model call, and the client exits a moment later.
+    // sentence before any model call. The client goes on, for the other agents.
     const lost = fake.missing.has(String(threadId))
       ? `No conversation found with session ID: ${threadId}`
       : null;
@@ -330,10 +350,6 @@ function claude(root: string): MemoryProvider {
       ] as const) {
         client?.emit("notification", { method, params: { threadId, ...more } });
       }
-      if (lost && fake.exitsOnMissing) {
-        const error = new Error(`Claude Code returned an error result: ${lost}`);
-        setTimeout(() => client?.emit("exit", error), 60);
-      }
       return;
     }
     turn.status = "completed";
@@ -401,7 +417,7 @@ function copilot(root: string): MemoryProvider {
         opened.push({
           how,
           id,
-          memoryTools: bridgedTools((config.tools ?? []).map((tool) => tool.name)),
+          ...bridgedTools((config.tools ?? []).map((tool) => tool.name)),
           instructions: (config.systemMessage as { content?: string } | undefined)?.content ?? "",
         });
         const session = (await open()) as unknown as (typeof sdk.sessions)[number];
@@ -508,7 +524,7 @@ function gemini(root: string): MemoryProvider {
       opened.push({
         how: seen.has(context.sessionId) ? "resumed" : "started",
         id: context.sessionId,
-        memoryTools: bridgedTools(tools.map((tool) => tool.name)),
+        ...bridgedTools(tools.map((tool) => tool.name)),
         instructions: instructions ?? "",
       });
       seen.add(context.sessionId);

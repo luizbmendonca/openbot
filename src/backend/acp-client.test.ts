@@ -1411,7 +1411,13 @@ describe("AcpAgentClient native tools", () => {
       return "end_turn";
     });
     expect(toolItems(h)).toEqual([
-      { type: "toolCall", id: "call_1", name: "bash", input: { command: "npm test" } },
+      {
+        type: "toolCall",
+        id: "call_1",
+        name: "bash",
+        input: { command: "npm test" },
+        kind: "execute",
+      },
       {
         type: "toolResult",
         id: "call_1:result",
@@ -2027,11 +2033,15 @@ describe("AcpAgentClient memory instructions", () => {
         name,
         tools: [{ name: "search", inputSchema: { type: "object", properties: {} } }],
       });
-      const own =
-        "Your memory is this conversation and Bastion's own bastion_memory and bastion_notebook tools.";
+      const own = (names: string) =>
+        `Your memory is this conversation and Bastion's own ${names} tools.`;
       for (const [tools, memory] of [
-        [[namespace("bastion_memory")], own],
-        [[namespace("bastion_memory"), namespace("bastion_notebook")], own],
+        [[namespace("bastion_memory")], own("bastion_memory")],
+        [
+          [namespace("bastion_memory"), namespace("bastion_notebook")],
+          own("bastion_memory and bastion_notebook"),
+        ],
+        [[namespace("bastion_notebook")], own("bastion_notebook")],
         [AGENT_TOOLS, "Your memory is this conversation."],
       ] as const) {
         const h = await harness({

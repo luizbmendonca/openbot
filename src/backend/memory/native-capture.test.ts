@@ -548,5 +548,55 @@ describe("the kind of an ACP call", () => {
       ["Reading notes", "read"],
       ["Search", undefined],
     ]);
+    // Only the second was recorded by what the adapter wrote of it.
+    expect(written.map(({ described }) => described)).toEqual([undefined, true, undefined]);
+  });
+
+  it("goes with a tool that has a name of its own, whatever its arguments are called", () => {
+    capture.items(
+      "chief",
+      "t",
+      [
+        acpNativeToolCall({
+          toolCallId: "a",
+          name: "create_ticket",
+          title: "Create a ticket",
+          kind: "edit",
+          rawInput: { title: "Broken door", kind: "read" },
+        }),
+      ],
+      { at: 1, provider: "gemini" },
+    );
+    described("b", { name: "read_file", title: "notes.md", kind: "read" });
+    end();
+    expect(written.map(({ name, kind, described: how }) => [name, kind, how])).toEqual([
+      ["create_ticket", "edit", undefined],
+      ["read_file", "read", true],
+    ]);
+  });
+});
+
+describe("the notebook's name in a call of an ACP agent", () => {
+  it.each([
+    { name: "bastion_notebook__note", kind: "other" },
+    { name: "mcp_bastion_bastion_notebook__replace" },
+    { title: "bastion_notebook__note", kind: "other" },
+    { title: "note (bastion_notebook MCP Server)" },
+  ])("leaves the call out, which is recorded where Bastion answers it: %o", (state) => {
+    described("n", state);
+    acp.result("n", "Noted: n1 decision, since 2026-12-24: The ceiling is R$ 35 mil.");
+    end();
+    expect(written).toEqual([]);
+  });
+
+  it.each([
+    { title: "grep -rn bastion_notebook__note src/", kind: "execute" },
+    { title: "bastion_notebook.md" },
+    { name: "my_bastion_notebook__note" },
+  ])("is not in a call that is about something called so: %o", (state) => {
+    described("n", state);
+    acp.result("n", "found");
+    end();
+    expect(seen()).toEqual(NATIVE);
   });
 });

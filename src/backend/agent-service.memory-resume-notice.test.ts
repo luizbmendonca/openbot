@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentServiceOptions, ExtraTools, MemoryObservation } from "./agent-service";
@@ -73,12 +73,17 @@ const scenario: ExtraTools = {
 };
 const act = (what: string) => ({ namespace: "scenario", tool: "act", arguments: { what } });
 
-/** A clock that moves one minute each time a test says so, and the scenario's tool. */
+/**
+ * A clock that moves one minute each time a test says so, and the scenario's tool. Without the
+ * notebook: these tests read the exact text of a turn, and the notebook's blocks, which stand
+ * between the notice and the message, have tests of their own (agent-service.memory-notebook).
+ */
 const options = (more: AgentServiceOptions = {}): AgentServiceOptions => ({
   clock: () => now,
   timeZone: ZONE,
   extraTools: scenario,
   ...more,
+  memory: { notebook: false, ...more.memory },
 });
 const later = (minutes = 1) => {
   now += minutes * 60_000;
@@ -867,6 +872,71 @@ describe.sequential("the resume notice", () => {
     await bastion.agents.deleteBot("scout");
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(await provider.turnTexts()).toHaveLength(before);
+  });
+
+  it("does not take a message stopped before it was sent for the last turn", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await start(provider);
+    await bastion.agent("chief");
+    await bastion.turn("chief", JOB, { calls: provider.compaction("c-1") });
+    const open = MemoryStore.prototype.registro;
+    let slow = true;
+    let reading = 0;
+    vi.spyOn(MemoryStore.prototype, "registro").mockImplementation(async function (
+      this: MemoryStore,
+      botId,
+    ) {
+      reading += 1;
+      if (slow) await new Promise((resolve) => setTimeout(resolve, 200));
+      return open.call(this, botId);
+    });
+    await bastion.agents.sendMessage({ botId: "chief", text: "Never mind" });
+    await waitFor(() => reading > 0);
+    await bastion.agents.interrupt("chief", "");
+    slow = false;
+    expect(bastion.agents.listQueue("chief").deliveries.at(-1)).toMatchObject({
+      status: "interrupted",
+      turnId: null,
+    });
+    await bastion.agents.setQueuePaused("chief", false);
+    await bastion.turn("chief", "continue");
+    const notice = await lastNotice(provider);
+    expect(await provider.turnTexts()).toHaveLength(2);
+    expect(notice).toContain("- Your last turn ended normally.\n");
+    expect(notice).not.toContain("cut off");
+  });
+
+  it("says that a message cut off while its start was unconfirmed was cut off", async () => {
+    const provider = await bench.provider("claude");
+    if (!provider.claude) throw new Error("No fake Claude.");
+    let bastion = await start(provider);
+    await bastion.agent("chief");
+    await bastion.turn("chief", "Good morning");
+    // Claude got the request and Bastion closes before the answer.
+    let confirm: () => void = () => undefined;
+    provider.claude.turnStartGate = new Promise((resolve) => {
+      confirm = resolve;
+    });
+    await bastion.agents.sendMessage({ botId: "chief", text: JOB });
+    await waitFor(async () => (await provider.turnTexts()).length === 2);
+    const mailbox = join(bench.userData, "mailbox.json");
+    const kept = await readFile(mailbox, "utf8");
+    provider.claude.turnStartGate = null;
+    confirm();
+    await bastion.agents.stop();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // As a Bastion that was killed at that moment left it.
+    provider.claude.readTurns.splice(1);
+    await writeFile(mailbox, kept);
+    bastion = await start(provider);
+    await waitFor(
+      () => bastion.agents.listQueue("chief").deliveries.at(-1)?.status === "interrupted",
+    );
+    expect(bastion.agents.listQueue("chief").deliveries.at(-1)?.turnId).toBeNull();
+    await bastion.turn("chief", "continue");
+    expect(await lastNotice(provider)).toContain(
+      "- Your last turn was cut off before it finished.\n",
+    );
   });
 
   it("goes to the provider the agent moved to while its turn was starting", async () => {

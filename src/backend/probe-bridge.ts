@@ -2,6 +2,7 @@ import { APP_NAME } from "../shared/branding";
 import type { AgentClient } from "./agent-client";
 import { isMemoryToolCall } from "./memory/memory-tools";
 import { nativeToolInputText, nativeToolItems } from "./memory/native-tools";
+import { isNotebookToolCall } from "./memory/notebook-tools";
 import {
   type AppServerNotification,
   type AppServerRequest,
@@ -37,7 +38,7 @@ export interface ProbeSession {
 export interface ProbeBridgeOptions {
   /** What a probe of this agent starts from, read when it starts. */
   session: (botId: string, text: string) => Promise<ProbeSession>;
-  /** Answers a memory tool from the agent's record and leaves no trace of it. */
+  /** Answers a memory or notebook tool from the agent's record, and leaves no trace of it. */
   lookUp: (botId: string, call: DynamicToolCallParams) => Promise<DynamicToolResult>;
   /** Answers a scenario tool; null when the namespace is not one. */
   scenarioTool: (call: DynamicToolCallParams) => Promise<DynamicToolResult> | null;
@@ -80,7 +81,7 @@ interface Probe {
  * Asks an agent a question in a copy of its session that is thrown away: an ephemeral fork with
  * one turn. The agent's conversation, mailbox and memory record are not touched: the fork's events
  * are routed here before any agent lookup, as WorkflowStepBridge does for a step. The fork reads
- * the record of the agent it was made from and may use the scenario tools; it works in a
+ * the record and the notes of the agent it was made from and may use the scenario tools; it works in a
  * read-only sandbox, so it cannot change the agent's files either.
  */
 export class ProbeBridge {
@@ -309,10 +310,11 @@ export class ProbeBridge {
     probe.result.toolCalls.push(noted);
     let answer: DynamicToolResult;
     try {
-      answer = isMemoryToolCall(call)
-        ? await this.#options.lookUp(probe.botId, call)
-        : await (this.#options.scenarioTool(call) ??
-            failure(`${noted.tool} is not available in a probe.`));
+      answer =
+        isMemoryToolCall(call) || isNotebookToolCall(call)
+          ? await this.#options.lookUp(probe.botId, call)
+          : await (this.#options.scenarioTool(call) ??
+              failure(`${noted.tool} is not available in a probe.`));
     } catch (error) {
       answer = failure(String(error));
     }

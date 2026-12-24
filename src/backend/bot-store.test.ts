@@ -566,6 +566,34 @@ describe("BotStore", () => {
     }
   });
 
+  it("keeps the sessions started with the notebook tools apart from those with the memory tools", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    await store.getOrCreate("chief");
+    await store.setThreadId("chief", "codex-old", { memoryTools: true });
+    expect(store.find("chief")).not.toHaveProperty("notebookToolThreads");
+    await store.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await store.setThreadId("chief", "claude-thread", { memoryTools: true, notebookTools: true });
+    await store.flush();
+    const statePath = join(userData, "bots.json");
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    state.bots[0].notebookToolThreads.push("gone", 7);
+    await writeFile(statePath, JSON.stringify(state));
+
+    const reopened = new BotStore(userData, join(root, "home"));
+    await reopened.initialize();
+    expect(reopened.find("chief")).toMatchObject({
+      memoryToolThreads: ["codex-old", "claude-thread"],
+      notebookToolThreads: ["claude-thread"],
+    });
+    const cleared = await reopened.clearThreadId("chief");
+    expect(cleared.memoryToolThreads).toEqual(["codex-old"]);
+    expect(cleared).not.toHaveProperty("notebookToolThreads");
+  });
+
   it("reads per-provider sessions of older and malformed state without refusing it", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);

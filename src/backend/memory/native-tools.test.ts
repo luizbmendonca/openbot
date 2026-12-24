@@ -867,7 +867,7 @@ describe("Codex items", () => {
   });
 });
 
-describe("Bastion's memory server on Codex", () => {
+describe("Bastion's memory and notebook servers on Codex", () => {
   const item = (server: string) => ({
     type: "mcpToolCall",
     id: "m",
@@ -881,7 +881,9 @@ describe("Bastion's memory server on Codex", () => {
   it("is told by the exact name of the server, never by what a call was given", () => {
     for (const completed of [false, true]) {
       expect(codexNativeToolItems(item("bastion_memory"), completed)).toEqual([]);
+      expect(codexNativeToolItems(item("bastion_notebook"), completed)).toEqual([]);
     }
+    expect(codexNativeToolItems(item("my_bastion_notebook"), true)).toHaveLength(2);
     expect(codexNativeToolItems(item("bastion_memory_notes"), true)).toHaveLength(2);
     expect(codexNativeToolItems(item("docs"), true)).toHaveLength(2);
   });
@@ -1437,7 +1439,8 @@ describe("ACP tool calls", () => {
     expect(acpNativeToolCall({ ...state, name: "run_shell_command" }).name).toBe(
       "run_shell_command",
     );
-    expect(acpNativeToolCall({ ...state, name: "run_shell_command" })).not.toHaveProperty("kind");
+    // What the call does is told also of a tool with a name of its own.
+    expect(acpNativeToolCall({ ...state, name: "run_shell_command" }).kind).toBe("execute");
     // Also when the title says the same.
     for (const title of ["ls -la", "run_shell_command"]) {
       expect(acpNativeToolCall({ ...state, name: "run_shell_command", title })).not.toHaveProperty(

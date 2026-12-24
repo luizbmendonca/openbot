@@ -1812,16 +1812,16 @@ function isPersonAgent(config: ThreadConfig | null): boolean {
 }
 
 /**
- * The first sentence about an agent's memory. A research child, a workflow step and an agent
- * whose memory is off are offered neither namespace, so they are not told of tools they lack.
+ * The first sentence about an agent's memory. It names only the namespaces the session is offered:
+ * an agent's notebook may be off, and a research child, a workflow step and an agent whose memory
+ * is off have neither.
  */
 function sessionMemory(config: ThreadConfig): string {
-  const offered = config.dynamicTools.some(
-    (entry) =>
-      isRecord(entry) && (entry.name === "bastion_memory" || entry.name === "bastion_notebook"),
+  const offered = ["bastion_memory", "bastion_notebook"].filter((name) =>
+    config.dynamicTools.some((entry) => isRecord(entry) && entry.name === name),
   );
-  return offered
-    ? "Your memory is this conversation and Bastion's own bastion_memory and bastion_notebook tools."
+  return offered.length
+    ? `Your memory is this conversation and Bastion's own ${offered.join(" and ")} tools.`
     : "Your memory is this conversation.";
 }
 

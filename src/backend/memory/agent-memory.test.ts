@@ -23,12 +23,14 @@ import {
   MEMORY_STANDING_INSTRUCTIONS,
   MEMORY_UNAVAILABLE_CODE,
   MEMORY_UNAVAILABLE_TEXT,
+  NOTEBOOK_KNOWN_META_KEY,
   RESUME_NOTICE_META_KEY,
   type TurnHeadRequest,
 } from "./agent-memory";
 import { systemTimeZone } from "./clock";
 import type { MemoryEvent, MemoryEventInput } from "./events";
 import { MEMORY_TOOL_UNAVAILABLE_TEXT } from "./memory-tools";
+import { NOTEBOOK_TOOL_UNAVAILABLE_TEXT } from "./notebook-tools";
 import {
   type MemoryAppendResult,
   MemoryStore,
@@ -81,6 +83,8 @@ function memoryOver(
       clock += MINUTE;
       return clock;
     },
+    // What a turn is told of the notebook has tests of its own; the others read the whole head.
+    notebook: false,
     ...options,
   });
 }
@@ -105,6 +109,8 @@ function withAppend(
     eventsAfter: (query) => registro.eventsAfter(query),
     eventsByIds: (ids) => registro.eventsByIds(ids),
     eventId: (key) => registro.eventId(key),
+    notes: () => registro.notes(),
+    changeNotes: (decide) => registro.changeNotes(decide),
   };
 }
 
@@ -2205,7 +2211,7 @@ describe("the provider's own tools", () => {
 });
 
 describe("what goes before a message", () => {
-  const next: TurnHeadRequest = { lastTurn: null, waiting: 0 };
+  const next: TurnHeadRequest = { lastTurn: null, waiting: 0, session: "thread-1" };
   const markers = async (botId = "chief") =>
     (await recorded(botId))
       .filter((event) => event.kind === "marker")
@@ -2390,6 +2396,7 @@ describe("what goes before a message", () => {
     const last: TurnHeadRequest = {
       lastTurn: { turnId: "turn-1", ended: "completed" },
       waiting: 0,
+      session: "thread-1",
     };
     memory.planUpdated("chief", "turn-1", [{ step: "Older", status: "pending" }]);
     memory.planUpdated("chief", "turn-1", [{ step: "Newer", status: "pending" }]);
@@ -2489,5 +2496,193 @@ describe("what goes before a message", () => {
         { marker: "compaction", usedTokens: 50, postTokens: 9, inferred: true },
       ],
     ]);
+  });
+});
+
+describe("the notebook", () => {
+  const WORDS = "lembre que o teto é R$ 35 mil";
+  const next: TurnHeadRequest = { lastTurn: null, waiting: 0, session: "thread-1" };
+  const noteCall = (callId = "call-1", overrides: Partial<DynamicToolCallParams> = {}) =>
+    call({
+      callId,
+      namespace: "bastion_notebook",
+      tool: "note",
+      arguments: { text: "O teto é R$ 35 mil", quote: WORDS },
+      ...overrides,
+    });
+  const known = async () =>
+    JSON.parse((await (await store.registro("chief")).getMeta(NOTEBOOK_KNOWN_META_KEY)) ?? "null");
+  /** The head of a turn that is sent, and that received it. */
+  async function told(deliveryId: string, request = next) {
+    const head = await memory.turnHead("chief", request);
+    memory.headSent("chief", deliveryId, head?.receipt ?? null);
+    memory.headSettled("chief", deliveryId, "turn-9", "completed");
+    await memory.settled();
+    return head;
+  }
+
+  beforeEach(() => {
+    memory = memoryOver(store, { notebook: true });
+  });
+
+  it("notes what was captured a moment before, and records the call for the timeline only", async () => {
+    memory.message(delivery({ text: WORDS }));
+    const result = await memory.notebook("chief", noteCall());
+    expect(result.success).toBe(true);
+    expect(textOf(result)).toMatch(/^Noted: n1 decision, /);
+    const tools = (await recorded("chief")).filter((event) => event.kind !== "message");
+    expect(tools.map(({ kind, tool, visibility }) => [kind, tool, visibility])).toEqual([
+      ["tool_call", "bastion_notebook.note", "timeline"],
+      ["tool_result", "bastion_notebook.note", "timeline"],
+    ]);
+    expect(tools[1]?.text).toContain("Noted: n1 decision");
+    expect(warned).toEqual([]);
+  });
+
+  it("closes a commitment on the entry of the call itself when the person said nothing", async () => {
+    memory.message(delivery({ text: WORDS }));
+    const args = { text: "Enviar", quote: WORDS, kind: "commitment", due: "2026-12-31" };
+    await memory.notebook("chief", noteCall("call-1", { arguments: args }));
+    const done = noteCall("call-2", { tool: "done", arguments: { note: "n1" } });
+    expect(textOf(await memory.notebook("chief", done))).toBe("Done: n1 is closed.");
+    const registro = await store.registro("chief");
+    const [note] = await registro.notes();
+    expect(note?.closure).toMatchObject({ by: "agent" });
+  });
+
+  it("tells the person once of a record that cannot be used, and the agent each time", async () => {
+    const flaky = flakyStore();
+    flaky.failing = true;
+    memory = memoryOver(flaky, { notebook: true });
+    for (const callId of ["call-1", "call-2"]) {
+      const result = await memory.notebook("chief", noteCall(callId));
+      expect(result).toEqual({
+        success: false,
+        contentItems: [{ type: "inputText", text: NOTEBOOK_TOOL_UNAVAILABLE_TEXT }],
+      });
+    }
+    await memory.settled();
+    expect(warned).toEqual(["chief"]);
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toMatch(/teto|chief/);
+  });
+
+  it("answers in time when the record is slow, and nothing is noted later", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    memory = memoryOver(
+      {
+        registro: async (botId) => {
+          await held;
+          return store.registro(botId);
+        },
+        delete: (botId) => store.delete(botId),
+        close: async () => undefined,
+      },
+      { notebook: true, lookupTimeoutMs: 20 },
+    );
+    memory.message(delivery({ text: WORDS }));
+    expect(textOf(await memory.notebook("chief", noteCall()))).toBe(NOTEBOOK_TOOL_UNAVAILABLE_TEXT);
+    release();
+    await memory.settled();
+    expect(await (await store.registro("chief")).notes()).toEqual([]);
+  });
+
+  it("answers nobody's call for an agent that is gone", async () => {
+    providers.delete("chief");
+    expect(textOf(await memory.notebook("chief", noteCall()))).toBe(NOTEBOOK_TOOL_UNAVAILABLE_TEXT);
+    expect(await exists(registroPath(root, "chief"))).toBe(false);
+  });
+
+  it("lists for a probe and leaves no trace, and refuses it every change", async () => {
+    memory.message(delivery({ text: WORDS }));
+    await memory.notebook("chief", noteCall());
+    const before = (await recorded("chief")).length;
+    const list = noteCall("call-2", { tool: "list", arguments: {} });
+    expect(textOf(await memory.peekNotebook("chief", list))).toContain("n1 decision");
+    for (const tool of ["note", "replace", "withdraw", "done", "other"]) {
+      const result = await memory.peekNotebook("chief", noteCall("call-3", { tool }));
+      expect(result.success).toBe(false);
+    }
+    expect(await recorded("chief")).toHaveLength(before);
+    expect(await (await store.registro("chief")).notes()).toHaveLength(1);
+  });
+
+  it("remembers what a session was told only once a turn received it", async () => {
+    memory.message(delivery({ text: WORDS }));
+    const first = await told("d-1");
+    // Nothing to tell a first session of an empty notebook; that it was told is still kept.
+    expect(first).toMatchObject({ notice: null, notebook: null, commitments: null });
+    expect(await known()).toMatchObject({ session: "thread-1", ids: [] });
+
+    await memory.notebook("chief", noteCall());
+    const changed = await memory.turnHead("chief", next);
+    expect(changed?.notebook).toMatch(/^\[Bastion notebook changes\] /);
+    memory.headSent("chief", "d-2", changed?.receipt ?? null);
+    memory.headSettled("chief", "d-2", "turn-2", "failed");
+    await memory.settled();
+    expect(await known()).toMatchObject({ ids: [] });
+    expect((await told("d-3"))?.notebook).toMatch(/^\[Bastion notebook changes\] /);
+    expect(await known()).toMatchObject({ ids: [1] });
+    expect(await memory.turnHead("chief", next)).toEqual({
+      notice: null,
+      notebook: null,
+      commitments: null,
+      receipt: null,
+    });
+    // Another session knows nothing of it.
+    const other = await memory.turnHead("chief", { ...next, session: "thread-2" });
+    expect(other?.notebook).toMatch(/^\[Bastion notebook\] /);
+    // A probe gets the same, and has nothing to settle.
+    const probe = await memory.turnHead("chief", { ...next, session: "thread-2", probe: true });
+    expect(probe?.notebook).toMatch(/^\[Bastion notebook\] /);
+    expect(probe?.receipt).toBeNull();
+  });
+
+  it("gives the notes whole later when an interruption was told without them", async () => {
+    memory.message(delivery({ text: WORDS }));
+    await memory.notebook("chief", noteCall());
+    await told("d-1");
+    let broken = true;
+    memory = memoryOver(
+      {
+        registro: async (botId) => {
+          const registro = await store.registro(botId);
+          return {
+            ...withAppend(registro, (event) => registro.append(event)),
+            notes: () => (broken ? Promise.reject(new Error("PRIVATE-WORD")) : registro.notes()),
+          };
+        },
+        delete: (botId) => store.delete(botId),
+        close: async () => undefined,
+      },
+      { notebook: true },
+    );
+    memory.compacted("chief", { turnId: "turn-1", itemId: "c-1" });
+    const without = await told("d-2");
+    expect(without?.notice).toContain("Codex compacted your context");
+    expect(without?.notebook).toBeNull();
+    broken = false;
+    // The interruption was told and is over, and the notes in force are the same: they still go.
+    const back = await told("d-3");
+    expect(back?.notice).toBeNull();
+    expect(back?.notebook).toMatch(/^\[Bastion notebook\] [\s\S]*n1 decision/);
+    expect((await told("d-4"))?.notebook).toBeNull();
+    // The conversation goes on, so the person is told nothing, and the log no private word.
+    expect(warned).toEqual([]);
+    expect(vi.mocked(console.warn).mock.calls).toEqual([["Notebook not read (unknown)."]]);
+  });
+
+  it("tells an interruption by the whole list of notes when there is no notice, once", async () => {
+    memory = memoryOver(store, { notebook: true, notice: false });
+    memory.message(delivery({ text: WORDS }));
+    await memory.notebook("chief", noteCall());
+    await told("d-1");
+    memory.compacted("chief", { turnId: "turn-1", itemId: "c-1" });
+    const head = await told("d-2");
+    expect(head).toMatchObject({ notice: null });
+    expect(head?.notebook).toMatch(/^\[Bastion notebook\] /);
+    expect((await told("d-3"))?.notebook).toBeNull();
   });
 });

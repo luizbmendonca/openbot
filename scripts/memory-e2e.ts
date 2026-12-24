@@ -8,10 +8,11 @@
 // plays the owner's scenario in the visible UI: the agent Ana reads a document whose codes are
 // drawn in each run and enter the conversation only as the output of a command; the document is
 // erased; the person asks for one code and Ana finds it with Bastion's memory search; asks what day
-// it is; asks for the first request of the day (the timeline); the app is closed and opened again,
-// and another code is found, and the first one again; the profile and the session are turned into what a Bastion without
+// it is; asks for the first request of the day (the timeline); asks Ana to remember a value, which she
+// notes in her notebook; the app is closed and opened again, and the first turn starts with the
+// notice and the note; another code is found, and the first one again; the profile and the session are turned into what a Bastion without
 // memory leaves, and after that "update" the old code is found in the imported conversation,
-// through the MCP bridge; Ana is deleted, and her record with her.
+// through the MCP bridge, and a value is noted through it too; Ana is deleted, and her record with her.
 //
 // Every time shown must be the local time of the request it stands for, and what the memory tools
 // returned must hold each entry as often as it was said: once, unless it was said again.
@@ -388,7 +389,7 @@ async function ask(page: Page, text: string): Promise<Shown[]> {
   );
   check(
     !holdsHead(await wholeWindow(page)),
-    "the clock line and the resume notice are nowhere in the window",
+    "the clock line, the resume notice and the notebook are nowhere in the window",
   );
   for (const { kind, text } of said) if (kind !== "notice") ledger.push({ who: kind, text, at });
   return said;
@@ -406,6 +407,22 @@ function checkLookup(turn: Shown[], expected: RegExp, label: string): void {
   );
 }
 
+/** A value that was noted: the message and the answer, without a mark, and what Bastion answered. */
+function checkNoted(turn: Shown[], value: string, label: string): void {
+  const answers = codexMessages()
+    .slice(logBefore)
+    .filter((message) => message.method === "e2e/notebookAnswer")
+    .map((message) => message.params?.text ?? "");
+  check(
+    turn.length === 2 &&
+      turn[1].text === `Anotei: ${value}.` &&
+      answers.length === 1 &&
+      answers[0].startsWith("Noted: n1 decision") &&
+      answers[0].includes(`"Lembre que ${value}"`),
+    `${label}\n     ${[...lines(turn), ...answers].join("\n     ")}`,
+  );
+}
+
 const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 interface CodexMessage {
@@ -419,7 +436,8 @@ interface CodexMessage {
 }
 /**
  * Everything Bastion sent the stand-in: requests, and its answers to tool calls. The stand-in adds
- * an `e2e/memoryAnswer` for each call of a memory tool, with the text it was given.
+ * an `e2e/memoryAnswer` for each call of a memory tool, and an `e2e/notebookAnswer` for one of a
+ * notebook tool, with the text it was given.
  */
 function codexMessages(): CodexMessage[] {
   return readFileSync(codexLog, "utf8")
@@ -533,7 +551,7 @@ async function checkConversation(page: Page, expected: Shown[], label: string): 
 
 /**
  * With the app closed, turns the profile and the stand-in's session into what a Bastion without
- * memory leaves: no record, no mark of which sessions have memory tools, a session started without
+ * memory leaves: no record, no mark of which sessions have memory or notebook tools, a session started without
  * them, and turns sent without the clock line and the blocks after it.
  *
  * The run takes seconds, so the time of the update would pass for the time of the conversation. The
@@ -543,9 +561,18 @@ function leaveAsMainWould(): void {
   rmSync(join(userData, "memory"), { recursive: true });
   rmSync(join(userData, "memory.json"));
   const botsPath = join(userData, "bots.json");
-  const stored = readJson<{ bots: Array<{ memoryToolThreads?: string[] }> }>(botsPath);
-  check(stored.bots[0].memoryToolThreads?.length === 1, "f: Bastion had noted the session's tools");
-  for (const bot of stored.bots) delete bot.memoryToolThreads;
+  const stored = readJson<{
+    bots: Array<{ memoryToolThreads?: string[]; notebookToolThreads?: string[] }>;
+  }>(botsPath);
+  check(
+    stored.bots[0].memoryToolThreads?.length === 1 &&
+      stored.bots[0].notebookToolThreads?.length === 1,
+    "f: Bastion had noted the session's tools",
+  );
+  for (const bot of stored.bots) {
+    delete bot.memoryToolThreads;
+    delete bot.notebookToolThreads;
+  }
   writeAsApp(botsPath, JSON.stringify(stored));
   // The list of the files' versions names the memory folder's too.
   const profilePath = join(userData, "profile.json");
@@ -554,7 +581,7 @@ function leaveAsMainWould(): void {
   writeAsApp(profilePath, JSON.stringify(profile));
   const state = readJson<CodexState>(codexState);
   for (const thread of Object.values(state.threads)) {
-    thread.tools = thread.tools.filter((tool) => !tool.startsWith("bastion_memory"));
+    thread.tools = thread.tools.filter((tool) => !BASTION_TOOL.test(tool));
     for (const part of thread.turns.flatMap((turn) =>
       turn.items.flatMap((item) => item.content ?? []),
     )) {
@@ -581,13 +608,22 @@ const MARK = "Consulted memory";
 const TURN_HEAD =
   /^\[Bastion clock\][^\n]*\n+(?:\[Bastion ([^\]\n]+)\][^\n]*\n[\s\S]*?\n\[end of Bastion \1\]\n\n)*/;
 const NOTICE_PREFIX = "[Bastion resume notice]";
+const NOTEBOOK_PREFIX = "[Bastion notebook]";
+/** The memory and the notebook tools, as a session's list names them. */
+const BASTION_TOOL = /^bastion_(?:memory|notebook)\b/;
 /** Whether a text shows any of what Bastion puts before a message for the agent alone. */
 const holdsHead = (text: string): boolean =>
-  text.includes("[Bastion clock]") || text.includes(NOTICE_PREFIX);
+  text.includes("[Bastion clock]") ||
+  text.includes(NOTICE_PREFIX) ||
+  text.includes("[Bastion notebook") ||
+  text.includes("[Bastion commitments]");
 const READ = "Leia o documento ~/contrato.txt";
 const ASK_PROTOCOL = "Qual era o protocolo daquele documento?";
 const ASK_DAY = "Que dia é hoje?";
 const ASK_FIRST = "Qual foi a primeira coisa que eu te pedi hoje?";
+const CEILING = "o teto do contrato é R$ 35 mil";
+const REMEMBER = `Lembre que ${CEILING}`;
+const REMEMBER_AFTER_UPDATE = "Lembre que o prazo do contrato é sexta";
 const ASK_SEAL = "E qual era o lacre?";
 const ASK_AFTER_RESTART = "Depois de reiniciar: qual era o protocolo?";
 const ASK_AFTER_UPDATE = "Bastion atualizado. Qual era o protocolo mesmo?";
@@ -691,6 +727,11 @@ try {
   );
   await shot(page, "04-linha-do-tempo.png");
 
+  // --- n: a value the person asks to remember. ---
+  logBefore = codexMessages().length;
+  checkNoted(await ask(page, REMEMBER), CEILING, "n: the value is noted with the person's words");
+  await shot(page, "05-anotado.png");
+
   // --- e: closed and opened on the same profile. ---
   const beforeRestart = await conversation(page);
   await closeApp(app);
@@ -706,9 +747,9 @@ try {
   );
   check(
     !holdsHead(await wholeWindow(page)),
-    "e: neither the clock line nor a notice is shown in the conversation read back",
+    "e: neither the clock line nor a block is shown in the conversation read back",
   );
-  await shot(page, "05-apos-reinicio.png");
+  await shot(page, "06-apos-reinicio.png");
   check(!beforeRestart.some(({ text }) => text.includes(SEAL)), "e: the seal was never said");
   logBefore = codexMessages().length;
   checkLookup(
@@ -726,7 +767,15 @@ try {
     JSON.stringify(sentAfterRestart).includes(NOTICE_PREFIX),
     "e: the first turn after the restart started with the resume notice",
   );
-  await shot(page, "06-lacre-encontrado.png");
+  const head = (sentAfterRestart?.params?.input ?? []).map(({ text = "" }) => text).join("\n");
+  const notebook = head.slice(head.indexOf(`\n${NOTEBOOK_PREFIX}`));
+  check(
+    notebook.startsWith(`\n${NOTEBOOK_PREFIX}`) &&
+      notebook.includes(`: ${CEILING}. Source: person, `) &&
+      notebook.includes(`"${REMEMBER}"`),
+    "e: the notebook follows it, with the value and the person's words",
+  );
+  await shot(page, "07-lacre-encontrado.png");
   // The seal is in nothing said before the restart. The protocol is: a question and an answer that
   // Bastion has read back from the session since.
   logBefore = codexMessages().length;
@@ -766,7 +815,7 @@ try {
     beforeUpdate.filter(({ kind }) => kind !== "notice"),
     "f: after the update the old conversation is as it was, without a warning",
   );
-  await shot(page, "07-apos-atualizacao.png");
+  await shot(page, "08-apos-atualizacao.png");
   // The command's output was in the record that is gone, and a Bastion without memory kept none.
   ledger.splice(
     ledger.findIndex(({ who }) => who === "tool"),
@@ -790,10 +839,18 @@ try {
     .slice(logBefore)
     .filter((message) => message.method === "thread/resume");
   check(
-    !session.tools.some((tool) => tool.startsWith("bastion_memory")) &&
+    !session.tools.some((tool) => BASTION_TOOL.test(tool)) &&
       resumed.length > 0 &&
-      resumed.every((message) => message.params?.config?.mcp_servers?.bastion_memory),
-    "f: the session has no memory tools of its own; Bastion gave it the bridge at the resume",
+      resumed.every(({ params }) =>
+        ["bastion_memory", "bastion_notebook"].every((name) => params?.config?.mcp_servers?.[name]),
+      ),
+    "f: the session has no memory or notebook tools of its own; Bastion gave it both at the resume",
+  );
+  logBefore = codexMessages().length;
+  checkNoted(
+    await ask(page, REMEMBER_AFTER_UPDATE),
+    REMEMBER_AFTER_UPDATE.slice("Lembre que ".length),
+    "f: a value is noted through the bridge",
   );
   check(
     !codexMessages()
@@ -802,7 +859,7 @@ try {
     "f: the session was not replaced",
   );
   check(existsSync(registro) && statSync(registro).size > 0, "f: the agent has a record again");
-  await shot(page, "08-protocolo-apos-atualizacao.png");
+  await shot(page, "09-protocolo-apos-atualizacao.png");
 
   // --- g: deleting the agent deletes its record. ---
   await anaRow(page).click({ button: "right" });
@@ -813,13 +870,13 @@ try {
   const dialog = page.getByRole("alertdialog");
   await dialog.waitFor();
   check((await dialog.innerText()).includes("Delete Ana?"), "g: deleting asks for confirmation");
-  await shot(page, "09-confirmar-exclusao.png");
+  await shot(page, "10-confirmar-exclusao.png");
   await dialog.getByRole("button", { name: "Delete", exact: true }).click();
   await dialog.waitFor({ state: "detached" });
   await waitUntil("the agent to be gone", async () => (await listBots(page)).length === 0);
   await waitUntil("the agent's memory to be removed", async () => !existsSync(memoryFolder));
   check(true, "g: the agent is gone, and its folder under memory/ with it");
-  await shot(page, "10-agente-apagado.png");
+  await shot(page, "11-agente-apagado.png");
 } catch (error) {
   failures.push(error instanceof Error ? (error.stack ?? error.message) : String(error));
 } finally {

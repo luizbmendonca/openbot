@@ -359,16 +359,28 @@ export class BotStore {
     return { ...record };
   }
 
-  /** `memoryTools`: the session was started with the memory tools, which is kept with it. */
-  async setThreadId(id: string, threadId: string, { memoryTools = false } = {}): Promise<void> {
+  /**
+   * `memoryTools`, `notebookTools`: the session was started with the memory or the notebook tools,
+   * which is kept with it.
+   */
+  async setThreadId(
+    id: string,
+    threadId: string,
+    { memoryTools = false, notebookTools = false } = {},
+  ): Promise<void> {
     const bot = this.#requireBot(id);
     bot.threadId = threadId;
     bot.providerThreads = {
       ...(bot.providerThreads ?? {}),
       [providerOfModel(bot.model)]: threadId,
     };
-    const started = (bot.memoryToolThreads ?? []).filter((known) => known !== threadId);
-    keepMemoryToolThreads(bot, memoryTools ? [...started, threadId] : started);
+    for (const [field, tools] of [
+      ["memoryToolThreads", memoryTools],
+      ["notebookToolThreads", notebookTools],
+    ] as const) {
+      const started = (bot[field] ?? []).filter((known) => known !== threadId);
+      keepToolThreads(bot, field, tools ? [...started, threadId] : started);
+    }
     bot.updatedAt = new Date().toISOString();
     await this.#persist();
   }
@@ -386,7 +398,8 @@ export class BotStore {
       delete threads[provider];
       bot.providerThreads = threads;
     }
-    keepMemoryToolThreads(bot, bot.memoryToolThreads);
+    keepToolThreads(bot, "memoryToolThreads", bot.memoryToolThreads);
+    keepToolThreads(bot, "notebookToolThreads", bot.notebookToolThreads);
     markFresh(bot, provider);
     await this.#persist();
     return { ...bot };
@@ -617,7 +630,8 @@ function migrateStoredBot(bot: StoredBot): StoredBot {
   }
   if (Object.keys(threads).length) migrated.providerThreads = threads;
   else delete migrated.providerThreads;
-  keepMemoryToolThreads(migrated, bot.memoryToolThreads);
+  keepToolThreads(migrated, "memoryToolThreads", bot.memoryToolThreads);
+  keepToolThreads(migrated, "notebookToolThreads", bot.notebookToolThreads);
   const seen = providerRecord(bot.providerSeenUntil, (value) => !Number.isNaN(Date.parse(value)));
   if (Object.keys(seen).length) migrated.providerSeenUntil = seen;
   else delete migrated.providerSeenUntil;
@@ -660,12 +674,16 @@ function markFresh(bot: StoredBot, provider: AgentProviderId): void {
   }
 }
 
-/** Keeps which of the agent's sessions were started with the memory tools; one it left is dropped. */
-function keepMemoryToolThreads(bot: StoredBot, started: unknown): void {
+/** Keeps which of the agent's sessions were started with these tools; one it left is dropped. */
+function keepToolThreads(
+  bot: StoredBot,
+  field: "memoryToolThreads" | "notebookToolThreads",
+  started: unknown,
+): void {
   const sessions = new Set(Object.values(bot.providerThreads ?? {}));
   const kept = Array.isArray(started) ? started.filter((id) => sessions.has(id)) : [];
-  if (kept.length) bot.memoryToolThreads = [...new Set<string>(kept)];
-  else delete bot.memoryToolThreads;
+  if (kept.length) bot[field] = [...new Set<string>(kept)];
+  else delete bot[field];
 }
 
 function isConversationBreak(value: unknown): value is ConversationBreak {

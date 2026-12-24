@@ -1,5 +1,6 @@
 import { isRecord } from "../protocol";
 import { BASTION_MEMORY_NAMESPACE } from "./memory-tools";
+import { BASTION_NOTEBOOK_NAMESPACE } from "./notebook-tools";
 
 /**
  * Provider-native tool calls and their results (shell, files, web, MCP servers a provider runs
@@ -37,8 +38,8 @@ export interface NativeToolCallItem {
    */
   nameIsTitle?: true;
   /**
-   * What an ACP agent says the call does (`execute`, `read`), when `name` is only its title and
-   * the input does not hold the kind itself. See `isAcpTitleToolName`.
+   * What an ACP agent says the call does (`execute`, `read`), when the input is not the adapter's
+   * description, which holds it. See `isAcpTitleToolName`.
    */
   kind?: string;
 }
@@ -59,6 +60,12 @@ export interface NativeToolResultItem {
 }
 
 export type NativeToolItem = NativeToolCallItem | NativeToolResultItem;
+
+/** The MCP servers Bastion runs for a Codex session that was started without their tools. */
+const BRIDGED_SERVERS: ReadonlySet<unknown> = new Set([
+  BASTION_MEMORY_NAMESPACE,
+  BASTION_NOTEBOOK_NAMESPACE,
+]);
 
 const MAX_TOOL_NAME = 80;
 const DEFAULT_TOOL_NAME = "tool";
@@ -569,7 +576,7 @@ interface CodexToolShape {
  * then) or may have been missed; the record keeps the first one it gets for a call id.
  *
  * Returns nothing for a message, reasoning, plan or compaction item, for `dynamicToolCall`
- * (Bastion's own tools), for a call to Bastion's own memory server and for an item without an id. Only `type`, `id`, `command`, `server`,
+ * (Bastion's own tools), for a call to Bastion's own memory or notebook server and for an item without an id. Only `type`, `id`, `command`, `server`,
  * `tool`, `arguments`, `query` and `changes` are fields Bastion already reads; the rest of what is
  * read here (`cwd`, `aggregatedOutput`, `exitCode`, `status`, `result`, `error`, `action`) is what
  * the Codex app server is expected to send. An item of an unknown type, or without those fields,
@@ -581,8 +588,8 @@ export function codexNativeToolItems(item: unknown, completed: boolean): NativeT
   if (CODEX_NON_TOOL_ITEM_TYPES.has(item.type) || item.type === CODEX_BASTION_TOOL_ITEM_TYPE) {
     return [];
   }
-  // A memory tool on a session that has them through Bastion's bridge: recorded where answered.
-  if (item.type === "mcpToolCall" && item.server === BASTION_MEMORY_NAMESPACE) return [];
+  // A tool that the session has through Bastion's bridge: recorded where it is answered.
+  if (item.type === "mcpToolCall" && BRIDGED_SERVERS.has(item.server)) return [];
   const shape = codexToolShape(item);
   const call = nativeToolCall(item.id, shape.name, shape.input);
   if (!completed) return shape.asked ? [call] : [];
@@ -980,7 +987,8 @@ export function isAcpToolCallFinished(state: AcpToolCallState): boolean {
  * An ACP tool call as a call. The name is the programmatic name when the agent gives one, else
  * the title, else the kind. The input is `rawInput`; an agent that sends none is recorded by what
  * it does say: the title, the kind and the files it touches, and that input is marked as such. So is
- * a name that is only the title, and the kind is then always told, in the input or beside it.
+ * a name that is only the title. The kind, when there is one, is always told: in that description, or
+ * beside the arguments.
  */
 export function acpNativeToolCall(state: AcpToolCallState): NativeToolCallItem {
   const given = hasValue(state.rawInput);
@@ -994,10 +1002,9 @@ export function acpNativeToolCall(state: AcpToolCallState): NativeToolCallItem {
   const call: NativeToolCallItem = {
     ...nativeToolCall(state.toolCallId, state.name || state.title || state.kind, input),
     ...(given ? {} : { inputIsDescription: true }),
+    ...(given && state.kind ? { kind: state.kind } : {}),
   };
-  if (state.name || !state.title) return call;
-  const kind = given ? state.kind : undefined;
-  return { ...call, nameIsTitle: true, ...(kind ? { kind } : {}) };
+  return state.name || !state.title ? call : { ...call, nameIsTitle: true };
 }
 
 /**

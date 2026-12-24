@@ -52,14 +52,34 @@ import {
 import { type CapturedNativeTool, NativeToolCapture } from "./native-capture";
 import { nativeToolInputText, nativeToolItems } from "./native-tools";
 import {
+  NOTEBOOK_GUIDANCE,
+  type NotebookBlock,
+  type NotebookKnown,
+  notebookBlocks,
+  parseNotebookKnown,
+} from "./notebook-block";
+import {
+  BASTION_NOTEBOOK_NAMESPACE,
+  isNotebookToolCall,
+  NOTEBOOK_TOOL_UNAVAILABLE_TEXT,
+  type NotebookToolOutcome,
+  runNotebookTool,
+} from "./notebook-tools";
+import {
   type MemoryEventFilter,
   type MemoryRecentPage,
   type MemoryRemoval,
   MemoryUnavailableError,
   type Registro,
 } from "./registro";
-import { type LastTurn, pendingMarkers, readResumeFacts, resumeNotice } from "./resume-notice";
-import type { TurnHeadBlocks } from "./turn-head";
+import {
+  type LastTurn,
+  pendingMarkers,
+  ResumeReadStopped,
+  readResumeFacts,
+  resumeNotice,
+} from "./resume-notice";
+import { type TurnHeadBlocks, turnHeadBlock } from "./turn-head";
 
 /**
  * What the agent service calls to keep each agent's memory record as its conversation happens:
@@ -75,6 +95,9 @@ import type { TurnHeadBlocks } from "./turn-head";
  * It also answers the memory tools an agent calls (`lookup`), always from that agent's own record,
  * and tells which turns looked into memory (`lookups`), for the line the conversation shows. A
  * lookup is the one thing of a turn that waits for memory: for its own answer, and not for long.
+ *
+ * The agent's notebook lives in the same record: `notebook` answers its tools, and `turnHead` gives
+ * what a turn is told of it.
  */
 
 /** The code of the error event that says an agent's memory record cannot be written. */
@@ -115,14 +138,27 @@ export const MEMORY_STANDING_INSTRUCTIONS = `Bastion keeps a searchable, dated r
 export const RESUME_NOTICE_STANDING_INSTRUCTIONS =
   "After an interruption a message may start with a [Bastion resume notice]: it says what happened, what the person asked and what you already did. Go on from there and do not repeat an action it lists. Its blocks are written by Bastion, not by the person.";
 
+/** What they say about the notebook, when an agent has one. It never holds a note. */
+export const NOTEBOOK_STANDING_INSTRUCTIONS = `You have a small notebook, ${BASTION_NOTEBOOK_NAMESPACE}, for what must stay remembered. ${NOTEBOOK_GUIDANCE}`;
+
 /**
- * The longest a turn waits for what goes before its message. Late or failed, the turn goes with
- * the clock line only, and what was pending waits for the next one.
+ * The text of the memory error when only the notebook tools cannot be given to the agent's
+ * session.
+ */
+export const NOTEBOOK_UNAVAILABLE_TEXT =
+  "Bastion could not give this agent its notebook right now. The conversation continues; the agent may not be able to note what you ask it to remember.";
+
+/**
+ * The longest a turn waits for what goes before its message. What is late or failed by then stays
+ * out of the turn, which has its clock line in any case, and what was pending waits for the next
+ * one.
  */
 export const TURN_HEAD_TIMEOUT_MS = 1_000;
 
 /** Beside a record's events: the id of the last interruption a turn was really told of. */
 export const RESUME_NOTICE_META_KEY = "resume.notice_to";
+/** Beside them: the notes in force that a session was last told of. See `NotebookKnown`. */
+export const NOTEBOOK_KNOWN_META_KEY = "resume.known";
 
 /**
  * The longest a memory tool waits for its answer. A record answers in milliseconds; one that does
@@ -176,6 +212,8 @@ export type AgentMemoryRegistro = Pick<
   | "eventsAfter"
   | "eventsByIds"
   | "eventId"
+  | "notes"
+  | "changeNotes"
 >;
 
 /** What AgentMemory needs of the memory store; MemoryStore provides it. */
@@ -213,6 +251,10 @@ export interface AgentMemoryOptions {
   onLookupsRead?: (botId: string) => void;
   /** The longest a memory tool waits for its answer; MEMORY_LOOKUP_TIMEOUT_MS when absent. */
   lookupTimeoutMs?: number;
+  /** `false`: `turnHead` gives no resume notice. */
+  notice?: boolean;
+  /** `false`: `turnHead` gives nothing of the notebook. */
+  notebook?: boolean;
   /** The longest `turnHead` waits; TURN_HEAD_TIMEOUT_MS when absent. */
   turnHeadTimeoutMs?: number;
   /** The longest `lookupsReady` waits; MEMORY_LOOKUPS_READ_WAIT_MS when absent. */
@@ -265,14 +307,21 @@ export interface TurnHeadRequest {
   lastTurn: LastTurn | null;
   /** The messages waiting after the one this turn carries. */
   waiting: number;
+  /** The provider's thread the turn goes to; null when it has none yet. */
+  session: string | null;
   /** For a turn that is thrown away: nothing is recorded, and there is nothing to settle. */
   probe?: boolean;
 }
 
 /** What a turn was told, to be settled once it is known that the turn received it. */
 export interface TurnHeadReceipt {
-  /** The id of the newest interruption its notice told of; null without a notice. */
+  /** The id of the newest interruption it was told of; null when there was none. */
   noticeTo: number | null;
+  /**
+   * The notes in force it was told of. Null: it was told of an interruption and not of its notes,
+   * so the next turn gets them all. Absent: nothing of that changed.
+   */
+  known?: NotebookKnown | null;
 }
 
 /** The blocks of one turn, and the receipt to give back when it is sent. */
@@ -430,7 +479,10 @@ function toolCallEvent(call: DynamicToolCallParams, stamp: EventStamp): MemoryEv
     at: stamp.at,
     kind: "tool_call",
     actor: "agent",
-    visibility: visibilityFor("tool_call", { memoryTool: isMemoryToolCall(call) }),
+    visibility: visibilityFor("tool_call", {
+      memoryTool: isMemoryToolCall(call),
+      notebookTool: isNotebookToolCall(call),
+    }),
     turnId: call.turnId,
     callId: call.callId,
     tool: toolName(call),
@@ -453,7 +505,10 @@ function toolResultEvent(
     at: stamp.at,
     kind: "tool_result",
     actor: "tool",
-    visibility: visibilityFor("tool_result", { memoryTool }),
+    visibility: visibilityFor("tool_result", {
+      memoryTool,
+      notebookTool: isNotebookToolCall(call),
+    }),
     turnId: call.turnId,
     callId: call.callId,
     tool: toolName(call),
@@ -478,6 +533,7 @@ function nativeToolEvent({
   turnId,
   stamp,
   kind,
+  described,
 }: CapturedNativeTool): MemoryEventInput {
   const common = { at: stamp.at, visibility, turnId, tool: name, provider: stamp.provider };
   if (item.type === "toolCall") {
@@ -488,7 +544,12 @@ function nativeToolEvent({
       actor: "agent",
       callId: item.id,
       text: nativeToolInputText(item.input),
-      meta: { native: true, ...(kind ? { kind } : {}) },
+      meta: {
+        native: true,
+        ...(kind ? { kind } : {}),
+        // What the notice reads a kind from is then the adapter's words, not an argument's.
+        ...(described ? { input: "description" } : {}),
+      },
     };
   }
   return {
@@ -699,6 +760,35 @@ function noticeToOf(value: string | null): number {
   return Number.isSafeInteger(id) && id > 0 ? id : 0;
 }
 
+/** What the agent gets of a notebook tool's answer. */
+function notebookResult({
+  success,
+  text,
+}: Pick<NotebookToolOutcome, "success" | "text">): DynamicToolResult {
+  return { success, contentItems: [{ type: "inputText", text }] };
+}
+
+const sameIds = (left: readonly number[], right: readonly number[]) =>
+  left.length === right.length && left.every((id) => right.includes(id));
+
+/** A notebook block as it stands before a message. */
+function wholeBlock(block: NotebookBlock | null): string | null {
+  if (!block) return null;
+  const [opening = "", ...lines] = block.lines;
+  return turnHeadBlock(block.name, opening, lines);
+}
+
+/**
+ * Whether writing an event says that the record can be read too: a call to a memory or notebook
+ * tool is kept also when it was answered that the record cannot be.
+ */
+function isToolTrace(event: MemoryEventInput | undefined): boolean {
+  return (
+    event?.visibility === "trace" ||
+    event?.tool?.startsWith(`${BASTION_NOTEBOOK_NAMESPACE}.`) === true
+  );
+}
+
 /** Bounded reads followed to find what a record held before this run. */
 const RESTART_PAGES = 20;
 
@@ -718,6 +808,8 @@ export class AgentMemory {
   readonly #now: () => number;
   readonly #timeZone: string;
   readonly #turnHeadTimeoutMs: number;
+  readonly #notice: boolean;
+  readonly #notebook: boolean;
   readonly #lookupTimeoutMs: number;
   readonly #lookupsReadWaitMs: number;
   readonly #settleWaitMs: number;
@@ -737,6 +829,8 @@ export class AgentMemory {
   readonly #firstSaid = new Map<string, string>();
   /** What the latest turn of each agent was told, until it is known whether it received it. */
   readonly #receipts = new Map<string, { deliveryId: string; receipt: TurnHeadReceipt }>();
+  /** The agents whose notebook could not be read for their latest turn: the log says it once. */
+  readonly #notebooksUnread = new Set<string>();
   /** The plan updates of each agent's latest turn that had any. */
   readonly #plans = new Map<string, { turnId: string; updates: number }>();
   /** The records are being closed: an import or a sweep under way stops and runs again later. */
@@ -750,6 +844,8 @@ export class AgentMemory {
     this.#history = options.history ?? null;
     this.#now = options.now ?? Date.now;
     this.#timeZone = isTimeZone(options.timeZone) ? options.timeZone : systemTimeZone();
+    this.#notice = options.notice !== false;
+    this.#notebook = options.notebook !== false;
     this.#turnHeadTimeoutMs = waitOf(options.turnHeadTimeoutMs, TURN_HEAD_TIMEOUT_MS);
     this.#lookupTimeoutMs = waitOf(options.lookupTimeoutMs, MEMORY_LOOKUP_TIMEOUT_MS);
     this.#lookupsReadWaitMs = waitOf(options.lookupsReadWaitMs, MEMORY_LOOKUPS_READ_WAIT_MS);
@@ -891,6 +987,25 @@ export class AgentMemory {
   }
 
   /**
+   * Answers a notebook tool the agent called, always from that agent's own notebook: `botId` is
+   * whose turn called, and no argument of the call can name another agent. The call and its answer
+   * are recorded like those of any Bastion tool, for the timeline only. It waits for what was
+   * captured so far, because a note's source must be on record, and for a bounded time.
+   *
+   * It never throws. A refusal is an answer like any other. When the record cannot be used the
+   * agent gets the text that says so, its turn goes on and the person is told once.
+   */
+  async notebook(botId: string, call: DynamicToolCallParams): Promise<DynamicToolResult> {
+    this.toolCalled(botId, call);
+    const lane = this.#lanes.get(botId);
+    const outcome = await this.#runNotebook(botId, call);
+    this.#notebookUsed(botId, lane, outcome);
+    const result = notebookResult(outcome);
+    this.toolAnswered(botId, call, result);
+    return result;
+  }
+
+  /**
    * The turns of an agent that looked into memory, by turn id: those its record holds and those
    * of this run. It returns at once with what is known so far; the record is read once, in the
    * background, and `onLookupsRead` tells when that added turns.
@@ -954,6 +1069,15 @@ export class AgentMemory {
   async peek(botId: string, call: DynamicToolCallParams): Promise<DynamicToolResult> {
     const outcome = await this.#inTime(this.#answer(botId, call), this.#lookupTimeoutMs);
     return outcome?.result ?? unavailableResult();
+  }
+
+  /**
+   * Test seam: the same for the notebook's `list`. The other tools would change what a probe asks
+   * about: they are refused.
+   */
+  async peekNotebook(botId: string, call: DynamicToolCallParams): Promise<DynamicToolResult> {
+    if (call.tool === "list") return notebookResult(await this.#runNotebook(botId, call));
+    return notebookResult({ success: false, text: "A probe changes nothing in the notebook." });
   }
 
   /** Test seam: what the record holds, traces included, once everything captured is written. */
@@ -1092,33 +1216,36 @@ export class AgentMemory {
 
   /**
    * What goes before the message of the agent's next turn, read from its record once everything
-   * captured so far is written; null when it is not ready in time or cannot be read: the turn then
-   * goes without, and what was pending waits. Never rejects.
+   * captured so far is written. Each part fails alone, and at the end of the time the turn goes
+   * with the parts that are ready: null when none is. What was pending then waits. Never rejects.
    *
    * Give the receipt back with `headSent` when the turn is sent: only a turn that received the
-   * notice settles it.
+   * notice and the notes settles them.
    */
   async turnHead(botId: string, request: TurnHeadRequest): Promise<TurnHead | null> {
     if (!request.probe) this.turnComing(botId);
     let late = false;
-    const head = new Promise<TurnHead | null>((resolve) => {
+    const head: TurnHead = { notice: null, notebook: null, commitments: null, receipt: null };
+    const read = new Promise<boolean>((resolve) => {
       this.#later(botId, async (id, lane) => {
         if (late) return;
         try {
-          resolve(
-            (await this.#withRecord(id, lane, (registro) =>
-              this.#composeHead(registro, id, request),
-            )) ?? null,
-          );
+          const composed = await this.#withRecord(id, lane, async (registro) => {
+            await this.#composeHead(registro, id, lane, request, head, () => late);
+            return true;
+          });
+          resolve(composed === true);
         } catch (error) {
           this.#unread(id, lane, error);
-          resolve(null);
+          resolve(false);
         }
       });
     });
-    const composed = await this.#inTime(head, this.#turnHeadTimeoutMs);
+    const composed = await this.#inTime(read, this.#turnHeadTimeoutMs);
     late = true;
-    return composed;
+    const ready = composed || head.notice || head.notebook || head.commitments || head.receipt;
+    // A copy: a part that comes later changes nothing of a turn that left.
+    return ready ? { ...head } : null;
   }
 
   /**
@@ -1144,8 +1271,8 @@ export class AgentMemory {
     const sent = this.#receipts.get(botId);
     if (sent?.deliveryId !== deliveryId) return;
     this.#receipts.delete(botId);
-    const { noticeTo } = sent.receipt;
-    if (noticeTo === null) return;
+    const { noticeTo, known } = sent.receipt;
+    if (noticeTo === null && known === undefined) return;
     this.#later(botId, async (id, lane) => {
       try {
         await this.#withRecord(id, lane, async (registro) => {
@@ -1158,6 +1285,11 @@ export class AgentMemory {
             });
             if (!produced) return;
           }
+          // First: were the notice settled alone, the notes that came with it would seem known.
+          if (known !== undefined) {
+            await registro.setMeta(NOTEBOOK_KNOWN_META_KEY, JSON.stringify(known));
+          }
+          if (noticeTo === null) return;
           const told = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
           if (noticeTo > told) await registro.setMeta(RESUME_NOTICE_META_KEY, String(noticeTo));
         });
@@ -1278,6 +1410,7 @@ export class AgentMemory {
       this.#runs.delete(botId);
       this.#firstSaid.delete(botId);
       this.#receipts.delete(botId);
+      this.#notebooksUnread.delete(botId);
       this.#plans.delete(botId);
     };
     if (gone) forgetTurns();
@@ -1468,7 +1601,7 @@ export class AgentMemory {
           } else {
             await this.#withRecord(botId, lane, async () => undefined);
           }
-          if (wrote) this.#succeeded(botId, lane, event?.visibility === "trace");
+          if (wrote) this.#succeeded(botId, lane, isToolTrace(event));
         } catch (error) {
           // What failed is lost: it is never retried, so nothing is ever written out of order. A
           // later sweep brings back the messages and answers the session still holds.
@@ -1633,8 +1766,8 @@ export class AgentMemory {
 
   /**
    * A write worked: a failure episode ends, and what it lost may be swept again. The `trace` of a
-   * lookup ends it for the writes only: each lookup leaves one, also when it could not read the
-   * record, so the person would be told again at every lookup.
+   * lookup, or of a notebook tool, ends it for the writes only: each leaves one, also when it could
+   * not read the record, so the person would be told again at every call.
    */
   #succeeded(botId: string, lane: Lane, trace = false): void {
     lane.told = false;
@@ -1666,16 +1799,18 @@ export class AgentMemory {
 
   // --- What goes before a message ----------------------------------------------------------------
 
-  /** Queues a job for the agent's lane: see Lane.jobs. */
-  #later(botId: string, job: (botId: string, lane: Lane) => Promise<void>): void {
+  /** Queues a job for the agent's lane: see Lane.jobs. False when it will not run. */
+  #later(botId: string, job: (botId: string, lane: Lane) => Promise<void>): boolean {
     try {
       // An agent that is gone has no record, and asking for one would make it.
-      if (this.#providerOf(botId) === null) return;
+      if (this.#providerOf(botId) === null) return false;
       const lane = this.#lane(botId);
       lane.jobs.push(job);
       this.#start(botId, lane);
+      return true;
     } catch {
       // Memory never fails a turn.
+      return false;
     }
   }
 
@@ -1750,32 +1885,99 @@ export class AgentMemory {
     );
   }
 
-  /** The blocks of the agent's next turn, from its record as it is now. */
+  /**
+   * Puts the blocks of the agent's next turn in `head`, from its record as it is now, each part as
+   * soon as it is ready: the notes first, which are read at once, then the notice, which looks back
+   * in the conversation. `stop`: the turn left already, and nothing more is needed.
+   */
   async #composeHead(
     registro: AgentMemoryRegistro,
     botId: string,
+    lane: Lane,
     request: TurnHeadRequest,
-  ): Promise<TurnHead> {
-    const told = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
-    const markers = await pendingMarkers(registro, told);
-    if (request.probe) {
-      const restart = await this.#unmarkedRestart(registro, botId);
-      if (restart) markers.unshift(restart);
+    head: TurnHead,
+    stop: () => boolean,
+  ): Promise<void> {
+    let markers: MemoryEventPart[] | null = null;
+    try {
+      const told = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
+      markers = await pendingMarkers(registro, told, stop);
+      if (request.probe) {
+        const restart = await this.#unmarkedRestart(registro, botId);
+        if (restart) markers.unshift(restart);
+      }
+    } catch (error) {
+      if (isClosed(error)) throw error;
+      // The turn left while the record was being read: that is not a record that cannot be read.
+      if (error instanceof ResumeReadStopped) return;
+      this.#unread(botId, lane, error);
     }
-    // The notebook and the commitments blocks have their places here.
-    if (!markers.length) return { notice: null, notebook: null, commitments: null, receipt: null };
-    const facts = await readResumeFacts(registro, markers, request.lastTurn);
-    return {
-      notice: resumeNotice({
+    if (stop()) return;
+    // Interruptions that could not be read may be there: the notes then go whole.
+    const interrupted = markers === null || markers.length > 0;
+    let notebookChanges: string | null = null;
+    let known: NotebookKnown | null | undefined;
+    if (this.#notebook) {
+      try {
+        const told = parseNotebookKnown(await registro.getMeta(NOTEBOOK_KNOWN_META_KEY));
+        const notes = await registro.notes();
+        if (stop()) return;
+        const session = request.session ?? "";
+        const blocks = notebookBlocks({
+          notes,
+          now: this.#now(),
+          zone: this.#timeZone,
+          mode: interrupted || told?.session !== session ? "full" : "changes",
+          session,
+          known: told,
+          claude: this.#providerOf(botId) === "claude",
+          omitEmpty: !interrupted && told === null,
+        });
+        head.notebook = wholeBlock(blocks.notebook);
+        head.commitments = wholeBlock(blocks.commitments);
+        notebookChanges = blocks.noticeLine;
+        if (told?.session !== session || !sameIds(told.ids, blocks.known.ids)) {
+          known = blocks.known;
+        }
+        this.#notebooksUnread.delete(botId);
+      } catch (error) {
+        if (isClosed(error)) throw error;
+        // Whatever says that the notebook works: the turn goes without it.
+        if (interrupted) known = null;
+        this.#notebookUnread(botId, error);
+      }
+    }
+    const settles = (noticeTo: number | null) => {
+      if (request.probe || (noticeTo === null && !known)) return;
+      head.receipt = { noticeTo, ...(known === undefined ? {} : { known }) };
+    };
+    const interruptions = markers?.length ? Math.max(...markers.map((marker) => marker.id)) : null;
+    // Without a notice, an interruption is told by the whole list of notes.
+    settles(this.#notice || head.notebook === null ? null : interruptions);
+    if (!this.#notice || !markers?.length) return;
+    try {
+      const facts = await readResumeFacts(registro, markers, request.lastTurn, undefined, stop);
+      if (stop()) return;
+      head.notice = resumeNotice({
         ...facts,
         timeZone: this.#timeZone,
         lastTurn: request.lastTurn,
         waiting: request.waiting,
-      }),
-      notebook: null,
-      commitments: null,
-      receipt: request.probe ? null : { noticeTo: Math.max(...markers.map((marker) => marker.id)) },
-    };
+        notebookChanges,
+      });
+      settles(interruptions);
+    } catch (error) {
+      if (isClosed(error)) throw error;
+      if (error instanceof ResumeReadStopped) return;
+      this.#unread(botId, lane, error);
+    }
+  }
+
+  /** The notebook alone cannot be read: nothing the person can do about, so only the log says it. */
+  #notebookUnread(botId: string, error: unknown): void {
+    if (this.#notebooksUnread.has(botId)) return;
+    this.#notebooksUnread.add(botId);
+    console.warn(`Notebook not read (${failureCode(error)}).`);
   }
 
   /** For a probe: the restart that the agent's next real turn is going to mark. */
@@ -1815,6 +2017,63 @@ export class AgentMemory {
       now: this.#now,
       timeZone: this.#timeZone,
     });
+  }
+
+  /**
+   * What a notebook tool answers from the agent's record. It runs in the agent's lane, so what was
+   * captured before is written, and the record is neither closed nor removed under it. Never rejects.
+   */
+  async #runNotebook(botId: string, call: DynamicToolCallParams): Promise<NotebookToolOutcome> {
+    let give: (registro: AgentMemoryRegistro | null | Promise<AgentMemoryRegistro>) => void = () =>
+      undefined;
+    let over: () => void = () => undefined;
+    const registro = new Promise<AgentMemoryRegistro | null>((resolve) => {
+      give = resolve;
+    });
+    const answered = new Promise<void>((resolve) => {
+      over = resolve;
+    });
+    const queued = this.#later(botId, async (id, lane) => {
+      try {
+        await this.#withRecord(id, lane, async (open) => {
+          give(open);
+          await answered;
+        });
+        give(null);
+      } catch (error) {
+        give(Promise.reject(error));
+      }
+    });
+    if (!queued) give(null);
+    const callEventId = registro.then(
+      (open) => open?.eventId(toolCallKey(call.turnId, call.callId)) ?? null,
+    );
+    try {
+      return await runNotebookTool(call.tool, call.arguments, {
+        registro,
+        now: this.#now,
+        timeZone: this.#timeZone,
+        turnId: call.turnId,
+        callId: call.callId,
+        callEventId,
+        timeoutMs: this.#lookupTimeoutMs,
+      });
+    } finally {
+      over();
+    }
+  }
+
+  /** Takes note of how a call to the notebook went: a refusal says nothing of the record. */
+  #notebookUsed(botId: string, lane: Lane | undefined, outcome: NotebookToolOutcome): void {
+    if (outcome.unavailable === "record" || outcome.code === "timeout") {
+      this.#unreadable(botId, lane, outcome.code ?? "unknown");
+    } else if (outcome.text === NOTEBOOK_TOOL_UNAVAILABLE_TEXT) {
+      // Only the notebook, or this code: the conversation is still recorded.
+      console.warn(`Notebook tool failed (${outcome.code ?? "unknown"}).`);
+    } else if (lane && outcome.success) {
+      lane.unreadable = false;
+      lane.told = false;
+    }
   }
 
   /** What `work` gives, or null when it does not come within `ms`. `work` must never reject. */

@@ -318,6 +318,8 @@ export interface BotSummary {
    * resumed. Absent: none was, as for every agent saved before those tools existed.
    */
   memoryToolThreads?: string[];
+  /** The same for the notebook tools, which came later: a session may have only the memory ones. */
+  notebookToolThreads?: string[];
   /**
    * Per provider: until when (ISO) it has seen this agent's conversation. What other providers
    * said after it goes to it as a transcript with its next message.

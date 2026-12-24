@@ -146,6 +146,8 @@ import {
   MEMORY_STANDING_INSTRUCTIONS,
   MEMORY_UNAVAILABLE_CODE,
   MEMORY_UNAVAILABLE_TEXT,
+  NOTEBOOK_STANDING_INSTRUCTIONS,
+  NOTEBOOK_UNAVAILABLE_TEXT,
   RESUME_NOTICE_STANDING_INSTRUCTIONS,
   type TurnHead,
   type TurnHeadRequest,
@@ -165,6 +167,12 @@ import {
   isMemoryToolCall,
   MEMORY_TOOL_UNAVAILABLE_TEXT,
 } from "./memory/memory-tools";
+import {
+  BASTION_NOTEBOOK_DYNAMIC_TOOLS,
+  BASTION_NOTEBOOK_NAMESPACE,
+  isNotebookToolCall,
+  NOTEBOOK_TOOL_UNAVAILABLE_TEXT,
+} from "./memory/notebook-tools";
 import type { MemoryEventFilter } from "./memory/registro";
 import { composeTurnHead, isCommandText } from "./memory/turn-head";
 import { ProbeBridge } from "./probe-bridge";
@@ -338,17 +346,21 @@ const EXTERNAL_EFFECT_TOOLS = new Set([
 /** Turns whose external tool calls the in-flight journal keeps at most. */
 const TOOL_JOURNAL_LIMIT = 200;
 
+/** The namespaces Bastion serves to a Codex session that was started without them, and to no other. */
+const ROUTED_TOOLS = [BASTION_MEMORY_DYNAMIC_TOOLS, BASTION_NOTEBOOK_DYNAMIC_TOOLS] as const;
+type RoutedNamespace = (typeof ROUTED_TOOLS)[number]["name"];
+const routeKey = (namespace: RoutedNamespace, threadId: string) => `${namespace} ${threadId}`;
+/**
+ * How long Bastion waits to say that a session has no notebook, when Codex is still to say whether
+ * it reached the memory tools: when it did not either, that is what the person is told, once.
+ */
+const NOTEBOOK_WARNING_DELAY_MS = 1_000;
+
 /** How often a turn that is starting follows its agent to another provider. */
 const START_ATTEMPTS = 3;
 
 const CONTEXT_COMPACTION_THRESHOLD = 0.8;
 const CONTEXT_COMPACTION_TIMEOUT_MS = 120_000;
-/**
- * How long an agent's queue waits, after a turn found its session missing, for the client that ran
- * the turn to exit. Claude's does, some 60 ms after the turn: a message sent to it meanwhile would
- * be cut off with it. A client that goes on costs the queue this wait, once per lost session.
- */
-const LOST_SESSION_EXIT_GRACE_MS = 1_000;
 
 const INITIAL_STATUS: AgentStatus = {
   phase: "idle",
@@ -513,7 +525,9 @@ export interface AgentServiceOptions {
    *
    * Each of the others is on when absent, and all are off in mode `off`. `notice`: after an
    * interruption the agent's next turn starts with a notice of what happened and what was done,
-   * and its instructions say so. `notebook`: the agent's notes with validity; not built yet.
+   * and its instructions say so. `notebook`: the tools to keep notes with validity, the notes in
+   * force, their changes and the commitments that fall due at the head of a turn, and what its
+   * instructions say of them.
    * `consolidator`: notes proposed outside the conversation, which needs `notebook`; not built yet.
    */
   memory?: {
@@ -729,12 +743,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #memorySearch: boolean;
   /** After an interruption the agent's next turn starts with a notice of it. */
   readonly #resumeNotice: boolean;
-  /** Serves the memory tools to the Codex sessions started without them: see `#memoryServers`. */
+  /** Agents and standalone threads have a notebook. */
+  readonly #notebook: boolean;
+  /**
+   * Serves the memory and the notebook tools to the Codex sessions started without them: see
+   * `#memoryServers`.
+   */
   readonly #memoryBridge = new LoopbackMcpBridge();
-  /** The route of each of those sessions, by thread. */
+  /** The routes of those sessions, one for each namespace they lack: see `routeKey`. */
   readonly #memoryRoutes = new Map<string, Promise<McpBridgeRegistration>>();
-  /** Those of them that were told to have no memory tools, until they have them again. */
+  /** Those of them that do not answer, so the session lacks those tools, until it has them again. */
   readonly #memoryRoutesFailed = new Set<string>();
+  /** The sessions whose missing notebook is about to be told: see NOTEBOOK_WARNING_DELAY_MS. */
+  readonly #notebookWarnings = new Map<string, ReturnType<typeof setTimeout>>();
   /** The id of every route given in this run, which no message may show. */
   readonly #memoryRouteIds = new Set<string>();
   /** The clock of memory, in epoch milliseconds. Not the retry cooldown's: see `#now`. */
@@ -766,10 +787,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #drainTasks = new Map<string, Promise<void>>();
   /** The turns' completions still being recorded, each with its agent. */
   readonly #turnCompletions = new Map<Promise<void>, string>();
+  /** The cut-off deliveries whose end is being recorded: what a stop waits for. */
+  readonly #settlements = new Set<Promise<unknown>>();
   /** Agents whose queue starts nothing while their session is being dropped, by how many holds. */
   readonly #heldDrains = new Map<string, number>();
-  /** Queues held until this client exits or their time is over: see `#dropMissingSession`. */
-  readonly #exitWaits = new Set<{ client: AgentClient; over: () => void }>();
   /** Running turns that produced something: a part of an answer or a tool call. */
   readonly #productiveTurns = new Set<string>();
   readonly #lastConversationSignatures = new Map<string, string>();
@@ -865,6 +886,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#conversationLog = new ConversationLogStore(store.userDataPath);
     this.#memorySearch = options.memory?.mode !== "off";
     this.#resumeNotice = this.#memorySearch && options.memory?.notice !== false;
+    this.#notebook = this.#memorySearch && options.memory?.notebook !== false;
     this.#observeMemory = options.observeMemory ?? null;
     this.#clock = memoryClock(options.clock);
     this.#timeZone = isTimeZone(options.timeZone) ? options.timeZone : systemTimeZone();
@@ -879,6 +901,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       now: this.#clock,
       timeZone: this.#timeZone,
       onLookupsRead: (botId) => this.#showMemoryLookups(botId),
+      notice: this.#resumeNotice,
+      notebook: this.#notebook,
     });
     this.#observe = options.observe ?? null;
     this.#extraTools = options.extraTools ?? null;
@@ -1594,7 +1618,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     for (const threadId of threads) {
       this.#threadToBot.delete(threadId);
       this.#loadedThreads.delete(threadId);
-      this.#forgetMemoryRoute(threadId);
+      this.#forgetMemoryRoutes(threadId);
       await this.#forgetProviderThread(threadId);
     }
     for (const provider of Object.keys(this.#providerRuntimes)) {
@@ -1886,6 +1910,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     await Promise.allSettled([
       ...turnAssociations,
       ...this.#turnCompletions.keys(),
+      ...this.#settlements,
       ...this.#drainTasks.values(),
       this.#research?.settle(),
       this.#steps?.settle(),
@@ -2229,6 +2254,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    */
   async #settleStalledRecovery(provider: AgentProvider): Promise<void> {
     for (const deliveryId of [...this.#awaitingRecovery]) {
+      if (this.#stopping) return;
       const context = this.#mailbox.getDelivery(deliveryId);
       if (!context) {
         this.#awaitingRecovery.delete(deliveryId);
@@ -2265,14 +2291,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   /** Records an interrupted delivery and reports it once; true only when this call ended it. */
-  async #settleInterrupted(context: DeliveryContext, reason: string): Promise<boolean> {
-    const ended = await this.#markTerminal(context.delivery.id, "interrupted", reason);
-    if (ended && (reason === PROVIDER_STOPPED_REASON || reason === APP_RESTARTED_REASON)) {
-      this.#recordProviderStop(context, reason);
-    }
-    this.#emitQueue(context.delivery.recipientBotId);
-    if (ended) this.#reportTurnResult(context, "interrupted", null);
-    return ended;
+  #settleInterrupted(context: DeliveryContext, reason: string): Promise<boolean> {
+    return this.#settling(async () => {
+      const ended = await this.#markTerminal(context.delivery.id, "interrupted", reason);
+      if (ended && (reason === PROVIDER_STOPPED_REASON || reason === APP_RESTARTED_REASON)) {
+        this.#recordProviderStop(context, reason);
+      }
+      this.#emitQueue(context.delivery.recipientBotId);
+      if (ended) this.#reportTurnResult(context, "interrupted", null);
+      return ended;
+    });
   }
 
   /** A delivery its provider's runtime cut off: it may already have had effects. */
@@ -2572,15 +2600,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           // Composed as the agent's next turn would be; nothing of it is settled.
           text: this.#withTurnHead(
             asked,
-            this.#resumeNotice && !isCommandText(text)
-              ? await this.#memory.turnHead(botId, { ...this.#turnHeadRequest(botId), probe: true })
+            this.#turnHeads && !isCommandText(text)
+              ? await this.#memory.turnHead(botId, {
+                  ...this.#turnHeadRequest(botId, bot.threadId),
+                  probe: true,
+                })
               : null,
           ),
         };
       },
       lookUp: (botId, call) => {
         if (!this.#memorySearch) throw new Error("Memory is off.");
-        return this.#memory.peek(botId, call);
+        if (!isNotebookToolCall(call)) return this.#memory.peek(botId, call);
+        if (!this.#notebook) throw new Error("The notebook is off.");
+        return this.#memory.peekNotebook(botId, call);
       },
       scenarioTool: (call) => this.#runExtraTool(call, true),
       now: this.#clock,
@@ -2777,12 +2810,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   /**
-   * The memory tools, for the session of a conversation that has a record: an agent's or a
-   * standalone thread's own. A research child, a workflow step and a setup session never get
-   * them; nobody does in mode `off`.
+   * The memory and the notebook tools, for the session of a conversation that has a record: an
+   * agent's or a standalone thread's own. A research child, a workflow step and a setup session
+   * never get them; nobody does in mode `off`.
    */
   #memoryTools(): unknown[] {
-    return this.#memorySearch ? [BASTION_MEMORY_DYNAMIC_TOOLS] : [];
+    return [
+      ...(this.#memorySearch ? [BASTION_MEMORY_DYNAMIC_TOOLS] : []),
+      ...(this.#notebook ? [BASTION_NOTEBOOK_DYNAMIC_TOOLS] : []),
+    ];
+  }
+
+  /** Whether something of the agent's memory may go before a message, besides the clock line. */
+  get #turnHeads(): boolean {
+    return this.#resumeNotice || this.#notebook;
   }
 
   #developerInstructions(bot: BotSummary): string {
@@ -2792,6 +2833,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#research ? RESEARCH_ROUTE_INSTRUCTIONS : null,
       this.#memorySearch ? MEMORY_STANDING_INSTRUCTIONS : null,
       this.#resumeNotice ? RESUME_NOTICE_STANDING_INSTRUCTIONS : null,
+      this.#notebook ? NOTEBOOK_STANDING_INSTRUCTIONS : null,
     ]
       .filter((part) => part !== null)
       .join("\n");
@@ -3129,10 +3171,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#emitError(`${client.provider}_diagnostic`, told);
       }
     });
-    client.once("exit", (error) => {
-      this.#handleExit(client, error);
-      for (const wait of [...this.#exitWaits]) if (wait.client === client) wait.over();
-    });
+    client.once("exit", (error) => this.#handleExit(client, error));
   }
 
   /**
@@ -3316,7 +3355,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // The store files a session under the provider the agent has now, which must still be this one.
     this.#requireNotOvertaken(bot, client);
     const threadId = response.thread.id;
-    await this.#store.setThreadId(bot.id, threadId, { memoryTools: this.#memorySearch });
+    await this.#store.setThreadId(bot.id, threadId, {
+      memoryTools: this.#memorySearch,
+      notebookTools: this.#notebook,
+    });
     this.#threadToBot.set(threadId, bot.id);
     this.#loadedThreads.add(threadId);
     this.#ensureSnapshot(bot.id, threadId);
@@ -3344,81 +3386,137 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   /**
-   * The setting that gives a Codex session the memory tools when it is resumed, for one that was
-   * started without them: Codex keeps the tools a session was started with, but starts the MCP
-   * servers it is given on a resume, without remembering them. Null for any other session, and
-   * when the tools cannot be served: the session then goes on without them.
+   * The setting that gives a Codex session the memory and the notebook tools when it is resumed, for
+   * one that was started without them: Codex keeps the tools a session was started with, but starts
+   * the MCP servers it is given on a resume, without remembering them. One server for each
+   * namespace the session lacks; null when it lacks none, for any other provider, and when none
+   * can be served: the session then goes on without them.
    *
-   * A session keeps its route for the whole run: Codex ignores the setting when it still has the
-   * session loaded, and goes on calling the route it was given first.
+   * A session keeps its routes for the whole run: Codex ignores the setting when it still has the
+   * session loaded, and goes on calling the routes it was given first.
    */
   async #memoryServers(bot: BotSummary, client: AgentClient): Promise<object | null> {
     const { threadId } = bot;
-    if (!this.#memorySearch || client.provider !== "codex" || !threadId) return null;
-    if (this.#store.find(bot.id)?.memoryToolThreads?.includes(threadId)) return null;
-    try {
-      let route = this.#memoryRoutes.get(threadId);
-      if (!route) {
-        route = this.#memoryBridge.register(
-          BASTION_MEMORY_DYNAMIC_TOOLS.tools.map(({ name, description, inputSchema }) => ({
-            name,
-            description,
-            inputSchema,
-          })),
-          (tool, args) => this.#lookUpFromBridge(threadId, tool, args),
-          BASTION_MEMORY_NAMESPACE,
-        );
-        this.#memoryRoutes.set(threadId, route);
-      }
-      const { url, headers } = (await route).server;
-      this.#memoryRouteIds.add(url.slice(url.lastIndexOf("/") + 1));
-      return {
-        [BASTION_MEMORY_NAMESPACE]: {
+    if (client.provider !== "codex" || !threadId) return null;
+    const kept = this.#store.find(bot.id);
+    const lacking = ROUTED_TOOLS.filter(({ name }) =>
+      name === BASTION_MEMORY_NAMESPACE
+        ? this.#memorySearch && !kept?.memoryToolThreads?.includes(threadId)
+        : this.#notebook && !kept?.notebookToolThreads?.includes(threadId),
+    );
+    const servers: Record<string, object> = {};
+    const lost: RoutedNamespace[] = [];
+    for (const { name: namespace, tools } of lacking) {
+      const key = routeKey(namespace, threadId);
+      try {
+        let route = this.#memoryRoutes.get(key);
+        if (!route) {
+          route = this.#memoryBridge.register(
+            tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+            (tool, args) => this.#answerFromBridge(namespace, threadId, tool, args),
+            namespace,
+          );
+          this.#memoryRoutes.set(key, route);
+        }
+        const { url, headers } = (await route).server;
+        this.#memoryRouteIds.add(url.slice(url.lastIndexOf("/") + 1));
+        servers[namespace] = {
           url,
           http_headers: Object.fromEntries(headers.map(({ name, value }) => [name, value])),
-        },
-      };
-    } catch {
-      this.#memoryRoutes.delete(threadId);
-      this.#memoryRouteFailed(bot.id, threadId);
-      return null;
+        };
+      } catch {
+        this.#memoryRoutes.delete(key);
+        lost.push(namespace);
+      }
     }
+    if (lost.length) this.#memoryRoutesLost(bot.id, threadId, lost);
+    return Object.keys(servers).length ? servers : null;
   }
 
   /**
-   * A memory tool called through the bridge: the same lookup as one Codex asks for itself, in the
-   * record of the agent whose session it is, under its running turn.
+   * A tool called through the bridge: the same call as one Codex asks for itself, on the record of
+   * the agent whose session it is, under its running turn.
    */
-  async #lookUpFromBridge(
+  async #answerFromBridge(
+    namespace: RoutedNamespace,
     threadId: string,
     tool: string,
     args: unknown,
   ): Promise<McpBridgeToolResult> {
+    const notebook = namespace === BASTION_NOTEBOOK_NAMESPACE;
     const botId = this.#threadToBot.get(threadId);
     if (!botId) {
-      return { content: [{ type: "text", text: MEMORY_TOOL_UNAVAILABLE_TEXT }], isError: true };
+      const text = notebook ? NOTEBOOK_TOOL_UNAVAILABLE_TEXT : MEMORY_TOOL_UNAVAILABLE_TEXT;
+      return { content: [{ type: "text", text }], isError: true };
     }
-    this.#memoryRoutesFailed.delete(threadId);
+    this.#memoryRoutesFailed.delete(routeKey(namespace, threadId));
+    const call: DynamicToolCallParams = {
+      threadId,
+      // A call that comes after its turn ended is kept under none: it shows no line.
+      turnId: this.#snapshots.get(botId)?.activeTurnId ?? randomUUID(),
+      callId: randomUUID(),
+      namespace,
+      tool,
+      arguments: args,
+    };
     return mcpToolResult(
-      await this.#lookUpMemory(botId, {
-        threadId,
-        // A call that comes after its turn ended is kept under none: it shows no line.
-        turnId: this.#snapshots.get(botId)?.activeTurnId ?? randomUUID(),
-        callId: randomUUID(),
-        namespace: BASTION_MEMORY_NAMESPACE,
-        tool,
-        arguments: args,
-      }),
+      notebook ? await this.#memory.notebook(botId, call) : await this.#lookUpMemory(botId, call),
     );
   }
 
-  /** The session has no memory tools: the person is told once, until it has them again. */
-  #memoryRouteFailed(botId: string, threadId: string): void {
-    if (this.#memoryRoutesFailed.has(threadId)) return;
-    this.#memoryRoutesFailed.add(threadId);
+  /** What Codex says of a server it was given for a session. */
+  #memoryServerStatus(
+    botId: string,
+    threadId: string,
+    namespace: RoutedNamespace,
+    status: string | null,
+  ): void {
+    const key = routeKey(namespace, threadId);
+    if (!this.#memoryRoutes.has(key)) return;
+    if (status === "ready") {
+      this.#memoryRoutesFailed.delete(key);
+      if (namespace === BASTION_NOTEBOOK_NAMESPACE) this.#forgetNotebookWarning(threadId);
+    }
+    if (status !== "failed" || this.#memoryRoutesFailed.has(key)) return;
+    if (
+      namespace === BASTION_NOTEBOOK_NAMESPACE &&
+      this.#memoryRoutes.has(routeKey(BASTION_MEMORY_NAMESPACE, threadId))
+    ) {
+      if (this.#notebookWarnings.has(threadId)) return;
+      // One cause may take both, and Codex tells of each in no fixed order.
+      const told = setTimeout(() => {
+        this.#notebookWarnings.delete(threadId);
+        if (!this.#stopping) this.#memoryRoutesLost(botId, threadId, [namespace]);
+      }, NOTEBOOK_WARNING_DELAY_MS);
+      told.unref?.();
+      this.#notebookWarnings.set(threadId, told);
+      return;
+    }
+    this.#memoryRoutesLost(botId, threadId, [namespace]);
+  }
+
+  #forgetNotebookWarning(threadId: string): void {
+    clearTimeout(this.#notebookWarnings.get(threadId));
+    this.#notebookWarnings.delete(threadId);
+  }
+
+  /**
+   * The session does not have the tools of these namespaces: the person is told once, until it has
+   * them again, and of the notebook only when the memory tools are not missing too.
+   */
+  #memoryRoutesLost(botId: string, threadId: string, namespaces: readonly RoutedNamespace[]): void {
+    const lost = namespaces.filter(
+      (namespace) => !this.#memoryRoutesFailed.has(routeKey(namespace, threadId)),
+    );
+    if (!lost.length) return;
+    for (const namespace of lost) this.#memoryRoutesFailed.add(routeKey(namespace, threadId));
     // Nothing of the failure is said: its text can hold the route.
     console.warn("Memory tools unavailable (bridge).");
-    this.#emitError(MEMORY_UNAVAILABLE_CODE, MEMORY_SEARCH_UNAVAILABLE_TEXT, botId);
+    if (lost.includes(BASTION_MEMORY_NAMESPACE)) {
+      this.#emitError(MEMORY_UNAVAILABLE_CODE, MEMORY_SEARCH_UNAVAILABLE_TEXT, botId);
+    } else if (!this.#memoryRoutesFailed.has(routeKey(BASTION_MEMORY_NAMESPACE, threadId))) {
+      this.#emitError(MEMORY_UNAVAILABLE_CODE, NOTEBOOK_UNAVAILABLE_TEXT, botId);
+    }
   }
 
   /**
@@ -3435,19 +3533,30 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       .join("\n");
   }
 
-  /** The session is no longer any agent's: nothing of its route stays. */
-  #forgetMemoryRoute(threadId: string): void {
-    this.#closeMemoryRoute(threadId);
-    this.#memoryRoutesFailed.delete(threadId);
+  /** The session is no longer any agent's: nothing of its routes stays. */
+  #forgetMemoryRoutes(threadId: string): void {
+    this.#closeMemoryRoutes(threadId);
+    for (const { name } of ROUTED_TOOLS) this.#memoryRoutesFailed.delete(routeKey(name, threadId));
   }
 
-  /** Nothing answers on the session's route any more. */
-  #closeMemoryRoute(threadId: string): void {
-    void this.#memoryRoutes
-      .get(threadId)
-      ?.then((route) => route.dispose())
-      .catch(() => undefined);
-    this.#memoryRoutes.delete(threadId);
+  /** The namespaces the session has a route for. */
+  #routedNamespaces(threadId: string): RoutedNamespace[] {
+    return ROUTED_TOOLS.map(({ name }) => name).filter((name) =>
+      this.#memoryRoutes.has(routeKey(name, threadId)),
+    );
+  }
+
+  /** Nothing answers on the session's routes any more. */
+  #closeMemoryRoutes(threadId: string): void {
+    this.#forgetNotebookWarning(threadId);
+    for (const { name } of ROUTED_TOOLS) {
+      const key = routeKey(name, threadId);
+      void this.#memoryRoutes
+        .get(key)
+        ?.then((route) => route.dispose())
+        .catch(() => undefined);
+      this.#memoryRoutes.delete(key);
+    }
   }
 
   /** Forgets what this session holds of a provider session the agent no longer has. */
@@ -3455,7 +3564,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#loadedThreads.delete(threadId);
     this.#threadToBot.delete(threadId);
     this.#contextBudgets.delete(threadId);
-    this.#forgetMemoryRoute(threadId);
+    this.#forgetMemoryRoutes(threadId);
   }
 
   /**
@@ -3493,33 +3602,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    * After a turn that failed because the provider no longer has the agent's session. That message
    * shows as failed and is not sent again; the next one goes on in a new session.
    */
-  async #dropMissingSession(
-    botId: string,
-    threadId: string,
-    client: AgentClient | null,
-    release: () => void,
-  ): Promise<void> {
+  async #dropMissingSession(botId: string, threadId: string, release: () => void): Promise<void> {
     try {
       // The start of that turn may still be clearing the mark that brings the transcript.
       await this.#startsSettled(botId);
       const bot = this.#store.find(botId);
       if (bot?.threadId === threadId) await this.#loseSession(bot);
     } finally {
-      if (client && this.#clients.get(client.provider) === client) {
-        // One of the two comes first, and takes the other away: a client that goes on keeps
-        // nothing of the sessions it lost.
-        const wait = {
-          client,
-          over: (): void => {
-            clearTimeout(timer);
-            this.#exitWaits.delete(wait);
-            release();
-          },
-        };
-        const timer = setTimeout(wait.over, LOST_SESSION_EXIT_GRACE_MS);
-        timer.unref?.();
-        this.#exitWaits.add(wait);
-      } else release();
+      release();
     }
   }
 
@@ -3550,9 +3640,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         // Codex refuses a setting that clashes with the person's own, such as a server they gave
         // the same name. Memory never keeps a session from going on: once more, without it.
         params = withoutServers;
-        this.#closeMemoryRoute(withoutServers.threadId);
+        const lacking = this.#routedNamespaces(withoutServers.threadId);
+        this.#closeMemoryRoutes(withoutServers.threadId);
         const answer = await client.request("thread/resume", params);
-        this.#memoryRouteFailed(bot.id, withoutServers.threadId);
+        this.#memoryRoutesLost(bot.id, withoutServers.threadId, lacking);
         return answer;
       }
     };
@@ -3636,6 +3727,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           // Memory keeps an agent's own calls only: a setup session's thread is no agent's.
           const callerBotId = this.#threadToBot.get(call.threadId);
           if (callerBotId) this.#noteProduced(call.turnId);
+          if (callerBotId && this.#notebook && isNotebookToolCall(call)) {
+            // The notebook is the calling agent's own too. A refusal is an answer like any other.
+            client.respond(request.id, await this.#memory.notebook(callerBotId, call));
+            return;
+          }
           if (callerBotId && this.#memorySearch && isMemoryToolCall(call)) {
             // A memory tool reads the record of the agent whose turn called it, whatever its
             // arguments say, and always gets an answer: memory never fails a turn.
@@ -3987,7 +4083,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         if (!stillStarting()) return;
         // Read once the session is there: one that was lost has just been told to memory.
-        head = await this.#nextTurnHead(bot.id, delivery.id, command);
+        head = await this.#nextTurnHead(bot.id, delivery.id, threadId, command);
         if (!stillStarting()) return;
         const present = this.#store.find(bot.id);
         if (!present || present.threadId === threadId || attempt >= START_ATTEMPTS) break;
@@ -4202,29 +4298,44 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async #nextTurnHead(
     botId: string,
     deliveryId: string,
+    threadId: string,
     command: boolean,
   ): Promise<TurnHead | null> {
     this.#memory.turnComing(botId);
-    if (!this.#resumeNotice || command) return null;
+    if (!this.#turnHeads || command) return null;
     this.#readingHead.add(deliveryId);
     try {
-      return await this.#memory.turnHead(botId, this.#turnHeadRequest(botId, deliveryId));
+      return await this.#memory.turnHead(botId, this.#turnHeadRequest(botId, threadId, deliveryId));
     } finally {
       this.#readingHead.delete(deliveryId);
     }
   }
 
-  /** What the mailbox tells the notice: how the agent's last turn ended, and what still waits. */
-  #turnHeadRequest(botId: string, deliveryId: string | null = null): TurnHeadRequest {
+  /**
+   * What the head of a turn that goes to `session` is made with, beside the record: how the agent's
+   * last turn ended and what still waits, as the mailbox tells.
+   */
+  #turnHeadRequest(
+    botId: string,
+    session: string | null,
+    deliveryId: string | null = null,
+  ): TurnHeadRequest {
     const others = this.#mailbox
       .listQueue(botId)
       .deliveries.filter((delivery) => delivery.id !== deliveryId);
     const last = others.findLast(
-      ({ status, turnId }) =>
+      ({ status, turnId, error }) =>
         status !== "queued" &&
         status !== "cancelled" &&
-        // Its turn never began: the provider refused it.
-        !(status === "failed" && turnId === null),
+        // Its turn never began: the provider refused it, or it was stopped before it was sent. One
+        // that a stop of the provider or of Bastion cut off may have been taken.
+        !(
+          turnId === null &&
+          (status === "failed" ||
+            (status === "interrupted" &&
+              error !== PROVIDER_STOPPED_REASON &&
+              error !== APP_RESTARTED_REASON))
+        ),
     );
     return {
       lastTurn: last
@@ -4235,6 +4346,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           }
         : null,
       waiting: others.filter((delivery) => delivery.status === "queued").length,
+      session,
     };
   }
 
@@ -4334,6 +4446,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     includes: (owner: BotSummary | undefined) => boolean,
   ): Promise<void> {
     for (const context of this.#mailbox.unresolvedDeliveries()) {
+      // What is left unresolved is reconciled at the next start, with a real reading.
+      if (this.#stopping) return;
       const { delivery } = context;
       const owner = this.#store.list().find((bot) => bot.id === delivery.recipientBotId);
       if (!includes(owner)) continue;
@@ -4368,6 +4482,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             threadId: bot.threadId,
             includeTurns: true,
           });
+          if (this.#stopping) return;
           const turn = response.thread.turns?.find(
             (candidate) =>
               candidate.id === delivery.turnId ||
@@ -4395,33 +4510,51 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       } catch {
         // Conservatively keep the interrupted result; never repeat uncertain side effects.
       }
-      const ended = await this.#markTerminal(
-        delivery.id,
-        terminal,
-        terminal === "completed" ? null : reason,
-      );
-      if (ended && recovered && turnId)
-        this.#showRecoveredTurn(recovered.bot, recovered.snapshot, turnId);
-      if (ended && owner && terminal === "interrupted") {
-        this.#recordFailure(owner.id, {
-          provider: providerForBot(owner),
-          kind: "provider",
-          reason,
-          deliveryId: delivery.id,
-          sent: true,
-        });
-      } else if (ended && owner && terminal === "failed") {
-        this.#recordTurnFailure(owner, delivery.id, {
-          message: reason,
-          providerLevel: isProviderLevelError(reason),
-        });
-      }
-      this.#emitQueue(delivery.recipientBotId);
-      // The recovered answer was captured by nobody: the agent's memory takes it from the session.
-      if (ended && recovered) {
-        this.#sweepMemory(recovered.bot, recovered.snapshot, recovered.thread, true);
-      }
-      if (ended) this.#reportTurnResult(context, terminal, reply, turnId);
+      // The stop cut the reading off, or came right after it: what it says is no result.
+      if (this.#stopping) return;
+      await this.#settling(async () => {
+        const ended = await this.#markTerminal(
+          delivery.id,
+          terminal,
+          terminal === "completed" ? null : reason,
+        );
+        if (ended && recovered && turnId)
+          this.#showRecoveredTurn(recovered.bot, recovered.snapshot, turnId);
+        if (ended && owner && terminal === "interrupted") {
+          this.#recordFailure(owner.id, {
+            provider: providerForBot(owner),
+            kind: "provider",
+            reason,
+            deliveryId: delivery.id,
+            sent: true,
+          });
+        } else if (ended && owner && terminal === "failed") {
+          this.#recordTurnFailure(owner, delivery.id, {
+            message: reason,
+            providerLevel: isProviderLevelError(reason),
+          });
+        }
+        this.#emitQueue(delivery.recipientBotId);
+        // The recovered answer was captured by nobody: the agent's memory takes it from the session.
+        if (ended && recovered) {
+          this.#sweepMemory(recovered.bot, recovered.snapshot, recovered.thread, true);
+        }
+        if (ended) this.#reportTurnResult(context, terminal, reply, turnId);
+      });
+    }
+  }
+
+  /**
+   * Runs the recording of how a cut-off delivery ended, up to its last step. A stop waits for it:
+   * nothing of it may be written after the stores were flushed. So it never asks a provider.
+   */
+  async #settling<T>(settle: () => Promise<T>): Promise<T> {
+    const settlement = settle();
+    this.#settlements.add(settlement);
+    try {
+      return await settlement;
+    } finally {
+      this.#settlements.delete(settlement);
     }
   }
 
@@ -4905,12 +5038,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         return;
       }
       case "mcpServer/startupStatus/updated": {
-        if (threadId && botId && getString(params, "name") === BASTION_MEMORY_NAMESPACE) {
-          // The session goes on without the memory tools when Codex could not reach them.
-          if (!this.#memoryRoutes.has(threadId)) return;
-          const memoryStatus = getString(params, "status");
-          if (memoryStatus === "failed") this.#memoryRouteFailed(botId, threadId);
-          else if (memoryStatus === "ready") this.#memoryRoutesFailed.delete(threadId);
+        const served = ROUTED_TOOLS.find(({ name }) => name === getString(params, "name"));
+        if (threadId && botId && served) {
+          // The session goes on without the tools of a server that Codex could not reach.
+          this.#memoryServerStatus(botId, threadId, served.name, getString(params, "status"));
           return;
         }
         if (getString(params, "name") !== "computer-use") return;
@@ -4992,14 +5123,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     ) {
       return this.#recordCompletion(botId, threadId, turnId, status);
     }
-    // Both before anything is awaited: the queue must not go on yet, and the client that ran the
-    // turn may exit right after it.
+    // Before anything is awaited: the queue must not go on in the session that is gone.
     const release = this.#holdDrain(botId);
-    const client = this.#clientForBot(bot);
     try {
       await this.#recordCompletion(botId, threadId, turnId, status);
     } finally {
-      await this.#dropMissingSession(botId, threadId, client, release);
+      await this.#dropMissingSession(botId, threadId, release);
     }
   }
 

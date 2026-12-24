@@ -25,7 +25,7 @@ import { join } from "node:path";
  * `mcpToolCall` item, live and in every later thread/read. What each scripted call was answered, `{ text, success }`, is added to the
  * file `<script>.answers`, one line each.
  * `<script>.tools` holds the names of each thread's own tools, and `<script>.tools.mcp` the thread,
- * the name and the tools of the MCP server that was last ready.
+ * the name and the tools of each MCP server that was ready, one line each, the last one last.
  *
  * OPENBOT_FAKE_OWN_MCP_SERVER names a server of the person's own Codex settings that is a program: as
  * a real one does, it refuses to resume a thread with an address for a server of that name.
@@ -156,7 +156,7 @@ const startMcpServers = (threadId, config) => {
       await mcpRequest(server, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex-mcp-client", version: "0.144.1" } });
       await mcpRequest(server, "notifications/initialized", {}, true);
       server.tools = (await mcpRequest(server, "tools/list", {})).tools.map((tool) => tool.name);
-      fs.writeFileSync(toolsPath + ".mcp", JSON.stringify([threadId, name, server.tools]));
+      fs.appendFileSync(toolsPath + ".mcp", JSON.stringify([threadId, name, server.tools]) + "\\n");
       tell("ready", null);
     })().catch((error) => {
       // A real one prints it too, address included.

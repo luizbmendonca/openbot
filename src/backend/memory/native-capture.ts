@@ -1,5 +1,6 @@
 import { isRecord } from "../protocol";
 import type { MemoryVisibility } from "./events";
+import { BASTION_MEMORY_NAMESPACE, MEMORY_TOOL_NAMES } from "./memory-tools";
 import {
   holdsToolName,
   isAcpTitleToolName,
@@ -8,6 +9,7 @@ import {
   type NativeToolResultItem,
   nativeToolInputText,
 } from "./native-tools";
+import { BASTION_NOTEBOOK_NAMESPACE, NOTEBOOK_TOOL_NAMES } from "./notebook-tools";
 
 /**
  * Decides how each provider-native tool call and result enters an agent's memory record: as a
@@ -82,6 +84,8 @@ export interface CapturedNativeTool {
   stamp: NativeToolStamp;
   /** What an ACP agent says the call does (`execute`, `read`), when it says it. */
   kind?: string;
+  /** The recorded input is the adapter's description of the call, not the tool's own arguments. */
+  described?: true;
 }
 
 export interface BastionToolCall {
@@ -331,7 +335,11 @@ export class NativeToolCapture {
    */
   #settle(botId: string, turn: Turn, native: NativeCall, { cleared = false } = {}): void {
     if (!native.call && !native.result) return;
-    if (!native.copy && !native.recorded && namesMemory(native)) native.copy = "trace";
+    if (!native.copy && !native.recorded) {
+      if (namesTool(native, MEMORY_NAME)) native.copy = "trace";
+      // Recorded where Bastion answers it, with its arguments and its answer.
+      else if (namesTool(native, NOTEBOOK_NAME)) native.copy = "drop";
+    }
     if (native.copy) {
       this.#write(botId, turn, native, native.copy, native.copy);
       return;
@@ -431,6 +439,9 @@ export class NativeToolCapture {
         turnId: turn.id,
         stamp: part.stamp,
         ...(kind ? { kind } : {}),
+        ...(part.item.type === "toolCall" && part.item.inputIsDescription
+          ? { described: true }
+          : {}),
       });
     }
   }
@@ -477,24 +488,25 @@ function lengthWithin(value: unknown, limit: number): number {
 // --- Likeness ------------------------------------------------------------------------------------
 
 /**
- * The memory namespace as a provider writes it: `bastion_memory`, alone, or after `mcp` or the
- * name Bastion's MCP server has in an ACP session.
- */
-const MEMORY_SERVER = String.raw`(?:mcp[_./:]{1,2})?(?:bastion(?:-app(?:-\d+)?)?[_./:]{1,2})?bastion[_-]memory`;
-/**
- * Exactly that as the name of a tool or of its server: before a tool anywhere in the text, alone
+ * A namespace as a provider writes it: `bastion_memory`, alone, or after `mcp` or the name
+ * Bastion's MCP server has in an ACP session. Exactly that as the name of a tool or of its server: before a tool anywhere in the text, alone
  * only where the text starts or as the server's mark. Not a longer name that holds it
  * (`my_bastion_memory`), nor a file or a folder called like it (`bastion_memory.md`), nor a text
  * that only mentions it (`grep -rn bastion_memory src/`).
  */
-const MEMORY_NAME = new RegExp(
-  [
-    String.raw`(?<![\w./\\-])${MEMORY_SERVER}(?:__\w+|[_.:/-]{1,2}(?:search|open|timeline))(?![\w/\\]|\.\w)`,
-    String.raw`^[\s@"'\x60(\[]*${MEMORY_SERVER}(?![\w/\\-]|\.\w)`,
-    String.raw`\(${MEMORY_SERVER} MCP Server\)\s*$`,
-  ].join("|"),
-  "i",
-);
+const namespaceName = (namespace: string, tools: readonly string[]) => {
+  const server = String.raw`(?:mcp[_./:]{1,2})?(?:bastion(?:-app(?:-\d+)?)?[_./:]{1,2})?${namespace.replace("_", "[_-]")}`;
+  return new RegExp(
+    [
+      String.raw`(?<![\w./\\-])${server}(?:__\w+|[_.:/-]{1,2}(?:${tools.join("|")}))(?![\w/\\]|\.\w)`,
+      String.raw`^[\s@"'\x60(\[]*${server}(?![\w/\\-]|\.\w)`,
+      String.raw`\(${server} MCP Server\)\s*$`,
+    ].join("|"),
+    "i",
+  );
+};
+const MEMORY_NAME = namespaceName(BASTION_MEMORY_NAMESPACE, MEMORY_TOOL_NAMES);
+const NOTEBOOK_NAME = namespaceName(BASTION_NOTEBOOK_NAMESPACE, NOTEBOOK_TOOL_NAMES);
 /** A field of the arguments that is a tool's name, for an agent whose one tool calls the others. */
 const TOOL_NAME_FIELD = /^[\w.:/-]{1,120}$/;
 
@@ -531,8 +543,8 @@ function namesOf(native: NativeCall): string[] {
 }
 
 /** Never the arguments: a call that is given the name reads or looks for something called so. */
-function namesMemory(native: NativeCall): boolean {
-  return native.titles.some((name) => MEMORY_NAME.test(name));
+function namesTool(native: NativeCall, namespace: RegExp): boolean {
+  return native.titles.some((name) => namespace.test(name));
 }
 
 /** Whether the call does not say what the tool was given: an empty input, or one the adapter wrote. */

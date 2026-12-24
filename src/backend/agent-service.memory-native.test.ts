@@ -518,6 +518,35 @@ describe.sequential("AgentService native tools in memory", () => {
 
     const restarted = async () => bench.start(await bench.provider("gemini"));
 
+    it("keeps the kind of a call beside it, and says when its input is only a description", async () => {
+      const provider = await bench.provider("gemini");
+      const bastion = await bench.start(provider);
+      await bastion.agent("chief");
+      const told = (id: string, state: Parameters<typeof toolCallStarted>[1]) => [
+        { told: toolCallStarted(id, state) },
+        { told: toolCallChanged(id, { status: "completed", ...text("ok") }) },
+      ];
+      const args = { title: "Broken door", kind: "read" };
+      await bastion.turn("chief", "Look", {
+        calls: [
+          // A tool with arguments called like a description's fields.
+          ...told("m-1", { name: "create_ticket", title: "Ticket", kind: "edit", rawInput: args }),
+          ...told("m-2", { title: "Create a ticket", kind: "edit", rawInput: args }),
+          ...told("m-3", { title: "notes.md", kind: "read" }),
+          ...told("m-4", { title: "Create a ticket", rawInput: args }),
+        ],
+      });
+      const calls = tools(await recordAfterStop(bastion)).filter(
+        ({ kind }) => kind === "tool_call",
+      );
+      expect(calls.map(({ callId, meta }) => [callId, meta]).sort()).toEqual([
+        ["m-1", { native: true, kind: "edit" }],
+        ["m-2", { native: true, kind: "edit" }],
+        ["m-3", { native: true, kind: "read", input: "description" }],
+        ["m-4", { native: true }],
+      ]);
+    });
+
     it.each([
       ["around it", { title: "Calling openbot__list_agents ..." }, text, "around"],
       ["with an opaque title", { title: "Working" }, text, "around"],

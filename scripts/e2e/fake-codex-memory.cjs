@@ -20,11 +20,12 @@
 //
 // The state file: { threads: { <id>: { tools: [names], turns: [...] } } }. What a tool returned is
 // never in it. The log gets one line of its own for each call of a memory tool, `e2e/memoryAnswer`,
-// with the text Bastion returned as it came: over HTTP that text is not among the messages received.
+// and of a notebook tool, `e2e/notebookAnswer`, with the text Bastion returned as it came: over HTTP that text is not among the messages received.
 const fs = require("node:fs");
 const path = require("node:path");
 
 const MEMORY = "bastion_memory";
+const NOTEBOOK = "bastion_notebook";
 const CLOCK = /^\[Bastion clock\] (\d{4}-\d{2}-\d{2}) \d{2}:\d{2} ([A-Za-z]+),/;
 /** What Bastion may put between the clock line and the message, such as its resume notice. */
 const BLOCK = /^\[Bastion ([^\]\n]+)\][^\n]*\n[\s\S]*?\n\[end of Bastion \1\]\n\n/;
@@ -92,33 +93,40 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
 
   /** Calls a memory tool and logs what it returned, for the script to check. */
   async function callMemory(turn, tool, args) {
-    const text = await requestMemory(turn, tool, args);
+    const text = await requestTool(turn, MEMORY, tool, args);
     log({ method: "e2e/memoryAnswer", params: { threadId: turn.threadId, tool, text } });
     return text;
   }
 
+  /** The same for a tool of the notebook. */
+  async function callNotebook(turn, tool, args) {
+    const text = await requestTool(turn, NOTEBOOK, tool, args);
+    log({ method: "e2e/notebookAnswer", params: { threadId: turn.threadId, tool, text } });
+    return text;
+  }
+
   /** The call itself, the way this session can: its own tool, or through the MCP server. */
-  async function requestMemory({ threadId, turnId }, tool, args) {
-    if (threadOf(threadId).tools.includes(`${MEMORY}.${tool}`)) {
+  async function requestTool({ threadId, turnId }, namespace, tool, args) {
+    if (threadOf(threadId).tools.includes(`${namespace}.${tool}`)) {
       const callId = nextId("memory-call");
       const answer = new Promise((resolve) => calls.set(callId, resolve));
       write({
         id: callId,
         method: "item/tool/call",
-        params: { threadId, turnId, callId, namespace: MEMORY, tool, arguments: args },
+        params: { threadId, turnId, callId, namespace, tool, arguments: args },
       });
       const { result, error } = await answer;
       return error
         ? error.message
         : (result?.contentItems ?? []).map((item) => item.text ?? "").join("\n");
     }
-    const server = servers.get(`${threadId} ${MEMORY}`);
+    const server = servers.get(`${threadId} ${namespace}`);
     await server?.ready;
-    if (!server?.tools.includes(tool)) return `unsupported call: mcp__${MEMORY}${tool}`;
+    if (!server?.tools.includes(tool)) return `unsupported call: mcp__${namespace}${tool}`;
     const item = {
       type: "mcpToolCall",
       id: nextId("mcp"),
-      server: MEMORY,
+      server: namespace,
       tool,
       status: "inProgress",
       arguments: args,
@@ -217,6 +225,11 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
       return first
         ? `O primeiro pedido, em ${first.when}, foi: ${first.excerpt}`
         : "A linha do tempo não mostra nenhum pedido.";
+    }
+    const remember = /^lembre que (.+)$/i.exec(text);
+    if (remember) {
+      const noted = await callNotebook(turn, "note", { text: remember[1], quote: text });
+      return noted.startsWith("Noted: ") ? `Anotei: ${remember[1]}.` : "Não consegui anotar.";
     }
     const asked = /qual era o (\p{L}+)/iu.exec(text);
     if (asked) {
