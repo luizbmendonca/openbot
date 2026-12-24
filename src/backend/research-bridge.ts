@@ -8,7 +8,7 @@ import {
   type ResearchRun,
 } from "../shared/research";
 import type { AgentClient, AgentProvider } from "./agent-client";
-import { BROWSER_DYNAMIC_TOOLS, OPENBOT_BROWSER_NAMESPACE } from "./browser-host";
+import { BROWSER_DYNAMIC_TOOLS, OPENBOT_BROWSER_NAMESPACE } from "./browser-tools";
 import {
   BASTION_CONNECTIONS_DYNAMIC_TOOLS,
   BASTION_CONNECTIONS_NAMESPACE,

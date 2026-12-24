@@ -72,7 +72,8 @@ import {
 } from "./agent-setup-drafter";
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
 import { answersKey, type BotStore } from "./bot-store";
-import { BROWSER_DYNAMIC_TOOLS, type BrowserHost, OPENBOT_BROWSER_NAMESPACE } from "./browser-host";
+import type { BrowserHost } from "./browser-host";
+import { BROWSER_DYNAMIC_TOOLS, OPENBOT_BROWSER_NAMESPACE } from "./browser-tools";
 import { ClaudeAgentClient } from "./claude-client";
 import {
   type AcpCliInfo,
@@ -140,7 +141,7 @@ import {
   MEMORY_UNAVAILABLE_TEXT,
 } from "./memory/agent-memory";
 import { isTimeZone, systemTimeZone, withClockLine } from "./memory/clock";
-import type { MemoryEventInput } from "./memory/events";
+import type { MemoryEvent, MemoryEventInput } from "./memory/events";
 import {
   type HistoryNames,
   historyEvents,
@@ -149,6 +150,8 @@ import {
 } from "./memory/history-import";
 import { memoryLookupMessage, memoryLookupTime } from "./memory/lookup-mark";
 import { BASTION_MEMORY_DYNAMIC_TOOLS, isMemoryToolCall } from "./memory/memory-tools";
+import type { MemoryEventFilter } from "./memory/registro";
+import { ProbeBridge } from "./probe-bridge";
 import {
   type AccountRateLimitResult,
   type AccountRateLimitsReadResult,
@@ -492,6 +495,45 @@ export interface AgentServiceOptions {
   clock?: () => number;
   /** The IANA time zone memory reads and shows dates in; the system's when absent or unknown. */
   timeZone?: string;
+  /**
+   * Test seam (scripts/memory-port): told of everything Bastion and a provider say to each other,
+   * as it passes. It must not change what it is given; what it throws is ignored. Bastion itself
+   * never sets it, and nothing is wrapped while it is absent.
+   */
+  observe?: (traffic: ProviderTraffic) => void;
+  /**
+   * Test seam (scripts/memory-port): tools of a test scenario, offered to every agent beside
+   * Bastion's own and recorded in its memory like them. Bastion itself never sets it.
+   */
+  extraTools?: ExtraTools;
+  /**
+   * Test seam (scripts/memory-port): `false` keeps Bastion from asking Codex to compact a session
+   * that is nearly full. Bastion itself never sets it.
+   */
+  contextCompaction?: false;
+}
+
+/** Test seam: one message between Bastion and a provider. See AgentServiceOptions.observe. */
+export type ProviderTraffic = { provider: AgentProvider } & (
+  | { kind: "sent"; method: string; params: unknown }
+  /** The provider refused a request of Bastion's. */
+  | { kind: "refused"; method: string; params: unknown; error: unknown }
+  | { kind: "answered"; method: string; params: unknown; result: unknown }
+  | { kind: "notification"; method: string; params: unknown }
+  | { kind: "request"; id: RequestId; method: string; params: unknown }
+  /** Bastion answered a request of the provider's. */
+  | { kind: "response"; id: RequestId; ok: boolean }
+);
+
+/** Test seam: see AgentServiceOptions.extraTools. */
+export interface ExtraTools {
+  /** Namespaces in the shape of a thread's `dynamicTools`. */
+  namespaces: Array<{ name: string } & Record<string, unknown>>;
+  /** `probe`: asked in a copy of the session that is thrown away. */
+  handle: (
+    call: DynamicToolCallParams,
+    context: { probe: boolean },
+  ) => Promise<DynamicToolResult> | DynamicToolResult;
 }
 
 /**
@@ -706,6 +748,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #autoRetryTimers = new Map<AgentProvider, NodeJS.Timeout>();
   /** Agents whose latest queue snapshot showed the person a switch offer. */
   readonly #visibleSwitchOffers = new Set<string>();
+  /** Test seams: all unset in Bastion itself. See AgentServiceOptions. */
+  readonly #observe: ((traffic: ProviderTraffic) => void) | null;
+  readonly #extraTools: ExtraTools | null;
+  readonly #contextCompaction: boolean;
+  #probes: ProbeBridge | null = null;
+  /** The session `dropSession` dropped, by agent and provider, until a new one replaces it. */
+  readonly #droppedSessions = new Map<string, string>();
+  /** The compactions `compactNow` waits for, by thread. */
+  readonly #requestedCompactions = new Map<
+    string,
+    { compacted: boolean; end: (compacted: boolean) => void }
+  >();
 
   constructor(
     store: BotStore,
@@ -742,6 +796,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       timeZone: this.#timeZone,
       onLookupsRead: (botId) => this.#showMemoryLookups(botId),
     });
+    this.#observe = options.observe ?? null;
+    this.#extraTools = options.extraTools ?? null;
+    this.#contextCompaction = options.contextCompaction !== false;
     this.#browser = browser;
     this.#computerUsePrerequisites = computerUsePrerequisites;
     this.#requestTimeoutMs = requestTimeoutMs;
@@ -2397,6 +2454,180 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#steps;
   }
 
+  // --- Test seams: used by the test port only (scripts/memory-port) -------------------------------
+  // Bastion calls none of these. While none is used, the service behaves as if they were not here.
+
+  /** Test seam: lets a question be asked in a copy of an agent's session that is thrown away. */
+  attachProbes(): ProbeBridge {
+    this.#probes = new ProbeBridge({
+      session: async (botId, text) => {
+        const bot = this.#requireExistingBot(botId);
+        if (this.#snapshots.get(botId)?.activeTurnId) throw new Error("The agent is working.");
+        await this.ensureProvider(providerForBot(bot));
+        const { text: unseen } = this.#transcriptFor(bot, new Set());
+        const asked = unseen ? `${unseen}${text}` : text;
+        return {
+          client: this.#requireReadyClient(providerForBot(bot)),
+          threadId: bot.threadId,
+          params: this.#threadParams(bot),
+          dynamicTools: [
+            ...BROWSER_DYNAMIC_TOOLS,
+            this.#openbotTools(bot),
+            BASTION_CONNECTIONS_DYNAMIC_TOOLS,
+            ...this.#memoryTools(),
+            ...(this.#extraTools?.namespaces ?? []),
+          ],
+          text:
+            this.#memorySearch && !asked.startsWith("/")
+              ? withClockLine(asked, this.#clock(), this.#timeZone)
+              : asked,
+        };
+      },
+      lookUp: (botId, call) => {
+        if (!this.#memorySearch) throw new Error("Memory is off.");
+        return this.#memory.peek(botId, call);
+      },
+      scenarioTool: (call) => this.#runExtraTool(call, true),
+      now: this.#clock,
+    });
+    return this.#probes;
+  }
+
+  /**
+   * Test seam: loses the agent's session on its current provider, as when the provider no longer
+   * has it. The next turn opens a new one, which gets the transcript of the conversation. Returns
+   * the thread that was dropped, or null when there was none.
+   */
+  async dropSession(botId: string): Promise<string | null> {
+    const bot = this.#requireExistingBot(botId);
+    if (this.#snapshots.get(botId)?.activeTurnId || this.#compactingBots.has(botId)) {
+      throw new Error("The agent is working.");
+    }
+    if (!bot.threadId) return null;
+    // What was said is logged first, as before a provider switch: the transcript is made of it.
+    await this.#captureBeforeSwitch(bot);
+    this.#restoredThreads.delete(bot.threadId);
+    this.#loadedThreads.delete(bot.threadId);
+    this.#threadToBot.delete(bot.threadId);
+    this.#contextBudgets.delete(bot.threadId);
+    await this.#store.clearThreadId(botId);
+    this.#droppedSessions.set(`${providerForBot(bot)}:${botId}`, bot.threadId);
+    this.#resetConversation(botId, null);
+    return bot.threadId;
+  }
+
+  /**
+   * Test seam: asks the provider to compact the agent's session now, and settles when it is over:
+   * true when the provider said that it compacted. Only Codex can be asked: the other adapters
+   * answer the request without doing anything, so here it is refused.
+   */
+  async compactNow(botId: string): Promise<boolean> {
+    const bot = this.#requireExistingBot(botId);
+    if (providerForBot(bot) !== "codex") {
+      throw new Error(`${providerLabel(providerForBot(bot))} cannot be asked to compact.`);
+    }
+    if (this.#snapshots.get(botId)?.activeTurnId || this.#compactingBots.has(botId)) {
+      throw new Error("The agent is working.");
+    }
+    if (!bot.threadId) throw new Error("The agent has no session to compact.");
+    await this.ensureProvider("codex");
+    // After a restart the provider has to load the session before it can compact it.
+    const threadId = await this.#ensureThread(bot, this.#requireReadyClient("codex"));
+    const budget = this.#contextBudgets.get(threadId) ?? {
+      // Not known yet: the mark in memory then gives no numbers.
+      usedTokens: Number.NaN,
+      contextWindow: Number.NaN,
+      pending: false,
+      phase: "idle" as const,
+      compactionTurnId: null,
+      lastCompactedTokens: null,
+    };
+    this.#contextBudgets.set(threadId, budget);
+    budget.phase = "requested";
+    this.#compactingBots.add(botId);
+    const ended = new Promise<boolean>((end) => {
+      this.#requestedCompactions.set(threadId, { compacted: false, end });
+    });
+    await this.#requestContextCompaction(botId, threadId);
+    return ended;
+  }
+
+  /**
+   * Test seam: asks Codex to delete a session it keeps, one the test made. False when Codex is not
+   * running or no longer has it.
+   */
+  async deleteProviderThread(threadId: string): Promise<boolean> {
+    const client = this.#clients.get("codex");
+    if (!client?.running) return false;
+    await client.request("thread/delete", { threadId });
+    return true;
+  }
+
+  /** Test seam: puts past events in an agent's memory record. Returns how many were new. */
+  async seedMemory(botId: string, events: readonly MemoryEventInput[]): Promise<number> {
+    return this.#memory.seed(this.#requireExistingBot(botId).id, events);
+  }
+
+  /** Test seam: what an agent's memory record holds, the traces of its lookups included. */
+  async memoryEvents(botId: string, filter?: MemoryEventFilter): Promise<MemoryEvent[]> {
+    return this.#memory.recordedEvents(this.#requireExistingBot(botId).id, filter);
+  }
+
+  #endRequestedCompaction(threadId: string): void {
+    const requested = this.#requestedCompactions.get(threadId);
+    if (!requested) return;
+    this.#requestedCompactions.delete(threadId);
+    requested.end(requested.compacted);
+  }
+
+  /** Runs a tool of the test scenario; null when the call is not to one. */
+  #runExtraTool(call: DynamicToolCallParams, probe: boolean): Promise<DynamicToolResult> | null {
+    const extra = this.#extraTools;
+    if (!extra?.namespaces.some((namespace) => namespace.name === call.namespace)) return null;
+    return Promise.resolve(extra.handle(call, { probe }));
+  }
+
+  /** Tells `observe` what passes through this client. The client itself works as it did. */
+  #observeClient(client: AgentClient, observe: (traffic: ProviderTraffic) => void): void {
+    const { provider } = client;
+    const tell = (traffic: ProviderTraffic) => {
+      try {
+        observe(traffic);
+      } catch {
+        // A test that watches never changes what it watches.
+      }
+    };
+    const request = client.request.bind(client);
+    client.request = async <T>(method: string, params: unknown, timeoutMs?: number) => {
+      tell({ provider, kind: "sent", method, params });
+      try {
+        const result = await request<T>(method, params, timeoutMs);
+        tell({ provider, kind: "answered", method, params, result });
+        return result;
+      } catch (error) {
+        tell({ provider, kind: "refused", method, params, error });
+        throw error;
+      }
+    };
+    const respond = client.respond.bind(client);
+    client.respond = (id, result) => {
+      tell({ provider, kind: "response", id, ok: true });
+      respond(id, result);
+    };
+    const respondError = client.respondError.bind(client);
+    client.respondError = (id, error) => {
+      tell({ provider, kind: "response", id, ok: false });
+      respondError(id, error);
+    };
+    // Before the service listens, so what is told comes before what the service does about it.
+    client.on("notification", ({ method, params }) =>
+      tell({ provider, kind: "notification", method, params }),
+    );
+    client.on("request", ({ id, method, params }) =>
+      tell({ provider, kind: "request", id, method, params }),
+    );
+  }
+
   get research(): ResearchService | null {
     return this.#research?.service ?? null;
   }
@@ -2569,6 +2800,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       };
       cli = await runtime.resolveCli(report);
       client = runtime.createClient(cli, this.#requestTimeoutMs, report);
+      if (this.#observe) this.#observeClient(client, this.#observe);
       this.#bindClient(client);
       client.start();
       await client.request("initialize", {
@@ -2840,6 +3072,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
     this.#research?.handleClientExit(client);
     this.#steps?.handleClientExit(client);
+    this.#probes?.handleClientExit(client);
     void client.stop().catch(() => undefined);
     this.#clearProviderRuntime(client);
     this.#emitError(`${client.provider}_exited`, error);
@@ -2962,6 +3195,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#openbotTools(bot),
         BASTION_CONNECTIONS_DYNAMIC_TOOLS,
         ...this.#memoryTools(),
+        ...(this.#extraTools?.namespaces ?? []),
       ],
     });
     const threadId = response.thread.id;
@@ -2969,7 +3203,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#threadToBot.set(threadId, bot.id);
     this.#loadedThreads.add(threadId);
     this.#ensureSnapshot(bot.id, threadId);
-    if (lostThreadId) this.#memory.sessionReplaced(bot.id, threadId, lostThreadId);
+    const dropped = `${client.provider}:${bot.id}`;
+    const replacedThreadId = lostThreadId ?? this.#droppedSessions.get(dropped) ?? null;
+    this.#droppedSessions.delete(dropped);
+    if (replacedThreadId) this.#memory.sessionReplaced(bot.id, threadId, replacedThreadId);
     else this.#memory.sessionStarted(bot.id, threadId);
     return threadId;
   }
@@ -2984,6 +3221,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#openbotTools(bot),
         BASTION_CONNECTIONS_DYNAMIC_TOOLS,
         ...this.#memoryTools(),
+        ...(this.#extraTools?.namespaces ?? []),
       ],
     };
 
@@ -3027,6 +3265,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (this.#research?.isChildThread(getString(request.params, "threadId"))) {
       // A research child is not an agent: only its research tools are answered.
       await this.#research.handleServerRequest(client, request);
+      return;
+    }
+    if (this.#probes?.isProbeThread(getString(request.params, "threadId"))) {
+      await this.#probes.handleServerRequest(client, request);
       return;
     }
     if (this.#steps?.isStepThread(getString(request.params, "threadId"))) {
@@ -3158,6 +3400,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (journaled) journaled.state = "confirmed";
       return result;
     }
+    const extra = this.#runExtraTool(params, false);
+    if (extra) return extra;
     throw new Error(`Unsupported dynamic tool namespace: ${params.namespace}`);
   }
 
@@ -4040,6 +4284,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#steps?.handleNotification(notification);
       return;
     }
+    if (
+      this.#probes?.isProbeThread(threadId) ||
+      (threadId && this.#probes?.startingProbe && !this.#threadToBot.has(threadId))
+    ) {
+      this.#probes?.handleNotification(notification);
+      return;
+    }
     const botId = threadId ? this.#threadToBot.get(threadId) : undefined;
 
     switch (notification.method) {
@@ -4313,7 +4564,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     ) {
       return;
     }
-    budget.pending = true;
+    budget.pending = this.#contextCompaction;
   }
 
   #reserveContextCompaction(botId: string, threadId: string): boolean {
@@ -4359,6 +4610,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #markContextCompacted(threadId: string): void {
+    const requested = this.#requestedCompactions.get(threadId);
+    if (requested) requested.compacted = true;
     const budget = this.#contextBudgets.get(threadId);
     if (!budget) return;
     budget.pending = false;
@@ -4388,6 +4641,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       budget.compactionTurnId = null;
     }
     this.#compactingBots.delete(botId);
+    this.#endRequestedCompaction(threadId);
   }
 
   #clearCompactionTimer(threadId: string): void {
@@ -4412,6 +4666,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (!ownsThread(threadId)) continue;
       this.#clearCompactionTimer(threadId);
       this.#contextBudgets.delete(threadId);
+      this.#endRequestedCompaction(threadId);
     }
     for (const botId of [...this.#compactingBots]) {
       const bot = this.#store.list().find((candidate) => candidate.id === botId);
@@ -4468,6 +4723,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#compactionTimers.clear();
     this.#compactingBots.clear();
     this.#contextBudgets.clear();
+    for (const threadId of [...this.#requestedCompactions.keys()]) {
+      this.#endRequestedCompaction(threadId);
+    }
   }
 
   async #relayAgentResult(

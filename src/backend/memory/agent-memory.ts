@@ -13,6 +13,7 @@ import {
 } from "../protocol";
 import { CLOCK_LINE_PREFIX, isTimeZone, systemTimeZone } from "./clock";
 import {
+  type MemoryEvent,
   type MemoryEventInput,
   type MemoryMarkerType,
   type MemoryMeta,
@@ -47,7 +48,12 @@ import {
 } from "./memory-tools";
 import { type CapturedNativeTool, NativeToolCapture } from "./native-capture";
 import { nativeToolInputText, nativeToolItems } from "./native-tools";
-import { type MemoryRemoval, MemoryUnavailableError, type Registro } from "./registro";
+import {
+  type MemoryEventFilter,
+  type MemoryRemoval,
+  MemoryUnavailableError,
+  type Registro,
+} from "./registro";
 
 /**
  * What the agent service calls to keep each agent's memory record as its conversation happens:
@@ -722,6 +728,48 @@ export class AgentMemory {
     } catch {
       // The conversation is shown without the lines.
     }
+  }
+
+  // --- Test seams: used by the test port only (scripts/memory-port) -------------------------------
+
+  /**
+   * Test seam: records events given by a test script as if they had been said long ago, after
+   * everything captured so far. Unlike the capture methods it rejects when they cannot be written.
+   * Returns how many were new.
+   */
+  async seed(botId: string, events: readonly MemoryEventInput[]): Promise<number> {
+    const provider = this.#providerOf(botId);
+    if (provider === null) throw new Error("There is no such agent to seed.");
+    const lane = this.#lane(botId);
+    await lane.writing;
+    let added = 0;
+    for (const batch of eventBatches(events)) {
+      const results = await this.#withRecord(botId, lane, (registro) =>
+        registro.appendMany(
+          batch.map((event) => ({ ...event, provider, origin: "seed" as const })),
+        ),
+      );
+      added += results?.filter((result) => result.added).length ?? 0;
+      for (const event of batch) this.#reached(lane, event.at);
+      await breathe();
+    }
+    return added;
+  }
+
+  /**
+   * Test seam: answers a memory tool as `lookup` does and leaves nothing behind: no trace in the
+   * record, no line in the conversation. For a probe, which must not change what it asks about.
+   */
+  async peek(botId: string, call: DynamicToolCallParams): Promise<DynamicToolResult> {
+    const outcome = await this.#inTime(this.#answer(botId, call), this.#lookupTimeoutMs);
+    return outcome?.result ?? unavailableResult();
+  }
+
+  /** Test seam: what the record holds, traces included, once everything captured is written. */
+  async recordedEvents(botId: string, filter: MemoryEventFilter = {}): Promise<MemoryEvent[]> {
+    await this.settled();
+    if (this.#providerOf(botId) === null) return [];
+    return (await this.#store.registro(botId)).events(filter);
   }
 
   /** A question the agent asked the person through a prompt. */

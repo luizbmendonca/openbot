@@ -15,6 +15,11 @@ import { join } from "node:path";
  * outlive the process, as they do in a real Codex. It also numbers the messages of a thread by
  * their place in it (`item-1`, `item-2`), as a real one does: a reading never gives back the ids
  * that were notified live.
+ *
+ * It forks a thread as a real one does: only one that has a turn, with its history; a fork that is
+ * ephemeral is never read back. OPENBOT_FAKE_TOKEN_USAGE="1" makes it report token usage after each
+ * answer and compaction in the shape a real one uses, with counts made of the length of the texts
+ * (four characters a token): numbers to test with, not a measure of anything.
  */
 export async function createFakeCodex(directory: string): Promise<string> {
   const executable = join(directory, "codex");
@@ -65,9 +70,37 @@ const scriptPath = process.env.OPENBOT_FAKE_TURN_SCRIPT;
 const scriptedTurns = new Map();
 if (scriptPath && fs.existsSync(scriptPath + ".turns")) {
   for (const turn of JSON.parse(fs.readFileSync(scriptPath + ".turns", "utf8"))) turns.set(turn.id, turn);
-  turnCounter = turns.size;
+  // Ids go on from the highest one used: a compaction takes a turn's number and is not kept.
+  const highest = (ids) => Math.max(0, ...ids.map((id) => Number(/(\\d+)$/.exec(id || "")?.[1] || 0)));
+  turnCounter = highest([...turns.keys()]);
+  threadCounter = highest([...turns.values()].map((turn) => turn.threadId));
 }
-const saveTurns = () => fs.writeFileSync(scriptPath + ".turns", JSON.stringify([...turns.values()]));
+const ephemeralThreads = new Set();
+const saveTurns = () => fs.writeFileSync(scriptPath + ".turns", JSON.stringify([...turns.values()].filter((turn) => !ephemeralThreads.has(turn.threadId))));
+// The usage of a thread outlives the process too, and a resumed one tells it again.
+const usages = new Map(scriptPath && fs.existsSync(scriptPath + ".usage") ? JSON.parse(fs.readFileSync(scriptPath + ".usage", "utf8")) : []);
+const tokensOf = (value) => Math.ceil(JSON.stringify(value).length / 4);
+const usageOf = (threadId) => {
+  if (!usages.has(threadId)) usages.set(threadId, { context: 0, total: { totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 } });
+  return usages.get(threadId);
+};
+const tellUsage = (threadId, turnId, last) => {
+  if (process.env.OPENBOT_FAKE_TOKEN_USAGE !== "1") return;
+  const { total } = usageOf(threadId);
+  for (const [name, count] of Object.entries(last)) total[name] += name === "totalTokens" && !last.inputTokens ? 0 : count;
+  Object.assign(usageOf(threadId), { turnId, last });
+  if (scriptPath) fs.writeFileSync(scriptPath + ".usage", JSON.stringify([...usages]));
+  write({ method: "thread/tokenUsage/updated", params: { threadId, turnId, tokenUsage: { total, last, modelContextWindow: 100000 } } });
+};
+// What one answer took: everything in the context goes in again, what was there before from cache.
+const answered = (threadId, turnId, input, output) => {
+  const usage = usageOf(threadId);
+  const cachedInputTokens = usage.context;
+  const inputTokens = usage.context + tokensOf(input);
+  const outputTokens = tokensOf(output);
+  usage.context = inputTokens + outputTokens;
+  tellUsage(threadId, turnId, { totalTokens: usage.context, inputTokens, cachedInputTokens, cacheWriteInputTokens: 0, outputTokens, reasoningOutputTokens: 0 });
+};
 const nextScriptedCall = (turnId, index) => {
   const { threadId, step } = scriptedTurns.get(turnId) || {};
   if (!step) return;
@@ -88,6 +121,7 @@ const nextScriptedCall = (turnId, index) => {
   turn.items.push(item);
   saveTurns();
   write({ method: "item/completed", params: { threadId, turnId, item } });
+  answered(threadId, turnId, [turn.items, scriptedTurns.get(turnId).results], step.answer);
   write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
 };
 const startScriptedTurn = (turnId, params) => {
@@ -96,7 +130,7 @@ const startScriptedTurn = (turnId, params) => {
   saveTurns();
   const steps = JSON.parse(fs.readFileSync(scriptPath, "utf8"));
   const step = steps.filter((candidate) => text.includes(candidate.when)).at(-1) || { answer: "Ok." };
-  scriptedTurns.set(turnId, { threadId: params.threadId, step });
+  scriptedTurns.set(turnId, { threadId: params.threadId, step, results: [] });
   setTimeout(() => nextScriptedCall(turnId, 0), 5);
 };
 const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
@@ -122,6 +156,7 @@ process.stdin.on("data", (chunk) => {
       if (message.method === "thread/start") {
         const threadId = "thread-" + (++threadCounter);
         startedThreads.add(threadId);
+        if (message.params.ephemeral && scriptPath) ephemeralThreads.add(threadId);
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "bastion_setup")) setupThreads.add(threadId);
         if (String(message.params.developerInstructions || "").startsWith("BASTION_AGENT_SETUP_DRAFT")) draftThreads.add(threadId);
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "openbot_research")) {
@@ -157,7 +192,28 @@ process.stdin.on("data", (chunk) => {
       }
       if (message.method === "thread/resume") {
         if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
-        else write({ id: message.id, result: { thread: { id: message.params.threadId, turns: [] } } });
+        else {
+          write({ id: message.id, result: { thread: { id: message.params.threadId, turns: [] } } });
+          const { turnId, total, last } = usages.get(message.params.threadId) || {};
+          if (last) write({ method: "thread/tokenUsage/updated", params: { threadId: message.params.threadId, turnId, tokenUsage: { total, last, modelContextWindow: 100000 } } });
+        }
+      }
+      if (message.method === "thread/fork") {
+        const source = message.params.threadId;
+        const history = [...turns.values()].filter((turn) => turn.threadId === source);
+        if (!history.length) write({ id: message.id, error: { code: -32600, message: "no rollout found for thread id " + source } });
+        else {
+          const threadId = "thread-" + (++threadCounter);
+          startedThreads.add(threadId);
+          if (message.params.ephemeral) ephemeralThreads.add(threadId);
+          usages.set(threadId, structuredClone(usageOf(source)));
+          write({ id: message.id, result: { thread: { id: threadId, forkedFromId: source, ephemeral: message.params.ephemeral === true, turns: [] } } });
+        }
+      }
+      if (message.method === "thread/delete") {
+        for (const [turnId, turn] of [...turns]) if (turn.threadId === message.params.threadId) turns.delete(turnId);
+        if (scriptPath) saveTurns();
+        write({ id: message.id, result: {} });
       }
       if (message.method === "thread/unarchive") {
         archivedThread = false;
@@ -181,7 +237,10 @@ process.stdin.on("data", (chunk) => {
       }
       if (typeof message.id === "string" && message.id.startsWith("script-") && !message.method) {
         const match = /^script-(.+)-(\\d+)$/.exec(message.id);
-        if (match) nextScriptedCall(match[1], Number(match[2]) + 1);
+        if (match) {
+          scriptedTurns.get(match[1])?.results.push(message.result || message.error);
+          nextScriptedCall(match[1], Number(match[2]) + 1);
+        }
       }
       if (typeof message.id === "string" && message.id.startsWith("setup-") && !message.method) {
         const match = /^setup-(list|propose)-(.+)$/.exec(message.id);
@@ -286,6 +345,13 @@ process.stdin.on("data", (chunk) => {
         write({ id: message.id, result: {} });
         write({ method: "turn/started", params: { threadId: message.params.threadId, turn: { id: turnId } } });
         write({ method: "item/started", params: { threadId: message.params.threadId, turnId, item } });
+        if (process.env.OPENBOT_FAKE_TOKEN_USAGE === "1") {
+          const usage = usageOf(message.params.threadId);
+          answered(message.params.threadId, turnId, "Summarize.", "A summary.");
+          // A real one then tells the size of the context it left, with no tokens in or out.
+          usage.context = Math.ceil(usage.context / 4);
+          tellUsage(message.params.threadId, turnId, { totalTokens: usage.context, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 });
+        }
         write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
         write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status: "completed" } } });
       }

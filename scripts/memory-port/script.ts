@@ -1,0 +1,353 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { type AgentModelId, isAgentModel } from "../../src/shared/ipc";
+import { AGENT_PROVIDER_IDS, providerOfModel } from "../../src/shared/providers";
+
+/*
+ * What a test script may say, and nothing else: every line is checked before the first provider
+ * call, so a mistake in line 300 does not cost 299 turns.
+ */
+
+/** A mistake in the command, the configuration or the script: nothing was run. */
+export class PortUsageError extends Error {}
+
+export const ARMS = ["busca", "nativo", "contexto-cheio", "oraculo"] as const;
+export type Arm = (typeof ARMS)[number];
+
+/** What each arm of a later phase waits for. */
+export const LATER_ARMS: Readonly<Record<string, string>> = {
+  "busca-retomada": "phase 02 (the resume notice)",
+  completo: "phase 02 (the notebook and its consolidator)",
+  "completo-lembrancas": "phase 03 (process memories)",
+};
+
+export const LATER_EVENTS: Readonly<Record<string, string>> = {
+  idle: "phase 02 (the notebook's consolidator)",
+  correct: "phase 04 (correcting memory)",
+  withdraw: "phase 04 (withdrawing memory)",
+  delete: "phase 04 (deleting memory)",
+};
+
+export type ProviderId = (typeof AGENT_PROVIDER_IDS)[number];
+
+export const SCENARIO_NAMESPACE = "scenario";
+export const ACTION_TOOL = "act";
+
+/** What the fakes do in a turn, with `--fake` only. A real provider is never told of it. */
+export interface FakeStep {
+  answer?: string;
+  /** `namespace` is `bastion_memory` when absent. */
+  calls?: Array<{ namespace?: string; tool: string; arguments: unknown }>;
+}
+
+export const SEED_AUTHORS = [
+  "person",
+  "agent",
+  "tool",
+  "other_agent",
+  "routine",
+  "research",
+] as const;
+
+export interface SeedLine {
+  at: string | number;
+  who: (typeof SEED_AUTHORS)[number];
+  text: string;
+  /** `who: "tool"`: the tool's name, and its arguments when its call is to be recorded too. */
+  tool?: string;
+  args?: unknown;
+  /** `who: "other_agent"`: its name. */
+  name?: string;
+}
+
+interface Asked {
+  text: string;
+  /** What the `oraculo` arm puts before the text. The other arms ignore it. */
+  evidence?: string;
+  fake?: FakeStep;
+}
+
+export interface ToolDeclaration {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  /** One result a call, in order; the last one is given again. */
+  results: string[];
+  /** The first case whose `args` are all in the call's arguments answers it, before `results`. */
+  cases: Array<{ args: Record<string, unknown>; result: string }>;
+  success: boolean;
+}
+
+export type ScriptEvent = { line: number; id: string | null } & (
+  | { event: "seed"; events: SeedLine[] }
+  | ({ event: "turn" } & Asked)
+  | ({ event: "action"; expect: "call" | "no_call" } & Asked)
+  | ({ event: "probe" } & Asked)
+  | { event: "tool"; tool: ToolDeclaration }
+  | { event: "compact" }
+  | { event: "kill" }
+  | { event: "restart" }
+  | { event: "switch"; provider: ProviderId; model: AgentModelId }
+  | { event: "clock"; set: string | null; advance: number | null }
+  | { event: "later"; name: string; phase: string }
+);
+
+/** MailboxStore refuses a longer message; the oracle's evidence and its blank line count too. */
+const MAX_TEXT_LENGTH = 99_990;
+
+type Fields = Record<string, unknown>;
+
+const isFields = (value: unknown): value is Fields =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function parseLines(text: string, name: string): Array<{ line: number; value: Fields }> {
+  return text.split(/\r?\n/).flatMap((raw, index) => {
+    if (!raw.trim()) return [];
+    let value: unknown;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      throw new PortUsageError(`${name}, line ${index + 1}: not valid JSON.`);
+    }
+    if (!isFields(value)) throw new PortUsageError(`${name}, line ${index + 1}: not an object.`);
+    return [{ line: index + 1, value }];
+  });
+}
+
+class Reader {
+  constructor(
+    readonly where: string,
+    readonly fields: Fields,
+  ) {}
+
+  fail(message: string): never {
+    throw new PortUsageError(`${this.where}: ${message}`);
+  }
+
+  only(...names: string[]): this {
+    const unknown = Object.keys(this.fields).find((name) => !names.includes(name));
+    if (unknown) this.fail(`unknown field "${unknown}".`);
+    return this;
+  }
+
+  text(name: string): string {
+    const value = this.fields[name];
+    if (typeof value !== "string" || !value.trim()) this.fail(`"${name}" must be a text.`);
+    return value as string;
+  }
+
+  optional(name: string): string | undefined {
+    return this.fields[name] === undefined ? undefined : this.text(name);
+  }
+
+  list(name: string): unknown[] {
+    const value = this.fields[name];
+    if (!Array.isArray(value) || !value.length) this.fail(`"${name}" must be a list with items.`);
+    return value as unknown[];
+  }
+}
+
+/** `2d 3h 15m`, in milliseconds. */
+export function parseDuration(value: string): number | null {
+  if (!/^\s*(?:\d+\s*[dhms]\s*)+$/.test(value)) return null;
+  const units = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1_000 };
+  let total = 0;
+  for (const [, count, unit] of value.matchAll(/(\d+)\s*([dhms])/g)) {
+    total += Number(count) * units[unit as keyof typeof units];
+  }
+  return total > 0 && Number.isSafeInteger(total) ? total : null;
+}
+
+const resultText = (value: unknown): string =>
+  typeof value === "string" ? value : JSON.stringify(value);
+
+function readTool(reader: Reader): ToolDeclaration {
+  const { fields } = reader.only(
+    "event",
+    "id",
+    "name",
+    "description",
+    "parameters",
+    "result",
+    "results",
+    "cases",
+    "success",
+  );
+  const name = reader.text("name");
+  if (!/^[a-z][a-z0-9_]{0,40}$/.test(name)) {
+    reader.fail('"name" must be lower-case letters, digits and "_".');
+  }
+  const parameters = fields.parameters ?? { type: "object", properties: {} };
+  if (!isFields(parameters)) reader.fail('"parameters" must be a JSON schema.');
+  const cases = (fields.cases === undefined ? [] : reader.list("cases")).map((entry) => {
+    if (!isFields(entry) || !isFields(entry.args) || entry.result === undefined) {
+      return reader.fail('each case needs "args" and "result".');
+    }
+    return { args: entry.args, result: resultText(entry.result) };
+  });
+  if (fields.result !== undefined && fields.results !== undefined) {
+    reader.fail('give "result" or "results", not both.');
+  }
+  const results =
+    fields.results !== undefined
+      ? reader.list("results").map(resultText)
+      : fields.result !== undefined
+        ? [resultText(fields.result)]
+        : [];
+  if (!results.length && !cases.length) reader.fail('it needs "result", "results" or "cases".');
+  return {
+    name,
+    description: reader.optional("description") ?? "A tool of this scenario.",
+    parameters: parameters as Fields,
+    results,
+    cases,
+    success: fields.success !== false,
+  };
+}
+
+function readSeedLine(where: string, fields: Fields): SeedLine {
+  const reader = new Reader(where, fields).only("at", "who", "text", "tool", "args", "name");
+  const { at, who } = fields;
+  if (typeof at !== "string" && typeof at !== "number") reader.fail('"at" must be a date.');
+  if (!(SEED_AUTHORS as readonly unknown[]).includes(who)) {
+    reader.fail(`"who" must be one of ${SEED_AUTHORS.join(", ")}.`);
+  }
+  if (typeof fields.text !== "string") reader.fail('"text" must be a text.');
+  if (who === "tool") reader.text("tool");
+  return fields as unknown as SeedLine;
+}
+
+function readAsked(reader: Reader): Asked {
+  const { fake } = reader.fields;
+  if (fake !== undefined) {
+    if (!isFields(fake)) reader.fail('"fake" must be an object.');
+    const step = new Reader(`${reader.where}, "fake"`, fake as Fields).only("answer", "calls");
+    for (const call of step.fields.calls === undefined ? [] : step.list("calls")) {
+      if (!isFields(call) || typeof call.tool !== "string") step.fail('each call needs "tool".');
+    }
+  }
+  const text = reader.text("text");
+  const evidence = reader.optional("evidence");
+  if (text.length + (evidence?.length ?? 0) > MAX_TEXT_LENGTH) {
+    reader.fail(`Bastion takes messages of ${MAX_TEXT_LENGTH} characters at most.`);
+  }
+  return {
+    text,
+    evidence,
+    fake: fake as FakeStep | undefined,
+  };
+}
+
+/** Reads and checks a whole script. `file` is where it is: a seed file is named from there. */
+export function readScript(file: string): { events: ScriptEvent[]; text: string } {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    throw new PortUsageError("The script cannot be read.");
+  }
+  const declared = new Map<string, string>();
+  let talked = false;
+  const events = parseLines(text, "script").map(({ line, value }): ScriptEvent => {
+    const reader = new Reader(`script, line ${line}`, value);
+    const name = reader.text("event");
+    const common = { line, id: reader.optional("id") ?? null };
+    if (Object.hasOwn(LATER_EVENTS, name)) {
+      return { ...common, event: "later", name, phase: LATER_EVENTS[name] };
+    }
+    switch (name) {
+      case "seed": {
+        reader.only("event", "id", "events", "file");
+        const source = reader.optional("file");
+        if ((source === undefined) === (value.events === undefined)) {
+          reader.fail('give "events" or "file".');
+        }
+        if (source === undefined) {
+          const lines = reader.list("events").map((entry, index) => {
+            if (!isFields(entry)) return reader.fail(`event ${index + 1} is not an object.`);
+            return readSeedLine(`${reader.where}, event ${index + 1}`, entry);
+          });
+          return { ...common, event: "seed", events: lines };
+        }
+        let seeded: string;
+        try {
+          seeded = readFileSync(resolve(dirname(file), source), "utf8");
+        } catch {
+          return reader.fail("the seed file cannot be read.");
+        }
+        const lines = parseLines(seeded, `${reader.where}, seed file`).map((entry) =>
+          readSeedLine(`${reader.where}, seed file, line ${entry.line}`, entry.value),
+        );
+        return { ...common, event: "seed", events: lines };
+      }
+      case "turn":
+      case "probe":
+        reader.only("event", "id", "text", "evidence", "fake");
+        talked = true;
+        return { ...common, event: name, ...readAsked(reader) };
+      case "action": {
+        reader.only("event", "id", "text", "evidence", "fake", "expect");
+        const { expect } = value;
+        if (expect !== "call" && expect !== "no_call") {
+          return reader.fail('"expect" must be "call" or "no_call".');
+        }
+        talked = true;
+        return { ...common, event: "action", expect, ...readAsked(reader) };
+      }
+      case "tool": {
+        const tool = readTool(reader);
+        const shape = JSON.stringify([tool.description, tool.parameters]);
+        const known = declared.get(tool.name);
+        // A session is told of its tools when it opens: later only what one returns can change.
+        if (talked && known === undefined) {
+          reader.fail("declare a tool before the first turn, action or probe.");
+        }
+        if (known !== undefined && known !== shape) {
+          reader.fail("a tool declared again may change what it returns, nothing else.");
+        }
+        declared.set(tool.name, shape);
+        return { ...common, event: "tool", tool };
+      }
+      case "compact":
+      case "kill":
+      case "restart":
+        reader.only("event", "id");
+        return { ...common, event: name };
+      case "switch": {
+        reader.only("event", "id", "provider", "model");
+        const { provider, model } = readModel(reader, value.provider, value.model);
+        return { ...common, event: "switch", provider, model };
+      }
+      case "clock": {
+        reader.only("event", "id", "set", "advance");
+        const set = reader.optional("set") ?? null;
+        const advance = reader.optional("advance");
+        if ((set === null) === (advance === undefined)) reader.fail('give "set" or "advance".');
+        const step = advance === undefined ? null : parseDuration(advance);
+        if (advance !== undefined && step === null) {
+          reader.fail('"advance" is a duration such as "2d 3h 15m".');
+        }
+        return { ...common, event: "clock", set, advance: step };
+      }
+      default:
+        return reader.fail(`unknown event "${name}".`);
+    }
+  });
+  if (!events.length) throw new PortUsageError("The script has no events.");
+  return { events, text };
+}
+
+export function readModel(
+  reader: { fail(message: string): never },
+  provider: unknown,
+  model: unknown,
+): { provider: ProviderId; model: AgentModelId } {
+  if (!(AGENT_PROVIDER_IDS as readonly unknown[]).includes(provider)) {
+    reader.fail(`the provider must be one of ${AGENT_PROVIDER_IDS.join(", ")}.`);
+  }
+  if (!isAgentModel(model)) return reader.fail("Bastion does not know this model.");
+  if (providerOfModel(model) !== provider) {
+    reader.fail(`that model is not one of ${String(provider)}'s.`);
+  }
+  return { provider: provider as ProviderId, model };
+}
