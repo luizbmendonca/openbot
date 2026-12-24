@@ -37,6 +37,7 @@ uses `OpenBot Dev` instead.
 | `restore-failed-<time>.json` | The record of a restore that was rolled back or could not run. Your data is as before it; safe to delete. |
 | `backup-snapshots-<id>/` | Copies of agent memory made while a backup is being written. Removed when the backup ends; one left by a crash is removed at the next launch. |
 | `backups/before-<version>-<time>/` | Automatic copies taken before a new version first opens the profile. One left half made by a crash (`.before-<version>-<time>.partial/`) is removed at the next launch. |
+| `acp-sessions/` | For each Gemini and Grok session: the ids of the session and its turns, how each turn ended, the length and a digest (a fingerprint) of what was sent, whether files were attached, and the path of the agent's folder. No text of any message. Not in a backup. |
 | `copilot-runtime/` | The GitHub Copilot runtime Bastion downloads. Rebuilt when missing. |
 | Everything else | Chromium's own files: browser cookies, sign-ins, cache, local storage. |
 
@@ -51,7 +52,10 @@ uses `OpenBot Dev` instead.
 - **Keychain item "Bastion Safe Storage"** (macOS): the key that encrypts the Gmail app password.
   Windows uses DPAPI for your user account.
 - **Provider CLI homes**: `~/.codex` (Codex) and `~/.claude` (Claude) hold your provider sign-ins and
-  the full history of every conversation. Bastion reads them but does not own them.
+  the full history of every conversation. Bastion reads them but does not own them. GitHub Copilot
+  keeps its history in `~/.copilot`; Gemini and Grok may keep theirs in `~/.gemini` and `~/.grok`.
+  What Bastion adds to an agent's turns is in that history too, and deleting the agent does not remove
+  it: see [Privacy](../PRIVACY.md#the-providers-own-copy).
 
 ## Back up
 
@@ -60,7 +64,7 @@ saves one ZIP file with:
 
 - `manifest.json`: format version 2, Bastion version, date, platform, each file's version, and a
   SHA-256 checksum for every file.
-- `userData/`: every file in the table above except `backups/`, `copilot-runtime/`,
+- `userData/`: every file in the table above except `acp-sessions/`, `backups/`, `copilot-runtime/`,
   `backup-snapshots-<id>/` and Chromium's files.
 - `workspace/`: `~/OpenBot/Bots` and `~/OpenBot/Shared`.
 
@@ -76,8 +80,8 @@ A backup never includes:
 - **the Gmail app password.** It is encrypted for this computer's keychain and should not travel in
   a file. After a restore, Gmail shows as not connected: connect it again with the app password.
   Emails waiting to send wait for that connection.
-- **provider history and sign-ins** (`~/.codex`, `~/.claude`). See [Restoring on another
-  computer](#restoring-on-another-computer).
+- **provider history and sign-ins** (`~/.codex`, `~/.claude`, `~/.copilot`, `~/.gemini`, `~/.grok`).
+  See [Restoring on another computer](#restoring-on-another-computer).
 - browser cookies and sign-ins, `~/OpenBot/Downloads`, the automatic copies in `backups/`,
   `node_modules` and `.git` folders, links (symlinks), and single files over 1 GB. The last four are
   listed in the manifest under `skipped`. A `.git` folder holds a repository's history, which you
@@ -100,8 +104,10 @@ yourself.
 
 Deleting an agent or a thread removes its memory from the profile, not from copies made before.
 Backups, the automatic copies in `backups/` and `before-restore` folders still hold its record, as
-they hold the rest of its data. Delete those copies too if nothing of it should remain. An agent
-deleted while a backup is being written may be in that backup or not.
+they hold the rest of its data. Delete those copies too if nothing of it should remain. The provider's
+program keeps a copy of the agent's turns as well, which Bastion does not remove: see
+[Privacy](../PRIVACY.md#the-providers-own-copy). An agent deleted while a backup is being written may be
+in that backup or not.
 
 ## Restore
 
@@ -118,10 +124,11 @@ Bastion then tells you where your current data will go and restarts. Before anyt
   folder, for example `~/Library/Application Support/OpenBot.before-restore-20261215T093000000Z`;
 - `~/OpenBot/Bots` and `~/OpenBot/Shared` to `~/OpenBot.before-restore-<time>`;
 
-and puts the backup's files in their place. Nothing is deleted. Chromium's files, `backups/` and
-`~/OpenBot/Downloads` stay where they are. If the restart is interrupted, the next launch finishes
-the restore; if a move fails, Bastion puts your data back and says the backup was not restored. If
-putting it back is interrupted too, the next launch finishes putting it back, never the restore.
+and puts the backup's files in their place. Nothing is deleted. Chromium's files, `acp-sessions/`,
+`backups/` and `~/OpenBot/Downloads` stay where they are. If the restart is interrupted, the next
+launch finishes the restore; if a move fails, Bastion puts your data back and says the backup was not
+restored. If putting it back is interrupted too, the next launch finishes putting it back, never the
+restore.
 
 Agent memory moves as a whole folder, so a restored `registro.sqlite` is never left next to a
 `-wal` file of the memory it replaced. A backup made before Bastion kept agent memory has none: the
@@ -175,12 +182,18 @@ files to the wrong database. A `before-restore` folder may hold such files next 
 ### Restoring on another computer
 
 A backup restores agents, routines, workflows, inbox, research, email history, agent memory and
-workspaces. Each agent keeps its provider thread id, but the full conversation history stays in
-`~/.codex` or `~/.claude` on the computer that made it. On the same computer, conversations continue
-where they were. On another computer, Bastion can only show the snapshot saved in `bots.json`, and
-the provider does not know the thread; copy the provider's own folder yourself if you need its
-history there. Agent memory (`memory/`) is Bastion's own record and comes with the backup. Agent
-workspace paths assume the same home folder.
+workspaces. Each agent keeps its provider thread id, but the full conversation history stays in the
+provider's own folder (see [Elsewhere](#elsewhere)) on the computer that made it. On the same computer,
+conversations continue where they were.
+
+On another computer, the provider does not have the thread. Bastion shows the conversation it saved, and
+your next message starts a new session and sends the provider up to 60,000 characters of that
+conversation (see [Privacy](../PRIVACY.md#resume-notice)). With Claude, that message fails first: send it
+again, and the new session starts. If you need the provider's history there, copy the provider's own
+folder yourself before you write to the agent.
+
+Agent memory (`memory/`) is Bastion's own record and comes with the backup. Agent workspace paths assume
+the same home folder.
 
 ## Automatic copies before a new version
 

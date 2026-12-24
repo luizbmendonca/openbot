@@ -46,14 +46,15 @@ agent can search it later. The record is one database file per agent or thread:
   So do the automatic copies made before an update, unless memory is over 200 MB or cannot be copied,
   and the folders a restore sets aside.
 - Deleting the agent or the thread removes its record. Copies made before that still hold it: delete
-  them too if you want nothing to remain.
+  them too if you want nothing to remain. The provider's program keeps a copy of the agent's turns as
+  well, which OpenBot does not remove: see [The provider's own copy](#the-providers-own-copy).
 
 [docs/PROFILE.md](docs/PROFILE.md) lists every file and copy.
 
 ### Notebook
 
 Each agent and each standalone thread also has a small notebook of decisions, facts and commitments
-(something promised for a date).
+(something promised for a date; a reminder you ask for is one too).
 
 - Each note is one short text with its dates, the exact words it rests on, and which entry of the
   record they come from.
@@ -84,15 +85,31 @@ When Codex or Claude compacts in the middle of a turn, OpenBot can also give the
 - **After a switch, the new provider gets it.** It then carries short excerpts of what the agent's tools
   were given and returned under the earlier provider, up to 110 characters of each. The open steps of the
   plan and the question you have not answered can be longer, up to 400 characters. The notebook goes to
-  the new provider too, with the start of the words its notes rest on.
+  the new provider too, with the start of the words its notes rest on, also when a tool returned those
+  words under the earlier provider.
 - **After a switch, the new provider also gets the conversation it has not seen**, with the next message:
   your messages and those of your routines, what the agent wrote, and the messages between it and other
   agents, with their times and the names of attached files. That is up to 60,000 characters; when there is
   more, the newest messages go. What tools returned and what attached files hold are not in this part. The
   same goes to a new session when the provider's session was lost.
+- **After a switch, the agent can still look up what its tools returned before it.** That is in its record,
+  and what the agent finds there goes to the new provider. It can read a whole result, not only an excerpt.
 
 The notebook and the resume notice have no switch of their own. Deleting the agent does not take
 back what was already sent to the provider.
+
+### The provider's own copy
+
+**The provider's program keeps its own copy of the agent's turns on your computer.** What OpenBot adds to a
+turn is in that copy too: the resume notice, the notebook, and the conversation sent after a switch or a
+lost session.
+
+- Codex keeps it in `~/.codex`, Claude in `~/.claude` and GitHub Copilot in `~/.copilot`. Gemini and Grok
+  may keep one in `~/.gemini` and `~/.grok`.
+- An agent that you switched to another provider can have a copy with each of them.
+- **Deleting the agent or the thread does not remove these copies.** If you want nothing to remain, remove
+  them yourself, in those folders or with each program's own controls. Look before you delete a whole
+  folder: it can also hold your login and your own sessions with that program.
 
 ### Memory upkeep
 
@@ -113,8 +130,8 @@ provider are left out, but the text of a note made from one still goes. **OpenBo
 text from the excerpts**: a password you typed in a message can be in them.
 
 The provider's program adds what it adds to every request, such as your own instruction file for it
-(`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) and, with GitHub Copilot, an `AGENTS.md` in
-`~/OpenBot/Shared`, where any agent can write.
+(`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) and, with GitHub Copilot and perhaps Gemini and Grok, an
+`AGENTS.md` in `~/OpenBot/Shared`, where any agent can write.
 
 **To whom.** The agent's current provider, and nobody else, with this model:
 
@@ -127,7 +144,8 @@ The provider's program adds what it adds to every request, such as your own inst
 | Grok | The first listed with "fast" or "mini" in its name |
 
 When Gemini or Grok lists no such model, OpenBot uses the agent's own, which may cost more. With Codex and
-Claude it always asks for the model above: if your account does not have it, upkeep makes no notes.
+Claude it always asks for the model above: if your account does not have it, upkeep makes no notes. The
+excerpts are still sent, up to three times, before OpenBot leaves them out.
 
 **Copies the provider's program keeps.** OpenBot asks the program to keep no copy of these requests, or to
 delete it where the program offers that. A copy can stay all the same: Codex CLI 0.144.1 writes the
@@ -221,7 +239,9 @@ email, file contents, or local file paths.
 Quit OpenBot, then remove the OpenBot folders listed above. Removing
 `~/Library/Application Support/OpenBot` also removes the embedded browser's cookies and logins.
 Removing `~/OpenBot` removes agent workspaces, transfers, and downloads. OpenBot does not delete
-`~/.codex` or `~/.claude`; use each CLI's own controls if you also want to remove its local data.
+`~/.codex`, `~/.claude`, `~/.copilot`, `~/.gemini` or `~/.grok`, where
+[the provider's own copy](#the-providers-own-copy) of your agents' turns can be; use each CLI's own
+controls if you also want to remove its local data.
 
 Review folders before deleting them and keep a backup of anything you need. Deleted OpenBot data is
 not recoverable through an OpenBot cloud service because no such service exists.
