@@ -24,7 +24,11 @@ import {
   type TurnResponse,
 } from "../../src/backend/protocol";
 import { createFakeCodex } from "../../src/backend/testing/codex-fake";
-import { lateMemoryNamespace, memoryProvider } from "../../src/backend/testing/memory-providers";
+import {
+  lateMemoryNamespace,
+  memoryProvider,
+  type ScriptedTurn,
+} from "../../src/backend/testing/memory-providers";
 import { AGENT_PROVIDER_IDS } from "../../src/shared/providers";
 import type { PortConfig } from "./options";
 import { type FakeStep, type FakeWork, PortUsageError, type ProviderId } from "./script";
@@ -36,9 +40,10 @@ export interface PortProviders {
   fakes: ProviderId[] | null;
   /**
    * What the fakes do in the next turn; does nothing with real providers. `late`: the session was
-   * started without Bastion's memory tools, so Codex names them otherwise.
+   * started without Bastion's memory tools, so Codex names them otherwise. `told`: Bastion gives
+   * the agent a text after a compaction in the turn, and Codex is to go on once it has it.
    */
-  play: (step: FakeStep | undefined, late?: boolean) => Promise<void>;
+  play: (step: FakeStep | undefined, late?: boolean, told?: boolean) => Promise<void>;
   /** The next turn is Claude Code's own `/compact`: the fake says that it compacted. */
   playCompact: () => Promise<void>;
   /** What the fakes answer memory upkeep from now on: no operations when it is absent. */
@@ -47,8 +52,13 @@ export interface PortProviders {
   release: () => void;
 }
 
+type ScriptedStep = NonNullable<ScriptedTurn["calls"]>[number];
+
 /** The providers there is a fake for: `--fake` never starts another. */
 export const FAKE_PROVIDERS: readonly ProviderId[] = ["codex", "claude"];
+
+/** How many times in a turn Bastion tells Codex of a compaction: MID_TURN_STEERS in the service. */
+const CODEX_MID_TURN_TEXTS = 3;
 
 /** A provider the script does not use: nothing of it is looked for or started. */
 const unused = {
@@ -136,8 +146,8 @@ export async function portProviders(
   return {
     runtimes,
     fakes: FAKE_PROVIDERS.filter((provider) => used.has(provider)),
-    async play(step, late = false) {
-      const { calls, answer = "Ok.", fail } = step ?? {};
+    async play(step, late = false, told = false) {
+      const { calls = [], answer = "Ok.", fail } = step ?? {};
       failure = fail ?? null;
       // A turn that is to fail is held until it is made to.
       const hold = step?.hold === true || fail !== undefined;
@@ -145,19 +155,22 @@ export async function portProviders(
         late && [BASTION_MEMORY_NAMESPACE, BASTION_NOTEBOOK_NAMESPACE].includes(namespace)
           ? lateMemoryNamespace("codex", namespace)
           : namespace;
+      let compactions = 0;
+      const codexCalls = calls.flatMap((call): ScriptedStep[] => {
+        if (!("compacts" in call)) return [{ ...call, namespace: named(call.namespace) }];
+        compactions += 1;
+        const item = { type: "contextCompaction", id: randomUUID() };
+        return [
+          { told: { method: "item/completed", item } },
+          ...(told && compactions <= CODEX_MID_TURN_TEXTS ? [{ steered: compactions }] : []),
+        ];
+      });
       // Whatever the turn's text is, this is what happens in it.
-      await writeFile(
-        script,
-        JSON.stringify([
-          {
-            when: "",
-            answer,
-            hold,
-            calls: calls?.map((call) => ({ ...call, namespace: named(call.namespace) })),
-          },
-        ]),
+      await writeFile(script, JSON.stringify([{ when: "", answer, hold, calls: codexCalls }]));
+      const claudeCalls = calls.flatMap((call): ScriptedStep[] =>
+        "compacts" in call ? claude.compaction(randomUUID()) : [call],
       );
-      await claude.script({ when: "", answer, calls, hold });
+      await claude.script({ when: "", answer, calls: claudeCalls, hold });
     },
     async playCompact() {
       failure = null;

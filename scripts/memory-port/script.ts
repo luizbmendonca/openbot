@@ -67,8 +67,19 @@ export interface FakeStep {
   hold?: boolean;
   /** The turn fails with this message of the provider's, before it calls or answers anything. */
   fail?: string;
-  /** `namespace` is `bastion_memory` when absent. */
-  calls?: Array<{ namespace?: string; tool: string; arguments: unknown }>;
+  calls?: Array<FakeCall | FakeCompaction>;
+}
+
+/** `namespace` is `bastion_memory` when absent. */
+export interface FakeCall {
+  namespace?: string;
+  tool: string;
+  arguments: unknown;
+}
+
+/** The provider compacts the context by itself at this point of the turn. */
+export interface FakeCompaction {
+  compacts: true;
 }
 
 /** What the fakes answer the requests of memory upkeep in an `idle`, with `--fake` only. */
@@ -285,7 +296,10 @@ function readAsked(reader: Reader): Asked {
       step.fail('a turn that fails does nothing else: give "fail" alone.');
     }
     for (const call of step.fields.calls === undefined ? [] : step.list("calls")) {
-      if (!isFields(call) || typeof call.tool !== "string") step.fail('each call needs "tool".');
+      const compacts = isFields(call) && call.compacts === true && Object.keys(call).length === 1;
+      if (!compacts && (!isFields(call) || typeof call.tool !== "string")) {
+        step.fail('each call needs "tool", or is {"compacts":true}.');
+      }
     }
   }
   const text = reader.text("text");

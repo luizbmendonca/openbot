@@ -1534,6 +1534,7 @@ it("the example script for upgrade runs to its end, and its facts are in the rec
 
   expect(exitCode).toBe(EXIT.done);
   expect(records.at(-1)).toMatchObject({ callsNotCompleted: 0, unsupported: 0, threadsLeft: 0 });
+  expect(records.at(-1)?.callsWithoutUsage).toBe(0);
   expect(of("upgrade")).toMatchObject([{ memoryBefore: "off", memoryAfter: "search" }]);
   expect(of("recall")[0].allFound).toBe(true);
   // The questions are answered from the record, before and after the compaction.

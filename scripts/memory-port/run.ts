@@ -98,6 +98,9 @@ const STOP_RETRY_MS = 250;
 /** How long the mark of a compaction may take after the turn that asked for it ended. */
 const MARK_WAIT_MS = 5_000;
 
+/** How long the runs of an `idle` that was cut off may take to end once Bastion closed. */
+const SENT_WAIT_MS = 5_000;
+
 /** What the person would type to have Claude Code compact. */
 const COMPACT_COMMAND = "/compact";
 
@@ -201,6 +204,9 @@ class Run {
   #lastMark = 0;
   /** Runs of memory upkeep that ended and have no record yet. */
   #upkeepRuns: MemoryUpkeepObservation[] = [];
+  /** The `idle` whose runs have no record yet, with the ids of those it sent once they are known. */
+  #idling: { event: ScriptEvent & { event: "idle" }; sent: Promise<readonly string[]> } | null =
+    null;
   /** Moves of the scenario's clock: what a run that was under way did not take. */
   readonly #jumps: Array<{ at: number; by: number }> = [];
   /** The last seeded entry that an `idle` with `seeded` has dealt with. */
@@ -623,6 +629,7 @@ class Run {
     await this.#providers.play(
       event.fake,
       this.#memory === "search" && this.#startedWithoutMemory(),
+      this.#memory === "search" && this.#gives.notice,
     );
     const { result, timedOut, latencyMs, traffic, mainThread } = await this.#message(
       event,
@@ -682,6 +689,7 @@ class Run {
       status,
       latencyMs,
       modelReply: probe.reply || null,
+      exposed: traffic.exposed,
       ...splitToolCalls(
         probe.toolCalls.map(({ callId, tool, args, success, text }) => {
           const ms = probe.turnId ? this.#traffic.toolTime(probe.turnId, callId) : null;
@@ -815,21 +823,26 @@ class Run {
     await this.#service.ensureProvider(this.#provider).catch(() => undefined);
     // One that ran by itself up to here is told as such.
     await this.#traceUpkeep();
-    if (event.seeded) await this.#readSeedsAgain();
+    const passed = event.seeded ? await this.#readSeedsAgain() : 0;
     await this.#providers.playWork(event.fake && (await this.#workOf(event.fake)));
     let sent: string[] = [];
     let refused: string | null = null;
     try {
-      const running = this.#service.runUpkeep(PORT_AGENT, { includeSeeds: event.seeded });
-      sent = (await this.#orInterrupted(running)).map(({ runId }) => runId);
+      const running = this.#service
+        .runUpkeep(PORT_AGENT, { includeSeeds: event.seeded })
+        .then((runs) => runs.map(({ runId }) => runId));
+      // Kept when an interrupt ends the wait: what it sent is traced after Bastion closed.
+      this.#idling = { event, sent: running.catch(() => []) };
+      sent = await this.#orInterrupted(running);
     } catch (error) {
       if (error instanceof InterruptedError) throw error;
       refused = error instanceof Error ? error.message : String(error);
     } finally {
       await this.#providers.playWork(undefined);
     }
-    if (event.seeded) await this.#seedsWereRead();
-    await this.#traceUpkeep({ event, sent });
+    if (event.seeded) await this.#seedsWereRead(passed);
+    await this.#traceUpkeep();
+    this.#idling = null;
     if (sent.length) return;
     const budget = await this.#budget();
     this.#record("upkeep", {
@@ -883,18 +896,28 @@ class Run {
     return events.filter(({ origin }) => origin === "seed").map(({ id }) => id);
   }
 
-  /** Puts upkeep back before the first planted entry that a run without them has passed. */
-  async #readSeedsAgain(): Promise<void> {
+  /**
+   * Puts upkeep back before the first planted entry that a run without them has passed. Returns
+   * the entry up to which it had read.
+   */
+  async #readSeedsAgain(): Promise<number> {
     const unread = (await this.#seededEntries()).filter((id) => id > this.#seedsRead);
-    if (!unread.length) return;
-    const first = Math.min(...unread);
-    await this.#withCursor((cursor, move) => (cursor >= first ? move(first - 1) : undefined));
+    return this.#withCursor(async (cursor, move) => {
+      const first = Math.min(...unread);
+      if (cursor >= first) await move(first - 1);
+      return cursor;
+    });
   }
 
-  async #seedsWereRead(): Promise<void> {
+  /**
+   * Notes which planted entries were read. When the limit let nothing be sent, or not all of it,
+   * upkeep goes back to where it was: nobody asked it to read the conversation up to there again.
+   */
+  async #seedsWereRead(passed: number): Promise<void> {
     const seeded = await this.#seededEntries();
-    await this.#withCursor((cursor) => {
+    await this.#withCursor(async (cursor, move) => {
       this.#seedsRead = Math.max(this.#seedsRead, ...seeded.filter((id) => id <= cursor));
+      if (cursor < passed) await move(passed);
     });
   }
 
@@ -908,15 +931,15 @@ class Run {
   }
 
   /** A record for each run of upkeep that ended: those of an `idle`, or that ran by themselves. */
-  async #traceUpkeep(asked?: {
-    event: ScriptEvent & { event: "idle" };
-    sent: readonly string[];
-  }): Promise<void> {
+  async #traceUpkeep(): Promise<void> {
     if (!this.#upkeepRuns.length) return;
     const budget = await this.#budget();
+    const asked = this.#idling;
+    // Known once its last run ended. One that does not end holds nothing up: null.
+    const sent = asked && (await Promise.race([asked.sent, after(SENT_WAIT_MS)]));
     for (const run of this.#upkeepRuns.splice(0)) {
       const { inputTokens, outputTokens, estimated, startedAt, endedAt, retryAt } = run;
-      const event = asked?.sent.includes(run.runId) ? asked.event : null;
+      const event = asked && (sent === null || sent.includes(run.runId)) ? asked.event : null;
       const moved = this.#jumps
         .filter(({ at }) => at >= startedAt && at <= endedAt)
         .reduce((sum, { by }) => sum + by, 0);
@@ -1267,6 +1290,11 @@ class Run {
       threadsLeft: threads?.left ?? 0,
     });
   }
+}
+
+/** Null, once that time passed. */
+function after(ms: number): Promise<null> {
+  return new Promise((resolve) => setTimeout(resolve, ms, null).unref());
 }
 
 function elapsed(started: number): number {

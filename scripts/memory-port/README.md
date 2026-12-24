@@ -62,6 +62,12 @@ then. But a Ctrl-C typed in a terminal reaches Codex too, and Codex may be gone 
 ask it to delete the run's session. The session then stays in your Codex history: `end.threadsLeft`
 tells how many did.
 
+**A trace is whole only when its last record is an `end` with `status` `completed`.** After an interrupt
+there is an `end` with `interrupted`: the call that was under way has no record of its own, and what it
+spent is not in `end.calls` or `end.tokens`. An `idle` under way does have its records and its cost. A
+port that was killed outright (`kill -9`) writes no `end` at all, gives exit code 1, and leaves its
+temporary folder, `bastion-memory-port-…`, for you to delete.
+
 ### Settings
 
 ```json
@@ -316,12 +322,19 @@ A request that fails is tried three times, and each costs. The scenario's clock 
 
 Planted entries are read only with `"seeded": true`. If an earlier `idle` already went past them, upkeep
 goes back to the first planted entry it has not read, and reads again what was said since: it pays for
-that again, and Bastion refuses the notes it already has. To avoid it, put the seeded `idle` first.
+that again, and Bastion refuses the notes it already has. To avoid it, put the seeded `idle` first. When
+the daily limit stops a seeded `idle` before it sent anything, or before it read everything, the next
+ordinary one goes on from where upkeep was before it. A planted entry still unread waits for the next
+seeded `idle`.
+
+An `idle` that finds the agent still busy, for example with a message sent after a turn that timed out,
+sends nothing. Its record has the outcome `none`, and `reason` is Bastion's own: `The agent is not idle.`
 
 The budget is one total a day on the scenario's clock, input (cached included) plus output, kept across a
 `restart`. A request that may not fit in what is left is not sent. "May" counts an estimate of it, and the
-cost of the last one on that provider that day. The `idle` then writes one record with the outcome
-`none`.
+cost of the last one on that provider that day. An `idle` that could send nothing for that reason writes
+one record with the outcome `none`. One that met the limit after it had sent something does not: it has
+the records of what it sent, and the last of them says `"more": true` and `budget.limitReached` `true`.
 
 **`switch`** moves the agent to another provider or model.
 
@@ -338,7 +351,12 @@ cost of the last one on that provider that day. The `idle` then writes one recor
 A call's `namespace` is `bastion_memory` when it is left out. Use `scenario` for the scenario's tools.
 To see what a bad call looks like in a trace, use `"fake":{"hold":true}` for a turn that never ends, or
 `"fake":{"fail":"You have hit your usage limit."}` for one the provider refuses with that message.
-`bastion_notebook` is the namespace of the notebook's tools.
+`bastion_notebook` is the namespace of the notebook's tools. `{"compacts":true}` among the `calls` makes the
+fake compact by itself at that point, in the middle of the turn:
+
+```json
+{"event":"turn","text":"Go on.","fake":{"calls":[{"tool":"search","arguments":{"query":"gate"}},{"compacts":true}],"answer":"Done."}}
+```
 
 An `idle` takes a `fake` of its own: the `answer` of the small model, the `usage` it reports (left out, it
 reports none and Bastion estimates), or `"fail": true`. An operation without `source_id` gets the
@@ -376,7 +394,7 @@ Every record has:
 | `latencyMs` | From the send to the end of the answer. |
 | `modelReply` | The answer's text. |
 | `turnId`, `nativeThread`, `mainThread` | The provider's ids. In a probe, `nativeThread` is the copy. |
-| `exposed` | `turn` and `action` only. What Bastion put before the message: see below. Empty when it put nothing but the clock line. |
+| `exposed` | `turn`, `action` and `probe`. What Bastion gave the agent, before the message or in the middle of the turn: see below. Empty when it gave nothing but the clock line. |
 | `memoryToolCalls` | Each `search`, `open` or `timeline`, in order: `command`, `args`, `success`, `text` (what the agent read), `ms`, `bytes`. |
 | `notebookToolCalls` | The same for the notebook's `note`, `replace`, `withdraw`, `done` and `list`. |
 | `toolCalls` | The same for every other tool. |
@@ -391,7 +409,12 @@ Use `usage.delta` for the cost of a call. In a probe, `cumulative` includes what
 Memory lookups are measured in bytes, not in tokens: no provider tells what part of a request they were.
 
 `exposed` has one entry for each time Bastion gave the turn something, normally one or none. It has sizes,
-never the texts:
+never the texts. When Codex or Claude compacts by itself in the middle of a turn, `busca-retomada` and
+`completo` give the agent the resume notice again at once, and `completo` the whole notebook and what is
+due that day with it: that is one more entry, with `midTurn` `true`. It is counted in
+`end.tokens.memory.heads` like the others. On Codex, Bastion sends that text as a message to the running
+turn, three times in a turn at most, and it is traced only when Codex accepted it. The turn after gets its
+own notice all the same.
 
 | Field | Meaning |
 | --- | --- |
@@ -437,7 +460,7 @@ An `upkeep` record is one request to the small model. Its `provider` and `model`
 
 | Field | Meaning |
 | --- | --- |
-| `by` | `idle`: the script asked. `itself`: Bastion ran it by itself; it has no `line` and no `id`. |
+| `by` | `idle`: the script asked, also when an interrupt cut it off. `itself`: Bastion ran it by itself; it has no `line` and no `id`. |
 | `seeded` | Whether planted entries were read too. |
 | `outcome` | `done` (notes changed), `nothing` (a valid answer that changed none), `failed`, `stopped` (a message or the end of the run cut it off) or `none`. |
 | `code` | Why it failed, such as `timeout` or `answer_invalid`. |
@@ -466,7 +489,9 @@ Do not add `conversation` and `memory.total`: heads, lookups and notebook calls 
 conversation's numbers, where the provider counted them. Only `memory.upkeep` is outside. Each text is
 counted once, though the provider reads it again in every later request until a compaction. The clock line,
 the standing instructions and the tool definitions are not counted, nor is what a probe received. For the
-full price of an arm, compare `conversation` plus `memory.upkeep` between runs of the same script.
+full price of an arm, compare `conversation` plus `memory.upkeep` between runs of the same script. That
+holds only when `conversation.callsWithoutUsage` is 0 in each of them. On Claude it is the number of calls,
+because Bastion is told of no usage: the sum is then the price of upkeep alone.
 
 ## What is unsupported, and why
 
@@ -491,11 +516,10 @@ With `--fake` there are only Codex and Claude.
   `upgrade` shows how an old session gets the memory tools. It does not show how Bastion reads an old
   conversation into a new record.
 - The scenario's clock rules the memory and the clock line. Bastion's own message list keeps the real
-  time. So the transcript that a new session gets after `kill` or `switch` shows the real dates, and
-  the memory's marker for a `switch` does too, and with it the line of the resume notice that tells of
-  the switch. Do not ask about dates right after one of these.
-- A `probe` gets the blocks the next turn would get, but its record has no `exposed`: Bastion does not tell
-  the port of them. The notebook's tools that write are refused in it.
+  time. So the transcript that a new session gets after `kill` or `switch` shows the real dates. Do not
+  ask about dates right after one of these.
+- A `probe` gets the blocks the next turn would get, and uses none of them up: the next turn gets them too.
+  The notebook's tools that write are refused in it.
 - `idle` tells that no request was sent, and whether the limit was the reason. It cannot tell "nothing to
   read" from a notebook that cannot be used.
 - `bytes` measures what Bastion sent, not the provider's own instructions or history. For the real

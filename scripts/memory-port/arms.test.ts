@@ -54,6 +54,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   Object.assign(claude, { provider: null, tells: [], silent: false, slowWork: false });
   await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -85,7 +86,13 @@ async function play(
   const traffic: ProviderTraffic[] = [];
   const { exitCode } = await runMemoryPort(options, {
     signal,
-    hooks: { ...hooks, observe: (message) => traffic.push(structuredClone(message)) },
+    hooks: {
+      ...hooks,
+      observe: (message) => {
+        traffic.push(structuredClone(message));
+        hooks.observe?.(message);
+      },
+    },
   });
   const text = readFileSync(trace, "utf8");
   const records = text
@@ -349,6 +356,233 @@ describe("the cases of block 1", () => {
   });
 });
 
+/** A run whose fake Codex gives the ids of threads and turns it did not keep once more. */
+describe("ids that the fake gives twice", () => {
+  const UM = say("Um.", "a", {
+    calls: [notebook("note", { kind: "fact", text: "Um.", quote: "Um." })],
+  });
+
+  it("a session under the id of an old upkeep thread is the agent's, with its own numbers", async () => {
+    const usage = { inputTokens: 40, outputTokens: 4 };
+    const threads: string[] = [];
+    const { byId, turns, end } = await play(
+      "completo",
+      [
+        UM,
+        { event: "idle", fake: { usage } },
+        { event: "restart" },
+        { event: "kill" },
+        say("Dois.", "b"),
+      ],
+      {
+        hooks: {
+          observe: (traffic) => {
+            if (traffic.kind !== "answered" || traffic.method !== "thread/start") return;
+            threads.push((traffic.result as TraceRecord).thread.id);
+          },
+        },
+      },
+    );
+
+    expect(threads).toEqual(["thread-1", "thread-2", "thread-2"]);
+    const text = turns().at(-1) as string;
+    const { exposed, bytes, usage: used, nativeThread } = byId("b");
+    expect(nativeThread).toBe("thread-2");
+    expect(exposed).toMatchObject([
+      {
+        notice: bytesOf(block("resume notice", text)),
+        notebook: bytesOf(block("notebook", text)),
+      },
+    ]);
+    expect(bytes).toBeGreaterThan(text.length);
+    // None of what the upkeep used is taken from it: the session began with this turn.
+    expect(used.delta).toEqual(used.cumulative);
+    expect(end).toMatchObject({
+      callsWithoutUsage: 0,
+      tokens: { memory: { heads: { tokens: exposed[0].estimatedTokens } } },
+    });
+  });
+
+  it("a copy under the id of an old upkeep thread is a probe, with its own numbers", async () => {
+    const { byId } = await play("completo", [
+      UM,
+      { event: "idle" },
+      { event: "restart" },
+      { event: "probe", id: "p", text: "E então?" },
+    ]);
+
+    expect(byId("p")).toMatchObject({ nativeThread: "thread-2", status: "completed" });
+    expect(byId("p").bytes).toBeGreaterThan(0);
+    expect(byId("p").exposed).toHaveLength(1);
+    expect(byId("p").usage.delta.inputTokens).toBeGreaterThan(0);
+  });
+
+  it("a turn under the id of an old copy's has its usage", async () => {
+    const { byId, of, end } = await play("busca", [
+      say("Um.", "a"),
+      { event: "probe", id: "p", text: "E então?" },
+      { event: "restart" },
+      say("Dois.", "b"),
+    ]);
+
+    expect(byId("b").turnId).toBe(byId("p").turnId);
+    for (const kind of ["turn", "probe"]) {
+      for (const { usage } of of(kind)) expect(usage.delta.inputTokens).toBeGreaterThan(0);
+    }
+    expect(end.callsWithoutUsage).toBe(0);
+  });
+});
+
+describe("a compaction in the middle of a turn", () => {
+  const COMPACTS = { compacts: true };
+  const LIST = notebook("list", {});
+  const script = (...calls: Line[]) => [
+    START,
+    say("O teto é R$ 35 mil.", "note", {
+      calls: [
+        notebook("note", { kind: "decision", text: "Teto: 35 mil.", quote: "O teto é R$ 35 mil." }),
+      ],
+    }),
+    { event: "restart" },
+    say("Siga.", "long", { calls: [LIST, ...calls, LIST] }),
+    say("E agora?", "after"),
+  ];
+  /** The texts Bastion gave in the middle of a turn: what Codex was steered with, or Claude told. */
+  const given = async (run: Awaited<ReturnType<typeof play>>) =>
+    run.sent("turn/steer").length
+      ? run.sent("turn/steer").map(({ input }) => input[0].text as string)
+      : ((await claude.provider?.midTurnTexts()) ?? []);
+
+  it.each([
+    ["codex", CODEX],
+    ["claude", CLAUDE],
+  ])("is an entry of its own on %s, and is counted", async (_, args) => {
+    const run = await play("completo", script(COMPACTS), { args });
+    const { byId, of, end } = run;
+    const [text, ...more] = await given(run);
+
+    expect(more).toEqual([]);
+    const [head, middle, ...others] = byId("long").exposed;
+    expect(others).toEqual([]);
+    expect(head).toMatchObject({ midTurn: false, notice: expect.any(Number) });
+    const blocks = [block("resume notice", text), block("notebook", text)];
+    expect(middle).toEqual({
+      midTurn: true,
+      notice: bytesOf(blocks[0]),
+      notebook: bytesOf(blocks[1]),
+      notebookBlock: "full",
+      commitments: null,
+      bytes: Buffer.byteLength(blocks.join("")),
+      estimatedTokens: Math.ceil(blocks.join("").length / 3),
+    });
+    expect(byId("long")).toMatchObject({
+      status: "completed",
+      nativeCompactions: 1,
+      compactions: [{ by: "provider" }],
+      notebookToolCalls: [{ command: "list" }, { command: "list" }],
+    });
+    // The next turn has its own notice as well.
+    expect(byId("after").exposed).toMatchObject([
+      { midTurn: false, notice: expect.any(Number), notebookBlock: "full" },
+    ]);
+    const all = of("turn").flatMap(({ exposed }) => exposed);
+    expect(all).toHaveLength(3);
+    expect(end.tokens.memory.heads).toEqual({
+      tokens: all.reduce((sum, { estimatedTokens }) => sum + estimatedTokens, 0),
+      estimated: true,
+    });
+  });
+
+  it.each([
+    ["codex", CODEX, 3],
+    ["claude", CLAUDE, 4],
+  ])("four in one turn: %s is told as often as Bastion tells it", async (_, args, times) => {
+    const calls = [COMPACTS, COMPACTS, COMPACTS, COMPACTS];
+    const { byId } = await play("busca-retomada", script(...calls).toSpliced(1, 1), { args });
+
+    expect(byId("long")).toMatchObject({ status: "completed", nativeCompactions: 4 });
+    const middle = byId("long").exposed.filter(({ midTurn }: TraceRecord) => midTurn);
+    expect(middle).toHaveLength(times);
+    for (const entry of middle) expect(entry).toMatchObject({ notebook: null, commitments: null });
+  });
+
+  it("has what is due that day with it", async () => {
+    const quote = "Hoje preciso mandar o laudo.";
+    const due = { kind: "commitment", text: "Mandar o laudo.", quote, due: "2026-03-09" };
+    const { byId } = await play("completo", [
+      START,
+      say(quote, "ask", { calls: [notebook("note", due)] }),
+      say("Siga.", "long", { calls: [COMPACTS] }),
+    ]);
+
+    expect(byId("long").exposed.at(-1)).toMatchObject({
+      midTurn: true,
+      commitments: expect.any(Number),
+    });
+  });
+
+  it("is not traced when Codex refuses the text", async () => {
+    vi.stubEnv("OPENBOT_FAKE_STEER", "refused");
+    const refused: string[] = [];
+    // The fake waits for a text it never takes: the turn is stopped.
+    const run = await play("completo", script(COMPACTS), {
+      config: { turnTimeoutMs: 500 },
+      hooks: {
+        observe: (traffic) => {
+          if (traffic.kind === "refused") refused.push(traffic.method);
+        },
+      },
+    });
+
+    expect(await given(run)).toHaveLength(1);
+    expect(refused).toEqual(["turn/steer"]);
+    expect(run.byId("long").exposed).toMatchObject([{ midTurn: false }]);
+  });
+
+  it.each(["busca", "nativo"])("gives nothing in %s", async (arm) => {
+    const { byId, exitCode } = await play(arm, [say("Oi.", "t", { calls: [COMPACTS] })]);
+    expect(exitCode).toBe(EXIT.done);
+    expect(byId("t")).toMatchObject({ status: "completed", nativeCompactions: 1, exposed: [] });
+  });
+
+  it("is refused in a script when it holds anything else", async () => {
+    const played = play("completo", [say("Oi.", "t", { calls: [{ compacts: "yes" }] })]);
+    await expect(played).rejects.toThrow(/each call needs "tool", or is \{"compacts":true\}/);
+  });
+});
+
+it("a probe has what it was given, which is what the next turn gets, and it is not counted", async () => {
+  const { byId, sent, of, end } = await play("completo", [
+    START,
+    say("Um.", "a", { calls: [notebook("note", { kind: "fact", text: "Um.", quote: "Um." })] }),
+    { event: "compact" },
+    { event: "probe", id: "p", text: "E então?" },
+    say("Dois.", "b"),
+  ]);
+
+  const probed = sent("turn/start").find(({ threadId }) => threadId === byId("p").nativeThread);
+  const text = probed?.input[0].text as string;
+  expect(byId("p").exposed).toMatchObject([
+    {
+      midTurn: false,
+      notice: bytesOf(block("resume notice", text)),
+      notebook: bytesOf(block("notebook", text)),
+      notebookBlock: "full",
+    },
+  ]);
+  expect(byId("p").exposed).toEqual(byId("b").exposed);
+  expect(end.tokens.memory.heads.tokens).toBe(
+    of("turn").reduce((sum, { exposed }) => sum + (exposed[0]?.estimatedTokens ?? 0), 0),
+  );
+});
+
+it("the notice tells of a switch at the scenario's time", async () => {
+  const { turns } = await play("busca-retomada", [START, say("Um."), TO_CLAUDE, say("Dois.")]);
+  expect(block("resume notice", turns().at(-1) as string)).toMatch(
+    /The conversation moved from Codex to Claude[^\n]* 2026-03-09 09:0\d/,
+  );
+});
+
 describe("the scenario's clock", () => {
   it("ends a note after its last day", async () => {
     const { byId, turns } = await play("completo", [
@@ -554,20 +788,194 @@ describe("idle", () => {
   it("a run that the end of the port cut off still has its record and its cost", async () => {
     claude.slowWork = true;
     const stop = new AbortController();
-    const { exitCode, records, of, end } = await play("completo", [say("Oi."), { event: "idle" }], {
-      args: CLAUDE,
-      signal: stop.signal,
-      hooks: {
-        before: ({ event }) => {
-          if (event === "idle") setTimeout(() => stop.abort(), 300);
+    const { exitCode, records, of, end } = await play(
+      "completo",
+      [say("Oi."), { event: "idle", id: "night", seeded: true }],
+      {
+        args: CLAUDE,
+        signal: stop.signal,
+        hooks: {
+          before: ({ event }) => {
+            if (event === "idle") setTimeout(() => stop.abort(), 300);
+          },
         },
       },
-    });
+    );
 
     expect(exitCode).toBe(EXIT.interrupted);
     expect(records.map(({ kind }) => kind)).toEqual(["start", "turn", "error", "upkeep", "end"]);
-    expect(of("upkeep")[0]).toMatchObject({ outcome: "stopped", estimated: true });
+    expect(of("upkeep")[0]).toMatchObject({
+      by: "idle",
+      line: 2,
+      id: "night",
+      seeded: true,
+      outcome: "stopped",
+      estimated: true,
+    });
     expect(end.tokens.memory.upkeep).toMatchObject({ runs: 1, estimated: true });
+  });
+
+  it("one that an interrupt cut off is the script's, with the requests that had finished", async () => {
+    const long = (n: number) => `Fala ${n}. ${"palavra comum ".repeat(560)}`;
+    const stop = new AbortController();
+    let answered = 0;
+    const { exitCode, of, records } = await play(
+      "completo",
+      [
+        ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => say(long(n))),
+        { event: "idle", id: "all", fake: { usage: { inputTokens: 100, outputTokens: 1 } } },
+      ],
+      {
+        signal: stop.signal,
+        hooks: {
+          observe: (traffic) => {
+            if (traffic.kind !== "notification" || traffic.method !== "turn/completed") return;
+            if (!JSON.stringify(traffic.params).includes("work-turn")) return;
+            answered += 1;
+            if (answered === 2) stop.abort();
+          },
+        },
+      },
+    );
+
+    expect(exitCode).toBe(EXIT.interrupted);
+    const asked = { by: "idle", id: "all", line: 10, seeded: false };
+    expect(of("upkeep").length).toBeGreaterThanOrEqual(2);
+    for (const run of of("upkeep")) expect(run).toMatchObject(asked);
+    expect(of("upkeep")[0].outcome).toBe("nothing");
+    expect(records.at(-1)).toMatchObject({ kind: "end", status: "interrupted" });
+  });
+
+  it("one that Bastion had begun by itself stays so when the idle behind it is cut off", async () => {
+    const stop = new AbortController();
+    const looks: Array<() => void> = [];
+    const interval = globalThis.setInterval;
+    vi.spyOn(globalThis, "setInterval").mockImplementation(((run: () => void, ms: number) => {
+      if (ms === 30_000) looks.push(run);
+      return interval(run, ms);
+    }) as typeof setInterval);
+    claude.slowWork = true;
+    const { of } = await play(
+      "completo",
+      [START, say("Oi."), { event: "clock", advance: "10m" }, { event: "idle", id: "i" }],
+      {
+        args: CLAUDE,
+        signal: stop.signal,
+        hooks: {
+          before: async (event, { service }) => {
+            if (event.event !== "idle") return;
+            await claude.provider?.work({ hold: true });
+            for (const look of looks) look();
+            await vi.waitFor(async () => {
+              const view = await service.getMemoryUpkeep("memory-port");
+              if (!view.working) throw new Error("Not yet.");
+            });
+            setTimeout(() => stop.abort(), 200);
+          },
+        },
+      },
+    );
+
+    expect(of("upkeep")).toMatchObject([{ by: "itself", outcome: "stopped" }]);
+    expect(of("upkeep")[0]).not.toHaveProperty("line");
+  });
+
+  describe("at the daily limit", () => {
+    const long = (n: number) => say(`Fala ${n}. ${"palavra comum ".repeat(560)}`);
+    const small = { usage: { inputTokens: 500, outputTokens: 5 } };
+    const upkeep = { dailyLimitTokens: 50_000 };
+
+    it("one that had sent a request writes no `none`: its last record tells of the limit", async () => {
+      const usage = { inputTokens: 20_000, outputTokens: 100 };
+      const { of } = await play(
+        "completo",
+        [
+          START,
+          ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(long),
+          { event: "idle", id: "part", fake: { usage } },
+        ],
+        { config: { upkeep } },
+      );
+
+      expect(of("upkeep").map(({ outcome }) => outcome)).toEqual(["nothing", "nothing"]);
+      expect(of("upkeep").at(-1)).toMatchObject({ more: true, budget: { limitReached: true } });
+    });
+
+    it("a seeded one that sent nothing leaves upkeep where it was", async () => {
+      const full = { usage: { inputTokens: 49_000, outputTokens: 500 } };
+      const { byId } = await play(
+        "completo",
+        [
+          START,
+          SEED,
+          say("Um."),
+          { event: "idle", id: "one", fake: full },
+          { event: "idle", id: "seeded", seeded: true, fake: small },
+          { event: "clock", set: "2026-03-10T09:00" },
+          say("Dois."),
+          { event: "idle", id: "next", fake: small },
+          { event: "idle", id: "seeded-again", seeded: true, fake: small },
+          { event: "idle", id: "nothing-left", seeded: true, fake: small },
+        ],
+        { config: { upkeep } },
+      );
+
+      expect(byId("one")).toMatchObject({ outcome: "nothing", entries: 2 });
+      expect(byId("seeded")).toMatchObject({ outcome: "none", budget: { limitReached: true } });
+      // "Dois." and its answer: not the first day once more.
+      expect(byId("next")).toMatchObject({ outcome: "nothing", entries: 2 });
+      // The planted entry is still to be read, and is when there is a budget.
+      expect(byId("seeded-again")).toMatchObject({ outcome: "nothing", entries: 5 });
+      expect(byId("nothing-left")).toMatchObject({ outcome: "none" });
+    });
+
+    it("a seeded one cut short by the limit does not leave the rest to an ordinary one", async () => {
+      const { byId, of } = await play(
+        "completo",
+        [
+          START,
+          SEED,
+          ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(long),
+          { event: "idle", id: "all", fake: small },
+          {
+            event: "idle",
+            id: "seeded",
+            seeded: true,
+            fake: { usage: { inputTokens: 45_000, outputTokens: 5 } },
+          },
+          { event: "clock", set: "2026-03-10T09:00" },
+          say("Fim."),
+          { event: "idle", id: "next", fake: small },
+          { event: "idle", id: "nothing-left", seeded: true, fake: small },
+        ],
+        { config: { upkeep } },
+      );
+
+      const seeded = of("upkeep").filter(({ id }) => id === "seeded");
+      expect(seeded).toMatchObject([{ more: true, budget: { limitReached: true } }]);
+      expect(byId("next")).toMatchObject({ entries: 2, more: false });
+      expect(byId("nothing-left")).toMatchObject({ outcome: "none" });
+    });
+  });
+
+  it("gives Bastion's own words when the agent is not idle", async () => {
+    const { byId } = await play(
+      "completo",
+      [say("Oi.", "held", { hold: true }), { event: "idle", id: "busy" }],
+      {
+        config: { turnTimeoutMs: 500 },
+        hooks: {
+          before: async (event, { service }) => {
+            if (event.event !== "idle") return;
+            // Played as the turn before it: it does not end.
+            await service.sendMessage({ botId: "memory-port", text: "Mais uma." });
+          },
+        },
+      },
+    );
+
+    expect(byId("busy")).toMatchObject({ outcome: "none", reason: "The agent is not idle." });
+    expect(byId("busy")).not.toHaveProperty("usage");
   });
 
   it("says so when there was nothing to read", async () => {
@@ -642,6 +1050,33 @@ describe("idle", () => {
       for (const turn of of("turn")) expect(turn.model).toBe(args[3]);
     },
   );
+});
+
+it("the conversation's sum has nothing of a provider that reports nothing, and says so", async () => {
+  const { end } = await play("completo", [say("Um."), say("Dois.")], { args: CLAUDE });
+  expect(end).toMatchObject({ calls: 2, callsWithoutUsage: 2 });
+  expect(end.tokens.conversation).toMatchObject({ inputTokens: 0, callsWithoutUsage: 2 });
+});
+
+it("the call under way at an interrupt has no record, and is not in the sums", async () => {
+  const stop = new AbortController();
+  const { exitCode, records, end } = await play(
+    "busca",
+    [say("Um."), say("Dois.", "held", { hold: true })],
+    {
+      signal: stop.signal,
+      hooks: {
+        before: (event) => {
+          if (event.id === "held") setTimeout(() => stop.abort(), 300);
+        },
+      },
+    },
+  );
+
+  expect(exitCode).toBe(EXIT.interrupted);
+  expect(records.map(({ kind }) => kind)).toEqual(["start", "turn", "error", "end"]);
+  expect(end).toMatchObject({ status: "interrupted", calls: 1, callsNotCompleted: 0 });
+  expect(end.tokens.conversation.inputTokens).toBe(records[1].usage.delta.inputTokens);
 });
 
 describe("compactions", () => {

@@ -264,6 +264,7 @@ export class TrafficWatch {
       // A copy starts from what its source had used: none of that is the copy's.
       const source = this.#threads.get(getString(params, "threadId") ?? "");
       const threadId = getString(getRecord(result, "thread"), "id");
+      if (threadId) this.#newThread(threadId);
       if (source && threadId) {
         this.#threads.set(threadId, source);
         this.#call?.before.set(threadId, source.total);
@@ -272,6 +273,7 @@ export class TrafficWatch {
     if (method === "thread/start") {
       const threadId = getString(getRecord(result, "thread"), "id");
       if (!threadId) return;
+      this.#newThread(threadId);
       if (isRecord(params) && params.ephemeral === true) {
         if (isMemoryWork(params.developerInstructions)) this.#oneShots.add(threadId);
         return;
@@ -281,10 +283,22 @@ export class TrafficWatch {
     }
   }
 
+  /**
+   * Nothing known of an older thread is this one's. The fake Codex gives the ids of the threads it
+   * did not keep, such as those of upkeep, once more after a restart; a real one never does.
+   */
+  #newThread(threadId: string): void {
+    this.#oneShots.delete(threadId);
+    this.#threads.delete(threadId);
+    this.#call?.before.delete(threadId);
+  }
+
   #notified(method: string, params: unknown): void {
     const threadId = getString(params, "threadId");
     if (!threadId) return;
     const turnId = getString(params, "turnId") ?? getString(getRecord(params, "turn"), "id");
+    // The fake Codex gives the id of a turn it did not keep once more, as with threads.
+    if (turnId && method === "turn/started") this.#pastTurns.delete(turnId);
     if (turnId && !this.#pastTurns.has(turnId)) this.#turns.add(turnId);
     const item = getRecord(params, "item");
     this.#failed(threadId, turnId, method, params);
