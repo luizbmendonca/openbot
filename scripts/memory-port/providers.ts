@@ -1,10 +1,21 @@
+import { randomUUID } from "node:crypto";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentClient } from "../../src/backend/agent-client";
 import type { AgentServiceOptions } from "../../src/backend/agent-service";
+import type { OneShotRequest } from "../../src/backend/agent-setup-drafter";
 import { CodexAppServerClient } from "../../src/backend/app-server-client";
-import { CodexCliError, type CodexCliInfo, resolveCodexCli } from "../../src/backend/cli";
+import { ClaudeAgentClient } from "../../src/backend/claude-client";
+import {
+  type ClaudeCliInfo,
+  CodexCliError,
+  type CodexCliInfo,
+  resolveClaudeCli,
+  resolveCodexCli,
+} from "../../src/backend/cli";
+import type { MemoryWorkModel } from "../../src/backend/memory/consolidator";
 import { BASTION_MEMORY_NAMESPACE } from "../../src/backend/memory/memory-tools";
+import { BASTION_NOTEBOOK_NAMESPACE } from "../../src/backend/memory/notebook-tools";
 import {
   type AppServerNotification,
   getRecord,
@@ -16,7 +27,8 @@ import { createFakeCodex } from "../../src/backend/testing/codex-fake";
 import { lateMemoryNamespace, memoryProvider } from "../../src/backend/testing/memory-providers";
 import { AGENT_PROVIDER_IDS } from "../../src/shared/providers";
 import type { PortConfig } from "./options";
-import { type FakeStep, PortUsageError, type ProviderId } from "./script";
+import { type FakeStep, type FakeWork, PortUsageError, type ProviderId } from "./script";
+import { isMemoryWork } from "./traffic";
 
 export interface PortProviders {
   runtimes: NonNullable<AgentServiceOptions["providers"]>;
@@ -24,9 +36,13 @@ export interface PortProviders {
   fakes: ProviderId[] | null;
   /**
    * What the fakes do in the next turn; does nothing with real providers. `late`: the session was
-   * started without the memory tools, so Codex names them otherwise.
+   * started without Bastion's memory tools, so Codex names them otherwise.
    */
   play: (step: FakeStep | undefined, late?: boolean) => Promise<void>;
+  /** The next turn is Claude Code's own `/compact`: the fake says that it compacted. */
+  playCompact: () => Promise<void>;
+  /** What the fakes answer memory upkeep from now on: no operations when it is absent. */
+  playWork: (work: (Omit<FakeWork, "answer"> & { answer?: string }) | undefined) => Promise<void>;
   /** Puts the environment back as it was. */
   release: () => void;
 }
@@ -50,12 +66,37 @@ export async function portProviders(
   root: string,
   config: PortConfig,
   fake: boolean,
+  /** What memory upkeep is to use instead of Bastion's choice; null leaves it. */
+  workModel: (provider: ProviderId) => MemoryWorkModel | null = () => null,
 ): Promise<PortProviders> {
   const runtimes: PortProviders["runtimes"] = {};
   for (const provider of AGENT_PROVIDER_IDS) if (!used.has(provider)) runtimes[provider] = unused;
+  const working = <Client extends AgentClient>(client: Client) =>
+    withWorkModel(client, () => workModel(client.provider));
   if (!fake) {
-    if (used.has("codex")) runtimes.codex = codexWith(config.codex, root);
-    return { runtimes, fakes: null, play: async () => {}, release: () => {} };
+    if (used.has("codex")) {
+      const codex = codexWith(config.codex, root);
+      runtimes.codex = {
+        ...codex,
+        createClient: (...given) => working(codex.createClient(...given)),
+      };
+    }
+    if (used.has("claude")) {
+      // Bastion's own runtime for it.
+      runtimes.claude = {
+        resolveCli: resolveClaudeCli,
+        createClient: (cli) => working(new ClaudeAgentClient(cli as ClaudeCliInfo)),
+      };
+    }
+    const nothing = async () => {};
+    return {
+      runtimes,
+      fakes: null,
+      play: nothing,
+      playCompact: nothing,
+      playWork: nothing,
+      release: () => {},
+    };
   }
 
   const folder = join(root, "fakes");
@@ -81,14 +122,15 @@ export async function portProviders(
     const codex = codexWith(config.codex, root, async () => ({ executable, version: "fake" }));
     runtimes.codex = {
       ...codex,
-      createClient: (...given) => failing(codex.createClient(...given), takeFailure),
+      createClient: (...given) => failing(working(codex.createClient(...given)), takeFailure),
     };
   }
   const claudeRuntime = claude.options.providers?.claude;
   if (used.has("claude") && claudeRuntime) {
     runtimes.claude = {
       ...claudeRuntime,
-      createClient: (...given) => failing(claudeRuntime.createClient(...given), takeFailure),
+      createClient: (...given) =>
+        failing(working(claudeRuntime.createClient(...given)), takeFailure),
     };
   }
   return {
@@ -99,7 +141,10 @@ export async function portProviders(
       failure = fail ?? null;
       // A turn that is to fail is held until it is made to.
       const hold = step?.hold === true || fail !== undefined;
-      const memory = late ? lateMemoryNamespace("codex") : BASTION_MEMORY_NAMESPACE;
+      const named = (namespace: string = BASTION_MEMORY_NAMESPACE) =>
+        late && [BASTION_MEMORY_NAMESPACE, BASTION_NOTEBOOK_NAMESPACE].includes(namespace)
+          ? lateMemoryNamespace("codex", namespace)
+          : namespace;
       // Whatever the turn's text is, this is what happens in it.
       await writeFile(
         script,
@@ -108,17 +153,34 @@ export async function portProviders(
             when: "",
             answer,
             hold,
-            calls: calls?.map((call) => ({
-              ...call,
-              namespace:
-                (call.namespace ?? BASTION_MEMORY_NAMESPACE) === BASTION_MEMORY_NAMESPACE
-                  ? memory
-                  : call.namespace,
-            })),
+            calls: calls?.map((call) => ({ ...call, namespace: named(call.namespace) })),
           },
         ]),
       );
       await claude.script({ when: "", answer, calls, hold });
+    },
+    async playCompact() {
+      failure = null;
+      // In the words of Bastion's Claude adapter: see #emitCompaction in claude-client.ts.
+      const told = {
+        type: "contextCompaction",
+        id: randomUUID(),
+        usedTokens: 40_000,
+        postTokens: 4_000,
+        trigger: "manual",
+      };
+      await claude.script({ when: "", answer: "Compacted.", calls: [{ told }] });
+    },
+    async playWork(work) {
+      failure = null;
+      const { answer, usage, fail } = work ?? {};
+      const totalTokens = usage && { totalTokens: usage.inputTokens + usage.outputTokens };
+      const told = { answer, fails: fail === true };
+      await writeFile(
+        `${script}.work`,
+        JSON.stringify({ ...told, ...(usage ? { usage: { ...usage, ...totalTokens } } : {}) }),
+      );
+      await claude.work({ ...told, usage });
     },
     release() {
       for (const [name, value] of before) {
@@ -171,6 +233,46 @@ function failing<Client extends AgentClient>(client: Client, take: () => string 
     }
     return result;
   };
+  return client;
+}
+
+/**
+ * Makes the requests of memory upkeep, and nothing else, use the model `pick` gives. The service
+ * has no option for it, so it is changed on the way to the provider: Codex gets such a request as
+ * a thread of its own, the other adapters as one call.
+ */
+function withWorkModel<Client extends AgentClient>(
+  client: Client,
+  pick: () => MemoryWorkModel | null,
+): Client {
+  const threads = new Map<string, MemoryWorkModel>();
+  const request = client.request.bind(client);
+  client.request = async <T>(method: string, params: unknown, timeoutMs?: number) => {
+    const instructions = getString(params, "developerInstructions");
+    const chosen = method === "thread/start" && isMemoryWork(instructions) ? pick() : null;
+    if (chosen) {
+      const asked = { ...(params as object), model: chosen.model };
+      const started = await request<T>(method, asked, timeoutMs);
+      threads.set((started as ThreadResponse).thread.id, chosen);
+      return started;
+    }
+    const known = method === "turn/start" && threads.get(getString(params, "threadId") ?? "");
+    if (!known) return request<T>(method, params, timeoutMs);
+    // Its own lowest effort, or none: the one asked for was the other model's.
+    return request<T>(
+      method,
+      { ...(params as object), model: known.model, effort: known.effort },
+      timeoutMs,
+    );
+  };
+  const oneShots = client as { generateOnce?: (request: OneShotRequest) => Promise<string> };
+  const generate = oneShots.generateOnce?.bind(client);
+  if (generate) {
+    oneShots.generateOnce = (asked) => {
+      const chosen = isMemoryWork(asked.system) ? pick() : null;
+      return generate(chosen ? { ...asked, model: chosen.model, effort: chosen.effort } : asked);
+    };
+  }
   return client;
 }
 

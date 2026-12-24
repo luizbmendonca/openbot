@@ -2,6 +2,8 @@ import { closeSync, mkdirSync, openSync, rmSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import type { MemoryEvent } from "../../src/backend/memory/events";
 import { BASTION_MEMORY_NAMESPACE } from "../../src/backend/memory/memory-tools";
+import { BASTION_NOTEBOOK_NAMESPACE } from "../../src/backend/memory/notebook-tools";
+import type { Exposure } from "./exposure";
 import type { CallUsage, Compaction } from "./traffic";
 
 export const TRACE_KINDS = [
@@ -12,6 +14,7 @@ export const TRACE_KINDS = [
   "action",
   "compact-request",
   "recall",
+  "upkeep",
   "session-replacement",
   "upgrade",
   "unsupported",
@@ -22,7 +25,7 @@ export type TraceKind = (typeof TRACE_KINDS)[number];
 
 /** A tool call of an answer, in the order the agent made them. */
 export interface TracedToolCall {
-  /** `search`, `open` or `timeline` for a memory tool; else the tool's whole name. */
+  /** `search` for a memory tool, `note` for a notebook tool; else the tool's whole name. */
   command: string;
   args: unknown;
   /** Null when the call has no result: the turn ended first. */
@@ -44,10 +47,14 @@ export interface TraceFields {
   modelReply?: string | null;
   bytes?: number | null;
   wireSha256?: string | null;
-  usage?: CallUsage | null;
+  /** A run of upkeep has only what it used. */
+  usage?: CallUsage | { inputTokens: number; outputTokens: number } | null;
+  exposed?: Exposure[];
   nativeCompactions?: number;
+  inferredCompactions?: number;
   compactions?: Compaction[];
   memoryToolCalls?: TracedToolCall[];
+  notebookToolCalls?: TracedToolCall[];
   toolCalls?: TracedToolCall[];
   prior?: string | null;
   current?: string | null;
@@ -55,7 +62,16 @@ export interface TraceFields {
   [extra: string]: unknown;
 }
 
-const MEMORY_PREFIX = `${BASTION_MEMORY_NAMESPACE}.`;
+/** Bastion's own memory tools, by the list of a record that has their calls. */
+const OWN_TOOLS = {
+  memoryToolCalls: `${BASTION_MEMORY_NAMESPACE}.`,
+  notebookToolCalls: `${BASTION_NOTEBOOK_NAMESPACE}.`,
+} as const;
+
+function listOf(tool: string): keyof SplitToolCalls {
+  if (tool.startsWith(OWN_TOOLS.memoryToolCalls)) return "memoryToolCalls";
+  return tool.startsWith(OWN_TOOLS.notebookToolCalls) ? "notebookToolCalls" : "toolCalls";
+}
 
 export function tracedToolCall(
   tool: string,
@@ -63,8 +79,9 @@ export function tracedToolCall(
   outcome: { success: boolean | null; text: string | null },
   ms: number | null,
 ): TracedToolCall {
+  const list = listOf(tool);
   return {
-    command: tool.startsWith(MEMORY_PREFIX) ? tool.slice(MEMORY_PREFIX.length) : tool,
+    command: list === "toolCalls" ? tool : tool.slice(OWN_TOOLS[list].length),
     args,
     ...outcome,
     ms,
@@ -72,16 +89,19 @@ export function tracedToolCall(
   };
 }
 
-const isMemoryTool = (tool: string) => tool.startsWith(MEMORY_PREFIX);
-
-/** Splits calls into what the agent asked its memory and what else it used. */
-export function splitToolCalls(calls: ReadonlyArray<{ tool: string; call: TracedToolCall }>): {
+export interface SplitToolCalls {
   memoryToolCalls: TracedToolCall[];
+  notebookToolCalls: TracedToolCall[];
   toolCalls: TracedToolCall[];
-} {
-  const of = (memory: boolean) =>
-    calls.filter(({ tool }) => isMemoryTool(tool) === memory).map(({ call }) => call);
-  return { memoryToolCalls: of(true), toolCalls: of(false) };
+}
+
+/** Splits calls into what the agent asked its memory, its notebook, and what else it used. */
+export function splitToolCalls(
+  calls: ReadonlyArray<{ tool: string; call: TracedToolCall }>,
+): SplitToolCalls {
+  const split: SplitToolCalls = { memoryToolCalls: [], notebookToolCalls: [], toolCalls: [] };
+  for (const { tool, call } of calls) split[listOf(tool)].push(call);
+  return split;
 }
 
 function parsed(text: string): unknown {

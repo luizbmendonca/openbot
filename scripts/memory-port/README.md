@@ -2,8 +2,8 @@
 
 One command, no screen. It plays a scripted conversation through Bastion's real `AgentService`, on a
 temporary profile, and writes what happened as one JSON record a line: the answer, the memory tools
-the agent used, the tokens, the compactions. It exists to measure whether an agent remembers after
-its context was compacted.
+the agent used, what Bastion gave each turn, the tokens, the compactions. It exists to measure whether
+an agent remembers and goes on by itself after its context was compacted, and what that costs.
 
 It is a development tool. Bastion does not ship it.
 
@@ -22,6 +22,13 @@ that a script works. It says nothing about how well a model remembers.
 `example-upgrade.jsonl`, beside it, is the same for an agent that existed before memory did: it talks,
 is updated, and is asked for facts that only its record holds. See `upgrade` below. Seeded facts are
 only in the record, so run it under `busca`.
+
+Two more examples need their arm:
+
+| Script | Run it with | What it shows |
+| --- | --- | --- |
+| `example-resume.jsonl` | `--arm busca-retomada` | A compaction, a restart, a lost session and a switch in the middle of work, each followed by a turn with the resume notice. |
+| `example-complete.jsonl` | `--arm completo` | A value noted and corrected, a promise that memory upkeep notes, its day, its cancelling, and what each turn received. |
 
 ## The command
 
@@ -63,7 +70,8 @@ tells how many did.
   "reasoningEffort": "medium",
   "turnTimeoutMs": 900000,
   "maxConsecutiveFailures": 5,
-  "codex": { "model_context_window": 60000, "model_auto_compact_token_limit": 50000 }
+  "codex": { "model_context_window": 60000, "model_auto_compact_token_limit": 50000 },
+  "upkeep": { "dailyLimitTokens": 100000, "model": "gpt-5.6-luna" }
 }
 ```
 
@@ -74,6 +82,11 @@ the run stops with exit code 1. A completed call starts the count again. `0` nev
 
 `codex` holds Codex settings, passed to it as `-c name=value`. The two in the example make
 Codex compact sooner, so a short script reaches several compactions. They do not work on Windows.
+
+`upkeep` is for `completo`; the other arms ignore it. `dailyLimitTokens` is one of the app's choices:
+50000, 100000 (the default), 200000 or 500000. `model` replaces the small model that Bastion chooses
+for memory upkeep, for Codex or Claude only. It is used while the agent is on that model's provider;
+on another one, Bastion chooses. It runs with the lowest effort it has. The agent's own model stays.
 
 ## Safety
 
@@ -121,13 +134,20 @@ Codex compact sooner, so a short script reaches several compactions. They do not
 
 | Arm | What the agent has |
 | --- | --- |
-| `busca` | Bastion's memory: the search tools, the clock line and the instructions about them. |
+| `busca` | Search alone: the memory tools, the clock line and the instructions about them. |
+| `busca-retomada` | `busca`, and the resume notice at the head of the first turn after an interruption. |
+| `completo` | `busca-retomada`, and the notebook (its tools, its notes, the commitments that fall due) and memory upkeep in the background. |
 | `nativo` | None of that. Only what the provider keeps and compacts by itself. |
 | `contexto-cheio` | None of that, and Bastion never asks for a compaction. Codex only. |
 | `oraculo` | None of that, but each event's `evidence` is put before its text. The best case. |
 
-`busca-retomada` and `completo` (phase 02) and `completo-lembrancas` (phase 03) are not built yet.
-They write one `unsupported` record and end with code 3 before any provider starts.
+`start.gives` says the same of each run. `completo-lembrancas` (phase 03) is not built yet. It writes one
+`unsupported` record and ends with code 3 before any provider starts.
+
+In `completo`, upkeep also runs by itself, as in the app: Bastion looks every 30 real seconds for an agent
+whose last entry is five minutes old on the scenario's clock. So a `clock` that moves on, followed by
+something slow, may start a run that no `idle` asked for. A message cuts it off. It has its record all
+the same, with `by` set to `itself`, and its cost is counted.
 
 In `contexto-cheio`, Codex itself still compacts when its own limit is reached. Set
 `model_auto_compact_token_limit` above what the script needs, and check that
@@ -137,16 +157,16 @@ Keep in mind when you compare arms:
 
 - Seeded events exist only in Bastion's memory. `nativo` and `contexto-cheio` never see them. To
   compare arms fairly, say the facts in `turn` events.
-- All arms keep the record, seeds included, because the trace is read from it. Only `busca` gives the
-  agent tools to search it. But under every arm it is a file in the run's folder
+- All arms keep the record, seeds included, because the trace is read from it. Only `busca`,
+  `busca-retomada` and `completo` give the agent tools to search it. But under every arm it is a file in the run's folder
   (`user-data`), and an agent with access to the disk could read it. Nothing tells the agent it is
   there. In the arms without memory, check `toolCalls` for reads of that folder: such a run does not
   count.
 - A provider's own memory is part of every arm, `nativo` too. With Codex, turn it off in all the runs
   you compare (see Safety), or an answer may come from your own files. Then check `toolCalls` for
   reads of `~/.codex/memories`: such a run does not count.
-- Only `busca` tells the model the scenario's date. In the other arms the model knows only the real
-  date, when its provider tells it. In `busca` it may see both. For a question about dates, say the
+- Only those three tell the model the scenario's date. In the other arms the model knows only the real
+  date, when its provider tells it. In those three it may see both. For a question about dates, say the
   date in the message.
 
 ## Script events
@@ -155,6 +175,9 @@ Every event takes an optional `id`, which its record repeats. The whole script i
 first call. Besides mistakes in a line, these are refused: a `clock` set to a time before the
 scenario's time at that line, a `seed` dated after it, a `compact` with no session, a `probe` after a
 `kill` with no turn between them, and an `upgrade` before the first turn or a second one.
+
+In `completo` the clock also rules the notebook: a note ends after its `until`, a commitment is told of
+from its `due` day on, and at local midnight upkeep gets the new day's budget.
 
 **`clock`** sets the scenario's time, or moves it. Local time in `--timezone`. It never goes back, and
 it runs at real speed between events. So a slow run may already be past a time that was right in the
@@ -240,7 +263,9 @@ before the question.
 
 A `recall` does not use the scenario's clock: a `clock` after it may still set a past time.
 
-**`compact`** asks the provider to compact now. Codex only, and only after a turn.
+**`compact`** asks the provider to compact now. Codex and Claude, and only after a turn. Codex has a request
+for it. Claude is sent `/compact` as a message, and the call is `completed` when Claude says that it
+compacted; if it does not, for example because the conversation is still too short, it is `failed`.
 
 ```json
 {"event":"compact"}
@@ -268,13 +293,35 @@ first turn.
 {"event":"upgrade"}
 ```
 
-On Codex under `busca`, the session goes on as one that was started without the memory tools: Codex
+On Codex in an arm with memory, the session goes on as one that was started without the memory tools: Codex
 never adds tools to a session, so Bastion gives them through a local server. A copy of such a session
 would not have them, so a `probe` after the `upgrade` is `unsupported`. A `probe` before it runs: the
 agent has no memory then, and neither has the copy. A session opened later, after a `kill`, has the
 tools of its own and can be probed. In the arms without memory `upgrade` is a `restart`.
 
 `example-upgrade.jsonl` is a whole script with one.
+
+**`idle`** runs memory upkeep now, as if the agent had been left alone: a small model of the agent's
+provider reads what was said since the last time and proposes notes, and Bastion checks each one. Only
+`completo` has it; under another arm it is `unsupported` and the script goes on.
+
+```json
+{"event":"idle","id":"night"}
+{"event":"idle","seeded":true}
+```
+
+It does not wait the five quiet minutes, nor the 30 minutes after a failure. Everything else is as in the
+app. It goes on until there is nothing left to read, so it may write several records: one a request.
+A request that fails is tried three times, and each costs. The scenario's clock does not move.
+
+Planted entries are read only with `"seeded": true`. If an earlier `idle` already went past them, upkeep
+goes back to the first planted entry it has not read, and reads again what was said since: it pays for
+that again, and Bastion refuses the notes it already has. To avoid it, put the seeded `idle` first.
+
+The budget is one total a day on the scenario's clock, input (cached included) plus output, kept across a
+`restart`. A request that may not fit in what is left is not sent. "May" counts an estimate of it, and the
+cost of the last one on that provider that day. The `idle` then writes one record with the outcome
+`none`.
 
 **`switch`** moves the agent to another provider or model.
 
@@ -291,9 +338,18 @@ tools of its own and can be probed. In the arms without memory `upgrade` is a `r
 A call's `namespace` is `bastion_memory` when it is left out. Use `scenario` for the scenario's tools.
 To see what a bad call looks like in a trace, use `"fake":{"hold":true}` for a turn that never ends, or
 `"fake":{"fail":"You have hit your usage limit."}` for one the provider refuses with that message.
+`bastion_notebook` is the namespace of the notebook's tools.
 
-`idle` (phase 02), `correct`, `withdraw` and `delete` (phase 04) are known and not built yet. Each
-writes an `unsupported` record and the script goes on.
+An `idle` takes a `fake` of its own: the `answer` of the small model, the `usage` it reports (left out, it
+reports none and Bastion estimates), or `"fail": true`. An operation without `source_id` gets the
+number of the newest entry that holds its `quote`. An `answer` that is a text is given as it is.
+
+```json
+{"event":"idle","fake":{"answer":{"operations":[{"op":"add","kind":"fact","text":"The gate is 14.","quote":"The gate is number 14."}]},"usage":{"inputTokens":2100,"outputTokens":90}}}
+```
+
+`correct`, `withdraw` and `delete` (phase 04) are known and not built yet. Each writes an `unsupported`
+record and the script goes on.
 
 ## The trace
 
@@ -305,7 +361,7 @@ Every record has:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `start`, `seed`, `turn`, `probe`, `action`, `compact-request`, `recall`, `session-replacement`, `upgrade`, `unsupported`, `error` or `end`. |
+| `kind` | `start`, `seed`, `turn`, `probe`, `action`, `compact-request`, `recall`, `upkeep`, `session-replacement`, `upgrade`, `unsupported`, `error` or `end`. |
 | `n` | Its place in the trace, from 0. |
 | `arm`, `provider`, `model` | What was in use then. |
 | `clock` | The scenario's time, in UTC. |
@@ -320,16 +376,30 @@ Every record has:
 | `latencyMs` | From the send to the end of the answer. |
 | `modelReply` | The answer's text. |
 | `turnId`, `nativeThread`, `mainThread` | The provider's ids. In a probe, `nativeThread` is the copy. |
+| `exposed` | `turn` and `action` only. What Bastion put before the message: see below. Empty when it put nothing but the clock line. |
 | `memoryToolCalls` | Each `search`, `open` or `timeline`, in order: `command`, `args`, `success`, `text` (what the agent read), `ms`, `bytes`. |
+| `notebookToolCalls` | The same for the notebook's `note`, `replace`, `withdraw`, `done` and `list`. |
 | `toolCalls` | The same for every other tool. |
 | `bytes`, `wireSha256` | Size and hash of what Bastion sent to start the turn. `null` for a compaction. |
 | `usage` | `cumulative` (the thread so far), `last` (the last model request), `delta` (this call), `window` and `updates`. `null` when the provider reports none for this call, and in a failed `probe`. |
-| `nativeCompactions` | Compactions in this call. |
-| `compactions` | For each: `by` (`request` when Bastion or the script asked, `provider` when it was the provider's own), and the tokens in the context `before` and `after`. |
+| `nativeCompactions` | Compactions the provider told of in this call. It counts on every provider, from the marks in the agent's record (in a `probe`, from what Codex says of the copy). One that came between two calls is in the next one. |
+| `inferredCompactions` | Those that Bastion only inferred from a fall in the use of the context, with Gemini and Grok, which never tell. They are not in `nativeCompactions`. |
+| `compactions` | For each: `by` (`request` when Bastion or the script asked, `provider` when it was the provider's own), the tokens in the context `before` and `after`, `null` when not told, and `inferred` when it was. |
 | `errors` | The errors and warnings Bastion raised during the call, in order, when there were any: for each, its `code` and its `message`. The same one twice is told once. A message may hold text of the provider's, such as a path. |
 
 Use `usage.delta` for the cost of a call. In a probe, `cumulative` includes what its source had used.
 Memory lookups are measured in bytes, not in tokens: no provider tells what part of a request they were.
+
+`exposed` has one entry for each time Bastion gave the turn something, normally one or none. It has sizes,
+never the texts:
+
+| Field | Meaning |
+| --- | --- |
+| `midTurn` | `false`: at the head of the message. `true`: in the middle of the turn. |
+| `notice`, `notebook`, `commitments` | The bytes of each block, or `null` when the turn did not get it. |
+| `notebookBlock` | `full` (every note in force), `changes` (only what changed since the session was last told) or `null`. |
+| `bytes` | The blocks together, without the clock line. |
+| `estimatedTokens` | **An estimate**: characters divided by 3. |
 
 `usage.updates` has every usage report of the call, in order:
 
@@ -351,16 +421,52 @@ Others:
 
 | Kind | Fields |
 | --- | --- |
-| `start` | `fake`, `fakes`, `cliVersion`, `memory` (at the start: `off` when the script has an `upgrade`), `upgrade` (whether it has one), `contextCompaction`, `timeZone`, `scriptSha256`, `events`, `tools`, `reasoningEffort`, `codexSettings` (a text shows as `(set)`), `turnTimeoutMs`, `maxConsecutiveFailures`, `keep`, `runtime`. |
+| `start` | `fake`, `fakes`, `cliVersion`, `memory` (at the start: `off` when the script has an `upgrade`), `gives` (what the arm gives: `search`, `notice`, `notebook`, `upkeep`; after the `upgrade`, when there is one), `upkeep` (its settings, in `completo`), `upgrade` (whether it has one), `contextCompaction`, `timeZone`, `scriptSha256`, `events`, `tools`, `reasoningEffort`, `codexSettings` (a text shows as `(set)`), `turnTimeoutMs`, `maxConsecutiveFailures`, `keep`, `runtime`. |
 | `seed` | `events` (how many were added) and `bytes`. |
 | `probe` | `from`: `fork`, or `new` when the agent had no session yet. `null` when the provider refused to start it: the probe is then `failed`. |
 | `action` | `expect`, `actionCalls`, and `held`: whether it did what was expected. `null` when the turn did not complete: it decided nothing. |
 | `recall` | `tool`, `args`, `success`, `text` (what the tool answered), `bytes`, `ms`, `entries` (the numbers of the entries it returned, in order), `expected` (each `text`, whether it was `found`, and `in`: the numbers of the entries that hold it) and `allFound` (`null` with no `expect`). It is not a call: it has no `usage` and `end.calls` leaves it out. |
+| `upkeep` | A run of memory upkeep: see below. |
 | `session-replacement` | `prior`, `current` and `reason`: `kill`, `switch`, `restart` or `lost`. `current` is `null` until the next turn opens a session. After a `restart` it is normally the same as `prior`. |
 | `upgrade` | `prior` and `current`, normally the same session, `memoryBefore` and `memoryAfter` (`off` or `search`). |
 | `unsupported` | `event` and `reason`. |
 | `error` | `status` and `reason`: the run ends here. `errors` as in a call, empty when there were none. |
-| `end` | `status` (`completed`, `failed`, `stopped`, `interrupted` or `unsupported`), `reason` when it is `stopped`, `calls`, `callsWithoutUsage`, `callsNotCompleted`, `unsupported`, `nativeCompactions`, `threadsDeleted`, `threadsLeft`. |
+| `end` | `status` (`completed`, `failed`, `stopped`, `interrupted` or `unsupported`), `reason` when it is `stopped`, `calls`, `callsWithoutUsage`, `callsNotCompleted`, `unsupported`, `nativeCompactions`, `inferredCompactions`, `tokens` (see below), `threadsDeleted`, `threadsLeft`. |
+
+An `upkeep` record is one request to the small model. Its `provider` and `model` are the ones asked:
+
+| Field | Meaning |
+| --- | --- |
+| `by` | `idle`: the script asked. `itself`: Bastion ran it by itself; it has no `line` and no `id`. |
+| `seeded` | Whether planted entries were read too. |
+| `outcome` | `done` (notes changed), `nothing` (a valid answer that changed none), `failed`, `stopped` (a message or the end of the run cut it off) or `none`. |
+| `code` | Why it failed, such as `timeout` or `answer_invalid`. |
+| `latencyMs` | From the reservation of its cost to the end. |
+| `usage` | `inputTokens` (cached included) and `outputTokens`. |
+| `estimated` | `false`: the provider reported `usage`. `true`: **an estimate** from the characters, because it did not, or because the run was cut off. Gemini and Grok never report. |
+| `accepted`, `discarded` | Operations that passed Bastion's checks, and those that did not, counted by reason. |
+| `entries`, `requestChars`, `answerChars` | Entries read, characters sent and received. |
+| `more`, `retryAt` | Whether something is left to read, and when a failed one would be tried again in the app. |
+| `budget` | The day's account after the event: `day` (local), `dailyLimitTokens`, `usedTokens`, `estimated` (part of it is) and `limitReached`. `null` when it could not be read. |
+
+With the outcome `none` no request was sent: `reason` says why, and there is no `usage`.
+
+`end.tokens` sums the run:
+
+| Field | Meaning |
+| --- | --- |
+| `conversation` | `usage.delta` of every `turn`, `action` and `compact-request`, as reported. `callsWithoutUsage` counts the calls that are missing from it. |
+| `probes` | The same for the probes. |
+| `memory.heads` | **An estimate**: `exposed` of every turn. |
+| `memory.lookups`, `memory.notebookCalls` | **An estimate**: characters of the arguments and answers of the calls in turns, divided by 3. |
+| `memory.upkeep` | Every `upkeep` run: reported numbers and estimates together. `estimatedRuns` says how many were estimates. |
+| `memory.total` | The four together. `estimated` when any part is. |
+
+Do not add `conversation` and `memory.total`: heads, lookups and notebook calls are already inside the
+conversation's numbers, where the provider counted them. Only `memory.upkeep` is outside. Each text is
+counted once, though the provider reads it again in every later request until a compaction. The clock line,
+the standing instructions and the tool definitions are not counted, nor is what a probe received. For the
+full price of an arm, compare `conversation` plus `memory.upkeep` between runs of the same script.
 
 ## What is unsupported, and why
 
@@ -368,10 +474,13 @@ Nothing is imitated. What cannot be done writes an `unsupported` record with the
 
 | | Codex | Claude, Copilot, Gemini, Grok |
 | --- | --- | --- |
-| `probe` | Yes, but under `busca` not after an `upgrade`, on a session started before it | No: Bastion's adapter cannot copy a session. |
-| `compact` | Yes, but not in `contexto-cheio` | No: the provider decides by itself, and Bastion cannot ask. |
+| `probe` | Yes, but in an arm with memory not after an `upgrade`, on a session started before it | No: Bastion's adapter cannot copy a session. |
+| `compact` | Yes, but not in `contexto-cheio` | Claude: yes. The others: no, the provider decides by itself, and Bastion cannot ask. |
 | `contexto-cheio` | Yes | No: Bastion cannot stop the provider from compacting. |
-| `usage`, `compactions` | Yes | Not reported to Bastion: `usage` is `null`, and `nativeCompactions` is 0 even when the provider compacted. |
+| `usage` of a call | Yes | Not reported to Bastion: `usage` is `null`. |
+| `usage` of `upkeep` | Yes | Claude and Copilot: yes. Gemini and Grok: estimated. |
+| `compactions` | Yes | Claude and Copilot: yes. Gemini and Grok: inferred, so one may be missed. |
+| `upkeep.model` in `--config` | Yes | Claude: yes. The others: refused before anything runs. |
 | Deleting the run's sessions | Yes | No: they stay in the provider's own history, counted in `end.threadsLeft`. |
 
 With `--fake` there are only Codex and Claude.
@@ -383,6 +492,11 @@ With `--fake` there are only Codex and Claude.
   conversation into a new record.
 - The scenario's clock rules the memory and the clock line. Bastion's own message list keeps the real
   time. So the transcript that a new session gets after `kill` or `switch` shows the real dates, and
-  the memory's marker for a `switch` does too. Do not ask about dates right after one of these.
+  the memory's marker for a `switch` does too, and with it the line of the resume notice that tells of
+  the switch. Do not ask about dates right after one of these.
+- A `probe` gets the blocks the next turn would get, but its record has no `exposed`: Bastion does not tell
+  the port of them. The notebook's tools that write are refused in it.
+- `idle` tells that no request was sent, and whether the limit was the reason. It cannot tell "nothing to
+  read" from a notebook that cannot be used.
 - `bytes` measures what Bastion sent, not the provider's own instructions or history. For the real
   size, use `usage`.

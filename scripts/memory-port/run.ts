@@ -2,24 +2,40 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ProviderTraffic, TurnResult } from "../../src/backend/agent-service";
+import type {
+  MemoryUpkeepObservation,
+  ProviderTraffic,
+  TurnResult,
+} from "../../src/backend/agent-service";
 import { AgentService } from "../../src/backend/agent-service";
 import { BotStore } from "../../src/backend/bot-store";
 import type { BrowserHost } from "../../src/backend/browser-host";
 import { MailboxStore } from "../../src/backend/mailbox-store";
+import { localTime } from "../../src/backend/memory/clock";
+import {
+  MEMORY_WORK_CURSOR,
+  type MemoryWorkModel,
+  memoryWorkModel,
+} from "../../src/backend/memory/consolidator";
 import type { MemoryEventInput } from "../../src/backend/memory/events";
 import { BASTION_MEMORY_NAMESPACE } from "../../src/backend/memory/memory-tools";
+import { MemoryStore } from "../../src/backend/memory/registro";
 import type { ProbeBridge, ProbeResult } from "../../src/backend/probe-bridge";
 import { getRecord, getString } from "../../src/backend/protocol";
 import { providerLabel, providerOfModel } from "../../src/shared/providers";
-import { cannotKeepWhole, checkScenario, timeOf, unsupportedSwitch } from "./check";
+import { canCompact, cannotKeepWhole, checkScenario, timeOf, unsupportedSwitch } from "./check";
 import { PortClock } from "./clock";
+import { RunCost } from "./cost";
 import { type PortOptions, refuseRealProfile } from "./options";
 import { checkSettings, FAKE_PROVIDERS, type PortProviders, portProviders } from "./providers";
 import { type ReturnedEntry, returnedEntries } from "./recall";
 import { Scenario } from "./scenario";
 import {
   ACTION_TOOL,
+  ARM_MEMORY,
+  type Arm,
+  type ArmMemory,
+  type FakeWork,
   LATER_ARMS,
   PortUsageError,
   type ProviderId,
@@ -37,7 +53,7 @@ import {
   TraceWriter,
   tracedToolCall,
 } from "./trace";
-import { type CallTraffic, TrafficWatch } from "./traffic";
+import { type CallTraffic, type Compaction, TrafficWatch } from "./traffic";
 
 /** The one agent of a run. */
 export const PORT_AGENT = "memory-port";
@@ -78,6 +94,12 @@ class UnsupportedError extends Error {}
 const INTERRUPT_WAIT_MS = 60_000;
 
 const STOP_RETRY_MS = 250;
+
+/** How long the mark of a compaction may take after the turn that asked for it ended. */
+const MARK_WAIT_MS = 5_000;
+
+/** What the person would type to have Claude Code compact. */
+const COMPACT_COMMAND = "/compact";
 
 /** Runs a script and writes its trace. Mistakes in what it was given throw a PortUsageError. */
 export async function runMemoryPort(
@@ -144,7 +166,15 @@ class Run {
   readonly #clock = new PortClock();
   readonly #traffic = new TrafficWatch();
   readonly #scenario: Scenario;
-  readonly #counts = { calls: 0, withoutUsage: 0, unsupported: 0, notCompleted: 0, compactions: 0 };
+  readonly #counts = {
+    calls: 0,
+    withoutUsage: 0,
+    unsupported: 0,
+    notCompleted: 0,
+    compactions: 0,
+    inferred: 0,
+  };
+  readonly #cost = new RunCost();
   readonly #hasUpgrade: boolean;
   #n = 0;
   /** What the agent has now: with an `upgrade` in the script, nothing until then. */
@@ -167,6 +197,16 @@ class Run {
   #providerError: string | null = null;
   readonly #results = new Map<string, TurnResult>();
   readonly #completed = new Set<string>();
+  /** The last mark of a compaction in the agent's record that a trace record told of. */
+  #lastMark = 0;
+  /** Runs of memory upkeep that ended and have no record yet. */
+  #upkeepRuns: MemoryUpkeepObservation[] = [];
+  /** Moves of the scenario's clock: what a run that was under way did not take. */
+  readonly #jumps: Array<{ at: number; by: number }> = [];
+  /** The last seeded entry that an `idle` with `seeded` has dealt with. */
+  #seedsRead = 0;
+  /** The daily limit of upkeep is set: the profile keeps it, also across a restart. */
+  #limited = false;
   #happened = () => {};
 
   constructor(
@@ -212,6 +252,7 @@ class Run {
         this.#root,
         this.#options.config,
         this.#options.fake,
+        (provider) => this.#workModel(provider),
       );
       const cliVersion = await this.#prepare();
       this.#start(cliVersion);
@@ -219,6 +260,7 @@ class Run {
         this.#checkInterrupted();
         await this.#hooks.before?.(event, this.#view());
         await this.#play(event);
+        await this.#traceUpkeep();
         await this.#hooks.after?.(event, this.#view());
         this.#checkFailures();
       }
@@ -243,7 +285,11 @@ class Run {
       });
     } finally {
       threads = await this.#deleteThreads();
+      // One that came after the last call, as a compaction in the background does.
+      if (this.#running) await this.#compactionsMarked().catch(() => []);
       await this.#close();
+      // A run that closing Bastion cut off has its cost as well.
+      if (this.#n > 0) await this.#traceUpkeep();
       this.#providers?.release();
       if (this.#n > 0) this.#end(status, started, threads, reason);
     }
@@ -252,7 +298,21 @@ class Run {
 
   /** What the arm gives the agent. */
   get #armMemory(): "search" | "off" {
-    return this.#options.arm === "busca" ? "search" : "off";
+    return this.#gives.search ? "search" : "off";
+  }
+
+  get #gives(): ArmMemory {
+    // A later arm ends before anything is given.
+    return ARM_MEMORY[this.#options.arm as Arm] ?? ARM_MEMORY.nativo;
+  }
+
+  /** The model the configuration sets for memory upkeep, with the lowest effort it has. */
+  #workModel(provider: ProviderId): MemoryWorkModel | null {
+    const { model } = this.#options.config.upkeep;
+    if (!model || providerOfModel(model) !== provider) return null;
+    // Bastion's own choice, were this the only model there is.
+    const only = this.#service.listModels().filter(({ id }) => id === model);
+    return memoryWorkModel(provider, only, model);
   }
 
   // --- The service ------------------------------------------------------------------------------
@@ -297,6 +357,15 @@ class Run {
       const reason = status?.message ?? failure ?? "it is not installed or not signed in.";
       throw new PortUsageError(`${where}: ${providerLabel(id)} cannot be used. ${reason}`);
     }
+    const { model } = this.#options.config.upkeep;
+    if (
+      model &&
+      this.#gives.upkeep &&
+      this.#namedProviders().has(providerOfModel(model)) &&
+      !this.#service.listModels().some(({ id }) => id === model)
+    ) {
+      throw new PortUsageError(`The "upkeep" model is not one ${model} can be asked for here.`);
+    }
   }
 
   async #prepare(): Promise<string | null> {
@@ -334,7 +403,12 @@ class Run {
         providers: this.#providers.runtimes,
         // The person's other programs are not looked into: only what the script says is there.
         programContext: { platform: process.platform, home, env: {} },
-        memory: { mode: this.#memory, notice: false, notebook: false },
+        memory: {
+          mode: this.#memory,
+          notice: this.#gives.notice,
+          notebook: this.#gives.notebook,
+          consolidator: this.#gives.upkeep,
+        },
         clock: this.#clock.now,
         timeZone,
         observe: (traffic) => {
@@ -343,6 +417,10 @@ class Run {
             this.#providerError = getString(getRecord(traffic.params, "error"), "message");
           }
           this.#hooks.observe?.(traffic);
+        },
+        observeMemory: (event) => {
+          if (event.kind === "head") this.#traffic.head(event);
+          else this.#upkeepRuns.push(event);
         },
         extraTools: this.#scenario.extraTools,
         ...(arm === "contexto-cheio" ? { contextCompaction: false as const } : {}),
@@ -369,6 +447,18 @@ class Run {
     });
     this.#running = true;
     await this.#service.initialize();
+  }
+
+  /**
+   * Sets the daily limit of upkeep, once, when the scenario first uses its clock. Any sooner, the
+   * day's account would open on the real date, and a scenario in the past would have no other day:
+   * a clock set back gives no new budget.
+   */
+  async #limitUpkeep(): Promise<void> {
+    if (!this.#gives.upkeep || this.#limited) return;
+    this.#limited = true;
+    const { dailyLimitTokens } = this.#options.config.upkeep;
+    await this.#service.updateMemoryUpkeep({ dailyLimitTokens });
   }
 
   async #close(): Promise<void> {
@@ -438,6 +528,8 @@ class Run {
           return await this.#upgrade(event);
         case "recall":
           return await this.#recall(event);
+        case "idle":
+          return await this.#idle(event);
         case "later":
           throw new UnsupportedError(
             `The event "${event.name}" comes with ${event.phase}, which is not built yet.`,
@@ -455,13 +547,16 @@ class Run {
    * run took real time. The clock then stays where it is, and the next record says so.
    */
   #moveClock(event: ScriptEvent & { event: "clock" }): void {
-    if (event.set === null) {
-      this.#clock.advance(event.advance ?? 0);
-      return;
+    const before = this.#clock.now();
+    if (event.set === null) this.#clock.advance(event.advance ?? 0);
+    else {
+      const at = timeOf(event.set, event.line, this.#options.timeZone);
+      if (!this.#clock.set(at)) {
+        this.#alreadyPast.push({ line: event.line, asked: new Date(at).toISOString() });
+        return;
+      }
     }
-    const at = timeOf(event.set, event.line, this.#options.timeZone);
-    if (this.#clock.set(at)) return;
-    this.#alreadyPast.push({ line: event.line, asked: new Date(at).toISOString() });
+    this.#jumps.push({ at: before, by: this.#clock.now() - before });
   }
 
   async #seed(event: ScriptEvent & { event: "seed" }): Promise<void> {
@@ -498,25 +593,16 @@ class Run {
     return !bot.memoryToolThreads?.includes(bot.threadId);
   }
 
-  async #turn(event: ScriptEvent & { event: "turn" | "action" }): Promise<void> {
-    await this.#providers.play(
-      event.fake,
-      this.#memory === "search" && this.#startedWithoutMemory(),
-    );
+  /** Sends a message as the person and waits until its turn and what follows from it are over. */
+  async #message(event: ScriptEvent, text: string) {
     const before = this.#mainThread();
     this.#clock.use();
+    await this.#limitUpkeep();
     this.#traffic.begin();
     const started = performance.now();
-    const receipt = await this.#service.sendMessage({
-      botId: PORT_AGENT,
-      text: this.#asked(event),
-    });
+    const receipt = await this.#service.sendMessage({ botId: PORT_AGENT, text });
     const { id: deliveryId } = receipt.deliveries[0];
-    const { result, timedOut, latencyMs } = await this.#answered(
-      receipt.messageId,
-      deliveryId,
-      started,
-    );
+    const answered = await this.#answered(receipt.messageId, deliveryId, started);
     // A compaction Bastion asks for when the turn ends belongs to the turn that filled the context.
     await this.#settle();
     const traffic = this.#traffic.end(before);
@@ -530,6 +616,18 @@ class Run {
         reason: "lost: the provider no longer had the session",
       });
     }
+    return { ...answered, traffic, mainThread };
+  }
+
+  async #turn(event: ScriptEvent & { event: "turn" | "action" }): Promise<void> {
+    await this.#providers.play(
+      event.fake,
+      this.#memory === "search" && this.#startedWithoutMemory(),
+    );
+    const { result, timedOut, latencyMs, traffic, mainThread } = await this.#message(
+      event,
+      this.#asked(event),
+    );
     const turnId = result?.turnId ?? traffic.turnId;
     const calls = turnId
       ? recordedToolCalls(await this.#service.memoryEvents(PORT_AGENT, { turnId }), (callId) =>
@@ -537,13 +635,15 @@ class Run {
         )
       : splitToolCalls([]);
     const status = timedOut ? "timeout" : (result?.terminal ?? "failed");
-    this.#call(event.event, event, traffic, {
+    this.#cost.turn(traffic.exposed, calls);
+    this.#call(event.event, event, await this.#withMarks(traffic), {
       turnId,
       nativeThread: traffic.threadId ?? mainThread,
       mainThread,
       status,
       latencyMs,
       modelReply: result?.text ?? null,
+      exposed: traffic.exposed,
       ...calls,
       ...(event.event === "action" ? heldAs(event.expect, calls.toolCalls, status) : {}),
       ...(status === "completed" ? {} : { reason: traffic.failure ?? this.#reason(status) }),
@@ -599,11 +699,12 @@ class Run {
     if (this.#options.arm === "contexto-cheio") {
       throw new UnsupportedError('The arm "contexto-cheio" never compacts.');
     }
-    if (this.#provider !== "codex") {
+    if (!canCompact(this.#provider)) {
       throw new UnsupportedError(
         `${providerLabel(this.#provider)} decides by itself when to compact: Bastion has no way to ask for it.`,
       );
     }
+    if (this.#provider !== "codex") return this.#compactByMessage(event);
     const mainThread = this.#mainThread();
     this.#clock.use();
     this.#traffic.begin();
@@ -617,13 +718,231 @@ class Run {
     const compacted = await this.#orInterrupted(asked);
     const traffic = this.#traffic.end(mainThread);
     const status = compacted ? "completed" : "failed";
-    this.#call("compact-request", event, traffic, {
+    this.#call("compact-request", event, await this.#withMarks(traffic), {
       nativeThread: mainThread,
       mainThread,
       status,
       latencyMs: elapsed(started),
       ...(compacted ? {} : { reason: traffic.failure ?? refused ?? this.#reason(status) }),
     });
+  }
+
+  /** Claude Code compacts when the person sends it the command, and Bastion marks that it did. */
+  async #compactByMessage(event: ScriptEvent): Promise<void> {
+    await this.#providers.playCompact();
+    const { result, timedOut, latencyMs, traffic, mainThread } = await this.#message(
+      event,
+      COMPACT_COMMAND,
+    );
+    let marked = await this.#withMarks(traffic);
+    const deadline = performance.now() + MARK_WAIT_MS;
+    const ended = result?.terminal === "completed";
+    while (ended && !marked.compactions.length && performance.now() < deadline) {
+      await this.#orInterrupted(new Promise((resolve) => setTimeout(resolve, 50)));
+      marked = await this.#withMarks(traffic);
+    }
+    const compacted = marked.compactions.length > 0;
+    const status = timedOut ? "timeout" : compacted ? "completed" : "failed";
+    const reason = ended
+      ? `${providerLabel(this.#provider)} did not say that it compacted.`
+      : (traffic.failure ?? this.#reason(status));
+    this.#call("compact-request", event, marked, {
+      turnId: result?.turnId ?? traffic.turnId,
+      nativeThread: traffic.threadId ?? mainThread,
+      mainThread,
+      status,
+      latencyMs,
+      modelReply: result?.text ?? null,
+      ...(status === "completed" ? {} : { reason }),
+    });
+  }
+
+  /**
+   * The compactions Bastion marked in the agent's record since the last time this was asked, on
+   * any provider, with the numbers their marks have.
+   */
+  async #compactionsMarked(): Promise<Compaction[]> {
+    const events = await this.#service.memoryEvents(PORT_AGENT, {
+      kinds: ["marker"],
+      withoutText: true,
+    });
+    const marks = events
+      .filter(({ id, meta }) => id > this.#lastMark && meta.marker === "compaction")
+      .sort((left, right) => left.id - right.id);
+    this.#lastMark = marks.at(-1)?.id ?? this.#lastMark;
+    const count = (value: unknown) => (typeof value === "number" ? value : null);
+    const compactions = marks.map(
+      ({ meta }): Compaction => ({
+        by: meta.trigger === "manual" ? "request" : "provider",
+        before: count(meta.usedTokens),
+        after: count(meta.postTokens),
+        ...(meta.inferred === true ? { inferred: true } : {}),
+      }),
+    );
+    const inferred = compactions.filter((compaction) => compaction.inferred).length;
+    this.#counts.inferred += inferred;
+    this.#counts.compactions += compactions.length - inferred;
+    return compactions;
+  }
+
+  /** The call with the compactions the record marks, each with what the provider said of it. */
+  async #withMarks(traffic: CallTraffic): Promise<CallTraffic> {
+    const marked = await this.#compactionsMarked();
+    // One marked between two calls is the first of the next one, and was not seen in it.
+    const unseen = marked.length - traffic.compactions.length;
+    const compactions = marked.map((mark, index) => {
+      const seen = traffic.compactions[index - unseen];
+      if (!seen) return mark;
+      const by = seen.by === "request" ? seen.by : mark.by;
+      return { ...mark, by, before: seen.before ?? mark.before, after: seen.after ?? mark.after };
+    });
+    return { ...traffic, compactions };
+  }
+
+  // --- Memory upkeep ------------------------------------------------------------------------------
+
+  /** Runs memory upkeep as if the agent had been left alone, without waiting for it. */
+  async #idle(event: ScriptEvent & { event: "idle" }): Promise<void> {
+    if (!this.#gives.upkeep) {
+      throw new UnsupportedError(`The arm "${this.#options.arm}" has no memory upkeep.`);
+    }
+    if (this.#memory === "off") {
+      throw new UnsupportedError("Before the upgrade the agent has no memory, so no upkeep.");
+    }
+    this.#clock.use();
+    await this.#limitUpkeep();
+    // Upkeep never starts a provider, and a restart may have left this one for the next message.
+    await this.#service.ensureProvider(this.#provider).catch(() => undefined);
+    // One that ran by itself up to here is told as such.
+    await this.#traceUpkeep();
+    if (event.seeded) await this.#readSeedsAgain();
+    await this.#providers.playWork(event.fake && (await this.#workOf(event.fake)));
+    let sent: string[] = [];
+    let refused: string | null = null;
+    try {
+      const running = this.#service.runUpkeep(PORT_AGENT, { includeSeeds: event.seeded });
+      sent = (await this.#orInterrupted(running)).map(({ runId }) => runId);
+    } catch (error) {
+      if (error instanceof InterruptedError) throw error;
+      refused = error instanceof Error ? error.message : String(error);
+    } finally {
+      await this.#providers.playWork(undefined);
+    }
+    if (event.seeded) await this.#seedsWereRead();
+    await this.#traceUpkeep({ event, sent });
+    if (sent.length) return;
+    const budget = await this.#budget();
+    this.#record("upkeep", {
+      line: event.line,
+      id: event.id,
+      by: "idle",
+      seeded: event.seeded,
+      outcome: "none",
+      reason:
+        refused ??
+        (budget?.limitReached
+          ? "The daily limit was reached: no request was sent."
+          : "No request was sent: nothing new by the person to read, or the notebook or the count of the day cannot be used."),
+      budget,
+    });
+  }
+
+  /** What a scripted answer says, with the numbers of the entries its quotations are from. */
+  async #workOf({
+    answer,
+    ...work
+  }: FakeWork): Promise<Omit<FakeWork, "answer"> & { answer?: string }> {
+    if (answer === undefined || typeof answer === "string") return { ...work, answer };
+    const events = await this.#service.memoryEvents(PORT_AGENT, { visibility: ["search"] });
+    const operations = answer.operations.map((operation) => {
+      const { quote, source_id } = operation;
+      if (source_id !== undefined || typeof quote !== "string") return operation;
+      const holders = events.filter(({ text }) => text.includes(quote)).map(({ id }) => id);
+      return holders.length ? { ...operation, source_id: Math.max(...holders) } : operation;
+    });
+    return { ...work, answer: JSON.stringify({ operations }) };
+  }
+
+  /** The agent's record beside the service's own hold of it: for the cursor of upkeep only. */
+  async #withCursor<T>(
+    work: (cursor: number, move: (to: number) => Promise<void>) => Promise<T> | T,
+  ): Promise<T> {
+    const store = new MemoryStore(join(this.#root, "user-data"));
+    try {
+      const registro = await store.registro(PORT_AGENT);
+      return await work(Number((await registro.getMeta(MEMORY_WORK_CURSOR)) ?? 0), (to) =>
+        registro.setMeta(MEMORY_WORK_CURSOR, String(to)),
+      );
+    } finally {
+      await store.close();
+    }
+  }
+
+  async #seededEntries(): Promise<number[]> {
+    const events = await this.#service.memoryEvents(PORT_AGENT, { withoutText: true });
+    return events.filter(({ origin }) => origin === "seed").map(({ id }) => id);
+  }
+
+  /** Puts upkeep back before the first planted entry that a run without them has passed. */
+  async #readSeedsAgain(): Promise<void> {
+    const unread = (await this.#seededEntries()).filter((id) => id > this.#seedsRead);
+    if (!unread.length) return;
+    const first = Math.min(...unread);
+    await this.#withCursor((cursor, move) => (cursor >= first ? move(first - 1) : undefined));
+  }
+
+  async #seedsWereRead(): Promise<void> {
+    const seeded = await this.#seededEntries();
+    await this.#withCursor((cursor) => {
+      this.#seedsRead = Math.max(this.#seedsRead, ...seeded.filter((id) => id <= cursor));
+    });
+  }
+
+  /** The day's account as the app shows it; null when it cannot be read. */
+  async #budget() {
+    const view = await this.#service.getMemoryUpkeep(PORT_AGENT).catch(() => null);
+    if (!view?.usable) return null;
+    const { dailyLimitTokens, usedTokens, estimated, limitReached } = view;
+    const day = localTime(this.#clock.now(), this.#options.timeZone).date;
+    return { day, dailyLimitTokens, usedTokens, estimated, limitReached };
+  }
+
+  /** A record for each run of upkeep that ended: those of an `idle`, or that ran by themselves. */
+  async #traceUpkeep(asked?: {
+    event: ScriptEvent & { event: "idle" };
+    sent: readonly string[];
+  }): Promise<void> {
+    if (!this.#upkeepRuns.length) return;
+    const budget = await this.#budget();
+    for (const run of this.#upkeepRuns.splice(0)) {
+      const { inputTokens, outputTokens, estimated, startedAt, endedAt, retryAt } = run;
+      const event = asked?.sent.includes(run.runId) ? asked.event : null;
+      const moved = this.#jumps
+        .filter(({ at }) => at >= startedAt && at <= endedAt)
+        .reduce((sum, { by }) => sum + by, 0);
+      this.#cost.upkeep(run);
+      this.#record("upkeep", {
+        provider: run.provider,
+        model: this.#workModel(run.provider)?.model ?? run.model,
+        ...(event ? { line: event.line, id: event.id } : {}),
+        by: event ? "idle" : "itself",
+        ...(event ? { seeded: event.seeded } : {}),
+        runId: run.runId,
+        outcome: run.outcome,
+        code: run.code,
+        latencyMs: Math.max(0, endedAt - startedAt - moved),
+        usage: { inputTokens, outputTokens },
+        estimated,
+        accepted: run.accepted,
+        discarded: run.discarded,
+        entries: run.entries,
+        requestChars: run.requestChars,
+        answerChars: run.answerChars,
+        more: run.more,
+        retryAt: retryAt === null ? null : new Date(retryAt).toISOString(),
+        budget,
+      });
+    }
   }
 
   async #kill(event: ScriptEvent & { event: "kill" }): Promise<void> {
@@ -845,13 +1164,16 @@ class Run {
     this.#n += 1;
     const seconds =
       fields.latencyMs === undefined ? "" : ` ${(fields.latencyMs / 1_000).toFixed(1)}s`;
-    this.#say(`#${record.n} ${kind}${fields.status ? ` ${fields.status}` : ""}${seconds}`);
+    const ended = fields.status ?? fields.outcome;
+    this.#say(`#${record.n} ${kind}${ended ? ` ${ended}` : ""}${seconds}`);
   }
 
   /** A record of something the provider's model was asked for. */
   #call(kind: TraceKind, event: ScriptEvent, traffic: CallTraffic, fields: TraceFields): void {
     this.#counts.calls += 1;
-    this.#counts.compactions += traffic.compactions.length;
+    // A copy's are in no record; the agent's own were counted by their marks.
+    if (kind === "probe") this.#counts.compactions += traffic.compactions.length;
+    this.#cost.call(kind === "probe" ? "probes" : "conversation", traffic.usage);
     if (!traffic.usage) this.#counts.withoutUsage += 1;
     if (fields.status === "completed") this.#failuresInARow = 0;
     else {
@@ -859,6 +1181,7 @@ class Run {
       this.#failuresInARow += 1;
     }
     const errors = this.#told();
+    const inferred = traffic.compactions.filter((compaction) => compaction.inferred).length;
     this.#record(kind, {
       line: event.line,
       id: event.id,
@@ -866,7 +1189,8 @@ class Run {
       bytes: traffic.bytes,
       wireSha256: traffic.wireSha256,
       usage: traffic.usage,
-      nativeCompactions: traffic.compactions.length,
+      nativeCompactions: traffic.compactions.length - inferred,
+      inferredCompactions: inferred,
       compactions: traffic.compactions,
       ...(errors.length ? { errors } : {}),
     });
@@ -898,6 +1222,8 @@ class Run {
       ...(fake ? { fakes: this.#providers?.fakes ?? [] } : {}),
       cliVersion,
       memory: this.#memory,
+      gives: this.#gives,
+      ...(this.#gives.upkeep ? { upkeep: config.upkeep } : {}),
       upgrade: this.#hasUpgrade,
       contextCompaction: arm !== "contexto-cheio",
       timeZone,
@@ -925,7 +1251,7 @@ class Run {
     threads: { deleted: number; left: number } | null,
     reason?: string,
   ): void {
-    const { calls, withoutUsage, unsupported, notCompleted, compactions } = this.#counts;
+    const { calls, withoutUsage, unsupported, notCompleted, compactions, inferred } = this.#counts;
     this.#record("end", {
       status,
       ...(reason ? { reason } : {}),
@@ -935,6 +1261,8 @@ class Run {
       callsNotCompleted: notCompleted,
       unsupported,
       nativeCompactions: compactions,
+      inferredCompactions: inferred,
+      tokens: this.#cost.total,
       threadsDeleted: threads?.deleted ?? 0,
       threadsLeft: threads?.left ?? 0,
     });

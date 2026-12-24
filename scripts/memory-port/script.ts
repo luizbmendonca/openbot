@@ -11,18 +11,42 @@ import { AGENT_PROVIDER_IDS, providerOfModel } from "../../src/shared/providers"
 /** A mistake in the command, the configuration or the script: nothing was run. */
 export class PortUsageError extends Error {}
 
-export const ARMS = ["busca", "nativo", "contexto-cheio", "oraculo"] as const;
+export const ARMS = [
+  "busca",
+  "busca-retomada",
+  "completo",
+  "nativo",
+  "contexto-cheio",
+  "oraculo",
+] as const;
 export type Arm = (typeof ARMS)[number];
+
+/** What an arm gives the agent of Bastion's memory. */
+export interface ArmMemory {
+  search: boolean;
+  notice: boolean;
+  notebook: boolean;
+  /** Memory upkeep: notes proposed outside the conversation. */
+  upkeep: boolean;
+}
+
+const NO_MEMORY: ArmMemory = { search: false, notice: false, notebook: false, upkeep: false };
+
+export const ARM_MEMORY: Readonly<Record<Arm, ArmMemory>> = {
+  busca: { ...NO_MEMORY, search: true },
+  "busca-retomada": { ...NO_MEMORY, search: true, notice: true },
+  completo: { search: true, notice: true, notebook: true, upkeep: true },
+  nativo: NO_MEMORY,
+  "contexto-cheio": NO_MEMORY,
+  oraculo: NO_MEMORY,
+};
 
 /** What each arm of a later phase waits for. */
 export const LATER_ARMS: Readonly<Record<string, string>> = {
-  "busca-retomada": "phase 02 (the resume notice)",
-  completo: "phase 02 (the notebook and its consolidator)",
   "completo-lembrancas": "phase 03 (process memories)",
 };
 
 export const LATER_EVENTS: Readonly<Record<string, string>> = {
-  idle: "phase 02 (the notebook's consolidator)",
   correct: "phase 04 (correcting memory)",
   withdraw: "phase 04 (withdrawing memory)",
   delete: "phase 04 (deleting memory)",
@@ -45,6 +69,19 @@ export interface FakeStep {
   fail?: string;
   /** `namespace` is `bastion_memory` when absent. */
   calls?: Array<{ namespace?: string; tool: string; arguments: unknown }>;
+}
+
+/** What the fakes answer the requests of memory upkeep in an `idle`, with `--fake` only. */
+export interface FakeWork {
+  /**
+   * The operations proposed; one without `source_id` gets the number of the newest entry that
+   * holds its `quote`. A text is answered as it is. No operations when absent.
+   */
+  answer?: string | { operations: Array<Record<string, unknown>> };
+  /** What the provider says it used; it says nothing when absent. */
+  usage?: { inputTokens: number; outputTokens: number };
+  /** The request fails. */
+  fail?: boolean;
 }
 
 export const SEED_AUTHORS = [
@@ -95,6 +132,7 @@ export type ScriptEvent = { line: number; id: string | null } & (
   | { event: "kill" }
   | { event: "restart" }
   | { event: "upgrade" }
+  | { event: "idle"; seeded: boolean; fake?: FakeWork }
   | {
       event: "recall";
       tool: (typeof RECALL_TOOLS)[number];
@@ -262,6 +300,32 @@ function readAsked(reader: Reader): Asked {
   };
 }
 
+function readWork(reader: Reader): FakeWork | undefined {
+  const { fake } = reader.fields;
+  if (fake === undefined) return undefined;
+  if (!isFields(fake)) return reader.fail('"fake" must be an object.');
+  const work = new Reader(`${reader.where}, "fake"`, fake).only("answer", "usage", "fail");
+  const { answer, usage, fail } = fake;
+  if (
+    answer !== undefined &&
+    typeof answer !== "string" &&
+    !(isFields(answer) && Array.isArray(answer.operations) && answer.operations.every(isFields))
+  ) {
+    work.fail('"answer" must be a text or an object with a list of "operations".');
+  }
+  const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+  if (
+    usage !== undefined &&
+    !(isFields(usage) && isCount(usage.inputTokens) && isCount(usage.outputTokens))
+  ) {
+    work.fail('"usage" must have the whole numbers "inputTokens" and "outputTokens".');
+  }
+  if (fail !== undefined && typeof fail !== "boolean") {
+    work.fail('"fail" must be true or false.');
+  }
+  return fake as FakeWork;
+}
+
 /** Reads and checks a whole script. `file` is where it is: a seed file is named from there. */
 export function readScript(file: string): { events: ScriptEvent[]; text: string } {
   let text: string;
@@ -338,6 +402,12 @@ export function readScript(file: string): { events: ScriptEvent[]; text: string 
       case "upgrade":
         reader.only("event", "id");
         return { ...common, event: name };
+      case "idle": {
+        reader.only("event", "id", "seeded", "fake");
+        const { seeded = false } = value;
+        if (typeof seeded !== "boolean") return reader.fail('"seeded" must be true or false.');
+        return { ...common, event: "idle", seeded, fake: readWork(reader) };
+      }
       case "recall": {
         reader.only("event", "id", "tool", "args", "expect");
         const { tool = "search", args = {} } = value;

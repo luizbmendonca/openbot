@@ -73,3 +73,54 @@ it("a copy that is told its source's numbers used none of them", () => {
   used("copy", "turn-2", 100, 100);
   expect(watch.end("copy").usage).toBeNull();
 });
+
+it("a block counts when its message was sent, and once when that had to be sent again", () => {
+  const watch = new TrafficWatch();
+  const params = { threadId: "thread" };
+  const sent = { provider: "codex", kind: "sent", method: "turn/start", params } as const;
+  const refused = (message: string) =>
+    ({ ...sent, kind: "refused", error: new Error(message) }) as const;
+  const compose = (notice: string | null) =>
+    watch.head({
+      kind: "head",
+      botId: "a",
+      deliveryId: "d",
+      midTurn: false,
+      notice,
+      notebook: null,
+      commitments: null,
+    });
+
+  watch.begin();
+  compose("[Bastion resume notice] é");
+  watch.observe(sent);
+  watch.observe(refused("session is archived"));
+  watch.observe(sent);
+  expect(watch.end().exposed).toEqual([
+    {
+      midTurn: false,
+      notice: 26,
+      notebook: null,
+      notebookBlock: null,
+      commitments: null,
+      bytes: 26,
+      estimatedTokens: 9,
+    },
+  ]);
+
+  watch.begin();
+  compose("[Bastion resume notice] a");
+  expect(watch.end().exposed).toEqual([]);
+
+  // It may have arrived: Bastion waits for the turn as well.
+  watch.begin();
+  compose("[Bastion resume notice] a");
+  watch.observe(sent);
+  watch.observe(refused("Codex request timed out: turn/start"));
+  expect(watch.end().exposed).toHaveLength(1);
+
+  watch.begin();
+  compose(null);
+  watch.observe(sent);
+  expect(watch.end().exposed).toEqual([]);
+});

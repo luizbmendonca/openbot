@@ -24,7 +24,12 @@ function mistake(line: number, message: string): never {
 export function cannotKeepWhole(provider: ProviderId): string | null {
   return provider === "codex"
     ? null
-    : `${providerLabel(provider)} compacts by itself and Bastion can neither stop it nor see it, so nothing here would be a full context.`;
+    : `${providerLabel(provider)} compacts by itself and Bastion cannot stop it, so nothing here would be a full context.`;
+}
+
+/** Codex takes a request to compact; Claude Code takes `/compact` as a message. */
+export function canCompact(provider: ProviderId): boolean {
+  return provider === "codex" || provider === "claude";
 }
 
 /** Why a run cannot move to this provider, or null when it can. */
@@ -83,8 +88,8 @@ export function checkScenario(
         lost.delete(provider);
         break;
       case "compact":
-        // Another provider is never asked to compact: that is told as unsupported when it runs.
-        if (provider === "codex" && !open.has(provider)) {
+        // The others are never asked to compact: that is told as unsupported when it runs.
+        if (canCompact(provider) && !open.has(provider)) {
           mistake(line, "there is no session to compact here: put a turn first.");
         }
         break;

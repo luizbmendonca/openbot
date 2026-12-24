@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
-import type { ProviderTraffic } from "../../src/backend/agent-service";
+import type { MemoryHeadObservation, ProviderTraffic } from "../../src/backend/agent-service";
+import { MEMORY_WORK_MARKER } from "../../src/backend/memory/consolidator";
 import { getRecord, getString, isRecord } from "../../src/backend/protocol";
+import { type Exposure, exposureOf } from "./exposure";
+
+/** Whether these are the instructions of a request of memory upkeep. */
+export function isMemoryWork(instructions: unknown): boolean {
+  return typeof instructions === "string" && instructions.startsWith(MEMORY_WORK_MARKER);
+}
 
 export interface TokenCounts {
   inputTokens: number | null;
@@ -44,6 +51,8 @@ export interface Compaction {
   /** Tokens in the context before and after, when the provider told. */
   before: number | null;
   after: number | null;
+  /** Only when Bastion worked it out from a fall in use: the provider said nothing of it. */
+  inferred?: true;
 }
 
 /** What passed between Bastion and the provider during one call of the script. */
@@ -54,6 +63,8 @@ export interface CallTraffic {
   wireSha256: string | null;
   usage: CallUsage | null;
   compactions: Compaction[];
+  /** The blocks of Bastion's memory that went with it, in order. */
+  exposed: Exposure[];
   /** The provider's own message when it said that something failed. */
   failure: string | null;
 }
@@ -75,6 +86,7 @@ interface Call {
   failures: Map<string, string>;
   /** `open`: the provider said that it began and not yet that it ended. */
   compactions: Array<Compaction & { threadId: string; open: boolean }>;
+  exposed: Exposure[];
 }
 
 const NAMES = [
@@ -115,6 +127,10 @@ export class TrafficWatch {
   readonly #asked = new Set<string>();
   /** Sessions the port made the provider keep, by provider. */
   readonly created = new Map<string, Set<string>>();
+  /** Threads thrown away after one answer, such as those of memory upkeep: none is the agent's. */
+  readonly #oneShots = new Set<string>();
+  /** What was composed for the turn that is about to be sent. */
+  #head: Exposure | null = null;
   #call: Call | null = null;
   #changed = () => {};
 
@@ -131,7 +147,16 @@ export class TrafficWatch {
       updates: new Map(),
       failures: new Map(),
       compactions: [],
+      exposed: [],
     };
+    this.#head = null;
+  }
+
+  /** What Bastion put before a message: it counts once the provider is sent it. */
+  head(given: MemoryHeadObservation): void {
+    const exposure = exposureOf(given);
+    if (!given.midTurn) this.#head = exposure;
+    else if (exposure) this.#call?.exposed.push(exposure);
   }
 
   /** The numbers of the call; `threadId` picks a thread when no turn was sent (a compaction). */
@@ -149,6 +174,7 @@ export class TrafficWatch {
       compactions: (call?.compactions ?? [])
         .filter((compaction) => compaction.threadId === thread)
         .map(({ by, before, after }) => ({ by, before, after })),
+      exposed: call?.exposed ?? [],
     };
   }
 
@@ -179,9 +205,10 @@ export class TrafficWatch {
   readonly observe = (traffic: ProviderTraffic): void => {
     switch (traffic.kind) {
       case "sent":
-        if (traffic.method === "turn/start" && this.#call) {
+        if (traffic.method === "turn/start" && this.#call && !this.#isOneShot(traffic.params)) {
           this.#call.payload = JSON.stringify(traffic.params);
           this.#call.threadId = getString(traffic.params, "threadId");
+          if (this.#head) this.#call.exposed.push(this.#head);
         }
         if (traffic.method === "thread/compact/start") {
           const threadId = getString(traffic.params, "threadId");
@@ -190,6 +217,15 @@ export class TrafficWatch {
         return;
       case "refused":
         if (traffic.method === "thread/compact/start") this.compactionOver();
+        // It never got there, and may be sent again. One that only was not confirmed may have.
+        if (
+          traffic.method === "turn/start" &&
+          this.#head &&
+          !this.#isOneShot(traffic.params) &&
+          !/timed out/.test(String(traffic.error))
+        ) {
+          this.#call?.exposed.pop();
+        }
         return;
       case "answered":
         this.#answered(traffic);
@@ -216,8 +252,12 @@ export class TrafficWatch {
     }
   };
 
+  #isOneShot(params: unknown): boolean {
+    return this.#oneShots.has(getString(params, "threadId") ?? "");
+  }
+
   #answered({ provider, method, params, result }: ProviderTraffic & { kind: "answered" }): void {
-    if (method === "turn/start" && this.#call) {
+    if (method === "turn/start" && this.#call && !this.#isOneShot(params)) {
       this.#call.turnId = getString(getRecord(result, "turn"), "id");
     }
     if (method === "thread/fork") {
@@ -229,9 +269,13 @@ export class TrafficWatch {
         this.#call?.before.set(threadId, source.total);
       }
     }
-    if (method === "thread/start" && !(isRecord(params) && params.ephemeral === true)) {
+    if (method === "thread/start") {
       const threadId = getString(getRecord(result, "thread"), "id");
       if (!threadId) return;
+      if (isRecord(params) && params.ephemeral === true) {
+        if (isMemoryWork(params.developerInstructions)) this.#oneShots.add(threadId);
+        return;
+      }
       const known = this.created.get(provider) ?? new Set<string>();
       this.created.set(provider, known.add(threadId));
     }

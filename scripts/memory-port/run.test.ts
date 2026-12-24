@@ -423,21 +423,20 @@ describe("the arms", () => {
     ]);
   });
 
-  it.each([
-    ["busca-retomada", "phase 02"],
-    ["completo", "phase 02"],
-    ["completo-lembrancas", "phase 03"],
-  ])("%s ends before anything is asked of a provider", async (arm, phase) => {
-    const { exitCode, records, sent } = await play([READ, TOOL].reverse(), {
-      args: [...CODEX, "--arm", arm],
-    });
+  it.each([["completo-lembrancas", "phase 03"]])(
+    "%s ends before anything is asked of a provider",
+    async (arm, phase) => {
+      const { exitCode, records, sent } = await play([READ, TOOL].reverse(), {
+        args: [...CODEX, "--arm", arm],
+      });
 
-    expect(exitCode).toBe(EXIT.unsupportedArm);
-    expect(records.map(({ kind }) => kind)).toEqual(["start", "unsupported", "end"]);
-    expect(records[1].reason).toContain(phase);
-    expect(records[2]).toMatchObject({ status: "unsupported", calls: 0 });
-    expect(sent("initialize")).toEqual([]);
-  });
+      expect(exitCode).toBe(EXIT.unsupportedArm);
+      expect(records.map(({ kind }) => kind)).toEqual(["start", "unsupported", "end"]);
+      expect(records[1].reason).toContain(phase);
+      expect(records[2]).toMatchObject({ status: "unsupported", calls: 0 });
+      expect(sent("initialize")).toEqual([]);
+    },
+  );
 });
 
 describe("the events", () => {
@@ -557,7 +556,6 @@ describe("the events", () => {
 
   it("an event of a later phase is unsupported, and the script goes on", async () => {
     const { exitCode, of } = await play([
-      { event: "idle", minutes: 40 },
       { event: "correct" },
       { event: "withdraw" },
       { event: "delete" },
@@ -565,14 +563,9 @@ describe("the events", () => {
     ]);
 
     expect(exitCode).toBe(EXIT.done);
-    expect(of("unsupported").map(({ event }) => event)).toEqual([
-      "idle",
-      "correct",
-      "withdraw",
-      "delete",
-    ]);
-    expect(of("unsupported")[0].reason).toContain("phase 02");
-    expect(of("unsupported")[3].reason).toContain("phase 04");
+    expect(of("unsupported").map(({ event }) => event)).toEqual(["correct", "withdraw", "delete"]);
+    expect(of("unsupported")[0].reason).toContain("phase 04");
+    expect(of("unsupported")[2].reason).toContain("phase 04");
     expect(of("turn")).toHaveLength(1);
   });
 
@@ -588,12 +581,13 @@ describe("the events", () => {
 
     expect(exitCode).toBe(EXIT.done);
     expect(of("unsupported")).toMatchObject([
-      { event: "compact", reason: expect.stringContaining("decides by itself when to compact") },
       { event: "probe", reason: expect.stringContaining("cannot copy a session") },
     ]);
     expect(of("turn")).toHaveLength(2);
     expect(of("turn")[1].nativeThread).not.toBe(of("turn")[0].nativeThread);
-    expect(records.at(-1)).toMatchObject({ calls: 2, callsWithoutUsage: 2, unsupported: 2 });
+    expect(records.at(-1)).toMatchObject({ calls: 3, callsWithoutUsage: 3, unsupported: 1 });
+    // It takes a request to compact as the message a person would send.
+    expect(of("compact-request")).toMatchObject([{ status: "completed", nativeCompactions: 1 }]);
     await rm(join(folder, "trace.jsonl"));
 
     const whole = await play(script, { args: [...CLAUDE, "--arm", "contexto-cheio"] });

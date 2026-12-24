@@ -2,12 +2,19 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { isTimeZone, systemTimeZone } from "../../src/backend/memory/clock";
+import {
+  isMemoryWorkLimit,
+  MEMORY_WORK_DAILY_LIMIT,
+  MEMORY_WORK_DAILY_LIMITS,
+} from "../../src/backend/memory/work-store";
 import { DEVELOPMENT_USER_DATA_FOLDER, USER_DATA_FOLDER } from "../../src/shared/branding";
 import {
   type AgentModelId,
   type AgentReasoningEffort,
+  isAgentModel,
   isReasoningEffort,
 } from "../../src/shared/ipc";
+import { providerOfModel } from "../../src/shared/providers";
 import { ARMS, type Arm, LATER_ARMS, PortUsageError, type ProviderId, readModel } from "./script";
 
 export const USAGE = `bun run memory:port -- --script <jsonl> --arm <arm> --provider <id> --model <id> --trace <jsonl>
@@ -23,7 +30,17 @@ export interface PortConfig {
   turnTimeoutMs: number;
   /** The run stops after this many calls in a row that did not complete; 0 is never. */
   maxConsecutiveFailures: number;
+  /** For the arms with memory upkeep; the others ignore it. */
+  upkeep: {
+    /** One of the app's own choices, for a day of the scenario's clock. */
+    dailyLimitTokens: number;
+    /** Used while the agent is on this model's provider; null, and elsewhere, Bastion chooses. */
+    model: AgentModelId | null;
+  };
 }
+
+/** The providers whose upkeep model the port can set: see `withWorkModel` in providers.ts. */
+export const UPKEEP_MODEL_PROVIDERS: readonly ProviderId[] = ["codex", "claude"];
 
 export interface PortOptions {
   script: string;
@@ -102,7 +119,14 @@ export function readConfig(file: string | null): PortConfig {
     }
   }
   const fields = asObject(given, "The configuration");
-  const known = ["codex", "agent", "reasoningEffort", "turnTimeoutMs", "maxConsecutiveFailures"];
+  const known = [
+    "codex",
+    "agent",
+    "reasoningEffort",
+    "turnTimeoutMs",
+    "maxConsecutiveFailures",
+    "upkeep",
+  ];
   const unknown = Object.keys(fields).find((name) => !known.includes(name));
   if (unknown) usageError.fail(`Unknown setting "${unknown}" in the configuration.`);
   const {
@@ -131,7 +155,27 @@ export function readConfig(file: string | null): PortConfig {
     reasoningEffort: reasoningEffort as AgentReasoningEffort | null,
     turnTimeoutMs: turnTimeoutMs as number,
     maxConsecutiveFailures: maxConsecutiveFailures as number,
+    upkeep: readUpkeep(asObject(fields.upkeep ?? {}, '"upkeep"')),
   };
+}
+
+function readUpkeep(fields: Record<string, unknown>): PortConfig["upkeep"] {
+  const unknown = Object.keys(fields).find((name) => !["dailyLimitTokens", "model"].includes(name));
+  if (unknown) usageError.fail(`Unknown setting "${unknown}" in "upkeep".`);
+  const { dailyLimitTokens = MEMORY_WORK_DAILY_LIMIT, model = null } = fields;
+  if (!isMemoryWorkLimit(dailyLimitTokens)) {
+    return usageError.fail(
+      `"dailyLimitTokens" must be one of ${MEMORY_WORK_DAILY_LIMITS.join(", ")}, as in the app.`,
+    );
+  }
+  if (model === null) return { dailyLimitTokens, model };
+  if (!isAgentModel(model)) return usageError.fail('Bastion does not know the "upkeep" model.');
+  if (!UPKEEP_MODEL_PROVIDERS.includes(providerOfModel(model))) {
+    usageError.fail(
+      `The "upkeep" model can be chosen for ${UPKEEP_MODEL_PROVIDERS.join(" and ")} only.`,
+    );
+  }
+  return { dailyLimitTokens, model };
 }
 
 function asObject(value: unknown, name: string): Record<string, unknown> {
