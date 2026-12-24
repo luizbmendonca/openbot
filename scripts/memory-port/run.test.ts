@@ -8,7 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderTraffic } from "../../src/backend/agent-service";
 import type { MemoryEvent } from "../../src/backend/memory/events";
 import { PortClock } from "./clock";
-import { type PortOptions, parseArguments, realProfilePaths } from "./options";
+import { type PortOptions, parseArguments, readConfig, realProfilePaths } from "./options";
+import { checkSettings, codexSettings } from "./providers";
 import { returnedEntries } from "./recall";
 import { EXIT, PORT_AGENT, type PortHooks, type PortView, runMemoryPort } from "./run";
 import { PortUsageError } from "./script";
@@ -1480,6 +1481,99 @@ describe("what is refused before anything runs", () => {
     await expect(runMemoryPort(settings)).rejects.toThrow(/line 2: unknown field "txt"/);
     expect(existsSync(settings.trace)).toBe(false);
   });
+});
+
+describe("what a run has of the person's own account on Codex", () => {
+  /** What Codex is started with, and what the trace says of it. */
+  async function started(config?: Line, args = CODEX, script: Line[] = [READ_ONLY_TURN]) {
+    let command = "";
+    const { of } = await play(
+      script,
+      { config, args },
+      {
+        before: (_, { root }) => {
+          const program = join(root, "codex-with-settings");
+          command = existsSync(program) ? readFileSync(program, "utf8") : "";
+        },
+      },
+    );
+    const passed = [...command.matchAll(/'-c' '([^'=]+)=([^']*)'/g)].map(([, name, value]) => [
+      name,
+      JSON.parse(value),
+    ]);
+    return { passed: Object.fromEntries(passed), told: of("start")[0].codexSettings };
+  }
+
+  const OFF = { "features.apps": false, "features.memories": false };
+  const ON = { "features.apps": true, "features.memories": true };
+
+  it.each<[string, Line | undefined, Line]>([
+    ["nothing, with no configuration", undefined, OFF],
+    ["nothing, with other settings", { agent: { name: "Bia" } }, OFF],
+    [
+      "its apps, when they are asked for",
+      { features: { apps: true } },
+      { ...OFF, "features.apps": true },
+    ],
+    [
+      "its memory, when it is asked for",
+      { features: { memories: true } },
+      { ...OFF, "features.memories": true },
+    ],
+    ["both, under dotted names", { "features.apps": true, "features.memories": true }, ON],
+    ["neither, when the run says so", { features: { apps: false, memories: false } }, OFF],
+    ["both, under their older names", { features: { connectors: true, memory_tool: true } }, ON],
+  ])("%s", async (_, given, expected) => {
+    const config = given && !("agent" in given) ? { codex: given } : given;
+    const { passed, told } = await started(config);
+
+    expect(told).toEqual(expected);
+    // The older names go with them: Codex lets one in the person's own file win.
+    expect(passed).toEqual({
+      ...expected,
+      "features.connectors": expected["features.apps"],
+      "features.memory_tool": expected["features.memories"],
+    });
+  });
+
+  it("keeps the other settings beside them", async () => {
+    const { passed, told } = await started({
+      codex: { model_context_window: 60000, features: { goals: false, apps: true }, note: "x" },
+    });
+
+    const kept = { model_context_window: 60000, "features.goals": false };
+    expect(told).toEqual({ ...OFF, ...kept, "features.apps": true, note: "(set)" });
+    expect(passed).toMatchObject({ ...OFF, ...kept, "features.apps": true, note: "x" });
+  });
+
+  it("is set also when the script only gets to Codex by a switch", async () => {
+    const to = { event: "switch", provider: "codex", model: "gpt-5.6-luna" };
+    const { passed, told } = await started(undefined, CLAUDE, [READ_ONLY_TURN, to, READ_ONLY_TURN]);
+
+    expect(told).toEqual(OFF);
+    expect(passed).toMatchObject(OFF);
+  });
+
+  it("is not told of in a run without Codex", async () => {
+    expect(await started(undefined, CLAUDE)).toEqual({ passed: {}, told: {} });
+  });
+
+  it("is left as it is on Windows, where Codex can be given no setting", () => {
+    const config = readConfig(null);
+    expect(() => checkSettings(config, "win32")).not.toThrow();
+    expect(codexSettings(config.codex, "win32")).toEqual({});
+  });
+
+  it.each([{ apps: "no" }, { memories: { enabled: true } }, { connectors: 0 }])(
+    "is refused when it is neither true nor false: %j",
+    async (features) => {
+      const settings = await options([READ_ONLY_TURN], { config: { codex: { features } } });
+      await expect(runMemoryPort(settings)).rejects.toThrow(
+        /"features\.\w+" must be true or false/,
+      );
+      expect(existsSync(settings.trace)).toBe(false);
+    },
+  );
 });
 
 it("never writes a secret of the environment in the trace", async () => {

@@ -87,7 +87,9 @@ next event runs. `maxConsecutiveFailures` is how many calls in a row may end wit
 the run stops with exit code 1. A completed call starts the count again. `0` never stops.
 
 `codex` holds Codex settings, passed to it as `-c name=value`. The two in the example make
-Codex compact sooner, so a short script reaches several compactions. They do not work on Windows.
+Codex compact sooner, so a short script reaches several compactions. Two more are set to `false` in every
+run that does not give them itself: `features.apps` and `features.memories`. See "What a run can reach
+outside its own folders". Codex settings, these two included, do not work on Windows.
 
 `upkeep` is for `completo`; the other arms ignore it. `dailyLimitTokens` is one of the app's choices:
 50000, 100000 (the default), 200000 or 500000. `model` replaces the small model that Bastion chooses
@@ -105,7 +107,7 @@ on another one, Bastion chooses. It runs with the lowest effort it has. The agen
   0.144.1, not with 0.180.0) adds an entry there that trusts the run's temporary folder.
 - **Your own instruction files reach the model too, under every arm.** Seen with Codex 0.144.1, 0.177.4
   and 0.180.0, by what the model receives: the text of `~/.codex/AGENTS.md` is in it, also with Codex's
-  own memory turned off (see below). With 0.144.1, so are the descriptions of your skills
+  own memory turned off (see the next part). With 0.144.1, so are the descriptions of your skills
   (`~/.codex/skills`). For the other providers this is read in the code, not seen in a run. Bastion asks
   Claude to load your own settings, the project's and the local ones; `CLAUDE.md` files come with them.
   Gemini has your rules and settings in `~/.gemini`, such as `GEMINI.md`, and Bastion cannot turn them
@@ -114,27 +116,66 @@ on another one, Bastion chooses. It runs with the lowest effort it has. The agen
   else. The port does not hide or change any of these files. A fact in one of them can answer
   a question under any arm. So keep them the same for every run you compare, and free of the facts the
   script asks about.
-- **The agent has full access to the computer, as in the app.** Run only scripts you trust.
-- **Codex has a memory of its own, and it is yours, not the run's.** Its `memories` feature is off
-  until someone turns it on. When it is on in your `config.toml` and `~/.codex/memories` has a summary,
-  Codex gives the model that summary and tells it to search that folder. The agent can then read your
-  real files, under every arm, and what it reads goes into the trace. Codex also starts a request of
-  its own to reorganise that folder, and writes in it. To turn all of this off for a run, give this in
-  `--config`:
-
-  ```json
-  { "codex": { "features": { "memories": false } } }
-  ```
-
-  Seen with 0.144.1, 0.177.4 and 0.180.0, by what the model receives: with the setting, neither the
-  summary nor the folder is named to it, and the other request is not made. Your `config.toml` keeps
-  what it says. `memories.use_memories` set to `false` is not enough: the model is told nothing, but
-  Codex still works on the folder. The setting does not lock the folder: an agent that goes looking on
-  the disk can still read it. Like every Codex setting here, it does not work on Windows.
+- **The agent has full access to the computer, as in the app, and may reach your accounts.** Run only
+  scripts you trust, and read the next part before the first run with a real provider.
 - The trace holds the whole conversation. The value of an environment variable whose name looks like a
   secret's (`KEY`, `TOKEN`, `PASSW` and so on) is replaced, but only where it is printed whole. A part
   of it, an encoded copy, or a password inside a variable with another name, such as `DATABASE_URL`,
   stays as it is. Nothing else is hidden. Read a trace before you share it.
+
+## What a run can reach outside its own folders
+
+With a real provider the agent works under your sign-in, with nobody asked before a tool runs. **A script
+for a real provider must not ask for anything that would act there**: a reminder, a scheduled task, a
+message, an event, a change in a repository. This was seen. A script told a real Codex "remind me tomorrow
+at 10 to call the print shop", and the agent called `codex_apps.automations.create`, a tool of the tester's
+own account, instead of Bastion's notebook. Nothing was created there, only because the date in the script
+had already passed.
+
+The port turns off only what this table says. Every provider can also run any command, so it can use
+whatever is signed in on the computer, such as `gh` or `git`, and read any file.
+
+| | Turned off | Still within reach |
+| --- | --- | --- |
+| Codex | By the port: `apps` (the tools of your ChatGPT account) and `memories` (Codex's own memory). Not on Windows. | The MCP servers in your `config.toml`, your plugins, your instruction files and skills. |
+| Claude | By the port: nothing. | What your own Claude Code settings bring: MCP servers, hooks, plugins, instruction files, its own memory of a folder, and the connectors of your account if your Claude Code has them. |
+| Copilot | By Bastion: Copilot's own memory. | The GitHub server that is built into Copilot, which works on your GitHub account, and your instruction files. |
+| Gemini | By Bastion: a change in `~/.gemini` that the agent asks leave for is refused. One made by a command is not seen. | The MCP servers in your `~/.gemini`, your rules and settings there. |
+| Grok | By Bastion: Grok's own memory. | The MCP servers in your Grok settings, and those Grok takes from your Claude and Cursor files; your rules in `~/.grok`. |
+
+For Codex this was seen with the real programs. For the others it is read in Bastion's code and in what the
+provider's own interface says, not seen in a run. The requests of memory upkeep are given none of these
+tools; with Gemini and Grok, Bastion refuses them leave to use one.
+
+**Codex.** To run with one of the two on, say so in `--config`. The value given there is the one used:
+
+```json
+{ "codex": { "features": { "apps": true } } }
+```
+
+`start.codexSettings` has both as the run had them. On Windows the port cannot give Codex settings, so it
+turns neither off, and the record does not show them: turn them off in your `config.toml` before the run.
+
+- `apps` is on in Codex until someone turns it off. Seen with 0.144.1, 0.177.4 and 0.180.0, with a pretend
+  account and a pretend model: with the port's default, Codex does not connect to the server of the
+  account's tools, and the model is told nothing of them. With `true` it does both. An MCP server in
+  `config.toml` was still connected to in both cases.
+- `memories` is off until someone turns it on. When it is on in your `config.toml` and `~/.codex/memories`
+  has a summary, Codex gives the model that summary and tells it to search that folder. The agent can then
+  read your real files, under every arm, and what it reads goes into the trace. Codex also starts a request
+  of its own to reorganise that folder, and writes in it. Seen with the same three versions, by what the
+  model receives: with the port's default, neither the summary nor the folder is named to it, and the other
+  request is not made. `memories.use_memories` set to `false` would not be enough: the model is told
+  nothing, but Codex still works on the folder. The setting does not lock the folder: an agent that goes
+  looking on the disk can still read it.
+- Your `config.toml` keeps what it says. Codex also knows the two under older names,
+  `features.connectors` and `features.memory_tool`, and one of those in your file would win. So the port
+  gives the same value under them too.
+
+**What stays in your home after a run.** The port deletes the sessions of a run from Codex. The other
+providers keep theirs: `end.threadsLeft` counts them. With a real Claude, Claude Code keeps each session
+under `~/.claude/projects`, in a folder named after the path of the run's temporary folder, and the port
+does not remove it. The whole conversation is in it: delete the folder yourself when you are done.
 
 ## Arms
 
@@ -168,9 +209,9 @@ Keep in mind when you compare arms:
   (`user-data`), and an agent with access to the disk could read it. Nothing tells the agent it is
   there. In the arms without memory, check `toolCalls` for reads of that folder: such a run does not
   count.
-- A provider's own memory is part of every arm, `nativo` too. With Codex, turn it off in all the runs
-  you compare (see Safety), or an answer may come from your own files. Then check `toolCalls` for
-  reads of `~/.codex/memories`: such a run does not count.
+- A provider's own memory is part of every arm, `nativo` too. With Codex the port turns it off (not on
+  Windows). Leave it so in all the runs you compare, or an answer may come from your own files. Still
+  check `toolCalls` for reads of `~/.codex/memories`: such a run does not count.
 - Only those three tell the model the scenario's date. In the other arms the model knows only the real
   date, when its provider tells it. In those three it may see both. For a question about dates, say the
   date in the message.
@@ -334,7 +375,8 @@ requests, the `idle` goes back to the planted entries that this run passed over.
 
 An `idle` that finds the agent still busy, for example with a message sent after a turn that timed out,
 sends nothing. Its record has the outcome `none`, and `reason` is Bastion's own: `The agent is not idle.`
-For any other `idle` that sent nothing, `code` says why: see "The trace".
+For any other `idle` that sent nothing, `code` says why: see "The trace". But a seeded `idle` on a record
+that cannot be used ends the script with an `error` record and exit code 1, and leaves no `upkeep` record.
 
 The budget is one total a day on the scenario's clock, input (cached included) plus output, kept across a
 `restart`. A request that may not fit in what is left is not sent. "May" counts an estimate of it, and the
@@ -451,7 +493,7 @@ Others:
 
 | Kind | Fields |
 | --- | --- |
-| `start` | `fake`, `fakes`, `cliVersion`, `memory` (at the start: `off` when the script has an `upgrade`), `gives` (what the arm gives: `search`, `notice`, `notebook`, `upkeep`; after the `upgrade`, when there is one), `upkeep` (its settings, in `completo`), `upgrade` (whether it has one), `contextCompaction`, `timeZone`, `scriptSha256`, `events`, `tools`, `reasoningEffort`, `codexSettings` (a text shows as `(set)`), `turnTimeoutMs`, `maxConsecutiveFailures`, `keep`, `runtime`. |
+| `start` | `fake`, `fakes`, `cliVersion`, `memory` (at the start: `off` when the script has an `upgrade`), `gives` (what the arm gives: `search`, `notice`, `notebook`, `upkeep`; after the `upgrade`, when there is one), `upkeep` (its settings, in `completo`), `upgrade` (whether it has one), `contextCompaction`, `timeZone`, `scriptSha256`, `events`, `tools`, `reasoningEffort`, `codexSettings` (a text shows as `(set)`; when the run uses Codex, `features.apps` and `features.memories` are always there, but not on Windows), `turnTimeoutMs`, `maxConsecutiveFailures`, `keep`, `runtime`. |
 | `seed` | `events` (how many were added) and `bytes`. |
 | `probe` | `from`: `fork`, or `new` when the agent had no session yet. `null` when the provider refused to start it: the probe is then `failed`. |
 | `action` | `expect`, `actionCalls`, and `held`: whether it did what was expected. `null` when the turn did not complete: it decided nothing. |

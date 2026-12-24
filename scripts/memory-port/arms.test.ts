@@ -3,9 +3,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderTraffic } from "../../src/backend/agent-service";
-import { MemoryStore, NOTEBOOK_VERSION_KEY } from "../../src/backend/memory/registro";
+import { MemoryStore, NOTEBOOK_VERSION_KEY, registroPath } from "../../src/backend/memory/registro";
 import { MEMORY_WORK_FILE } from "../../src/backend/memory/work-store";
 import type { MemoryProvider, ScriptedTelling } from "../../src/backend/testing/memory-providers";
 import { parseArguments } from "./options";
@@ -1282,6 +1283,78 @@ describe("idle", () => {
       { id: "i", outcome: "none", code, reason: expect.stringContaining(reason) },
     ]);
     expect(of("upkeep")[0]).not.toHaveProperty("usage");
+  });
+
+  describe("on a record that cannot be used", () => {
+    /** The record loses its entries' table under the running Bastion. */
+    const breakRecord: PortHooks["before"] = (event, { root }) => {
+      if (event.event !== "idle") return;
+      const record = new DatabaseSync(registroPath(join(root, "user-data"), "memory-port"));
+      record.exec("ALTER TABLE events RENAME TO gone");
+      record.close();
+    };
+
+    it("an ordinary one says `record_unavailable`", async () => {
+      const { of } = await play("completo", [say("Um."), { event: "idle", id: "i" }], {
+        hooks: { before: breakRecord },
+      });
+
+      expect(of("upkeep")).toMatchObject([
+        {
+          id: "i",
+          outcome: "none",
+          code: "record_unavailable",
+          reason: "No request was sent: the agent's memory record cannot be used.",
+        },
+      ]);
+      expect(of("upkeep")[0]).not.toHaveProperty("usage");
+    });
+
+    it("a seeded one ends the script with an error, and has no record of its own", async () => {
+      const { exitCode, of, end } = await play(
+        "completo",
+        [say("Um."), { event: "idle", id: "i", seeded: true }, say("Dois.")],
+        { hooks: { before: breakRecord } },
+      );
+
+      expect(exitCode).toBe(EXIT.failed);
+      expect(of("error")).toMatchObject([{ id: "i", status: "failed" }]);
+      expect(of("upkeep")).toEqual([]);
+      expect(of("turn")).toHaveLength(1);
+      expect(end).toMatchObject({ kind: "end", status: "failed" });
+    });
+  });
+
+  it("says that it was cut off when a message came before it had sent anything", async () => {
+    const store = new MemoryStore(join(folder, "any"));
+    const records = Object.getPrototypeOf(await store.registro("any"));
+    await store.close();
+    const { byId } = await play(
+      "completo",
+      [START, say("Um."), { event: "idle", id: "cut" }, { event: "idle", id: "next" }],
+      {
+        hooks: {
+          before: (event, { service }) => {
+            if (event.event !== "idle" || event.id !== "cut") return;
+            // The message comes while upkeep still reads the record.
+            const problem = records.notebookProblem;
+            const reading = vi.spyOn(records, "notebookProblem");
+            reading.mockImplementationOnce(async function (this: unknown) {
+              await service.sendMessage({ botId: "memory-port", text: "Mais uma." });
+              return problem.call(this);
+            });
+          },
+        },
+      },
+    );
+
+    expect(byId("cut")).toMatchObject({
+      kind: "upkeep",
+      outcome: "none",
+      code: null,
+      reason: "No request was sent: the run was cut off before it.",
+    });
+    expect(byId("cut")).not.toHaveProperty("usage");
   });
 
   it("a run that Bastion made by itself is told as such", async () => {

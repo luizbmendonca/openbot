@@ -29,7 +29,13 @@ import { canCompact, cannotKeepWhole, checkScenario, timeOf, unsupportedSwitch }
 import { PortClock } from "./clock";
 import { RunCost } from "./cost";
 import { type PortOptions, refuseRealProfile } from "./options";
-import { checkSettings, FAKE_PROVIDERS, type PortProviders, portProviders } from "./providers";
+import {
+  checkSettings,
+  codexSettings,
+  FAKE_PROVIDERS,
+  type PortProviders,
+  portProviders,
+} from "./providers";
 import { type ReturnedEntry, returnedEntries } from "./recall";
 import { Scenario } from "./scenario";
 import {
@@ -1387,7 +1393,9 @@ class Run {
       reasoningEffort: this.#store?.find(PORT_AGENT)?.reasoningEffort ?? config.reasoningEffort,
       // A text may be a secret or a path: its name is enough to tell two runs apart.
       codexSettings: Object.fromEntries(
-        Object.entries(config.codex).map(([name, value]) => [
+        Object.entries(
+          this.#namedProviders().has("codex") ? codexSettings(config.codex) : config.codex,
+        ).map(([name, value]) => [
           name,
           typeof value === "number" || typeof value === "boolean" ? value : "(set)",
         ]),

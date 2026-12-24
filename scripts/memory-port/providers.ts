@@ -289,12 +289,41 @@ function withWorkModel<Client extends AgentClient>(
   return client;
 }
 
+/**
+ * What a run has off unless its `--config` says otherwise: the tools of the person's own account,
+ * and the memory Codex keeps of them. Each with its older name, which Codex still reads: one in the
+ * person's own file wins over the newer name given here, with real 0.144.1, 0.177.4 and 0.180.0.
+ */
+const OFF_BY_DEFAULT = {
+  "features.apps": "features.connectors",
+  "features.memories": "features.memory_tool",
+} as const;
+
+/** The settings Codex is started with. None are added where they cannot be given: on Windows. */
+export function codexSettings(
+  given: PortConfig["codex"],
+  platform = process.platform,
+): PortConfig["codex"] {
+  if (platform === "win32") return given;
+  const settings = { ...given };
+  for (const [name, older] of Object.entries(OFF_BY_DEFAULT)) {
+    settings[name] = given[name] ?? given[older] ?? false;
+    delete settings[older];
+  }
+  return settings;
+}
+
 /** The person's Codex, started with these settings over the person's own. */
 function codexWith(
-  settings: PortConfig["codex"],
+  given: PortConfig["codex"],
   root: string,
   resolveCli: () => Promise<CodexCliInfo> = resolveCodexCli,
 ): NonNullable<PortProviders["runtimes"]["codex"]> {
+  const settings = codexSettings(given);
+  // Under the older name as well: one in the person's own file would win.
+  for (const [name, older] of Object.entries(OFF_BY_DEFAULT)) {
+    if (settings[name] !== undefined) settings[older] = settings[name];
+  }
   const overrides = Object.entries(settings).flatMap(([name, value]) => [
     "-c",
     `${name}=${JSON.stringify(value)}`,
@@ -322,5 +351,11 @@ function shellQuoted(value: string): string {
 export function checkSettings(config: PortConfig, platform = process.platform): void {
   if (platform === "win32" && Object.keys(config.codex).length) {
     throw new PortUsageError('"codex" settings are not supported on Windows.');
+  }
+  for (const name of Object.entries(OFF_BY_DEFAULT).flat()) {
+    const wrong = Object.entries(config.codex).some(
+      ([key, value]) => key.startsWith(`${name}.`) || (key === name && typeof value !== "boolean"),
+    );
+    if (wrong) throw new PortUsageError(`The Codex setting "${name}" must be true or false.`);
   }
 }
