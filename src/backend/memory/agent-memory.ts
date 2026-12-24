@@ -1833,7 +1833,12 @@ export class AgentMemory {
     // Read last: what was captured and is still to be written is the live event of what the
     // stores held a moment ago, and it stands.
     const events = importEventsToWrite(history, [...recorded, ...lane.pending.map(recordedLive)]);
-    if (!(await this.#appendBatches(registro, lane, events))) return;
+    if (!(await this.#appendBatches(registro, lane, events))) {
+      // Set aside halfway: the import that follows does not add again what this one did, so nothing
+      // else would tell that messages of hers were among it.
+      if (lane.forgotten && events.some(isHers)) this.#heardHer(botId, lane);
+      return;
+    }
     // Last: an import cut off before this runs again, and adds only what is missing.
     await registro.setMeta(HISTORY_IMPORT_META_KEY, HISTORY_IMPORT_DONE);
     this.#succeeded(botId, lane, events);
@@ -1928,7 +1933,7 @@ export class AgentMemory {
    * record with another part damaged takes every message and fails every search.
    */
   #succeeded(botId: string, lane: Lane, added: readonly MemoryEventInput[], own?: OwnWrite): void {
-    if (added.some(isHers)) lane.heard = true;
+    if (added.some(isHers)) this.#heardHer(botId, lane);
     const { failing } = lane;
     const ends = failing?.size
       ? (own !== undefined && failing.has(own)) || added.some((event) => failing.has(likeOf(event)))
@@ -1940,6 +1945,17 @@ export class AgentMemory {
     // The record works: the lookups it holds, if they could not be read, are read again.
     const log = this.#lookups.get(botId);
     if (log?.state === "failed") log.state = "unread";
+  }
+
+  /**
+   * A message of hers was recorded. A write can outlast a removal that gave up: it is then of the
+   * lane that was set aside, and the one that serves the agent now may have told of something else
+   * meanwhile. That one learns it too, or it would say nothing when the next of hers are lost.
+   */
+  #heardHer(botId: string, lane: Lane): void {
+    lane.heard = true;
+    const serving = this.#lanes.get(botId);
+    if (serving) serving.heard = true;
   }
 
   /**

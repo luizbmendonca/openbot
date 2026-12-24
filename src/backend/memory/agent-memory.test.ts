@@ -2290,8 +2290,12 @@ describe("a record that refuses some of what it is given", () => {
   let refuses: (event: MemoryEventInput) => boolean;
   /** The other calls to the record that fail. */
   let broken: Set<"setMeta" | "search" | "registro" | "delete">;
+  /** What a write waits for before its entry is on record. */
+  let beforeAppend: () => Promise<void> | undefined;
   /** What a write waits for once its entry is on record. */
   let afterAppend: () => Promise<void> | undefined;
+  /** What a write of many entries waits for before they are on record. */
+  let beforeMany: () => Promise<void> | undefined;
 
   const said = (event: MemoryEventInput) => event.visibility === "search";
   const hers = (event: MemoryEventInput) => event.kind === "message";
@@ -2311,11 +2315,16 @@ describe("a record that refuses some of what it is given", () => {
           opened = {
             ...withAppend(registro, async (event) => {
               if (refuses(event)) return fails();
+              await beforeAppend();
               const result = await registro.append(event);
               await afterAppend();
               return result;
             }),
-            appendMany: (events) => (events.some(refuses) ? fails() : registro.appendMany(events)),
+            appendMany: async (events) => {
+              if (events.some(refuses)) return fails();
+              await beforeMany();
+              return registro.appendMany(events);
+            },
             setMeta: (key, value) =>
               broken.has("setMeta") ? fails() : registro.setMeta(key, value),
             search: (query) => (broken.has("search") ? fails() : registro.search(query)),
@@ -2333,7 +2342,9 @@ describe("a record that refuses some of what it is given", () => {
     told = [];
     refuses = () => false;
     broken = new Set();
+    beforeAppend = () => undefined;
     afterAppend = () => undefined;
+    beforeMany = () => undefined;
     over();
   });
 
@@ -2549,6 +2560,72 @@ describe("a record that refuses some of what it is given", () => {
       expect(told).toEqual(["record", "record"]);
     },
   );
+
+  it.each(["a session that cannot be read", "a message that found no room"])(
+    "knows of her message that is recorded late, after a removal that gave up and the card for %s",
+    async (failure) => {
+      over({ settleWaitMs: 20, pendingBytes: 1_000 });
+      broken.add("delete");
+      // Not on record yet when the removal gives up, nor when the person is told of something else.
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const begun = new Promise<void>((resolve) => {
+        beforeAppend = () => {
+          resolve();
+          return held;
+        };
+      });
+      memory.message(delivery({ id: "kept" }));
+      await begun;
+      expect(await memory.forget("chief")).toBe(false);
+      if (failure === "a session that cannot be read") memory.sweep("chief", unreadable);
+      else memory.message(delivery({ id: "lost-1", text: "x".repeat(2_000) }));
+      expect(told).toEqual(["record"]);
+      release();
+      expect((await recorded("chief")).map(({ key }) => key)).toEqual(["msg:kept"]);
+      expect(told).toEqual(["record"]);
+      // One of hers was recorded since the person was told: that these are lost is news, once.
+      refuses = said;
+      await say("lost-2");
+      await say("lost-3");
+      expect((await recorded("chief")).map(({ key }) => key)).toEqual(["msg:kept"]);
+      expect(told).toEqual(["record", "record"]);
+    },
+  );
+
+  it.each<[string, Partial<MemoryEventInput>, string[]]>([
+    ["with a message of hers, which counts", {}, ["record", "record"]],
+    ["with none of hers, which does not", { kind: "answer", actor: "agent" }, ["record"]],
+  ])("knows of an import that a removal that gave up cut off, %s", async (_, what, cards) => {
+    over({ settleWaitMs: 20, history: () => [{ ...oldEvent("old", NOON - MINUTE), ...what }] });
+    broken.add("delete");
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const begun = new Promise<void>((resolve) => {
+      beforeMany = () => {
+        beforeMany = () => undefined;
+        resolve();
+        return held;
+      };
+    });
+    // The record is opened for something that is not hers.
+    memory.toolCalled("chief", call());
+    await begun;
+    expect(await memory.forget("chief")).toBe(false);
+    memory.sweep("chief", unreadable);
+    expect(told).toEqual(["record"]);
+    release();
+    expect((await recorded("chief")).map(({ key }) => key)).toContain("msg:old");
+    expect(told).toEqual(["record"]);
+    refuses = said;
+    await say("lost-1");
+    await say("lost-2");
+    expect(told).toEqual(cards);
+  });
 
   it("goes on with both episodes when one began during a removal that fails", async () => {
     refuses = answers;
