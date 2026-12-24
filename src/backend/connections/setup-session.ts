@@ -278,9 +278,14 @@ export const SETUP_INSTRUCTIONS = [
 // The setup thread only needs its own dynamic tools. Turning off command execution keeps the
 // model from reading origin config files (which would bypass Bastion's secret masking), and
 // turning off sub-agents keeps it from reaching a shell through them. Verified against Codex
-// 0.144.1: these keys remove exec_command/write_stdin and multi_agent_v1 from the model's tools,
-// and orchestrator.skills.enabled=false removes skills__list/skills__read (exposed once the
-// thread has no environment, see SETUP_THREAD_ENVIRONMENTS).
+// 0.144.1: these keys remove exec_command/write_stdin from the model's tools, and
+// orchestrator.skills.enabled=false removes skills__list/skills__read (exposed once the thread
+// has no environment, see SETUP_THREAD_ENVIRONMENTS).
+//
+// features.multi_agent=false does not remove the sub-agent tools for every model: one whose data
+// bundled with Codex says `multi_agent_version: "v1"`, as gpt-5.6-luna, keeps them (seen with
+// Codex 0.144.1, 0.177.4 and 0.180.0). agents.enabled=false removes them on 0.177.4 and 0.180.0,
+// but 0.144.1 refuses a thread that has it, so it is not given here.
 //
 // The rest keeps the assistant from calling the user's MCP tools directly (listing and test reads
 // use the bridge thread instead). MCP servers that come from plugins (cua_repl, node_repl,
@@ -295,7 +300,12 @@ export const SETUP_INSTRUCTIONS = [
 // `connectors` for apps and `memory_tool` for memories. So both names are given. Codex's own
 // memory is off because its summary of the person's other work would go into every request of the
 // thread. The older names and the memory: seen with Codex 0.144.1, 0.177.4 and 0.180.0.
-export const SETUP_CONFIG_OVERRIDES: Readonly<Record<string, boolean>> = {
+//
+// With Codex's own provider the model is also given web search and image generation, which none of
+// these threads needs. The words of a search are the model's own and go to the provider, so in
+// memory upkeep they could carry parts of a conversation. Both keys: seen with Codex 0.144.1,
+// 0.177.4 and 0.180.0, where they remove the two tools and the thread starts.
+export const SETUP_CONFIG_OVERRIDES: Readonly<Record<string, boolean | string>> = {
   "features.shell_tool": false,
   "features.unified_exec": false,
   "features.multi_agent": false,
@@ -307,6 +317,8 @@ export const SETUP_CONFIG_OVERRIDES: Readonly<Record<string, boolean>> = {
   "features.plugins": false,
   "features.computer_use": false,
   "features.browser_use": false,
+  web_search: "disabled",
+  "features.image_generation": false,
 };
 
 // Codex 0.144.1 has no config key for apply_patch or view_image: it offers them whenever the
@@ -326,10 +338,10 @@ const CONFIG_SAFE_SERVER = /^[A-Za-z0-9_-]+$/;
  * reason to refuse: the setup thread is read-only and has no command execution.
  */
 export function setupConfig(declaredServers: readonly string[] | null): {
-  config: Record<string, boolean>;
+  config: Record<string, boolean | string>;
   skipped: string[];
 } {
-  const config: Record<string, boolean> = { ...SETUP_CONFIG_OVERRIDES };
+  const config: Record<string, boolean | string> = { ...SETUP_CONFIG_OVERRIDES };
   const skipped: string[] = [];
   for (const name of declaredServers ?? []) {
     if (CONFIG_SAFE_SERVER.test(name)) config[`mcp_servers.${name}.enabled`] = false;

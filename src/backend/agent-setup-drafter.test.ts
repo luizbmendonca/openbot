@@ -348,6 +348,8 @@ describe("CodexSetupDrafter", () => {
         "features.memories": false,
         "features.memory_tool": false,
         "features.shell_tool": false,
+        web_search: "disabled",
+        "features.image_generation": false,
         "mcp_servers.github.enabled": false,
       }),
     });

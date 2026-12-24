@@ -924,7 +924,7 @@ describe("ConnectionSetupSession start", () => {
     ]);
   });
 
-  it("starts the setup thread without shell, sub-agent, skills, file-edit, image, plugin or app tools", async () => {
+  it("starts the setup thread without shell, sub-agent, skills, file-edit, image, web search, plugin or app tools", async () => {
     const { threadStarts } = await createSession();
     expect(SETUP_CONFIG_OVERRIDES).toEqual({
       "features.shell_tool": false,
@@ -938,6 +938,8 @@ describe("ConnectionSetupSession start", () => {
       "features.plugins": false,
       "features.computer_use": false,
       "features.browser_use": false,
+      web_search: "disabled",
+      "features.image_generation": false,
     });
     expect(threadStarts[0]?.config).toMatchObject(SETUP_CONFIG_OVERRIDES);
     // No environment: Codex 0.144.1 then offers neither apply_patch nor view_image.
