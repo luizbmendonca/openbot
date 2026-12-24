@@ -568,7 +568,11 @@ const noSuchNote = (noteId: number | null) =>
  * The exact answer to each reason the rules refuse for. `named` is the note the call names; the
  * reason can be about another.
  */
-function refusalOf(refusal: NoteRefusal, named: number | null): Ended | BadArgument {
+function refusalOf(
+  refusal: NoteRefusal,
+  named: number | null,
+  tool: NotebookToolName,
+): Ended | BadArgument {
   const { reason, source } = refusal;
   const noteId = refusal.note?.id ?? named;
   const refused = (text: string, code: string) => new Ended(refusedOutcome(text, code));
@@ -595,14 +599,21 @@ function refusalOf(refusal: NoteRefusal, named: number | null): Ended | BadArgum
         `Nothing was changed: that sentence is older than the one n${noteId} rests on.`,
         reason,
       );
+    case "source_older":
+      return refused(
+        `Nothing was changed: n${noteId} rests on that sentence itself. Quote what the person said after it.`,
+        reason,
+      );
     case "bare_agreement":
       return refused(
-        "Nothing was noted: say what the person agreed to, with refers_to_id and refers_to_quote.",
+        `${NOTHING_DONE[tool]}: say what the person agreed to, with refers_to_id and refers_to_quote.`,
         reason,
       );
     case "quote_fragment":
       return refused(
-        "Nothing was noted: that quotation is only a piece of a sentence. Quote the person's whole sentence.",
+        argument === "refers_to_quote"
+          ? `${NOTHING_DONE[tool]}: refers_to_quote is only a piece of a sentence. Quote the whole sentence the person agreed to.`
+          : `${NOTHING_DONE[tool]}: that quotation is only a piece of a sentence. Quote the whole sentence.`,
         reason,
       );
     case "duplicate_source":
@@ -635,6 +646,7 @@ function refusalOf(refusal: NoteRefusal, named: number | null): Ended | BadArgum
     case "not_a_commitment":
       return wrong(`is n${noteId}, which is not a commitment: only a commitment can be done`);
     case "until_before_from":
+    case "due_before_from":
       return wrong("is before from");
     case "until_past":
       return wrong("is already past");
@@ -678,6 +690,7 @@ interface Decided {
  */
 async function write(
   environment: Environment,
+  tool: NotebookToolName,
   noteId: number | null,
   plan: (notes: MemoryNote[], now: number) => NoteOutcome | NotebookToolOutcome,
 ): Promise<Written> {
@@ -699,7 +712,7 @@ async function write(
   if (!value) throw new Ended(unusable("timeout"));
   if ("success" in value) throw new Ended(value);
   const { outcome, now } = value;
-  if (!outcome.ok) throw refusalOf(outcome, noteId);
+  if (!outcome.ok) throw refusalOf(outcome, noteId, tool);
   const note = written[0]?.note ?? outcome.existing;
   if (!note) throw new Ended(unusable("internal"));
   if (outcome.existing && !value.lives) {
@@ -728,7 +741,7 @@ function note(values: Values): Call {
     const { registro, zone, late } = environment;
     const kind = request.kind ?? "decision";
     const evidence = await gatherEvidence(registro, { ...request, kind }, late);
-    const written = await write(environment, null, (notes, now) =>
+    const written = await write(environment, "note", null, (notes, now) =>
       planNote(request, { ...ruleContext(environment, notes, now), evidence }),
     );
     // Only its own start decides here: nothing replaces or closes a note just written.
@@ -754,7 +767,7 @@ function replace(values: Values): Call {
       note: written,
       plan,
       now,
-    } = await write(environment, noteId, (notes, instant) =>
+    } = await write(environment, "replace", noteId, (notes, instant) =>
       planReplace(request, { ...ruleContext(environment, notes, instant), evidence }),
     );
     const stateOf = (one: MemoryNote) => stateAlone(one, now, zone);
@@ -796,11 +809,18 @@ function withdraw(values: Values): Call {
     const { registro, late } = environment;
     const kind = await kindOf(registro, noteId);
     const evidence = await gatherEvidence(registro, { ...request, kind }, late);
-    await write(environment, noteId, (notes, now) =>
+    const { plan } = await write(environment, "withdraw", noteId, (notes, now) =>
       planWithdraw(request, { ...ruleContext(environment, notes, now), evidence }),
     );
     return answer(
-      `Withdrawn: n${noteId} is no longer in force. It stays readable as past. Tell the person.`,
+      [
+        `Withdrawn: n${noteId} is no longer in force. It stays readable as past.`,
+        ...plan.toStart.map(
+          ({ id, validFrom }) =>
+            `n${id} still starts on ${shownNoteDate(validFrom ?? "")}: withdraw it too if the person meant that.`,
+        ),
+        "Tell the person.",
+      ].join(" "),
     );
   };
 }
@@ -815,7 +835,7 @@ function done(values: Values): Call {
       ? await gatherEvidence(registro, { quote, sourceId, kind: "commitment" }, late)
       : NO_EVIDENCE;
     const callEventId = await callEntry;
-    await write(environment, noteId, (notes, now) => {
+    await write(environment, "done", noteId, (notes, now) => {
       const outcome = planDone(
         { noteId, quote, callEventId: callEventId ?? 0 },
         { ...ruleContext(environment, notes, now), evidence },

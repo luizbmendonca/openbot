@@ -46,6 +46,7 @@ import {
 } from "./events";
 import type { RecordedEvent } from "./history-import";
 import {
+  closesOver,
   type MemoryNote,
   NOTE_BASES,
   NOTE_CLOSERS,
@@ -500,7 +501,7 @@ const NOTE_REPLACES_ROWS =
 const NOTE_CLOSURE_ROWS = "SELECT note_id, how, by, at, turn_id, run_id FROM note_closures";
 const FIND_NOTE = "SELECT id FROM notes WHERE id = ?";
 const FIND_NOTE_BY_KEY = "SELECT id FROM notes WHERE key = ?";
-const FIND_CLOSURE = "SELECT note_id FROM note_closures WHERE note_id = ?";
+const FIND_CLOSURE = "SELECT by FROM note_closures WHERE note_id = ?";
 const FIND_EVENT = "SELECT seq FROM events WHERE seq = ?";
 const INSERT_NOTE =
   "INSERT INTO notes (key, kind, text, basis, origin, valid_from, valid_until, due, known_at, " +
@@ -510,6 +511,8 @@ const INSERT_NOTE_SOURCE =
 const INSERT_NOTE_REPLACES = "INSERT INTO note_replaces (note_id, replaced_id) VALUES (?, ?)";
 const INSERT_NOTE_CLOSURE =
   "INSERT INTO note_closures (note_id, how, by, at, turn_id, run_id) VALUES (?, ?, ?, ?, ?, ?)";
+const DELETE_NOTE_CLOSURE = "DELETE FROM note_closures WHERE note_id = ?";
+const DELETE_CLOSING_SOURCES = "DELETE FROM note_sources WHERE note_id = ? AND act = 'close'";
 const META_GET = "SELECT value FROM meta WHERE key = ?";
 const META_SET =
   "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value";
@@ -1955,15 +1958,24 @@ class SqliteRegistro implements Registro {
     return { id, added: true };
   }
 
-  /** Closes a note. Call inside a transaction. */
+  /**
+   * Closes a note. A closing by the person takes the place of the agent's own; any other that is
+   * there stays. Call inside a transaction.
+   */
   #closeNote(closure: NoteClosureWrite): { id: number; added: boolean } {
     const id = closure.noteId;
     this.#requireNote(id);
-    if (this.#statement(FIND_CLOSURE).get(id)) return { id, added: false };
+    const by = noteValue(NOTE_CLOSERS, closure.by, "closer");
+    const before = this.#statement(FIND_CLOSURE).get(id);
+    if (before) {
+      if (!closesOver({ by }, { by: String(before.by) as NoteCloser })) return { id, added: false };
+      this.#statement(DELETE_CLOSING_SOURCES).run(id);
+      this.#statement(DELETE_NOTE_CLOSURE).run(id);
+    }
     this.#statement(INSERT_NOTE_CLOSURE).run(
       id,
       noteValue(NOTE_CLOSINGS, closure.how, "closing"),
-      noteValue(NOTE_CLOSERS, closure.by, "closer"),
+      by,
       noteTime(closure.at),
       optionalNoteText(closure.turnId, "turn id"),
       optionalNoteText(closure.runId, "run id"),

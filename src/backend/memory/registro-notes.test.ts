@@ -348,6 +348,37 @@ describe("writing notes", () => {
     expect(await registro.notes()).toHaveLength(2);
   });
 
+  it("puts a closing by the person in the place of the agent's, and of no other", async () => {
+    const registro = await opened();
+    await registro.append(said("já paguei"));
+    await write(registro, created(1));
+    const closing = (by: "person" | "agent", how: "withdrawn" | "done", eventId: number) =>
+      ({ ...withdrawn(1, eventId), by, how }) as NoteWrite;
+    const agents: NoteWrite = {
+      ...closing("agent", "done", 1),
+      sources: [
+        { role: "statement", eventId: 1, quote: "" },
+        { role: "refers_to", eventId: 1, quote: "O teto" },
+      ],
+    } as NoteWrite;
+    expect(await write(registro, agents)).toMatchObject([{ added: true }]);
+    expect(await write(registro, closing("agent", "withdrawn", 2))).toMatchObject([
+      { added: false, note: { closure: { how: "done", by: "agent" } } },
+    ]);
+    expect(await write(registro, closing("person", "withdrawn", 2))).toMatchObject([
+      { added: true, note: { closure: { how: "withdrawn", by: "person" } } },
+    ]);
+    const after = await registro.notes();
+    expect(after[0].sources.map(({ act, eventId }) => [act, eventId])).toEqual([
+      ["create", 1],
+      ["close", 2],
+    ]);
+    for (const by of ["agent", "person"] as const) {
+      expect(await write(registro, closing(by, "done", 1))).toMatchObject([{ added: false }]);
+    }
+    expect(await registro.notes()).toEqual(after);
+  });
+
   it("leaves nothing of a write that fails in the middle", async () => {
     const registro = await opened();
     await write(registro, created(1));

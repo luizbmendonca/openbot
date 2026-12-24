@@ -4,6 +4,7 @@ import {
   basisOf,
   gatherEvidence,
   holdsQuote,
+  lastPlaceOf,
   type MemoryNote,
   NOTE_KINDS,
   type NoteClosing,
@@ -92,6 +93,7 @@ function applied(
     if (!note) throw new Error("no such note");
     const { how, by, at, turnId, runId } = write;
     note.closure = { how, by, at, turnId, runId };
+    note.sources = note.sources.filter(({ act }) => act !== "close");
     note.sources.push(...sourcesOf(write, "close"));
   }
   return notes;
@@ -313,7 +315,8 @@ describe("what is in force", () => {
           if (note.closure) return false;
           for (const other of notes) {
             const later = day(other) - day(note) || other.id - note.id;
-            if (!other.replaces.includes(note.id) && !(rivals(other, note) && later > 0)) continue;
+            // A note that has begun ends all it replaces, directly or through others.
+            if (!all[other.id - 1].has(note.id) && !(rivals(other, note) && later > 0)) continue;
             if (!other.validFrom) return false;
             const began = dayStart(other.validFrom);
             if (began <= now && !(other.closure && other.closure.at < began)) return false;
@@ -382,6 +385,8 @@ class History {
   }
 }
 
+const fact = { kind: "tool_result", actor: "tool", tool: "web_fetch" } as const;
+
 describe("a value corrected, withdrawn or postponed", () => {
   const T35 = "O teto do projeto é R$ 35 mil";
   const NOW38 = "O teto do projeto agora é R$ 38 mil";
@@ -392,7 +397,6 @@ describe("a value corrected, withdrawn or postponed", () => {
   const inJanuary = local(1, 10, 0, 0, 2027);
   const inFebruary = local(2, 2, 0, 0, 2027);
   const ids = (notes: MemoryNote[] | undefined) => notes?.map(({ id }) => id);
-  const fact = { kind: "tool_result", actor: "tool", tool: "web_fetch" } as const;
 
   it("does not start on its old date when it was postponed", () => {
     const book = new History();
@@ -536,6 +540,96 @@ describe("a value corrected, withdrawn or postponed", () => {
     expect(book.force(inJanuary)).toEqual([JAN40]);
   });
 
+  it.each(["expired", "withdrawn"])(
+    "takes a new present value for one that has %s, while a change is still to start",
+    (how) => {
+      const book = new History();
+      book.note(T35, how === "expired" ? { until: "2026-12-25" } : {});
+      book.replace(1, JAN40, january);
+      if (how === "withdrawn") {
+        // The withdrawal says what is still to come.
+        expect(ids(book.withdraw(1).toStart)).toEqual([2]);
+      }
+      book.now += 3 * DAY;
+      const plan = book.replace(1, NOW38);
+      expect(plan.targetState).toBe("past");
+      expect(plan.effects).toMatchObject({ cancelled: [], givesWay: [], holds: [] });
+      expect(ids(plan.effects?.takesPlace)).toEqual([2]);
+      expect(book.force(book.now)).toEqual([NOW38]);
+      expect(book.force(inJanuary)).toEqual([JAN40]);
+      // Its own old sentence does not bring the past one back.
+      const old = book.entries[0];
+      expect(book.tryReplace(1, T35, {}, old)).toMatchObject({ reason: "duplicate_source" });
+      // Once nothing is to start any more, a past note is past.
+      book.now = inJanuary;
+      expect(reasonOf(book.tryReplace(1, "O teto passa a R$ 39 mil"))).toBe("no_such_note");
+    },
+  );
+
+  it("replaces one cancelled before its start with all it would have replaced", () => {
+    const book = new History();
+    book.note(T35);
+    book.replace(1, JAN40, january);
+    book.replace(1, FEB45, february);
+    expect(ids(book.withdraw(2).toStart)).toEqual([3]);
+    const plan = book.replace(2, NOW38);
+    expect(book.notes[3].replaces).toEqual([1, 2]);
+    expect(ids(plan.effects?.givesWay)).toEqual([1]);
+    expect(book.force(NOW)).toEqual([NOW38]);
+    expect(book.force(inFebruary)).toEqual([FEB45]);
+  });
+
+  it("names every value still to start in a withdrawal, by its day, and none when there is none", () => {
+    const book = new History();
+    book.note(T35);
+    book.replace(1, FEB45, february);
+    book.replace(1, JAN40, january);
+    expect(ids(book.withdraw(3).toStart)).toEqual([2]);
+    const NEW_JAN = "Em janeiro o teto vai então a R$ 41 mil";
+    book.replace(1, NEW_JAN, january);
+    expect(ids(book.withdraw(1).toStart)).toEqual([4, 2]);
+    book.withdraw(4);
+    expect(book.withdraw(2).toStart).toEqual([]);
+  });
+
+  it("stays replaced when the clock is put right, or read in a zone to the west", () => {
+    const book = new History();
+    book.note(T35);
+    book.replace(1, JAN40, january);
+    book.now = inJanuary;
+    const NOW45 = "Agora o teto do projeto é R$ 45 mil";
+    book.replace(2, NOW45);
+    expect(book.force(inJanuary)).toEqual([NOW45]);
+    // n2 has not begun on this clock; n3, in its place, has.
+    expect(book.force(NOW)).toEqual([NOW45]);
+    expect(noteStatuses(book.notes, NOW, ZONE).get(1)).toMatchObject({ replacedBy: 3 });
+    // 01:00 in São Paulo is still the day before in Los Angeles.
+    const west = new History();
+    west.now = local(12, 24, 1);
+    west.note(T35);
+    west.replace(1, NOW38, { from: "2026-12-24" });
+    const los = (at: number) =>
+      notesInForce(west.notes, at, "America/Los_Angeles").map(({ text }) => text);
+    expect(los(west.now + HOUR)).toEqual([NOW38]);
+  });
+
+  it("tells only of what was in force until then, not of what ended at that instant", () => {
+    const book = new History();
+    book.note(T35);
+    book.replace(1, JAN40, january);
+    book.replace(1, NOW38);
+    book.withdraw(3);
+    // The same millisecond as the withdrawal of n3.
+    const AT_ONCE = "Pensando bem, os R$ 40 mil valem desde já";
+    const source = book.say(AT_ONCE);
+    const at = book.context(source);
+    const request = { noteId: 2, text: AT_ONCE, quote: AT_ONCE };
+    const first = book.apply(planReplace(request, at));
+    expect(ids(first.effects?.givesWay)).toEqual([]);
+    const again = planReplace(request, { ...at, notes: book.notes });
+    expect(again.ok && ids(again.effects?.givesWay)).toEqual([]);
+  });
+
   it("tells the same of a call made twice", () => {
     const book = new History();
     book.note(T35);
@@ -551,86 +645,101 @@ describe("a value corrected, withdrawn or postponed", () => {
     expect(ids(again.effects?.holds)).toEqual(ids(first.effects?.holds));
   });
 
-  it("two values of one thing are never in force together, and what is past stays past", () => {
-    let seed = 20_261_224;
-    const random = (below: number) => {
-      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-      return Math.floor((seed / 2_147_483_648) * below);
-    };
-    const day = (from: number) => new Date(from - 3 * HOUR).toISOString().slice(0, 10);
-    const done = { note: 0, replace: 0, withdraw: 0, closures: 0, refused: 0 };
-    let read = 0;
-    for (let round = 0; round < 2_000; round += 1) {
-      const book = new History();
-      const past = new Set<number>();
-      /** Reads every start, end and closure between two instants, and points between them. */
-      const check = (from: number, to: number) => {
-        const edges = new Set([from, to, from + random(1 + to - from)]);
-        for (const { validFrom, validUntil } of book.notes) {
-          const at = [
-            validFrom && Date.parse(`${validFrom}T03:00:00Z`),
-            validUntil && Date.parse(`${validUntil}T03:00:00Z`) + DAY,
-          ];
-          for (const edge of at) if (edge) for (const by of [-1, 0]) edges.add(edge + by);
-        }
-        const subjectOf = (note: MemoryNote): number =>
-          note.replaces.length ? subjectOf(book.notes[note.replaces[0] - 1]) : note.id;
-        const instants = [...edges].filter((at) => at >= from && at <= to).sort((a, b) => a - b);
-        for (const instant of instants) {
-          read += 1;
-          const holding = new Map<number, number>();
-          for (const [id, { state }] of noteStatuses(book.notes, instant, ZONE)) {
-            if (state !== "in_force" && state !== "later") past.add(id);
-            if (state !== "in_force") continue;
-            const history = () => JSON.stringify([round, id, instant, book.notes]);
-            if (past.has(id)) throw new Error(`back in force: ${history()}`);
-            const subject = subjectOf(book.notes[id - 1]);
-            if (holding.has(subject)) throw new Error(`two in force: ${history()}`);
-            holding.set(subject, id);
-          }
-        }
+  it.each(["on a clock that goes forward", "on one that is set back, in several zones"])(
+    "two values of one thing are never in force together, and what is past stays past, %s",
+    (clock) => {
+      const forward = clock === "on a clock that goes forward";
+      let zone = ZONE;
+      let seed = 20_261_224;
+      const random = (below: number) => {
+        // Every product stays a safe integer: past that the sequence soon repeats itself.
+        seed = (seed * 48_271) % 2_147_483_647;
+        return Math.floor((seed / 2_147_483_647) * below);
       };
-      const steps = 3 + random(6);
-      for (let step = 0; step < steps; step += 1) {
-        const hers = random(3) > 0;
-        const text = `valor número ${round} ${step} do teto`;
-        const source = book.say(text, hers ? {} : fact);
-        const from = random(2) ? null : day(book.now + (random(12) - 2) * DAY);
-        const start = Math.max(book.now, from ? Date.parse(`${from}T03:00:00Z`) : 0);
-        const until = random(4) ? null : day(start + random(8) * DAY);
-        const kind = hers ? ("decision" as const) : ("fact" as const);
-        const work = random(3) === 0;
-        const request = { text, quote: text, kind, from, until, sourceId: source.id };
-        const surroundings = book.context(source, {
-          key: `k:${step}`,
-          consolidator: work ? { sent: new Set([source.id]) } : null,
-        });
-        const noteId = 1 + random(book.notes.length);
-        const how =
-          !book.notes.length || random(6) === 0 ? "note" : random(4) ? "replace" : "withdraw";
-        const outcome =
-          how === "note"
-            ? planNote(request, surroundings)
-            : how === "replace"
-              ? planReplace({ ...request, noteId }, surroundings)
-              : planWithdraw({ ...request, noteId }, surroundings);
-        if (outcome.ok) {
-          book.apply(outcome);
-          done[how] += 1;
-          done.closures += outcome.writes.length - 1;
-        } else done.refused += 1;
-        const next = book.now + random(5) * DAY + random(24) * HOUR;
-        check(book.now, next);
-        book.now = next;
+      const day = (from: number) => new Date(from - 3 * HOUR).toISOString().slice(0, 10);
+      const done = { note: 0, replace: 0, withdraw: 0, closures: 0, refused: 0, ofPast: 0 };
+      let read = 0;
+      for (let round = 0; round < 2_000; round += 1) {
+        const book = new History();
+        const past = new Set<number>();
+        /** Reads every start, end and closure between two instants, and points between them. */
+        const check = (from: number, to: number) => {
+          const edges = new Set([from, to, from + random(1 + to - from)]);
+          for (const { validFrom, validUntil } of book.notes) {
+            const at = [
+              validFrom && Date.parse(`${validFrom}T03:00:00Z`),
+              validUntil && Date.parse(`${validUntil}T03:00:00Z`) + DAY,
+            ];
+            for (const edge of at) if (edge) for (const by of [-1, 0]) edges.add(edge + by);
+          }
+          const subjectOf = (note: MemoryNote): number =>
+            note.replaces.length ? subjectOf(book.notes[note.replaces[0] - 1]) : note.id;
+          const instants = [...edges].filter((at) => at >= from && at <= to).sort((a, b) => a - b);
+          for (const instant of instants) {
+            read += 1;
+            const holding = new Map<number, number>();
+            for (const [id, { state }] of noteStatuses(book.notes, instant, zone)) {
+              if (state !== "in_force" && state !== "later") past.add(id);
+              if (state !== "in_force") continue;
+              const history = () => JSON.stringify([round, id, instant, book.notes]);
+              // Its dates can be read again on a clock set back.
+              if (forward && past.has(id)) throw new Error(`back in force: ${history()}`);
+              const subject = subjectOf(book.notes[id - 1]);
+              if (holding.has(subject)) throw new Error(`two in force: ${history()}`);
+              holding.set(subject, id);
+            }
+          }
+        };
+        const steps = 3 + random(6);
+        for (let step = 0; step < steps; step += 1) {
+          const hers = random(3) > 0;
+          const text = `valor número ${round} ${step} do teto`;
+          const source = book.say(text, hers ? {} : fact);
+          const from = random(2) ? null : day(book.now + (random(12) - 2) * DAY);
+          const start = Math.max(book.now, from ? Date.parse(`${from}T03:00:00Z`) : 0);
+          const until = random(4) ? null : day(start + random(8) * DAY);
+          const kind = hers ? ("decision" as const) : ("fact" as const);
+          const work = random(3) === 0;
+          const request = { text, quote: text, kind, from, until, sourceId: source.id };
+          const surroundings = book.context(source, {
+            zone,
+            key: `k:${step}`,
+            consolidator: work ? { sent: new Set([source.id]) } : null,
+          });
+          const noteId = 1 + random(book.notes.length);
+          const how =
+            !book.notes.length || random(6) === 0 ? "note" : random(4) ? "replace" : "withdraw";
+          const outcome =
+            how === "note"
+              ? planNote(request, surroundings)
+              : how === "replace"
+                ? planReplace({ ...request, noteId }, surroundings)
+                : planWithdraw({ ...request, noteId }, surroundings);
+          if (outcome.ok) {
+            book.apply(outcome);
+            done[how] += 1;
+            done.closures += outcome.writes.length - 1;
+            if (how === "replace" && outcome.targetState === "past") done.ofPast += 1;
+          } else done.refused += 1;
+          const next = book.now + random(5) * DAY + random(24) * HOUR;
+          check(book.now, next);
+          book.now = next;
+          if (forward) continue;
+          if (random(2) === 0) book.now -= random(12 * 24) * HOUR;
+          zone = [ZONE, "America/Los_Angeles", "Asia/Tokyo"][random(3)];
+          check(book.now, book.now + DAY);
+        }
+        check(book.now, book.now + 40 * DAY);
       }
-      check(book.now, book.now + 40 * DAY);
-    }
-    // The histories reached what they are for.
-    expect(done.replace).toBeGreaterThan(2_000);
-    expect(done.closures).toBeGreaterThan(200);
-    expect(done.withdraw).toBeGreaterThan(300);
-    expect(read).toBeGreaterThan(30_000);
-  }, 120_000);
+      // The histories reached what they are for.
+      expect(done.ofPast).toBeGreaterThan(20);
+      expect(done.replace).toBeGreaterThan(2_000);
+      expect(done.closures).toBeGreaterThan(200);
+      expect(done.withdraw).toBeGreaterThan(300);
+      expect(read).toBeGreaterThan(30_000);
+    },
+    120_000,
+  );
 });
 
 describe("what a note may rest on", () => {
@@ -646,16 +755,165 @@ describe("what a note may rest on", () => {
     book.replace(1, "O teto do projeto agora é R$ 40 mil");
     const again = planNote({ text: "Teto: 35", quote: first }, book.context(old));
     expect(again).toMatchObject({ reason: "duplicate_source", note: { id: 1 } });
-    // The words of n3, withdrawn, hold those of the deadline as well.
-    expect(
-      planReplace(
-        { noteId: 2, text: "Teto: 35", quote: "o prazo é sexta-feira" },
-        book.context(old),
-      ),
-    ).toMatchObject({ reason: "duplicate_source", note: { id: 3 } });
+    // The words of n3, withdrawn, hold those of the deadline as well: they are still n2's own.
+    const deadline = { noteId: 2, text: "O prazo é na sexta", quote: "o prazo é sexta-feira" };
+    expect(reasonOf(planReplace(deadline, book.context(old)))).toBe("ok");
+    // With the rest of the sentence, the ceiling that left would come along.
+    for (const quote of [old.text, "é R$ 35 mil e o prazo é sexta-feira"]) {
+      expect(planReplace({ ...deadline, quote }, book.context(old))).toMatchObject({
+        reason: "duplicate_source",
+        note: { id: 1 },
+      });
+    }
     // Said again, in a message of its own, it is hers to say.
     book.replace(4, first);
     expect(book.force(NOW)).toEqual(["O prazo é sexta", first]);
+  });
+
+  describe("is not another mention of a value that left", () => {
+    const T35 = "o teto do projeto é R$ 35 mil";
+    const reason = (book: History, source: MemoryEvent, quote = T35, more = {}) =>
+      planNote({ text: "Teto de volta", quote, ...more }, book.context(source));
+    const gone = { reason: "duplicate_source", argument: "quote", note: { id: 1 } };
+
+    it("said before it was replaced; said again after that, it is hers", () => {
+      const book = new History();
+      const first = book.say(`só para você saber, ${T35}`);
+      book.note(
+        "Teto 35",
+        { quote: `lembre que ${T35}.` },
+        book.say(`Lembrete: lembre que ${T35}.`),
+      );
+      const again = book.say(`como falei, ${T35}, então cuidado`);
+      book.replace(1, "o teto do projeto agora é R$ 40 mil");
+      for (const source of [first, again]) {
+        expect(reason(book, source)).toMatchObject(gone);
+        expect(reason(book, source, T35, { kind: "fact" })).toMatchObject(gone);
+        // Not even as a replacement of the new value.
+        expect(book.tryReplace(2, "Teto 35", { quote: T35 }, source).ok).toBe(false);
+      }
+      // Whatever its case, and with the note's words inside it.
+      const loud = book.say("O teto do projeto é R$ 35 mil", { id: first.id - 50, at: NOW });
+      expect(reason(book, loud, loud.text)).toMatchObject(gone);
+      const after = book.say(`mudei de ideia: ${T35}`);
+      expect(reasonOf(reason(book, after))).toBe("ok");
+      book.replace(2, "Teto 35 de novo", { quote: T35 }, after);
+      expect(book.force(NOW)).toEqual(["Teto 35 de novo"]);
+      // Its own sentence can word it better, though n1 said the same.
+      expect(book.tryReplace(3, "Teto: R$ 35 mil", { quote: T35 }, after).ok).toBe(true);
+      // Corrected again, what came between the two corrections is old as well.
+      book.replace(3, "agora são R$ 45 mil de teto");
+      expect(reasonOf(reason(book, after))).toBe("duplicate_source");
+    });
+
+    it("said before it was withdrawn, closed by the agent, or expired", () => {
+      const withdrawn = new History();
+      const first = withdrawn.say(`${T35}, viu`);
+      withdrawn.note("Teto", { quote: T35 }, withdrawn.say(T35));
+      withdrawn.withdraw(1);
+      expect(reason(withdrawn, first)).toMatchObject(gone);
+      expect(reasonOf(reason(withdrawn, withdrawn.say(T35)))).toBe("ok");
+
+      const promise = "vou mandar o relatório da obra";
+      const done = new History();
+      const before = done.say(`${promise}, tá`);
+      done.note(
+        "Relatório",
+        { kind: "commitment", due: "2026-12-30", quote: promise },
+        done.say(promise),
+      );
+      const late = done.say(`${promise} mesmo`);
+      done.now += HOUR;
+      // Without words, the closing itself: here an entry the record no longer has.
+      done.apply(planDone({ noteId: 1, callEventId: 9_999 }, done.context(before)));
+      for (const source of [before, late]) {
+        expect(reason(done, source, promise)).toMatchObject(gone);
+      }
+      done.now += HOUR;
+      expect(reasonOf(reason(done, done.say(promise), promise))).toBe("ok");
+
+      const expired = new History();
+      expired.note("Teto", { quote: T35, until: "2026-12-24" }, expired.say(T35));
+      const repeatedThen = expired.say(`${T35}, lembra`);
+      expired.now = local(12, 25);
+      expect(reason(expired, repeatedThen)).toMatchObject(gone);
+      expect(reasonOf(reason(expired, expired.say(T35)))).toBe("ok");
+    });
+
+    it("goes by the order of recording on a clock that was put right", () => {
+      const book = new History();
+      book.now += 3 * DAY;
+      const ahead = book.say(`${T35}, viu`);
+      book.note("Teto", { quote: T35 }, book.say(T35));
+      book.now = NOW;
+      book.replace(1, "o teto do projeto agora é R$ 40 mil");
+      expect(reason(book, ahead)).toMatchObject(gone);
+      expect(reasonOf(reason(book, book.say(T35)))).toBe("ok");
+    });
+
+    it("not the sentence that corrected it, which names it", () => {
+      const book = new History();
+      book.note("Teto", { quote: T35 }, book.say(T35));
+      const change = book.say(`não é verdade que ${T35}, é R$ 40 mil`);
+      book.replace(1, "Teto 40", { quote: change.text }, change);
+      expect(reason(book, change)).toMatchObject(gone);
+    });
+
+    it("nor the sentence that withdrew it", () => {
+      const book = new History();
+      book.note("Teto", { quote: T35 }, book.say(T35));
+      const off = book.say(`esquece que ${T35}, não vale mais`);
+      book.apply(planWithdraw({ noteId: 1, quote: off.text }, book.context(off)));
+      expect(reason(book, off)).toMatchObject(gone);
+    });
+
+    it("said before the scheduled change that took its place", () => {
+      const book = new History();
+      const T38 = "o teto do projeto por ora é R$ 38 mil";
+      const early = book.say(`acho que ${T38}`);
+      book.note("Teto", { quote: T35 }, book.say(T35));
+      book.replace(1, "em janeiro o teto vai a R$ 40 mil", { from: "2027-01-01" });
+      book.replace(1, "Teto 38", { quote: T38 }, book.say(T38));
+      book.now = local(1, 5, 0, 0, 2027);
+      expect(reason(book, early, T38)).toMatchObject({ ...gone, note: { id: 3 } });
+    });
+
+    it("an agreement is judged by what it agreed to", () => {
+      const book = new History();
+      const offer = (text: string) => book.say(text, { kind: "answer", actor: "agent" });
+      const agree = (text: string, asked: MemoryEvent, yes: MemoryEvent) =>
+        planNote(
+          { text, quote: "sim", refersToId: asked.id, refersToQuote: asked.text },
+          book.context(yes, { evidence: { source: yes, refersTo: asked } }),
+        );
+      const ceiling = offer("Posso fixar o teto em R$ 35 mil?");
+      const first = book.say("sim");
+      const deadline = offer("Posso fixar o prazo na sexta-feira?");
+      const second = book.say("sim");
+      const again = offer("Posso fixar o teto em R$ 35 mil?");
+      const third = book.say("sim");
+      book.apply(agree("Teto 35", ceiling, first));
+      book.replace(1, "o teto do projeto agora é R$ 40 mil");
+      expect(reasonOf(agree("Prazo na sexta", deadline, second))).toBe("ok");
+      expect(agree("Teto 35", again, third)).toMatchObject(gone);
+    });
+  });
+
+  it("is the same text again only with the same kind and dates", () => {
+    const book = new History();
+    const rent = (due: string, more: Partial<NoteRequest> = {}) => {
+      const said = book.say(`lembra do aluguel que vence em ${due}`);
+      return planNote(
+        { text: "Pagar o aluguel", quote: said.text, kind: "commitment", due, ...more },
+        book.context(said),
+      );
+    };
+    book.apply(rent("2027-01-05"));
+    expect(rent("2027-01-05")).toMatchObject({ reason: "duplicate_text", note: { id: 1 } });
+    expect(reasonOf(rent("2027-02-05"))).toBe("ok");
+    expect(reasonOf(rent("2027-01-05", { until: "2027-01-31" }))).toBe("ok");
+    expect(reasonOf(rent("2027-01-05", { from: "2027-01-02" }))).toBe("ok");
+    expect(reasonOf(rent("", { kind: "decision", due: null }))).toBe("ok");
   });
 
   it.each(["expired", "done"])("is not the old sentence of a note that is %s", (how) => {
@@ -693,12 +951,15 @@ describe("what a note may rest on", () => {
       "|",
     ),
     ..."that's right|don't|não, obrigado".split("|"),
+    ..."pode ser então|tá certo então|ok, entendi|uhum|Aham.|vamos nessa|manda bala".split("|"),
+    ..."makes sense|sure thing|got it|okay then|concordo com você".split("|"),
   ];
   const SAYING = [
     ..."sim, 40 mil|ok, sexta|Meu nome é Ana|O teto é R$ 35 mil|cancela|esquece|não use vermelho".split(
       "|",
     ),
     ..."sem glúten|yes, 40k|stop|cancel it|40 mil|pode ser azul".split("|"),
+    ..."então cancela|entendi, 40 mil|vamos de azul|got it, Friday|okay then, 40k".split("|"),
   ];
   it.each(BARE)("is not the agreement %j alone", (text) => {
     expect(reasonOf(noted(entry(text)))).toBe("bare_agreement");
@@ -766,6 +1027,33 @@ describe("what a note may rest on", () => {
     const request = { text: "Teto 90", quote: "teto", refersToId: 1, refersToQuote: offer.text };
     const evidence = { source, refersTo: offer };
     expect(reasonOf(planNote(request, context({ evidence })))).toBe("quote_fragment");
+    // What it refers to must be whole as well.
+    const yes = entry("sim");
+    const agreed = (refersToQuote: string) =>
+      planNote(
+        { text: "Teto 90", quote: "sim", refersToId: 1, refersToQuote },
+        context({ evidence: { source: yes, refersTo: offer } }),
+      );
+    expect(agreed("R$ 90 mil")).toMatchObject({
+      reason: "quote_fragment",
+      argument: "refers_to_quote",
+    });
+    expect(reasonOf(agreed(offer.text))).toBe("ok");
+  });
+
+  it("is whole when short only between ends of sentences: a dot in a name is none", () => {
+    const reason = (text: string, quote: string) => reasonOf(noted(entry(text), { quote }));
+    expect(reason("Não use Node.js", "js")).toBe("quote_fragment");
+    expect(reason("Não abra teto.xls", "xls")).toBe("quote_fragment");
+    expect(reason('Anote "teto 35 mil." Valeu', "teto 35 mil")).toBe("quote_fragment");
+    expect(reason('Anote. "Teto 35 mil." Valeu', "Teto 35 mil")).toBe("ok");
+    expect(reason("予算は四十万。期限は金曜。", "予算は四十万。")).toBe("ok");
+  });
+
+  it("is short below 15 letters and digits", () => {
+    const reason = (quote: string) => reasonOf(noted(entry(`digo ${quote} hoje`), { quote }));
+    expect(reason("abcdefg hijklmn")).toBe("quote_fragment");
+    expect(reason("abcdefg hijklmno")).toBe("ok");
   });
 
   it("is not the person's word for a done with an agreement or a piece of a sentence", () => {
@@ -779,6 +1067,56 @@ describe("what a note may rest on", () => {
     expect(by("ok")).toBe("agent");
     expect(by("já recebi o orçamento", "já recebi")).toBe("agent");
     expect(by("já recebi")).toBe("person");
+  });
+
+  it("does not close a note with the sentence that made it, only with a later part of the message", () => {
+    const book = new History();
+    const text = "Me lembre de pagar o fornecedor hoje. Esquece, o fornecedor já foi pago";
+    const said = book.say(text);
+    const promise = "Me lembre de pagar o fornecedor hoje";
+    book.note("Pagar", { kind: "commitment", due: "2026-12-24", quote: promise }, said);
+    const refused = { reason: "source_older", argument: "quote", note: { id: 1 } };
+    for (const quote of [promise, "pagar o fornecedor hoje. Esquece"]) {
+      const request = { noteId: 1, quote, callEventId: 7 };
+      expect(planWithdraw(request, book.context(said)), quote).toMatchObject(refused);
+      expect(planDone(request, book.context(said)), quote).toMatchObject(refused);
+    }
+    const later = { noteId: 1, quote: "Esquece, o fornecedor já foi pago", callEventId: 7 };
+    expect(reasonOf(planWithdraw(later, book.context(said)))).toBe("ok");
+    expect(planDone(later, book.context(said))).toMatchObject({ writes: [{ by: "person" }] });
+  });
+
+  it("closes for her what only the agent had closed, and never the reverse", () => {
+    const book = new History();
+    book.note("Me lembre de pagar o fornecedor", { kind: "commitment", due: "2026-12-31" });
+    const byAgent = (more = {}) =>
+      planDone({ noteId: 1, callEventId: 7, ...more }, context({ notes: book.notes }));
+    book.apply(byAgent());
+    expect(reasonOf(byAgent())).toBe("no_such_note");
+    const page = book.say("O fornecedor foi pago ontem mesmo", fact);
+    const pageWords = { noteId: 1, quote: page.text, callEventId: 7 };
+    expect(reasonOf(planDone(pageWords, book.context(page)))).toBe("no_such_note");
+    book.now += 5 * DAY;
+    const plan = book.withdraw(1, "Não precisa mais pagar o fornecedor, cancela");
+    expect(plan).toMatchObject({
+      targetState: "past",
+      writes: [{ how: "withdrawn", by: "person" }],
+    });
+    expect(book.notes[0].sources.map(({ act }) => act)).toEqual(["create", "close"]);
+    const again = book.say("Já paguei o fornecedor ontem");
+    const request = { noteId: 1, quote: again.text, callEventId: 7 };
+    expect(reasonOf(planDone(request, book.context(again)))).toBe("no_such_note");
+    expect(reasonOf(planWithdraw(request, book.context(again)))).toBe("no_such_note");
+    // A page's commitment that a page closed is not closed over by another page.
+    const other = new History();
+    const offer = other.say("Entregar o relatório na sexta-feira", fact);
+    other.note(offer.text, { kind: "commitment", due: "2026-12-25" }, offer);
+    const off = other.say("A entrega do relatório foi cancelada", fact);
+    const drop = { noteId: 1, quote: off.text };
+    other.apply(planWithdraw(drop, other.context(off)));
+    expect(reasonOf(planWithdraw(drop, other.context(off)))).toBe("no_such_note");
+    other.withdraw(1);
+    expect(other.notes[0].closure).toMatchObject({ by: "person" });
   });
 
   it("begins and ends between words, and never inside a number", () => {
@@ -797,6 +1135,17 @@ describe("what a note may rest on", () => {
     expect(holdsQuote(entry("custa 1.500 reais"), "500 reais")).toBe(false);
     expect(holdsQuote(entry("custa 1,500 reais"), "500 reais")).toBe(false);
     expect(holdsQuote(entry("o prototeto é 40"), "teto é 40")).toBe(false);
+    for (const mark of [" ", "\u00a0", "\u202f", "\u2009", "'", "’"]) {
+      expect(holdsQuote(entry(`o teto é 40${mark}000`), quote), mark).toBe(false);
+      expect(holdsQuote(entry(`custa 1${mark}500 reais`), "500 reais"), mark).toBe(false);
+      expect(holdsQuote(entry(`o teto é 40${mark}000`), `o teto é 40${mark}000`), mark).toBe(true);
+    }
+    expect(holdsQuote(entry("o teto é 40 000 000"), "o teto é 40 000")).toBe(false);
+    expect(holdsQuote(entry("o teto é 40 2027 vem depois"), quote)).toBe(true);
+    // Signs at its own ends: letters may follow, the rest of a number may not.
+    expect(holdsQuote(entry("予算は四十万。期限は金曜"), "予算は四十万。")).toBe(true);
+    expect(holdsQuote(entry("o teto é 40.000"), "o teto é 40.")).toBe(false);
+    expect(holdsQuote(entry("o teto é 40'000"), "o teto é 40'")).toBe(false);
     // The first place is inside a number, the second is not.
     expect(holdsQuote(entry("o teto é 400, digo, o teto é 40"), quote)).toBe(true);
   });
@@ -857,6 +1206,53 @@ describe("an answer to the agent's question", () => {
     expect(holds(question, answer, "não")).toBe(true);
   });
 
+  it("leaves out the longer of two headers that begin alike", () => {
+    const question = ask({ header: "Teto" }, { header: "Teto: 90 mil" });
+    const answer = reply("Teto: 90 mil: agora não");
+    expect(holds(question, answer, "90 mil")).toBe(false);
+    expect(holds(question, answer, "agora não")).toBe(true);
+  });
+
+  it("is to a question that can be quoted as it was written, each part on its own", () => {
+    const question = ask(
+      {
+        header: "Cor",
+        question: 'Usar "azul"?\nSempre?',
+        options: [{ label: "Sim", description: "Em tudo" }],
+      },
+      { header: "Prazo", question: "Sexta?" },
+    );
+    for (const quote of [
+      'Usar "azul"? Sempre?',
+      'Usar "azul"?',
+      "Sempre?",
+      "Cor",
+      "Sexta?",
+      "Sim",
+      "Em tudo",
+    ]) {
+      expect(reasonOf(noted(question, { quote, kind: "fact" })), quote).toBe("ok");
+    }
+    for (const quote of ["question", '"header":"Cor"', "Cor Usar", "Prazo Sexta?"]) {
+      expect(holdsQuote(question, quote), quote).toBe(false);
+    }
+    expect(reasonOf(noted(question, { quote: "azul", kind: "fact" }))).toBe("quote_fragment");
+    const answer = reply("Cor: Sim\nPrazo: Sim");
+    const agreed = (refersToQuote: string) =>
+      noted(
+        answer,
+        { quote: "Sim", refersToId: question.id, refersToQuote },
+        { evidence: { source: answer, refersTo: question, questions: [question] } },
+      );
+    expect(reasonOf(agreed("Sexta?"))).toBe("ok");
+    expect(agreed("azul")).toMatchObject({
+      reason: "quote_fragment",
+      argument: "refers_to_quote",
+    });
+    // An entry that is no list of questions is read as it stands.
+    expect(holdsQuote(entry("{ Usar azul", { key: "prompt:t1:7:q" }), "Usar azul")).toBe(true);
+  });
+
   it("is hers whole when there was one question", () => {
     expect(holds(ask({ header: "Teto" }), reply("Prazo: sexta"), "Prazo: sexta")).toBe(true);
   });
@@ -877,6 +1273,31 @@ describe("an answer to the agent's question", () => {
     const answer = reply("Senha: [secret]\nRegião: sul do país");
     expect(holds(both, answer, "secret")).toBe(false);
     expect(holds(both, answer, "sul do país")).toBe(true);
+  });
+});
+
+describe("the last place of a quotation", () => {
+  it("is where it last begins in the entry's own words, by the notebook's boundaries", () => {
+    const text = "Teto 40.  Não, teto 45. Digo, teto 40 mesmo, não 400";
+    const place = (quote: string, source = entry(text)) => lastPlaceOf(source, quote);
+    expect(place("teto 45")).toBeLessThan(place("teto 40"));
+    expect(place("Teto 40")).toBe(0);
+    expect(place("“teto   45”")).toBe(place("teto 45"));
+    // Not in 400, nor in what Bastion wrote after her words.
+    expect(place("40")).toBe(place("teto 40") + "teto ".length);
+    expect(place("40", entry("Teto 40\n[attached: 40 a 40.csv]"))).toBe(5);
+    expect([place("teto 50"), place(""), place(7 as never)]).toEqual([-1, -1, -1]);
+  });
+
+  it("orders the answers of one entry, and needs their question", () => {
+    const text = JSON.stringify({ questions: [{ header: "Teto" }, { header: "Prazo" }] });
+    const question = { key: "prompt:t1:7:q", text };
+    const answer = entry("Teto: 40 mil\nPrazo: sexta", { key: "prompt:t1:7:a" });
+    const place = (quote: string) => lastPlaceOf(answer, quote, [question]);
+    expect(place("40 mil")).toBeGreaterThan(-1);
+    expect(place("sexta")).toBeGreaterThan(place("40 mil"));
+    expect(place("Prazo")).toBe(-1);
+    expect(lastPlaceOf(answer, "sexta")).toBe(-1);
   });
 });
 
@@ -1085,8 +1506,8 @@ describe("the text and the dates of a note", () => {
 
   it("takes valid local dates only, and keeps them as given", () => {
     const dated = (request: Partial<NoteRequest>) => noted(source, request);
-    expect(writeOf(dated({ from: "2026-12-24 09:30", until: " 2026-12-31 " }))).toMatchObject({
-      validFrom: "2026-12-24T09:30",
+    expect(writeOf(dated({ from: "2026-12-25 09:30", until: " 2026-12-31 " }))).toMatchObject({
+      validFrom: "2026-12-25T09:30",
       validUntil: "2026-12-31",
       due: null,
     });
@@ -1106,6 +1527,42 @@ describe("the text and the dates of a note", () => {
     expect(reasonOf(dated({ due: "2026-12-30" }))).toBe("due_not_allowed");
     expect(reasonOf(dated({ kind: "commitment", due: " " }))).toBe("due_missing");
     expect(reasonOf(dated({ kind: "commitment", due: "2026-12-30" }))).toBe("ok");
+  });
+
+  it("stores no start that is today and has begun", () => {
+    const from = (value: string, zone = ZONE) =>
+      writeOf(noted(source, { from: value }, { zone })).validFrom;
+    expect(["2026-12-24", "2026-12-24T09:30", "2026-12-24T12:00"].map((at) => from(at))).toEqual([
+      null,
+      null,
+      null,
+    ]);
+    expect(["2026-12-23", "2026-12-24T12:01", "2026-12-25"].map((at) => from(at))).toEqual([
+      "2026-12-23",
+      "2026-12-24T12:01",
+      "2026-12-25",
+    ]);
+    // Already the 25th in Tokyo.
+    expect(from("2026-12-25", "Asia/Tokyo")).toBeNull();
+    expect(from("2026-12-24", "Asia/Tokyo")).toBe("2026-12-24");
+  });
+
+  it("refuses a commitment due before it starts", () => {
+    const due = (at: string, from: string) =>
+      noted(source, { kind: "commitment", due: at, from: from });
+    expect(due("2026-12-25", "2027-01-10")).toMatchObject({
+      reason: "due_before_from",
+      argument: "due",
+    });
+    expect(reasonOf(due("2026-12-26T09:00", "2026-12-26T10:00"))).toBe("due_before_from");
+    expect(reasonOf(due("2026-12-26", "2026-12-26T10:00"))).toBe("ok");
+  });
+
+  it("refuses a text that shows nothing", () => {
+    for (const text of ["\u200b\u2060", "\u00ad", "\u3164", "\u2800", "\ufe0f"]) {
+      expect(reasonOf(noted(source, { text }))).toBe("text_empty");
+    }
+    expect(reasonOf(noted(source, { text: "👍\ufe0f" }))).toBe("ok");
   });
 });
 
@@ -1140,7 +1597,9 @@ describe("changing a note", () => {
     "needs the person's words, not older, to %s what she said",
     (how) => {
       expect(reasonOf(attempt(how, [hers], second))).toBe("ok");
-      expect(reasonOf(attempt(how, [hers], first))).toBe("ok");
+      // The sentence it rests on can word it better, and cannot take it out.
+      const itself = how === "replace" ? "ok" : "source_older";
+      expect(reasonOf(attempt(how, [hers], first))).toBe(itself);
       expect(attempt(how, [hers], between)).toMatchObject({
         reason: "person_words_needed",
         note: { id: 1 },
@@ -1159,7 +1618,7 @@ describe("changing a note", () => {
       });
       expect(reasonOf(attempt(how, [hers], same))).toBe("older_source");
       // What rests on something else accepts any source.
-      expect(reasonOf(attempt(how, [theirs], between))).toBe("ok");
+      expect(reasonOf(attempt(how, [theirs], between))).toBe(itself);
       expect(reasonOf(attempt(how, [theirs], first))).toBe("ok");
     },
   );
@@ -1280,6 +1739,26 @@ describe("the consolidator's stricter rules", () => {
       // Not the same words, but only a piece of the sentence.
       "quote_fragment",
     );
+    // Nor in another entry, said before it left.
+    const other = entry("como falei, O teto do projeto é R$ 35 mil", { id: said.id - 60 });
+    entries.push(other);
+    const same = { quote: "O teto do projeto é R$ 35 mil" };
+    const renewed = created({
+      replaces: [1],
+      sources: [{ role: "statement", eventId: later.id, quote: later.text }],
+    });
+    expect(add(other, same, [ceiling, renewed])).toMatchObject({
+      reason: "duplicate_source",
+      note: { id: 1 },
+    });
+    // An earlier operation of the same answer ends it as well.
+    const planning = context({ ...strict(other, [renewed]), notes: book([ceiling], entries) });
+    expect(reasonOf(planNote({ text: "Outro teto", ...same, sourceId: other.id }, planning))).toBe(
+      "duplicate_source",
+    );
+    const after = entry("mudei: O teto do projeto é R$ 35 mil");
+    entries.push(after);
+    expect(reasonOf(add(after, same, [ceiling, renewed]))).toBe("ok");
     const two = entry("O prazo do edital é sexta. O teto do edital é R$ 35 mil");
     entries.push(two);
     const deadline = created({
@@ -1374,6 +1853,21 @@ describe("the search for a quotation", () => {
     expect(await find(text, "fact", others)).toBe(others[1].id);
     expect(await find(`${text}.`, "fact")).toBeNull();
     expect(await find("...", "fact")).toBeNull();
+  });
+
+  it("goes past an entry that holds only a piece, and takes it when no other holds the quotation", async () => {
+    const whole = entry("Teto 40 mil");
+    const piece = entry("Por que Teto 40 mil não aparece?");
+    const newer = entry("E o Teto 40 mil, hein?");
+    const site = page("Teto 40 mil");
+    const find = (entries: MemoryEvent[], quote = "Teto 40 mil", kind: NoteKind = "decision") =>
+      gatherEvidence(reader(entries, 1), { quote, kind }).then(({ source }) => source?.id);
+    expect(await find([whole, piece, newer])).toBe(whole.id);
+    expect(await find([piece, newer])).toBe(newer.id);
+    expect(await find([piece, site], undefined, "fact")).toBe(site.id);
+    // The newest agreement is the one meant, alone in its sentence or not.
+    const [yes, manda] = [entry("sim"), entry("sim, manda")];
+    expect(await find([yes, manda], "sim")).toBe(manda.id);
   });
 
   it("stops after 400 entries, or when told to", async () => {
