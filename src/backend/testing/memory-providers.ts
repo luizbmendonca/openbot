@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { SessionConfig } from "@github/copilot-sdk";
 import type { AgentModelId } from "../../shared/ipc";
@@ -7,6 +7,7 @@ import type { AgentServiceOptions } from "../agent-service";
 import { BASTION_MEMORY_NAMESPACE } from "../memory/memory-tools";
 import { nativeToolCall, nativeToolResult } from "../memory/native-tools";
 import {
+  contextUse,
   type FakeAcpAgent,
   textChunk,
   toolCallChanged,
@@ -21,7 +22,12 @@ import {
   turnText,
   waitFor,
 } from "./agent-service-fakes";
-import { copilotEvent, copilotToolComplete, copilotToolStart } from "./copilot-sdk-fake";
+import {
+  copilotCompaction,
+  copilotEvent,
+  copilotToolComplete,
+  copilotToolStart,
+} from "./copilot-sdk-fake";
 
 /**
  * The four provider fakes behind one script, for tests that ask the same of every provider: a turn
@@ -63,6 +69,8 @@ export interface ScriptedTurn {
   answer?: string;
   /** The turn makes its calls and stays running until it is interrupted. */
   hold?: boolean;
+  /** The provider's program dies after the calls, with the turn still running. */
+  exits?: boolean;
   /** Claude only: the turn fails with this error after its calls, and its `answer` if it has one. */
   fails?: string;
 }
@@ -91,6 +99,8 @@ export interface MemoryProvider {
   model: AgentModelId;
   options: AgentServiceOptions;
   native: NativeTelling;
+  /** The provider compacted the context in the middle of a turn; ACP is only seen to use less. */
+  compaction(id: string): ScriptedTelling[];
   script(turn: ScriptedTurn): Promise<void>;
   /** The text of every turn as Bastion composed it, in order. */
   turnTexts(): Promise<string[]>;
@@ -189,6 +199,9 @@ async function codex(root: string): Promise<MemoryProvider> {
         },
       }),
     },
+    compaction: (id) => [
+      { told: { method: "item/completed", item: { type: "contextCompaction", id } } },
+    ],
     async script(turn) {
       scripts.push(turn);
       const steps = scripts.map((script) => ({
@@ -198,7 +211,9 @@ async function codex(root: string): Promise<MemoryProvider> {
           isTelling(call) ? call : { namespace: BASTION_MEMORY_NAMESPACE, ...call },
         ),
       }));
-      await writeFile(scriptPath, JSON.stringify(steps));
+      // Whole or not at all: another agent's turn may read the script at this moment.
+      await writeFile(`${scriptPath}.next`, JSON.stringify(steps));
+      await rename(`${scriptPath}.next`, scriptPath);
     },
     turnTexts: async () =>
       (await protocolMessages(logPath))
@@ -286,6 +301,10 @@ function claude(root: string): MemoryProvider {
           : { text: String((refusal()?.error as Error | undefined)?.message), success: false },
       );
     }
+    if (step.exits) {
+      client?.emit("exit", new Error("Claude Code exited."));
+      return;
+    }
     if (step.hold) {
       fake.onInterrupt = (interrupted) => {
         if (interrupted !== turnId) return;
@@ -337,6 +356,18 @@ function claude(root: string): MemoryProvider {
         told: nativeToolResult(id, "Bash", output, failed),
       }),
     },
+    // As the adapter tells it: see claude-client.ts.
+    compaction: (id) => [
+      {
+        told: {
+          type: "contextCompaction",
+          id,
+          usedTokens: 195_591,
+          postTokens: 3_428,
+          trigger: "auto",
+        },
+      },
+    ],
     script: async (turn) => {
       scripts.push(turn);
     },
@@ -413,6 +444,7 @@ function copilot(root: string): MemoryProvider {
               success: result?.resultType === "success",
             });
           }
+          if (step.exits) return sdk.exit();
           if (step.hold) return;
           const answer = copilotEvent("assistant.message", {
             messageId: `answer-${sent.length}`,
@@ -442,6 +474,7 @@ function copilot(root: string): MemoryProvider {
         told: copilotToolComplete(id, failed ? { error: output } : { content: output }),
       }),
     },
+    compaction: () => [{ told: copilotCompaction() }],
     script: async (turn) => {
       scripts.push(turn);
     },
@@ -499,6 +532,10 @@ function gemini(root: string): MemoryProvider {
         answers.push({ text: String(error), success: false });
       }
     }
+    if (step.exits) {
+      fake.agent.kill();
+      return "cancelled";
+    }
     if (step.hold) {
       await context.cancelled;
       return "cancelled";
@@ -523,6 +560,7 @@ function gemini(root: string): MemoryProvider {
         }),
       }),
     },
+    compaction: () => [{ told: contextUse(50_000) }, { told: contextUse(9_000) }],
     script: async (turn) => {
       scripts.push(turn);
     },

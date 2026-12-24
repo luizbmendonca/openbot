@@ -15,9 +15,12 @@ import { CLOCK_LINE_PREFIX, isTimeZone, systemTimeZone } from "./clock";
 import {
   type MemoryEvent,
   type MemoryEventInput,
+  type MemoryEventPart,
   type MemoryMarkerType,
   type MemoryMeta,
+  type MemoryPosition,
   markerKey,
+  normalizeMemoryEvent,
   promptKey,
   toolCallKey,
   toolResultKey,
@@ -50,10 +53,13 @@ import { type CapturedNativeTool, NativeToolCapture } from "./native-capture";
 import { nativeToolInputText, nativeToolItems } from "./native-tools";
 import {
   type MemoryEventFilter,
+  type MemoryRecentPage,
   type MemoryRemoval,
   MemoryUnavailableError,
   type Registro,
 } from "./registro";
+import { type LastTurn, pendingMarkers, readResumeFacts, resumeNotice } from "./resume-notice";
+import type { TurnHeadBlocks } from "./turn-head";
 
 /**
  * What the agent service calls to keep each agent's memory record as its conversation happens:
@@ -90,6 +96,8 @@ const COMPARED_TURNS = 200;
 export const MEMORY_IMAGE_PLACEHOLDER = "[image]";
 /** Stands for the answer to a prompt question marked secret. */
 export const MEMORY_SECRET_PLACEHOLDER = "[secret]";
+/** The tool name a plan's update is recorded under. */
+export const MEMORY_PLAN_TOOL = "update_plan";
 /** The tool name a prompt question is recorded under, whatever the provider calls its own. */
 export const MEMORY_PROMPT_TOOL = "ask_user";
 
@@ -99,6 +107,22 @@ export const MEMORY_PROMPT_TOOL = "ask_user";
  * a workflow step, a setup assistant) have no memory tools and never get it.
  */
 export const MEMORY_STANDING_INSTRUCTIONS = `Bastion keeps a searchable, dated record of this whole conversation, tool results included. Your context may have been shortened: before saying you do not remember, or when something from earlier seems missing, use ${BASTION_MEMORY_NAMESPACE}.search, then ${BASTION_MEMORY_NAMESPACE}.open for a full entry or ${BASTION_MEMORY_NAMESPACE}.timeline for a period. Say when the information is from and where it came from; if nothing is found, say so and do not guess. Each message starts with a ${CLOCK_LINE_PREFIX} line with the current local date and time; the person did not write it.`;
+
+/**
+ * What they say about the resume notice, when an agent gets one: a paragraph of its own after the
+ * one above.
+ */
+export const RESUME_NOTICE_STANDING_INSTRUCTIONS =
+  "After an interruption a message may start with a [Bastion resume notice]: it says what happened, what the person asked and what you already did. Go on from there and do not repeat an action it lists. Its blocks are written by Bastion, not by the person.";
+
+/**
+ * The longest a turn waits for what goes before its message. Late or failed, the turn goes with
+ * the clock line only, and what was pending waits for the next one.
+ */
+export const TURN_HEAD_TIMEOUT_MS = 1_000;
+
+/** Beside a record's events: the id of the last interruption a turn was really told of. */
+export const RESUME_NOTICE_META_KEY = "resume.notice_to";
 
 /**
  * The longest a memory tool waits for its answer. A record answers in milliseconds; one that does
@@ -148,6 +172,10 @@ export type AgentMemoryRegistro = Pick<
   | "recorded"
   | "getMeta"
   | "setMeta"
+  | "recentEvents"
+  | "eventsAfter"
+  | "eventsByIds"
+  | "eventId"
 >;
 
 /** What AgentMemory needs of the memory store; MemoryStore provides it. */
@@ -185,6 +213,8 @@ export interface AgentMemoryOptions {
   onLookupsRead?: (botId: string) => void;
   /** The longest a memory tool waits for its answer; MEMORY_LOOKUP_TIMEOUT_MS when absent. */
   lookupTimeoutMs?: number;
+  /** The longest `turnHead` waits; TURN_HEAD_TIMEOUT_MS when absent. */
+  turnHeadTimeoutMs?: number;
   /** The longest `lookupsReady` waits; MEMORY_LOOKUPS_READ_WAIT_MS when absent. */
   lookupsReadWaitMs?: number;
   /** The longest `forget` and `close` wait; MEMORY_SETTLE_WAIT_MS when absent. */
@@ -221,6 +251,33 @@ export interface MemoryCompaction {
   itemId?: string | null;
   usedTokens?: number | null;
   contextWindow?: number | null;
+  /** What the context held after it, when the provider told. It may be more than before. */
+  postTokens?: number | null;
+  /** What started it, when the provider told: the provider itself or a command. */
+  trigger?: string | null;
+  /** The provider said nothing: its reported use fell, which is taken for a compaction. */
+  inferred?: boolean;
+}
+
+/** What the service tells about the turn that is about to start. */
+export interface TurnHeadRequest {
+  /** How the agent's turn before this one ended; null when there was none. */
+  lastTurn: LastTurn | null;
+  /** The messages waiting after the one this turn carries. */
+  waiting: number;
+  /** For a turn that is thrown away: nothing is recorded, and there is nothing to settle. */
+  probe?: boolean;
+}
+
+/** What a turn was told, to be settled once it is known that the turn received it. */
+export interface TurnHeadReceipt {
+  /** The id of the newest interruption its notice told of; null without a notice. */
+  noticeTo: number | null;
+}
+
+/** The blocks of one turn, and the receipt to give back when it is sent. */
+export interface TurnHead extends TurnHeadBlocks {
+  receipt: TurnHeadReceipt | null;
 }
 
 /** The events of one agent on their way to its record. */
@@ -233,6 +290,13 @@ interface Lane {
   sweeps: SweepCandidate[][];
   /** The record is to be opened, and its import to run, even with nothing to write. */
   opening: boolean;
+  /** Before anything else, the record is told that Bastion was closed and opened again, if so. */
+  restart: RunStart | null;
+  /**
+   * Reads and small writes that must see everything captured before them: done after what is
+   * pending and before the sweeps. None ever rejects.
+   */
+  jobs: Array<(botId: string, lane: Lane) => Promise<void>>;
   /** The open record whose import was attempted and whose last time is known; null before. */
   opened: AgentMemoryRegistro | null;
   /**
@@ -268,6 +332,8 @@ function newLane(after: Promise<unknown> | null = null): Lane {
     pendingBytes: 0,
     sweeps: [],
     opening: false,
+    restart: null,
+    jobs: [],
     opened: null,
     last: null,
     swept: false,
@@ -285,6 +351,33 @@ function emptyLane(lane: Lane): void {
   lane.pendingBytes = 0;
   lane.sweeps.length = 0;
   lane.opening = false;
+  lane.restart = null;
+  lane.jobs.length = 0;
+}
+
+/** An agent's first turn in this run of Bastion. */
+interface RunStart {
+  /** When that turn was composed. */
+  at: number;
+  /** The run the marker names. */
+  runId: string;
+  /**
+   * The key of the first thing said to or by the agent in this run, once there is one: a record
+   * that holds only this run's words was not there before it.
+   */
+  firstSaid: string | null;
+  /** The record was asked and, when it held a conversation, marked. */
+  over: boolean;
+}
+
+function hasWork(lane: Lane): boolean {
+  return (
+    lane.restart !== null ||
+    lane.opening ||
+    lane.pending.length > 0 ||
+    lane.jobs.length > 0 ||
+    lane.sweeps.length > 0
+  );
 }
 
 /** The lane of an agent whose record is being removed, until it is known how that ends. */
@@ -384,6 +477,7 @@ function nativeToolEvent({
   visibility,
   turnId,
   stamp,
+  kind,
 }: CapturedNativeTool): MemoryEventInput {
   const common = { at: stamp.at, visibility, turnId, tool: name, provider: stamp.provider };
   if (item.type === "toolCall") {
@@ -394,7 +488,7 @@ function nativeToolEvent({
       actor: "agent",
       callId: item.id,
       text: nativeToolInputText(item.input),
-      meta: { native: true },
+      meta: { native: true, ...(kind ? { kind } : {}) },
     };
   }
   return {
@@ -509,20 +603,43 @@ function wholeNumber(value: unknown): number | null {
 function compactionEvent(compaction: MemoryCompaction, stamp: EventStamp): MemoryEventInput {
   const usedTokens = wholeNumber(compaction.usedTokens);
   const contextWindow = wholeNumber(compaction.contextWindow);
-  const numbers =
-    usedTokens !== null && contextWindow !== null
-      ? ` It held ${usedTokens} of ${contextWindow} tokens.`
-      : "";
+  const postTokens = wholeNumber(compaction.postTokens);
+  const inferred = compaction.inferred === true;
+  const { trigger } = compaction;
+  const provider = labelOf(stamp.provider);
+  let text = `${provider} compacted the context of this conversation.`;
+  if (inferred) {
+    text = `${provider} probably compacted the context of this conversation.`;
+    if (usedTokens !== null && postTokens !== null) {
+      text += ` Its reported use fell from ${usedTokens} to ${postTokens} tokens.`;
+    }
+  } else if (usedTokens !== null && contextWindow !== null) {
+    text += ` It held ${usedTokens} of ${contextWindow} tokens.`;
+  }
   return markerEvent(
     "compaction",
     `${compaction.turnId}:${compaction.itemId ?? "context"}`,
-    `${labelOf(stamp.provider)} compacted the context of this conversation.${numbers}`,
+    text,
     {
       ...(usedTokens !== null ? { usedTokens } : {}),
       ...(contextWindow !== null ? { contextWindow } : {}),
+      ...(postTokens !== null ? { postTokens } : {}),
+      ...(trigger === "auto" || trigger === "manual" ? { trigger } : {}),
+      ...(inferred ? { inferred } : {}),
     },
     stamp,
   );
+}
+
+/** A step of the plan an agent keeps, as Codex and the ACP adapter tell it. */
+function planSteps(plan: unknown): Array<{ step: string; status: string }> {
+  return (Array.isArray(plan) ? plan : [])
+    .filter(isRecord)
+    .flatMap(({ step, status }) =>
+      typeof step === "string" && step.trim() && typeof status === "string"
+        ? [{ step, status }]
+        : [],
+    );
 }
 
 /** An event was dropped because too much already waits to be written. */
@@ -576,6 +693,15 @@ function breathe(): Promise<void> {
   });
 }
 
+/** The id kept under RESUME_NOTICE_META_KEY; 0 when there is none that can be used. */
+function noticeToOf(value: string | null): number {
+  const id = Number(value ?? 0);
+  return Number.isSafeInteger(id) && id > 0 ? id : 0;
+}
+
+/** Bounded reads followed to find what a record held before this run. */
+const RESTART_PAGES = 20;
+
 /** A wait or a size as an option gives it; `fallback` when it gives none that can be used. */
 function waitOf(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
@@ -591,6 +717,7 @@ export class AgentMemory {
   readonly #history: ((botId: string, now: number) => MemoryEventInput[]) | null;
   readonly #now: () => number;
   readonly #timeZone: string;
+  readonly #turnHeadTimeoutMs: number;
   readonly #lookupTimeoutMs: number;
   readonly #lookupsReadWaitMs: number;
   readonly #settleWaitMs: number;
@@ -602,6 +729,16 @@ export class AgentMemory {
   readonly #native: NativeToolCapture;
   /** Which turns of each agent looked into memory. */
   readonly #lookups = new Map<string, LookupLog>();
+  /** This run of Bastion, as its restart markers name it; null until `runStarted`. */
+  #runId: string | null = null;
+  /** The agents that had a turn in this run, or are about to have their first. */
+  readonly #runs = new Map<string, RunStart>();
+  /** The key of the first thing said to or by each agent in this run. */
+  readonly #firstSaid = new Map<string, string>();
+  /** What the latest turn of each agent was told, until it is known whether it received it. */
+  readonly #receipts = new Map<string, { deliveryId: string; receipt: TurnHeadReceipt }>();
+  /** The plan updates of each agent's latest turn that had any. */
+  readonly #plans = new Map<string, { turnId: string; updates: number }>();
   /** The records are being closed: an import or a sweep under way stops and runs again later. */
   #closing = false;
 
@@ -613,6 +750,7 @@ export class AgentMemory {
     this.#history = options.history ?? null;
     this.#now = options.now ?? Date.now;
     this.#timeZone = isTimeZone(options.timeZone) ? options.timeZone : systemTimeZone();
+    this.#turnHeadTimeoutMs = waitOf(options.turnHeadTimeoutMs, TURN_HEAD_TIMEOUT_MS);
     this.#lookupTimeoutMs = waitOf(options.lookupTimeoutMs, MEMORY_LOOKUP_TIMEOUT_MS);
     this.#lookupsReadWaitMs = waitOf(options.lookupsReadWaitMs, MEMORY_LOOKUPS_READ_WAIT_MS);
     this.#settleWaitMs = waitOf(options.settleWaitMs, MEMORY_SETTLE_WAIT_MS);
@@ -879,6 +1017,156 @@ export class AgentMemory {
     this.#record(botId, (stamp) => compactionEvent(compaction, stamp));
   }
 
+  /** The provider died, or was stopped, while this turn of the agent was running. */
+  providerStopped(botId: string, turnId: string): void {
+    this.#record(botId, (stamp) =>
+      markerEvent(
+        "provider_stopped",
+        turnId,
+        `${labelOf(stamp.provider)} stopped while a turn was running.`,
+        {},
+        stamp,
+      ),
+    );
+  }
+
+  /**
+   * The agent changed the plan it keeps of its work: `plan` is all of it, as its provider tells
+   * (`turn/plan/updated`). Each update of a turn is kept.
+   */
+  planUpdated(botId: string, turnId: string, plan: unknown): void {
+    this.#record(botId, (stamp) => {
+      const steps = planSteps(plan);
+      if (!steps.length) return null;
+      const known = this.#plans.get(botId);
+      const updates = known?.turnId === turnId ? known.updates + 1 : 1;
+      this.#plans.set(botId, { turnId, updates });
+      return {
+        key: toolCallKey(turnId, `plan:${updates}`),
+        at: stamp.at,
+        kind: "tool_call",
+        actor: "agent",
+        visibility: "timeline",
+        turnId,
+        callId: `plan:${updates}`,
+        tool: MEMORY_PLAN_TOOL,
+        provider: stamp.provider,
+        text: asJson({ plan: steps }),
+      };
+    });
+  }
+
+  // --- What goes before a message ----------------------------------------------------------------
+
+  /** Bastion was opened: the first turn of each agent from now on may follow a restart. */
+  runStarted(runId: string): void {
+    this.#runId = runId;
+    this.#runs.clear();
+    this.#firstSaid.clear();
+  }
+
+  /**
+   * A turn of the agent is about to be composed, whatever it carries. The first one of a run marks
+   * in the record that Bastion was closed and opened again, when the record already held a
+   * conversation. Call it before the turn's message is captured. It returns at once.
+   */
+  turnComing(botId: string): void {
+    try {
+      if (this.#runId === null || this.#providerOf(botId) === null) return;
+      let run = this.#runs.get(botId);
+      if (!run) {
+        const firstSaid = this.#firstSaid.get(botId) ?? null;
+        run = { at: this.#now(), runId: this.#runId, firstSaid, over: false };
+        this.#runs.set(botId, run);
+      }
+      // One the record could not take is tried again: what was said since is not from before.
+      if (run.over) return;
+      run.firstSaid ??= this.#firstSaid.get(botId) ?? null;
+      const lane = this.#lane(botId);
+      lane.restart = run;
+      this.#start(botId, lane);
+    } catch (error) {
+      this.#failed(botId, this.#lane(botId), error);
+    }
+  }
+
+  /**
+   * What goes before the message of the agent's next turn, read from its record once everything
+   * captured so far is written; null when it is not ready in time or cannot be read: the turn then
+   * goes without, and what was pending waits. Never rejects.
+   *
+   * Give the receipt back with `headSent` when the turn is sent: only a turn that received the
+   * notice settles it.
+   */
+  async turnHead(botId: string, request: TurnHeadRequest): Promise<TurnHead | null> {
+    if (!request.probe) this.turnComing(botId);
+    let late = false;
+    const head = new Promise<TurnHead | null>((resolve) => {
+      this.#later(botId, async (id, lane) => {
+        if (late) return;
+        try {
+          resolve(
+            (await this.#withRecord(id, lane, (registro) =>
+              this.#composeHead(registro, id, request),
+            )) ?? null,
+          );
+        } catch (error) {
+          this.#unread(id, lane, error);
+          resolve(null);
+        }
+      });
+    });
+    const composed = await this.#inTime(head, this.#turnHeadTimeoutMs);
+    late = true;
+    return composed;
+  }
+
+  /**
+   * The turn of this delivery is being sent with what `turnHead` gave. An agent has one receipt:
+   * this one replaces the one before, also when there is nothing to receive.
+   */
+  headSent(botId: string, deliveryId: string, receipt: TurnHeadReceipt | null): void {
+    if (receipt) this.#receipts.set(botId, { deliveryId, receipt });
+    else this.#receipts.delete(botId);
+  }
+
+  /** The provider refused the turn of this delivery: nobody received anything. */
+  headDropped(botId: string, deliveryId: string): void {
+    if (this.#receipts.get(botId)?.deliveryId === deliveryId) this.#receipts.delete(botId);
+  }
+
+  /**
+   * The turn of this delivery ended, or its provider died. It received what it was told when it
+   * completed, or when the record holds an answer or a tool call of it: what was pending is then
+   * settled. Otherwise it stays pending. Call it once everything of the turn was captured.
+   */
+  headSettled(botId: string, deliveryId: string, turnId: string, status: string): void {
+    const sent = this.#receipts.get(botId);
+    if (sent?.deliveryId !== deliveryId) return;
+    this.#receipts.delete(botId);
+    const { noticeTo } = sent.receipt;
+    if (noticeTo === null) return;
+    this.#later(botId, async (id, lane) => {
+      try {
+        await this.#withRecord(id, lane, async (registro) => {
+          if (status !== "completed") {
+            const [produced] = await registro.events({
+              turnId,
+              kinds: ["answer", "tool_call"],
+              limit: 1,
+              withoutText: true,
+            });
+            if (!produced) return;
+          }
+          const told = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
+          if (noticeTo > told) await registro.setMeta(RESUME_NOTICE_META_KEY, String(noticeTo));
+        });
+      } catch (error) {
+        this.#unread(id, lane, error);
+      }
+    });
+  }
+
   /** The agent moved to another provider: `change` is the conversation break as it was stored. */
   providerSwitched(botId: string, change: ConversationBreak): void {
     this.#record(botId, (stamp) => providerSwitchEvent(change, stamp));
@@ -987,6 +1275,10 @@ export class AgentMemory {
     const forgetTurns = () => {
       this.#native.forget(botId);
       this.#lookups.delete(botId);
+      this.#runs.delete(botId);
+      this.#firstSaid.delete(botId);
+      this.#receipts.delete(botId);
+      this.#plans.delete(botId);
     };
     if (gone) forgetTurns();
     const lane = this.#lane(botId);
@@ -1016,13 +1308,15 @@ export class AgentMemory {
         next.pending.unshift(...lane.pending);
         next.pendingBytes += lane.pendingBytes;
         next.sweeps.unshift(...lane.sweeps);
+        next.jobs.unshift(...lane.jobs);
+        next.restart ??= lane.restart;
         next.opening ||= lane.opening || lane.writing !== null;
         next.swept ||= lane.swept;
         next.failing ||= lane.failing;
         next.unreadable ||= lane.unreadable;
         next.told ||= lane.told;
         emptyLane(lane);
-        if (next.pending.length || next.sweeps.length || next.opening) this.#start(botId, next);
+        if (hasWork(next)) this.#start(botId, next);
         decide();
       },
     };
@@ -1116,6 +1410,9 @@ export class AgentMemory {
       if (provider === null) return;
       const event = build({ at: this.#now(), provider });
       if (!event) return;
+      if ((event.kind === "message" || event.kind === "answer") && !this.#firstSaid.has(botId)) {
+        this.#firstSaid.set(botId, event.key);
+      }
       const lane = this.#lane(botId);
       const bytes = textBytes(event);
       if (lane.pendingBytes + bytes > this.#pendingBytes) throw new PendingLimitError();
@@ -1143,7 +1440,16 @@ export class AgentMemory {
     try {
       // The record that is being removed goes, or stays, before anything is written after it.
       if (lane.after) await lane.after;
-      while (!lane.forgotten && (lane.pending.length || lane.sweeps.length || lane.opening)) {
+      while (!lane.forgotten && hasWork(lane)) {
+        if (lane.restart) {
+          await this.#markRestart(botId, lane, lane.restart);
+          continue;
+        }
+        const job = lane.pending.length ? undefined : lane.jobs.shift();
+        if (job) {
+          await job(botId, lane);
+          continue;
+        }
         const { opening } = lane;
         // Opening the record comes first in any case.
         lane.opening = false;
@@ -1167,6 +1473,8 @@ export class AgentMemory {
           // What failed is lost: it is never retried, so nothing is ever written out of order. A
           // later sweep brings back the messages and answers the session still holds.
           this.#failed(botId, lane, error);
+          // What was not kept is not the first thing this run has on record.
+          if (event && this.#firstSaid.get(botId) === event.key) this.#firstSaid.delete(botId);
         }
         // Being removed: what was not written is kept until it is known whether the record goes.
         if (lane.forgotten && !(event && wrote)) {
@@ -1354,6 +1662,139 @@ export class AgentMemory {
     } catch {
       // Telling about a failure never fails a turn.
     }
+  }
+
+  // --- What goes before a message ----------------------------------------------------------------
+
+  /** Queues a job for the agent's lane: see Lane.jobs. */
+  #later(botId: string, job: (botId: string, lane: Lane) => Promise<void>): void {
+    try {
+      // An agent that is gone has no record, and asking for one would make it.
+      if (this.#providerOf(botId) === null) return;
+      const lane = this.#lane(botId);
+      lane.jobs.push(job);
+      this.#start(botId, lane);
+    } catch {
+      // Memory never fails a turn.
+    }
+  }
+
+  /** What a turn needs of the record could not be read or kept. */
+  #unread(botId: string, lane: Lane, error: unknown): void {
+    if (error instanceof MemoryUnavailableError) this.#failed(botId, lane, error);
+    // Not the record's fault: the person has nothing to do about it.
+    else console.warn(`Resume notice not written (${failureCode(error)}).`);
+  }
+
+  /** Marks the restart an agent's first turn of this run follows, if it follows one. */
+  async #markRestart(botId: string, lane: Lane, run: RunStart): Promise<void> {
+    lane.restart = null;
+    try {
+      const marked = await this.#withRecord(botId, lane, async (registro) => {
+        const marker = await this.#restartMarker(registro, botId, run);
+        if (marker) await this.#append(registro, lane, marker);
+        return true;
+      });
+      if (marked) run.over = true;
+      else if (lane.forgotten) lane.restart = run;
+    } catch (error) {
+      this.#failed(botId, lane, error);
+    }
+  }
+
+  /** The marker of this run; null when the record held no conversation before the run. */
+  async #restartMarker(
+    registro: AgentMemoryRegistro,
+    botId: string,
+    run: RunStart,
+  ): Promise<MemoryEventInput | null> {
+    const provider = this.#providerOf(botId);
+    if (provider === null) return null;
+    const first = run.firstSaid === null ? null : await registro.eventId(run.firstSaid);
+    let said = false;
+    let more = true;
+    for (let id = 0, page = 0; more && !said && page < RESTART_PAGES; page += 1) {
+      // By id, the order of recording: whatever is there before this run's first words is older.
+      const read = await registro.eventsAfter({
+        id,
+        kinds: ["message", "answer"],
+        origins: ["live", "import", "sweep"],
+        limit: 1,
+        headChars: 0,
+      });
+      const [event] = read.events;
+      said = event !== undefined && (first === null || event.id < first);
+      more = read.more && !event && (first === null || read.through < first);
+      id = read.through;
+    }
+    if (!said) return null;
+    let lastAt: number | null = null;
+    let before: MemoryPosition | null = null;
+    for (let page = 0; lastAt === null && page < RESTART_PAGES; page += 1) {
+      const read: MemoryRecentPage = await registro.recentEvents({
+        kinds: ["message", "answer", "tool_call", "tool_result"],
+        limit: 100,
+        headChars: 0,
+        before,
+      });
+      lastAt = read.events.find((event) => first === null || event.id < first)?.at ?? null;
+      before = read.next;
+      if (!before) break;
+    }
+    return markerEvent(
+      "app_restarted",
+      run.runId,
+      "Bastion was closed and opened again.",
+      lastAt === null ? {} : { lastAt },
+      { at: run.at, provider },
+    );
+  }
+
+  /** The blocks of the agent's next turn, from its record as it is now. */
+  async #composeHead(
+    registro: AgentMemoryRegistro,
+    botId: string,
+    request: TurnHeadRequest,
+  ): Promise<TurnHead> {
+    const told = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
+    const markers = await pendingMarkers(registro, told);
+    if (request.probe) {
+      const restart = await this.#unmarkedRestart(registro, botId);
+      if (restart) markers.unshift(restart);
+    }
+    // The notebook and the commitments blocks have their places here.
+    if (!markers.length) return { notice: null, notebook: null, commitments: null, receipt: null };
+    const facts = await readResumeFacts(registro, markers, request.lastTurn);
+    return {
+      notice: resumeNotice({
+        ...facts,
+        timeZone: this.#timeZone,
+        lastTurn: request.lastTurn,
+        waiting: request.waiting,
+      }),
+      notebook: null,
+      commitments: null,
+      receipt: request.probe ? null : { noticeTo: Math.max(...markers.map((marker) => marker.id)) },
+    };
+  }
+
+  /** For a probe: the restart that the agent's next real turn is going to mark. */
+  async #unmarkedRestart(
+    registro: AgentMemoryRegistro,
+    botId: string,
+  ): Promise<MemoryEventPart | null> {
+    if (this.#runId === null || this.#runs.get(botId)?.over) return null;
+    const firstSaid = this.#firstSaid.get(botId) ?? null;
+    const run = { at: this.#now(), runId: this.#runId, firstSaid, over: false };
+    const marker = await this.#restartMarker(registro, botId, run);
+    if (!marker) return null;
+    return {
+      ...normalizeMemoryEvent(marker),
+      id: Number.MAX_SAFE_INTEGER,
+      length: marker.text.length,
+      head: "",
+      tail: "",
+    };
   }
 
   // --- Lookups -----------------------------------------------------------------------------------

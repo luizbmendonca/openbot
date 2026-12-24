@@ -577,9 +577,11 @@ describe.sequential("AgentService native tools in memory", () => {
     expect(provider.acp?.requests.map((request) => request.method)).toContain("session/load");
     const after = await recordAfterStop(second);
     expect(tools(after)).toEqual(before);
-    expect(after.filter((event) => event.kind === "marker").at(-1)?.meta.marker).toBe(
+    const marks = after.filter((event) => event.kind === "marker");
+    expect(marks.map((event) => event.meta.marker).slice(-2)).toEqual([
       "session_resumed",
-    );
+      "app_restarted",
+    ]);
   });
 
   it("marks each ACP session that replaced a lost one", async () => {
@@ -596,10 +598,13 @@ describe.sequential("AgentService native tools in memory", () => {
     }
     expect(bastion.store.find("chief")?.threadId).toBe(threadId);
     const marks = (await recordAfterStop(bastion)).filter((event) => event.kind === "marker");
+    const restarted = { marker: "app_restarted", lastAt: expect.any(Number) };
     expect(marks.map((event) => event.meta)).toEqual([
       { marker: "session_started", threadId },
       { marker: "session_replaced", threadId: "session-2", previousThreadId: "session-1" },
+      restarted,
       { marker: "session_replaced", threadId: "session-3", previousThreadId: "session-2" },
+      restarted,
     ]);
   });
 });

@@ -146,8 +146,11 @@ import {
   MEMORY_STANDING_INSTRUCTIONS,
   MEMORY_UNAVAILABLE_CODE,
   MEMORY_UNAVAILABLE_TEXT,
+  RESUME_NOTICE_STANDING_INSTRUCTIONS,
+  type TurnHead,
+  type TurnHeadRequest,
 } from "./memory/agent-memory";
-import { isTimeZone, systemTimeZone, withClockLine } from "./memory/clock";
+import { isTimeZone, systemTimeZone } from "./memory/clock";
 import type { MemoryEvent, MemoryEventInput } from "./memory/events";
 import {
   type HistoryNames,
@@ -163,6 +166,7 @@ import {
   MEMORY_TOOL_UNAVAILABLE_TEXT,
 } from "./memory/memory-tools";
 import type { MemoryEventFilter } from "./memory/registro";
+import { composeTurnHead, isCommandText } from "./memory/turn-head";
 import { ProbeBridge } from "./probe-bridge";
 import {
   type AccountRateLimitResult,
@@ -334,6 +338,9 @@ const EXTERNAL_EFFECT_TOOLS = new Set([
 /** Turns whose external tool calls the in-flight journal keeps at most. */
 const TOOL_JOURNAL_LIMIT = 200;
 
+/** How often a turn that is starting follows its agent to another provider. */
+const START_ATTEMPTS = 3;
+
 const CONTEXT_COMPACTION_THRESHOLD = 0.8;
 const CONTEXT_COMPACTION_TIMEOUT_MS = 120_000;
 /**
@@ -503,8 +510,18 @@ export interface AgentServiceOptions {
    * `search` (the default): the memory tools, the paragraph of its instructions that tells about
    * them, the clock line at the head of each turn, and the line its conversation shows when it
    * looked into memory. `off`: none of that. The conversation is recorded in both.
+   *
+   * Each of the others is on when absent, and all are off in mode `off`. `notice`: after an
+   * interruption the agent's next turn starts with a notice of what happened and what was done,
+   * and its instructions say so. `notebook`: the agent's notes with validity; not built yet.
+   * `consolidator`: notes proposed outside the conversation, which needs `notebook`; not built yet.
    */
-  memory?: { mode?: "search" | "off" };
+  memory?: {
+    mode?: "search" | "off";
+    notice?: boolean;
+    notebook?: boolean;
+    consolidator?: boolean;
+  };
   /**
    * The clock of memory, in epoch milliseconds: the times the record keeps, the clock line of each
    * turn, the periods the memory tools read and what `currentTime/read` answers. `Date.now` when
@@ -529,6 +546,25 @@ export interface AgentServiceOptions {
    * that is nearly full. Bastion itself never sets it.
    */
   contextCompaction?: false;
+  /**
+   * Test seam (scripts/memory-port): told of what Bastion puts before a message, each time it
+   * composes it. What it throws is ignored. Bastion itself never sets it.
+   */
+  observeMemory?: (event: MemoryObservation) => void;
+}
+
+/** Test seam: see AgentServiceOptions.observeMemory. */
+export interface MemoryObservation {
+  kind: "head";
+  botId: string;
+  /** The delivery the turn carries; null when there is none. */
+  deliveryId: string | null;
+  /** Given in the middle of a turn, not at its head. */
+  midTurn: boolean;
+  /** The text of each block the agent got, or null. */
+  notice: string | null;
+  notebook: string | null;
+  commitments: string | null;
 }
 
 /** Test seam: one message between Bastion and a provider. See AgentServiceOptions.observe. */
@@ -691,6 +727,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #memory: AgentMemory;
   /** Agents and standalone threads have the memory tools: false in mode `off`. */
   readonly #memorySearch: boolean;
+  /** After an interruption the agent's next turn starts with a notice of it. */
+  readonly #resumeNotice: boolean;
   /** Serves the memory tools to the Codex sessions started without them: see `#memoryServers`. */
   readonly #memoryBridge = new LoopbackMcpBridge();
   /** The route of each of those sessions, by thread. */
@@ -761,6 +799,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #awaitingRecovery = new Set<string>();
   /** Deliveries this session began to start; never "restored at launch". */
   readonly #startedDeliveries = new Set<string>();
+  /** Deliveries whose turn waits for what memory puts before it: nothing was sent yet. */
+  readonly #readingHead = new Set<string>();
   readonly #restartTimers = new Map<AgentProvider, NodeJS.Timeout>();
   #models = structuredClone(FALLBACK_MODELS);
   #research: ResearchBridge | null = null;
@@ -791,6 +831,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #observe: ((traffic: ProviderTraffic) => void) | null;
   readonly #extraTools: ExtraTools | null;
   readonly #contextCompaction: boolean;
+  readonly #observeMemory: ((event: MemoryObservation) => void) | null;
   #probes: ProbeBridge | null = null;
   /** The session `dropSession` dropped, by agent and provider, until a new one replaces it. */
   readonly #droppedSessions = new Map<string, string>();
@@ -821,6 +862,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#mailbox = mailbox;
     this.#conversationLog = new ConversationLogStore(store.userDataPath);
     this.#memorySearch = options.memory?.mode !== "off";
+    this.#resumeNotice = this.#memorySearch && options.memory?.notice !== false;
+    this.#observeMemory = options.observeMemory ?? null;
     this.#clock = memoryClock(options.clock);
     this.#timeZone = isTimeZone(options.timeZone) ? options.timeZone : systemTimeZone();
     this.#memory = new AgentMemory(new MemoryStore(store.userDataPath), {
@@ -1585,6 +1628,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#connections.initialize(),
     ]);
     this.#initialized = true;
+    this.#memory.runStarted(randomUUID());
     // Not waited for: what agents said before they had a memory record becomes searchable while
     // Bastion starts and works as usual.
     void this.#importMemoryHistories();
@@ -2193,7 +2237,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   /**
    * Ends, as interrupted, an agent's deliveries this session is starting while their provider is
-   * still connecting: nothing was sent yet, and #startDelivery sees they ended and sends nothing.
+   * still connecting, or while memory is read for them: nothing was sent yet, and #startDelivery
+   * sees they ended and sends nothing.
    */
   async #settleAgentPendingStarts(botId: string): Promise<number> {
     let settled = 0;
@@ -2208,7 +2253,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       )
         continue;
       const owner = this.#store.list().find((bot) => bot.id === botId);
-      if (owner && this.#clientForBot(owner)) continue;
+      if (owner && this.#clientForBot(owner) && !this.#readingHead.has(delivery.id)) continue;
       if (await this.#settleInterrupted(context, STOPPED_BEFORE_START_REASON)) settled += 1;
     }
     return settled;
@@ -2519,10 +2564,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             ...this.#memoryTools(),
             ...(this.#extraTools?.namespaces ?? []),
           ],
-          text:
-            this.#memorySearch && !asked.startsWith("/")
-              ? withClockLine(asked, this.#clock(), this.#timeZone)
-              : asked,
+          // Composed as the agent's next turn would be; nothing of it is settled.
+          text: this.#withTurnHead(
+            asked,
+            this.#resumeNotice && !isCommandText(text)
+              ? await this.#memory.turnHead(botId, { ...this.#turnHeadRequest(botId), probe: true })
+              : null,
+          ),
         };
       },
       lookUp: (botId, call) => {
@@ -2738,6 +2786,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       base,
       this.#research ? RESEARCH_ROUTE_INSTRUCTIONS : null,
       this.#memorySearch ? MEMORY_STANDING_INSTRUCTIONS : null,
+      this.#resumeNotice ? RESUME_NOTICE_STANDING_INSTRUCTIONS : null,
     ]
       .filter((part) => part !== null)
       .join("\n");
@@ -3861,12 +3910,29 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#emitQueue(delivery.recipientBotId);
       // The recipient may not exist yet: getOrCreate creates it.
       if (!stillStarting(false)) return;
-      const bot = await this.#store.getOrCreate(delivery.recipientBotId);
-      await this.ensureProvider(providerForBot(bot), { implicit: true });
-      if (!stillStarting()) return;
-      const client = this.#requireReadyClient(providerForBot(bot));
-      const threadId = await this.#ensureThread(bot, client);
-      if (!stillStarting()) return;
+      // A message that is a command goes as it is, with nothing before it.
+      const command =
+        delivery.sender.kind === "user" &&
+        !delivery.replyToMessageId &&
+        isCommandText(delivery.text);
+      let bot = await this.#store.getOrCreate(delivery.recipientBotId);
+      let client: AgentClient;
+      let threadId: string;
+      let head: TurnHead | null;
+      for (let attempt = 1; ; attempt += 1) {
+        await this.ensureProvider(providerForBot(bot), { implicit: true });
+        if (!stillStarting()) return;
+        client = this.#requireReadyClient(providerForBot(bot));
+        threadId = await this.#ensureThread(bot, client);
+        if (!stillStarting()) return;
+        // Read once the session is there: one that was lost has just been told to memory.
+        head = await this.#nextTurnHead(bot.id, delivery.id, command);
+        if (!stillStarting()) return;
+        const present = this.#store.find(bot.id);
+        if (!present || present.threadId === threadId || attempt === START_ATTEMPTS) break;
+        // The agent moved to another provider meanwhile: the turn, and what it is told, are there.
+        bot = present;
+      }
       const snapshot = this.#ensureSnapshot(bot.id, threadId);
       if (snapshot.activeTurnId) {
         const ended = await this.#markTerminal(
@@ -3943,9 +4009,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       // Every turn says what time it is where the person is. The agent alone reads that line:
       // the conversation, its log, the transcripts and memory keep the message without it. A text
       // that starts with "/" goes as it is: it may be a command of the provider's own, which only
-      // runs when the message starts with it.
-      if (this.#memorySearch && !text.startsWith("/"))
-        text = withClockLine(text, this.#clock(), this.#timeZone);
+      // runs when the message starts with it. Between the two stands what the agent needs to go on
+      // after an interruption.
+      text = this.#withTurnHead(text, head, { botId: bot.id, deliveryId: delivery.id });
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       for (const attachment of managedAttachments) {
         input.push(
@@ -3981,6 +4047,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         senderName:
           delivery.sender.kind === "bot" ? this.#store.find(delivery.sender.botId)?.name : null,
       });
+      // Before the request: the turn may end before its answer is dealt with.
+      this.#memory.headSent(bot.id, delivery.id, head?.receipt ?? null);
       const response = await this.#requestWithArchivedThreadRecovery<TurnResponse>(
         bot,
         client,
@@ -4033,6 +4101,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         );
         return;
       }
+      this.#memory.headDropped(delivery.recipientBotId, delivery.id);
       // The provider let go of a session it had open: the next message resumes it, or replaces it
       // when it is really gone.
       const threadId = this.#store.find(delivery.recipientBotId)?.threadId;
@@ -4061,6 +4130,74 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#reportTurnResult(context, "failed", null);
       this.#scheduleDrain(delivery.recipientBotId);
     }
+  }
+
+  /**
+   * What goes before the message of an agent's next turn: null when nothing does, and for a
+   * `command`. The first turn of a run marks a restart in memory whatever it carries.
+   */
+  async #nextTurnHead(
+    botId: string,
+    deliveryId: string,
+    command: boolean,
+  ): Promise<TurnHead | null> {
+    this.#memory.turnComing(botId);
+    if (!this.#resumeNotice || command) return null;
+    this.#readingHead.add(deliveryId);
+    try {
+      return await this.#memory.turnHead(botId, this.#turnHeadRequest(botId, deliveryId));
+    } finally {
+      this.#readingHead.delete(deliveryId);
+    }
+  }
+
+  /** What the mailbox tells the notice: how the agent's last turn ended, and what still waits. */
+  #turnHeadRequest(botId: string, deliveryId: string | null = null): TurnHeadRequest {
+    const others = this.#mailbox
+      .listQueue(botId)
+      .deliveries.filter((delivery) => delivery.id !== deliveryId);
+    const last = others.findLast(
+      ({ status, turnId }) =>
+        status !== "queued" &&
+        status !== "cancelled" &&
+        // Its turn never began: the provider refused it.
+        !(status === "failed" && turnId === null),
+    );
+    return {
+      lastTurn: last
+        ? {
+            turnId: last.turnId,
+            ended:
+              last.status === "completed" || last.status === "failed" ? last.status : "interrupted",
+          }
+        : null,
+      waiting: others.filter((delivery) => delivery.status === "queued").length,
+    };
+  }
+
+  /** The text with the clock line and the blocks of its turn; as it is in memory mode `off`. */
+  #withTurnHead(
+    text: string,
+    head: TurnHead | null,
+    turn?: { botId: string; deliveryId: string },
+  ): string {
+    if (!this.#memorySearch || isCommandText(text)) return text;
+    if (turn && this.#observeMemory) {
+      const { notice = null, notebook = null, commitments = null } = head ?? {};
+      try {
+        this.#observeMemory({
+          kind: "head",
+          ...turn,
+          midTurn: false,
+          notice,
+          notebook,
+          commitments,
+        });
+      } catch {
+        // A test that watches never changes what it watches.
+      }
+    }
+    return composeTurnHead(text, this.#clock(), this.#timeZone, head);
   }
 
   /** Reads one provider's models; the others' entries stay as they were last read. */
@@ -4606,12 +4743,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const itemId = getString(item, "id");
         if (item.type === "contextCompaction") {
           if (notification.method === "item/completed") {
+            // The provider's own numbers, when it tells them; Codex's come with its token usage.
             const budget = this.#contextBudgets.get(threadId);
             this.#memory.compacted(botId, {
               turnId,
               itemId,
-              usedTokens: budget?.usedTokens,
+              usedTokens: finiteNumberOrNull(item.usedTokens) ?? budget?.usedTokens,
               contextWindow: budget?.contextWindow,
+              postTokens: finiteNumberOrNull(item.postTokens),
+              trigger: getString(item, "trigger"),
+              inferred: item.inferred === true,
             });
             this.#markContextCompacted(threadId);
           }
@@ -4624,6 +4765,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           item as ThreadItem,
           notification.method === "item/completed",
         );
+        return;
+      }
+      case "turn/plan/updated": {
+        const turnId = getString(params, "turnId");
+        if (!botId || !turnId) return;
+        this.#memory.planUpdated(botId, turnId, isRecord(params) ? params.plan : null);
         return;
       }
       case "item/agentMessage/delta": {
@@ -4800,6 +4947,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#memory.answer(botId, turnId, message);
     }
     const delivery = this.#mailbox.findDeliveryByTurn(turnId);
+    // Everything of the turn is captured by now, and the next one has not started.
+    if (delivery) this.#memory.headSettled(botId, delivery.delivery.id, turnId, status);
     const latestAssistant = finalAssistantReply(snapshot.messages, turnId);
     const turnError = this.#turnErrors.get(turnId);
     this.#turnErrors.delete(turnId);
@@ -5016,6 +5165,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       snapshot.activeTurnId = null;
       this.#productiveTurns.delete(turnId);
       this.#memory.nativeToolsEnded(snapshot.botId, turnId);
+      this.#memory.providerStopped(snapshot.botId, turnId);
+      const cutOff = this.#mailbox.findDeliveryByTurn(turnId);
+      if (cutOff) {
+        this.#memory.headSettled(snapshot.botId, cutOff.delivery.id, turnId, "interrupted");
+      }
       for (const message of snapshot.messages) {
         if (this.#itemTurns.get(message.id) !== turnId || message.status !== "streaming") continue;
         message.status = normalizeCompletionStatus("interrupted");

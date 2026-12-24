@@ -11,7 +11,6 @@ import { isAgentProviderId, providerLabel, providerOfModel } from "../../shared/
 import type { ConversationLogEntry } from "../conversation-log-store";
 import { CONVERSATION_BREAK_ID_PREFIX, sortConversationMessages } from "../conversation-snapshots";
 import type { ThreadItem, ThreadResponse } from "../protocol";
-import { stripClockLine } from "./clock";
 import {
   isMemoryTime,
   type MemoryActor,
@@ -24,6 +23,7 @@ import {
   toolCallKey,
   visibilityFor,
 } from "./events";
+import { stripTurnHead } from "./turn-head";
 
 /**
  * What an agent's memory record takes from the conversation Bastion already holds, and the events
@@ -296,13 +296,14 @@ function attachmentNames(lines: string): string[] {
 
 /**
  * What was said in a user text that a provider's session gave back. That text is the one Bastion
- * composed for the provider: this removes the clock line, the transcript of a provider switch, the
- * list of attached files (their names are kept, never their paths) and the wrapper of a reply, of
- * another agent's message or of a research result. A text with none of these comes back as it is.
+ * composed for the provider: this removes the clock line and the blocks after it, the transcript of
+ * a provider switch, the list of attached files (their names are kept, never their paths) and the
+ * wrapper of a reply, of another agent's message or of a research result. A text with none of these
+ * comes back as it is.
  */
 export function unwrapUserText(composed: string): SaidText {
   const meta: MemoryMeta = {};
-  let text = stripClockLine(composed).replace(TRANSCRIPT_BLOCK, "");
+  let text = stripTurnHead(composed).replace(TRANSCRIPT_BLOCK, "");
   const tail = ATTACHMENT_TAIL.exec(text);
   if (tail) {
     text = text.slice(0, tail.index);

@@ -18,6 +18,12 @@ const FIRST = "The code is WOMBAT";
 const ANSWER = "Noted: WOMBAT it is.";
 const NEXT = "Which code was it?";
 
+/**
+ * For the tests that look for words of the conversation in what is sent, to tell what a transcript
+ * holds: the resume notice of phase 02 quotes some of them too, and has tests of its own.
+ */
+const TRANSCRIPT_ONLY = { memory: { notice: false, notebook: false } };
+
 let bench: MemoryBench;
 
 beforeEach(async () => {
@@ -224,7 +230,7 @@ describe.sequential("a Claude session that is gone, which shows only as a failed
       provider.claude.exitsOnMissing = exits;
       if (slow) slowStarts(slow);
 
-      const bastion = await bench.start(provider);
+      const bastion = await bench.start(provider, TRANSCRIPT_ONLY);
       await failedMessage(bastion, "Are you there?", botId);
       await waitFor(() => bastion.store.find(botId)?.threadId === null);
       await bastion.turn(botId, NEXT, { answer: "WOMBAT." });
@@ -333,7 +339,7 @@ describe.sequential("a session that an ACP agent replaced", () => {
     const kept = new Map(provider.acp.sessions);
     provider.acp.sessions.clear();
     provider.acp.missingSession = { code: -32603, message: "The disk is full." };
-    const bastion = await bench.start(provider);
+    const bastion = await bench.start(provider, TRANSCRIPT_ONLY);
     await failedMessage(bastion, "Not now");
     expect(threadOf(bastion)).toBe(lost);
     expect(bastion.store.find("chief")).not.toHaveProperty("providerFreshSessions");

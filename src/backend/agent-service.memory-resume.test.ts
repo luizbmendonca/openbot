@@ -143,7 +143,13 @@ describe.sequential("a Codex session that was started without the memory tools",
     );
     expect(
       record.filter((event) => event.kind === "marker").map(({ meta }) => meta.marker),
-    ).toEqual(["session_started", "session_resumed", "session_resumed"]);
+    ).toEqual([
+      "session_started",
+      "session_resumed",
+      "app_restarted",
+      "session_resumed",
+      "app_restarted",
+    ]);
   });
 
   it("gives the bridge's address in the resume request only, a new one in each run", async () => {

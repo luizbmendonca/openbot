@@ -24,7 +24,15 @@ const PARAGRAPH =
 
 let bench: MemoryBench;
 let now: number;
-const fixed = { clock: () => now, timeZone: ZONE };
+/**
+ * The resume notice and the notebook are off: they came in phase 02, stand between the clock line
+ * and the message, and would change the exact texts these tests are about.
+ */
+const fixed = {
+  clock: () => now,
+  timeZone: ZONE,
+  memory: { notice: false, notebook: false },
+};
 
 beforeEach(async () => {
   now = NOW;

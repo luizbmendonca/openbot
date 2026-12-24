@@ -290,6 +290,8 @@ describe("a script with every event of phase 01", () => {
       "compaction",
       "session_replaced",
       "session_resumed",
+      // Marked under every arm: the run closed and opened Bastion, and the agent took a turn.
+      "app_restarted",
       "session_started",
       // Listed last because it carries the real time, not the scenario's: see the guide.
       "provider_switch",

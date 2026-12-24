@@ -23,6 +23,8 @@ import {
   MEMORY_STANDING_INSTRUCTIONS,
   MEMORY_UNAVAILABLE_CODE,
   MEMORY_UNAVAILABLE_TEXT,
+  RESUME_NOTICE_META_KEY,
+  type TurnHeadRequest,
 } from "./agent-memory";
 import { systemTimeZone } from "./clock";
 import type { MemoryEvent, MemoryEventInput } from "./events";
@@ -99,6 +101,10 @@ function withAppend(
     timeline: (query) => registro.timeline(query),
     summary: () => registro.summary(),
     events: (filter) => registro.events(filter),
+    recentEvents: (query) => registro.recentEvents(query),
+    eventsAfter: (query) => registro.eventsAfter(query),
+    eventsByIds: (ids) => registro.eventsByIds(ids),
+    eventId: (key) => registro.eventId(key),
   };
 }
 
@@ -2195,5 +2201,293 @@ describe("the provider's own tools", () => {
     memory.nativeTool("nobody", "turn-1", native("n-1", "Bash", {}), true);
     await memory.settled();
     expect(await exists(registroPath(root, "nobody"))).toBe(false);
+  });
+});
+
+describe("what goes before a message", () => {
+  const next: TurnHeadRequest = { lastTurn: null, waiting: 0 };
+  const markers = async (botId = "chief") =>
+    (await recorded(botId))
+      .filter((event) => event.kind === "marker")
+      .map((event) => [event.key, event.meta]);
+  const settledTo = async () => (await store.registro("chief")).getMeta(RESUME_NOTICE_META_KEY);
+  /** A conversation from a run before, over which the memory of this run is opened. */
+  async function earlierRun(): Promise<void> {
+    memory.message(delivery());
+    memory.answer("chief", "turn-1", answer());
+    await memory.close();
+    memory = memoryOver(store);
+    memory.runStarted("run-2");
+  }
+
+  it("marks a restart once, before what is said in the run, with when the record ended", async () => {
+    await earlierRun();
+    memory.turnComing("chief");
+    memory.message(delivery({ id: "delivery-2", createdAt: new Date(NOON).toISOString() }));
+    memory.turnComing("chief");
+    const events = await recorded("chief");
+    expect(events.map((event) => event.key)).toEqual(
+      expect.arrayContaining(["mk:app_restarted:run-2"]),
+    );
+    expect(events.filter((event) => event.meta.marker === "app_restarted")).toHaveLength(1);
+    const marker = events.find((event) => event.meta.marker === "app_restarted");
+    const spoken = events.find((event) => event.key.includes("delivery-2"));
+    expect(marker?.id).toBeLessThan(spoken?.id as number);
+    expect(marker?.text).toBe("Bastion was closed and opened again.");
+    const last = events.find((event) => event.kind === "answer");
+    expect(marker?.meta.lastAt).toBe(last?.at);
+  });
+
+  it("tells the end of the run before also when something of this run is on record first", async () => {
+    await earlierRun();
+    const end = (await recorded("chief")).find((event) => event.kind === "answer")?.at;
+    clock += 60 * MINUTE;
+    memory.answer("chief", "turn-2", answer({ id: "item-2", createdAt: undefined }));
+    await memory.settled();
+    memory.turnComing("chief");
+    expect(await markers()).toEqual([
+      ["mk:app_restarted:run-2", { marker: "app_restarted", lastAt: end }],
+    ]);
+  });
+
+  it("tells nothing of an interruption that was imported with the history", async () => {
+    memory.message(delivery());
+    await memory.settled();
+    await (await store.registro("chief")).append({
+      key: "mk:provider_switch:old",
+      at: NOON,
+      kind: "marker",
+      actor: "bastion",
+      visibility: "timeline",
+      origin: "import",
+      text: "Moved.",
+      meta: { marker: "provider_switch", fromProvider: "claude", toProvider: "codex" },
+    });
+    expect((await memory.turnHead("chief", next))?.notice).toBeNull();
+  });
+
+  it("does not take this run's own words, a marker or an agent that is gone for a conversation", async () => {
+    memory.runStarted("run-1");
+    memory.sessionStarted("chief", "thread-1");
+    memory.message(delivery());
+    await memory.settled();
+    memory.turnComing("chief");
+    memory.turnComing("nobody");
+    expect((await markers()).map(([key]) => key)).toEqual(["mk:session_started:thread-1"]);
+    expect(await exists(registroPath(root, "nobody"))).toBe(false);
+  });
+
+  it("marks the restart at the next turn when the record could not take it", async () => {
+    await earlierRun();
+    let broken = true;
+    const flaky: AgentMemoryStore = {
+      registro: async (botId) => {
+        if (broken) throw new MemoryUnavailableError("io");
+        return store.registro(botId);
+      },
+      delete: (botId) => store.delete(botId),
+      close: async () => undefined,
+    };
+    memory = memoryOver(flaky);
+    memory.runStarted("run-2");
+    expect(await memory.turnHead("chief", next)).toBeNull();
+    memory.message(delivery({ id: "delivery-2" }));
+    await memory.settled();
+    broken = false;
+    const head = await memory.turnHead("chief", next);
+    expect(head?.notice).toContain("Bastion was closed and opened again.");
+    expect((await markers()).map(([key]) => key)).toEqual(["mk:app_restarted:run-2"]);
+  });
+
+  it("settles what was pending only for the turn that carried it and received it", async () => {
+    await earlierRun();
+    const tell = async (deliveryId: string) => {
+      const head = await memory.turnHead("chief", next);
+      memory.headSent("chief", deliveryId, head?.receipt ?? null);
+      return head;
+    };
+    const first = await tell("d-1");
+    expect(first).toMatchObject({ notebook: null, commitments: null });
+    expect(first?.receipt?.noticeTo).toBeGreaterThan(0);
+
+    // Refused, of another turn, or of a turn that did nothing: still pending.
+    memory.headDropped("chief", "d-1");
+    memory.headSettled("chief", "d-1", "turn-2", "completed");
+    await tell("d-2");
+    memory.headSettled("chief", "d-1", "turn-2", "completed");
+    memory.headDropped("chief", "d-1");
+    memory.headSettled("chief", "d-2", "turn-2", "failed");
+    await memory.settled();
+    expect(await settledTo()).toBeNull();
+
+    // An interrupted turn that called a tool did receive it.
+    await tell("d-3");
+    memory.toolCalled("chief", call({ turnId: "turn-3" }));
+    // What comes meanwhile is not what the turn was told.
+    memory.compacted("chief", { turnId: "turn-3", itemId: "c-1" });
+    memory.headSettled("chief", "d-3", "turn-3", "interrupted");
+    await memory.settled();
+    expect(await settledTo()).toBe(String(first?.receipt?.noticeTo));
+    const then = await tell("d-4");
+    expect(then?.notice).toContain("Codex compacted your context");
+    expect(then?.notice).not.toContain("closed and opened");
+    memory.headSettled("chief", "d-4", "turn-4", "completed");
+    expect(await memory.turnHead("chief", next)).toEqual({
+      notice: null,
+      notebook: null,
+      commitments: null,
+      receipt: null,
+    });
+  });
+
+  it("does not wait for a slow record, warns nobody, and starts no work for a turn that left", async () => {
+    await earlierRun();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    memory = memoryOver(
+      {
+        registro: async (botId) => {
+          await held;
+          return store.registro(botId);
+        },
+        delete: (botId) => store.delete(botId),
+        close: async () => undefined,
+      },
+      { turnHeadTimeoutMs: 20 },
+    );
+    memory.runStarted("run-2");
+    const asked = Date.now();
+    expect(await memory.turnHead("chief", next)).toBeNull();
+    expect(Date.now() - asked).toBeLessThan(500);
+    expect(warned).toEqual([]);
+    release();
+    await memory.settled();
+    expect((await memory.turnHead("chief", next))?.notice).toContain("closed and opened again");
+  });
+
+  it("gives a probe the restart without marking it, and nothing to settle", async () => {
+    await earlierRun();
+    const head = await memory.turnHead("chief", { ...next, probe: true });
+    expect(head?.notice).toContain("closed and opened again. The last thing recorded before");
+    expect(head?.receipt).toBeNull();
+    expect(await markers()).toEqual([]);
+  });
+
+  it("forgets what an agent was told with its record", async () => {
+    await earlierRun();
+    const head = await memory.turnHead("chief", next);
+    memory.headSent("chief", "d-1", head?.receipt ?? null);
+    expect(await memory.forget("chief")).toBe(true);
+    memory.headSettled("chief", "d-1", "turn-1", "completed");
+    await memory.settled();
+    expect(await exists(registroPath(root, "chief"))).toBe(false);
+  });
+
+  it("tells the last plan and the last turn's question that has no answer", async () => {
+    await earlierRun();
+    const last: TurnHeadRequest = {
+      lastTurn: { turnId: "turn-1", ended: "completed" },
+      waiting: 0,
+    };
+    memory.planUpdated("chief", "turn-1", [{ step: "Older", status: "pending" }]);
+    memory.planUpdated("chief", "turn-1", [{ step: "Newer", status: "pending" }]);
+    const prompt = { requestId: 1, turnId: "turn-1", questions: [question()] };
+    memory.promptAsked("chief", prompt);
+    const open = (await memory.turnHead("chief", last))?.notice;
+    expect(open).toContain("- Open steps of your last plan: [pending] Newer\n");
+    expect(open).toContain('have no answer on record: "Qual é o prazo?"\n');
+    // An older turn's question is no longer waited for, and an answered one is not open.
+    expect((await memory.turnHead("chief", next))?.notice).not.toContain("have no answer");
+    memory.promptAnswered("chief", prompt, { q1: ["sexta"] });
+    expect((await memory.turnHead("chief", last))?.notice).not.toContain("have no answer");
+  });
+
+  it("counts the actions of the last eight requests, and only numbers those before", async () => {
+    await earlierRun();
+    for (let index = 0; index < 10; index += 1) {
+      const turnId = `turn-1${index}`;
+      const at = () => {
+        clock += MINUTE;
+        return new Date(clock).toISOString();
+      };
+      memory.message(delivery({ id: `job-${index}`, text: `Job ${index}`, createdAt: at() }));
+      memory.toolCalled("chief", call({ turnId, tool: "send_message", arguments: { index } }));
+      memory.toolAnswered("chief", call({ turnId, tool: "send_message" }), {
+        success: true,
+        contentItems: [{ type: "inputText", text: "sent" }],
+      });
+      memory.message(delivery({ id: `go-${index}`, text: "continue", createdAt: at() }));
+    }
+    const notice = (await memory.turnHead("chief", next))?.notice;
+    expect(notice?.match(/openbot\.send_message \{"index":(\d)\} -> done/g)).toHaveLength(8);
+    expect(notice).not.toContain('{"index":1}');
+    expect(notice).toContain("- 2 more actions are not listed here:");
+    expect(notice).toMatch(/: only "continue"\n.*"Job 9"\n.*"Job 8"\n.*"Job 7"\nActions/);
+  });
+
+  it("records each update of a plan, and nothing for one without steps", async () => {
+    const plan = [
+      { step: "Create it", status: "completed", other: 1 },
+      { step: "Send it", status: "inProgress" },
+      { step: " ", status: "pending" },
+      null,
+    ];
+    memory.planUpdated("chief", "turn-1", plan);
+    memory.planUpdated("chief", "turn-1", plan.slice(0, 1));
+    memory.planUpdated("chief", "turn-2", plan.slice(0, 1));
+    memory.planUpdated("chief", "turn-2", []);
+    memory.planUpdated("chief", "turn-2", "none");
+    const events = await recorded("chief");
+    expect(events.map(({ key, kind, tool, visibility }) => [key, kind, tool, visibility])).toEqual(
+      ["tc:turn-1:plan:1", "tc:turn-1:plan:2", "tc:turn-2:plan:1"].map((key) => [
+        key,
+        "tool_call",
+        "update_plan",
+        "timeline",
+      ]),
+    );
+    expect(events[0]?.text).toBe(
+      '{"plan":[{"step":"Create it","status":"completed"},{"step":"Send it","status":"inProgress"}]}',
+    );
+  });
+
+  it("records a provider that stopped once per turn, and the numbers of a compaction as told", async () => {
+    memory.providerStopped("chief", "turn-1");
+    memory.providerStopped("chief", "turn-1");
+    memory.compacted("chief", {
+      turnId: "turn-1",
+      itemId: "c-1",
+      usedTokens: 10,
+      postTokens: 20,
+      trigger: "manual",
+    });
+    memory.compacted("chief", {
+      turnId: "turn-1",
+      itemId: "c-2",
+      trigger: "PRIVATE",
+      postTokens: null,
+    });
+    memory.compacted("chief", {
+      turnId: "turn-1",
+      itemId: "c-3",
+      usedTokens: 50,
+      postTokens: 9,
+      inferred: true,
+    });
+    const events = await recorded("chief");
+    expect(events.map(({ text, meta }) => [text, meta])).toEqual([
+      ["Codex stopped while a turn was running.", { marker: "provider_stopped" }],
+      [
+        "Codex compacted the context of this conversation.",
+        { marker: "compaction", usedTokens: 10, postTokens: 20, trigger: "manual" },
+      ],
+      ["Codex compacted the context of this conversation.", { marker: "compaction" }],
+      [
+        "Codex probably compacted the context of this conversation. Its reported use fell from 50 to 9 tokens.",
+        { marker: "compaction", usedTokens: 50, postTokens: 9, inferred: true },
+      ],
+    ]);
   });
 });

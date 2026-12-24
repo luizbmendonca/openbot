@@ -8,10 +8,11 @@ import { join } from "node:path";
  * choose what a thread and a turn do. Its thread, turn and item ids restart with each process.
  *
  * OPENBOT_FAKE_TURN_SCRIPT names a JSON file, read again at each turn, that scripts the turns of an
- * agent: a list of `{ when, calls, answer, hold }`. The last entry whose `when` is in the turn's
+ * agent: a list of `{ when, calls, answer, hold, exits }`. The last entry whose `when` is in the turn's
  * text makes its `calls` one after the other, each once the one before was answered, then answers
- * and ends the turn, unless `hold` keeps it running; a `{ told: { method, item } }` among the calls
- * is only notified. With a script, thread/read also returns what each turn was sent, and the turns
+ * and ends the turn, unless `hold` keeps it running or `exits` ends the process there; a
+ * `{ told: { method, item } }` among the calls is only notified, also with `params` of its own
+ * (`turn/plan/updated`). With a script, thread/read also returns what each turn was sent, and the turns
  * outlive the process, as they do in a real Codex. It also numbers the messages of a thread by
  * their place in it (`item-1`, `item-2`), as a real one does: a reading never gives back the ids
  * that were notified live.
@@ -203,7 +204,7 @@ const nextScriptedCall = (turnId, index) => {
   const call = (step.calls || [])[index];
   if (call && call.told) {
     if (call.told.method === "item/completed") keepMcpToolCall(turnId, call.told.item);
-    write({ method: call.told.method, params: { threadId, turnId, item: call.told.item } });
+    write({ method: call.told.method, params: { threadId, turnId, item: call.told.item, ...call.told.params } });
     nextScriptedCall(turnId, index + 1);
     return;
   }
@@ -215,6 +216,7 @@ const nextScriptedCall = (turnId, index) => {
     write({ id: "script-" + turnId + "-" + index, method: "item/tool/call", params: { threadId, turnId, callId: "call-" + index, namespace: call.namespace, tool: call.tool, arguments: call.arguments } });
     return;
   }
+  if (step.exits) process.exit(3);
   if (step.hold) return;
   const item = { type: "agentMessage", id: "message-" + turnId, text: step.answer, phase: "final_answer" };
   const turn = turns.get(turnId);

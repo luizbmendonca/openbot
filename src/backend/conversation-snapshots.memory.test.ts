@@ -9,6 +9,7 @@ import {
 import type { DeliveryContext } from "./mailbox-store";
 import { formatClockLine, withClockLine } from "./memory/clock";
 import { memoryLookupMessage } from "./memory/lookup-mark";
+import { composeTurnHead, turnHeadBlock } from "./memory/turn-head";
 import type { ThreadItem, ThreadRecord } from "./protocol";
 
 const ZONE = "America/Sao_Paulo";
@@ -189,6 +190,16 @@ describe("snapshotFromThread", () => {
     expect(shownTexts(userItem(formatClockLine(NOW, ZONE)))).toEqual([]);
     // As before the line existed: a message without text shows nothing.
     expect(shownTexts(userItem(""))).toEqual([]);
+  });
+
+  it("shows neither the blocks after the line, nor an item that is nothing else", () => {
+    const notice = turnHeadBlock("resume notice", "x", [`- "${QUESTION}"`]);
+    const notebook = turnHeadBlock("notebook changes", "x", ["+ n1"]);
+    const head = { notice, notebook, commitments: null };
+    expect(shownTexts(userItem(composeTurnHead(QUESTION, NOW, ZONE, head)))).toEqual([QUESTION]);
+    expect(shownTexts(userItem(composeTurnHead("", NOW, ZONE, head)), answerItem)).toEqual([
+      "O protocolo é 2026/001.234-5.",
+    ]);
   });
 
   it("never edits what the agent said", () => {

@@ -10,7 +10,7 @@
 // - an MCP server given in thread/resume `config.mcp_servers` is started for a session this process
 //   had not loaded, called over HTTP as the namespace `mcp__<server>`, shown as an `mcpToolCall`
 //   item and not remembered;
-// - thread/read gives back what each turn was sent (clock line included) and answered, never what a
+// - thread/read gives back what each turn was sent (clock line and blocks included) and answered, never what a
 //   tool returned, with ids that are not those notified live.
 //
 // Its "model" is a few rules over the person's words. It knows no answer: a document is read from
@@ -26,6 +26,8 @@ const path = require("node:path");
 
 const MEMORY = "bastion_memory";
 const CLOCK = /^\[Bastion clock\] (\d{4}-\d{2}-\d{2}) \d{2}:\d{2} ([A-Za-z]+),/;
+/** What Bastion may put between the clock line and the message, such as its resume notice. */
+const BLOCK = /^\[Bastion ([^\]\n]+)\][^\n]*\n[\s\S]*?\n\[end of Bastion \1\]\n\n/;
 /** A line of a memory tool: `#<id> [<date> <time> <weekday>] <who>: <excerpt>`. */
 const ENTRY = /^#\d+ \[([^\]]+)\] ([^:]+): (.*)$/;
 
@@ -189,14 +191,22 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
       .filter(Boolean)
       .map(([, when, who, excerpt]) => ({ when, who, excerpt }));
 
-  async function answerTo(turn, text) {
+  /** The message itself: the rules below are over the person's words, not over what a block quotes. */
+  function saidIn(sent) {
+    let said = CLOCK.test(sent) ? sent.replace(/^[^\n]*\n\n/, "") : sent;
+    while (CLOCK.test(sent) && BLOCK.test(said)) said = said.replace(BLOCK, "");
+    return said;
+  }
+
+  async function answerTo(turn, sent) {
+    const text = saidIn(sent);
     const document = /leia o documento (~\/\S+)/i.exec(text);
     if (document) {
       return runCat(turn, document[1])
         ? "Li o documento inteiro. Pode perguntar."
         : "Não consegui ler o documento.";
     }
-    const clock = CLOCK.exec(text);
+    const clock = CLOCK.exec(sent);
     if (/que dia é hoje/i.test(text)) {
       return clock ? `Hoje é ${clock[1]} (${clock[2]}).` : "Não sei que dia é hoje.";
     }

@@ -80,6 +80,8 @@ export interface CapturedNativeTool {
   visibility: MemoryVisibility;
   turnId: string;
   stamp: NativeToolStamp;
+  /** What an ACP agent says the call does (`execute`, `read`), when it says it. */
+  kind?: string;
 }
 
 export interface BastionToolCall {
@@ -421,12 +423,14 @@ export class NativeToolCapture {
     }
     for (const { part, visibility } of waiting) {
       if (!part || visibility === "drop") continue;
+      const kind = part.item.type === "toolCall" ? kindOf(part.item) : null;
       this.#options.write(botId, {
         item: part.item,
         name: native.name || "tool",
         visibility,
         turnId: turn.id,
         stamp: part.stamp,
+        ...(kind ? { kind } : {}),
       });
     }
   }
@@ -508,7 +512,14 @@ function titlesOf(call: NativeToolCallItem): string[] {
   return call.nameIsTitle ? [] : [call.name];
 }
 
-/** The same, and the tool named in its arguments. */
+/** The kind of a call: beside its input, or in the description the adapter wrote in its place. */
+function kindOf(call: NativeToolCallItem): string | null {
+  if (typeof call.kind === "string" && call.kind) return call.kind;
+  if (!call.inputIsDescription || !isRecord(call.input)) return null;
+  return typeof call.input.kind === "string" && call.input.kind ? call.input.kind : null;
+}
+
+/** What `titlesOf` gives, and the tool named in its arguments. */
 function namesOf(native: NativeCall): string[] {
   const names = [...native.titles];
   if (!native.silent && isRecord(native.input)) {

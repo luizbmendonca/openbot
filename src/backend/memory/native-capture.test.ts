@@ -530,3 +530,23 @@ describe("what is kept of a recorded call", () => {
     ).toBe(false);
   });
 });
+
+describe("the kind of an ACP call", () => {
+  it("goes with it, said beside its input or in the description that stands for the input", () => {
+    capture.items(
+      "chief",
+      "t",
+      [{ type: "toolCall", id: "a", name: "Shell", input: { command: "x" }, kind: "execute" }],
+      { at: 1, provider: "gemini" },
+    );
+    described("b", { title: "Reading notes", kind: "read" });
+    // An argument that is called "kind" is no kind.
+    acp.call("c", "Search", { kind: "fetch" });
+    end();
+    expect(written.map(({ name, kind }) => [name, kind])).toEqual([
+      ["Shell", "execute"],
+      ["Reading notes", "read"],
+      ["Search", undefined],
+    ]);
+  });
+});

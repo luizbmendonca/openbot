@@ -818,7 +818,7 @@ describe.sequential("AgentService memory capture", () => {
         ["message", "person", "And the ceiling?"],
         ["answer", "agent", "R$ 35 thousand"],
       ]);
-      expect(markerTypes(after)).toEqual(["session_started", "session_resumed"]);
+      expect(markerTypes(after)).toEqual(["session_started", "session_resumed", "app_restarted"]);
       expectNothingTwice(after);
     });
 

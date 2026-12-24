@@ -334,7 +334,7 @@ class Run {
         providers: this.#providers.runtimes,
         // The person's other programs are not looked into: only what the script says is there.
         programContext: { platform: process.platform, home, env: {} },
-        memory: { mode: this.#memory },
+        memory: { mode: this.#memory, notice: false, notebook: false },
         clock: this.#clock.now,
         timeZone,
         observe: (traffic) => {

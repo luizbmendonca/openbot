@@ -387,8 +387,8 @@ async function ask(page: Page, text: string): Promise<Shown[]> {
     `the conversation goes on with "${text}"${goesOn ? "" : `\nOn screen:\n${lines(shown).join("\n")}`}`,
   );
   check(
-    !(await wholeWindow(page)).includes(CLOCK_PREFIX),
-    "the clock line is nowhere in the window",
+    !holdsHead(await wholeWindow(page)),
+    "the clock line and the resume notice are nowhere in the window",
   );
   for (const { kind, text } of said) if (kind !== "notice") ledger.push({ who: kind, text, at });
   return said;
@@ -534,7 +534,7 @@ async function checkConversation(page: Page, expected: Shown[], label: string): 
 /**
  * With the app closed, turns the profile and the stand-in's session into what a Bastion without
  * memory leaves: no record, no mark of which sessions have memory tools, a session started without
- * them, and turns sent without the clock line.
+ * them, and turns sent without the clock line and the blocks after it.
  *
  * The run takes seconds, so the time of the update would pass for the time of the conversation. The
  * conversation is therefore put UPDATE_GAP_MS earlier, wherever Bastion and the session dated it.
@@ -558,7 +558,7 @@ function leaveAsMainWould(): void {
     for (const part of thread.turns.flatMap((turn) =>
       turn.items.flatMap((item) => item.content ?? []),
     )) {
-      part.text = part.text?.replace(/^\[Bastion clock\][^\n]*\n+/, "");
+      part.text = part.text?.replace(TURN_HEAD, "");
     }
     for (const turn of thread.turns) turn.startedAt -= UPDATE_GAP_MS / 1_000;
   }
@@ -577,7 +577,13 @@ function leaveAsMainWould(): void {
 }
 
 const MARK = "Consulted memory";
-const CLOCK_PREFIX = "[Bastion clock]";
+/** The clock line and the blocks after it, as src/backend/memory/turn-head.ts composes them. */
+const TURN_HEAD =
+  /^\[Bastion clock\][^\n]*\n+(?:\[Bastion ([^\]\n]+)\][^\n]*\n[\s\S]*?\n\[end of Bastion \1\]\n\n)*/;
+const NOTICE_PREFIX = "[Bastion resume notice]";
+/** Whether a text shows any of what Bastion puts before a message for the agent alone. */
+const holdsHead = (text: string): boolean =>
+  text.includes("[Bastion clock]") || text.includes(NOTICE_PREFIX);
 const READ = "Leia o documento ~/contrato.txt";
 const ASK_PROTOCOL = "Qual era o protocolo daquele documento?";
 const ASK_DAY = "Que dia é hoje?";
@@ -699,8 +705,8 @@ try {
     `e: after the restart the conversation is as it was, each "${MARK}" in its place`,
   );
   check(
-    !(await wholeWindow(page)).includes(CLOCK_PREFIX),
-    "e: the clock line is not shown in the conversation read back",
+    !holdsHead(await wholeWindow(page)),
+    "e: neither the clock line nor a notice is shown in the conversation read back",
   );
   await shot(page, "05-apos-reinicio.png");
   check(!beforeRestart.some(({ text }) => text.includes(SEAL)), "e: the seal was never said");
@@ -713,6 +719,13 @@ try {
     `e: another code of the document, ${SEAL}, is found after the restart, with the time it was read (${stampOf(reading.at)})`,
   );
   checkReturned(logBefore, [ASK_SEAL], "e: the search returned each entry once, at its time");
+  const sentAfterRestart = codexMessages()
+    .slice(logBefore)
+    .find((message) => message.method === "turn/start");
+  check(
+    JSON.stringify(sentAfterRestart).includes(NOTICE_PREFIX),
+    "e: the first turn after the restart started with the resume notice",
+  );
   await shot(page, "06-lacre-encontrado.png");
   // The seal is in nothing said before the restart. The protocol is: a question and an answer that
   // Bastion has read back from the session since.
