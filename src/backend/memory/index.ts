@@ -10,6 +10,8 @@ export * from "./clock";
 export * from "./events";
 export * from "./history-import";
 export * from "./notebook";
+export * from "./notebook-block";
+export * from "./notebook-tools";
 export * from "./profile";
 export {
   MEMORY_INDEXED_CHARS,
