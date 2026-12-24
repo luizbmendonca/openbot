@@ -31,11 +31,11 @@ const REQUESTS_SHOWN = 3;
 const NEWEST_REQUEST_CHARS = 800;
 const OLDER_REQUEST_CHARS = 300;
 const NEWER_MESSAGE_CHARS = 300;
+const ANSWER_CHARS = 300;
 const ARGUMENTS_CHARS = 110;
 const RESULT_CHARS = 110;
 const ACTIONS_SHOWN = 15;
 const ACTIONS_CHARS = 2_400;
-const QUIET_REQUESTS = 1;
 const QUIET_ACTIONS = 5;
 const PLAN_STEPS = 8;
 const PLAN_CHARS = 400;
@@ -203,9 +203,19 @@ export function isBareContinuation(text: string): boolean {
   return BARE_CONTINUATIONS.has(words);
 }
 
-/** The person's own message, unless it is a command or a bare continuation. */
+/**
+ * The person's own message, unless it is a command, a bare continuation or what they answered to
+ * a question of the agent's.
+ */
 function isRequest(message: MemoryEventPart): boolean {
-  return isPersons(message) && !isBareContinuation(message.head);
+  return isPersons(message) && !isPromptAnswer(message) && !isBareContinuation(message.head);
+}
+
+/** What the person answered to a question the agent asked with its tool (`promptKey`). */
+function isPromptAnswer(message: MemoryEventPart): boolean {
+  return (
+    message.actor === "person" && message.key.startsWith("prompt:") && message.key.endsWith(":a")
+  );
 }
 
 /** Something the person said to the agent, not to the provider's program. */
@@ -445,7 +455,7 @@ export function resumeNotice(input: ResumeNoticeInput): string {
     newest: NEWEST_REQUEST_CHARS,
   };
   for (;;) {
-    const block = blockOf(input, actions, quiet, measure);
+    const block = blockOf(input, actions, measure);
     const smaller = block.length > RESUME_NOTICE_CHARS ? shrunk(measure) : null;
     if (!smaller) return block;
     measure = smaller;
@@ -461,12 +471,7 @@ function shrunk(measure: Measure): Measure | null {
   return null;
 }
 
-function blockOf(
-  input: ResumeNoticeInput,
-  actions: readonly Action[],
-  quiet: boolean,
-  measure: Measure,
-): string {
+function blockOf(input: ResumeNoticeInput, actions: readonly Action[], measure: Measure): string {
   const left = leftLines(input, measure);
   return turnHeadBlock(
     "resume notice",
@@ -475,7 +480,7 @@ function blockOf(
       "What happened:",
       ...happenedLines(input),
       "The person's latest requests, newest first, in their own words:",
-      ...requestLines(input, quiet ? QUIET_REQUESTS : REQUESTS_SHOWN, measure),
+      ...requestLines(input, measure),
       "Actions already carried out, oldest first. Do not repeat them:",
       ...actionLines(input, actions, measure.actions),
       "What was left:",
@@ -534,11 +539,7 @@ function happened({ meta, provider, at }: MemoryEventPart, zone: string): string
   }
 }
 
-function requestLines(
-  { messages, timeZone }: ResumeNoticeInput,
-  shown: number,
-  measure: Measure,
-): string[] {
+function requestLines({ messages, timeZone }: ResumeNoticeInput, measure: Measure): string[] {
   const quoted = (message: MemoryEventPart, limit: number) =>
     `"${cutEnd(oneLine(message.head), limit, isCut(message, MESSAGE_HEAD_CHARS))}"`;
   const stamp = (message: MemoryEventPart) => timeOf(message.at, timeZone);
@@ -553,17 +554,23 @@ function requestLines(
       `- Newer, from ${senderOf(other)}, ${stamp(other)} (#${other.id}): ${quoted(other, NEWER_MESSAGE_CHARS)}`,
     );
   }
-  const last = messages[newest];
+  const last = messages.find((message) => isPersons(message) && !isPromptAnswer(message));
   if (last && isBareContinuation(last.head)) {
     lines.push(`- ${stamp(last)}: only ${quoted(last, 60)}`);
   }
-  const requests = messages.filter(isRequest).slice(0, shown);
+  const requests = messages.filter(isRequest).slice(0, REQUESTS_SHOWN);
   for (const [index, request] of requests.entries()) {
     lines.push(
       `- ${stamp(request)} (#${request.id}): ${quoted(request, index ? measure.older : measure.newest)}`,
     );
   }
   if (!requests.length) lines.push("- none on record");
+  const answered = messages.find((message) => isRequest(message) || isPromptAnswer(message));
+  if (answered && isPromptAnswer(answered)) {
+    lines.push(
+      `- They answered your question at ${stamp(answered)} (#${answered.id}): ${quoted(answered, ANSWER_CHARS)}`,
+    );
+  }
   return lines;
 }
 
@@ -591,6 +598,14 @@ function actionsOf({ tools, timeZone }: ResumeNoticeInput): Action[] {
       const name = cutEnd(oneLine(call.tool ?? ""), NAME_CHARS) || "tool";
       const given = cutEnd(oneLine(call.head), ARGUMENTS_CHARS, isCut(call, HEAD_CHARS));
       const asked = `- ${timeOf(call.at, timeZone)} ${name}${given ? ` ${given}` : ""}`;
+      if (!result && (call.origin === "import" || call.origin === "sweep")) {
+        // Old history tells calls and not what came of them: nothing was cut off there.
+        return {
+          line: `${asked} -> result not kept (#${call.id})`,
+          unknown: false,
+          plain: isPlainReading(call),
+        };
+      }
       if (!result) {
         return {
           line: `${asked} -> started, result unknown: check before repeating (#${call.id})`,
@@ -646,7 +661,8 @@ function leftLines(input: ResumeNoticeInput, measure: Measure): string[] {
   const { lastTurn, waiting, lastAnswer } = input;
   const lines: string[] = [];
   if (lastTurn) lines.push(LAST_TURN_LINES[lastTurn.ended]);
-  if (waiting > 0) lines.push(`- ${waiting} more messages are waiting after this one.`);
+  if (waiting === 1) lines.push("- 1 more message is waiting after this one.");
+  else if (waiting > 1) lines.push(`- ${waiting} more messages are waiting after this one.`);
   const steps = openSteps(input.plan);
   if (steps) lines.push(`- Open steps of your last plan: ${steps}`);
   const question = questionText(input.question);

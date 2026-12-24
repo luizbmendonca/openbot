@@ -272,10 +272,8 @@ describe.sequential("the resume notice", () => {
         expect(notice).toContain(
           `- 2026-12-24 14:00 scenario.act {"what":"report.txt"} -> done: "report.txt: ok" (#${done?.id})\n`,
         );
-        // A quiet restart names the newest request only; the job is in the actions and, whole, in
-        // the record.
         expect(notice).toContain(`"${REMEMBER}"`);
-        if (interruption === "compaction") expect(notice).toContain(`"${JOB}"`);
+        expect(notice).toContain(`"${JOB}"`);
       },
     );
 
@@ -645,8 +643,8 @@ describe.sequential("the resume notice", () => {
     bastion = await restarted(bastion);
     await bastion.turn("chief", "Go to the next");
     const notice = (await lastNotice(provider)) ?? "";
-    expect(notice).toContain('"Job 4"');
-    expect(notice).not.toContain('"Job 3"');
+    for (const shown of [4, 3, 2]) expect(notice).toContain(`"Job ${shown}"`);
+    expect(notice).not.toContain('"Job 1"');
     expect(notice.match(/scenario\.act/g)).toHaveLength(5);
     expect(notice).toContain(
       "- 3 more actions are not listed here: bastion_memory.timeline shows them.",
@@ -681,6 +679,26 @@ describe.sequential("the resume notice", () => {
     expect(await lastNotice(provider)).toContain('"Good morning"');
   });
 
+  it("never reaches the connection setup assistant, which gets the person's words alone", async () => {
+    process.env.OPENBOT_FAKE_SETUP_TOOL = "list";
+    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([
+      { name: "docs", pluginId: null, tools: {}, serverInfo: { name: "docs" }, authStatus: "none" },
+    ]);
+    const provider = await bench.provider("codex");
+    let bastion = await start(provider);
+    await bastion.agent("chief");
+    await bastion.turn("chief", "Good morning");
+    bastion = await restarted(bastion);
+    await bastion.agents.startConnectionSetup();
+    await bastion.agents.sendConnectionSetupMessage("Use the docs MCP from Codex");
+    await waitFor(async () => (await provider.turnTexts()).length === 2);
+    expect(await lastSent(provider)).toBe("Use the docs MCP from Codex");
+    expect((await provider.sessions()).at(-1)?.instructions).not.toMatch(BLOCK_NAME);
+    // The agent's own notice still waits for its next turn.
+    await bastion.turn("chief", "Good afternoon");
+    expect(await lastNotice(provider)).toContain("Bastion was closed and opened again.");
+  });
+
   it("says that messages wait", async () => {
     const provider = await bench.provider("codex");
     const bastion = await start(provider);
@@ -696,7 +714,9 @@ describe.sequential("the resume notice", () => {
       bastion.agents.listQueue("chief").deliveries.every((item) => item.status === "completed"),
     );
     const sent = await provider.turnTexts();
-    expect(noticeOf(sent[1])).toMatch(/- [12] more messages are waiting after this one\.\n/);
+    expect(noticeOf(sent[1])).toMatch(
+      /- (?:2 more messages are|1 more message is) waiting after this one\.\n/,
+    );
   });
 
   it("never lets quoted text open or close a block", async () => {

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { MemoryEventPart } from "./events";
+import { type MemoryEventPart, promptKey } from "./events";
 import {
   isAction,
   isBareContinuation,
   RESUME_NOTICE_CHARS,
   type ResumeNoticeInput,
+  type ResumeNoticeReader,
+  readResumeFacts,
   resumeNotice,
 } from "./resume-notice";
 
@@ -157,6 +159,52 @@ describe("the requests", () => {
     }
   });
 
+  const answered = (text: string, request = "1") =>
+    said(text, { key: promptKey(`t1:${request}`, "a") });
+
+  it("does not take an answer to the agent's question for one: the newest has its own line", () => {
+    const messages = [
+      answered(`Blue\n${"b".repeat(400)}`, "2"),
+      answered("ok"),
+      said("first"),
+      answered("before it"),
+      said("second"),
+      said("third"),
+    ];
+    const line = (index: number, text: string) =>
+      `- 2026-12-24 14:05 (#${messages[index]?.id}): "${text}"`;
+    const asked = [line(2, "first"), line(4, "second"), line(5, "third")];
+    expect(requests(notice({ messages }))).toEqual([
+      ...asked,
+      `- They answered your question at 2026-12-24 14:05 (#${messages[0]?.id}): "Blue ${"b".repeat(294)}…"`,
+    ]);
+    // One that came before the newest request is not told.
+    expect(requests(notice({ messages: messages.slice(2) }))).toEqual(asked);
+    // An answer that only agrees is one all the same, and is not a word to go on.
+    expect(requests(notice({ messages: messages.slice(1, 3) }))).toEqual([
+      line(2, "first"),
+      `- They answered your question at 2026-12-24 14:05 (#${messages[1]?.id}): "ok"`,
+    ]);
+    expect(requests(notice({ messages: messages.slice(1, 2) }))[0]).toBe("- none on record");
+  });
+
+  it("does not count an answer in the window of eight either", async () => {
+    const messages = Array.from({ length: 12 }, (_, index) => [
+      answered("the blue one", String(index)),
+      said(`request ${index}`),
+    ]).flat();
+    const reader = {
+      recentEvents: async ({ kinds }: { kinds: string[] }) => ({
+        events: kinds[0] === "message" ? messages : [],
+        next: null,
+      }),
+      eventsByIds: async () => [],
+      eventId: async () => null,
+    } as unknown as ResumeNoticeReader;
+    const facts = await readResumeFacts(reader, [marker("compaction")], null);
+    expect(facts.messages).toEqual(messages.slice(0, 16));
+  });
+
   it("says when there is none", () => {
     expect(requests(notice())).toEqual(["- none on record"]);
     expect(requests(notice({ messages: [said("/status")] }))).toEqual(["- none on record"]);
@@ -225,6 +273,35 @@ describe("the actions", () => {
       `- 2026-12-24 14:05 shell {"command":"b"} -> started, result unknown: check before repeating (#${last?.id})`,
     ]);
     expect(actions(notice())).toEqual(["- none on record"]);
+  });
+
+  it("are never unknown for want of a result in old history, which does not keep them", () => {
+    const old = (origin: "import" | "sweep") =>
+      event("tool_call", "{}", { tool: "openbot.send_message", callId: `c-${origin}`, origin });
+    const tools = [old("sweep"), old("import")];
+    const text = notice({
+      tools,
+      markers: [marker("app_restarted", { lastAt: AT })],
+      lastTurn: COMPLETED,
+    });
+    expect(actions(text)).toEqual([
+      `- 2026-12-24 14:05 openbot.send_message {} -> result not kept (#${tools[1]?.id})`,
+      `- 2026-12-24 14:05 openbot.send_message {} -> result not kept (#${tools[0]?.id})`,
+    ]);
+    // They do not keep a quiet restart from being told in short.
+    const many = Array.from({ length: 7 }, () => old("import"));
+    expect(
+      actions(
+        notice({
+          tools: many,
+          markers: [marker("app_restarted", { lastAt: AT })],
+          lastTurn: COMPLETED,
+        }),
+      ),
+    ).toHaveLength(6);
+    // One with its result is told with it.
+    const kept = did("shell", "x", "fine").map((part) => ({ ...part, origin: "import" as const }));
+    expect(actions(notice({ tools: kept }))[0]).toContain('-> done: "fine"');
   });
 
   it("tells the results of two turns apart though their calls have one id", () => {
@@ -303,6 +380,10 @@ describe("what was left", () => {
     ]);
   });
 
+  it("tells one waiting message in the singular", () => {
+    expect(left(notice({ waiting: 1 }))).toEqual(["- 1 more message is waiting after this one."]);
+  });
+
   it("says when the record shows nothing, and does not trip on what it cannot read", () => {
     const nothing = ["- The record does not show anything left open."];
     expect(left(notice())).toEqual(nothing);
@@ -353,7 +434,7 @@ describe("the size", () => {
 describe("a quiet restart", () => {
   const quiet = {
     markers: [marker("app_restarted", { lastAt: AT })],
-    messages: [said("new"), said("old")],
+    messages: ["new", "job", "older", "oldest"].map((text) => said(text)),
     tools: Array.from({ length: 9 }, (_, index) => did("shell", `c${index}`, "x")).flat(),
     lastTurn: COMPLETED,
   };
@@ -362,12 +443,12 @@ describe("a quiet restart", () => {
     return [requests(text).length, actions(text).length];
   };
 
-  it("lists one request and five actions, and only then", () => {
-    expect(size(quiet)).toEqual([1, 6]);
-    expect(size({ ...quiet, lastTurn: { ...COMPLETED, ended: "interrupted" } })).toEqual([2, 9]);
+  it("lists the same three requests and five actions, and only then", () => {
+    expect(size(quiet)).toEqual([3, 6]);
+    expect(size({ ...quiet, lastTurn: { ...COMPLETED, ended: "interrupted" } })).toEqual([3, 9]);
     expect(size({ ...quiet, tools: [...did("shell", "u", null), ...quiet.tools] })).toEqual([
-      2, 10,
+      3, 10,
     ]);
-    expect(size({ ...quiet, markers: [...quiet.markers, marker("compaction")] })).toEqual([2, 9]);
+    expect(size({ ...quiet, markers: [...quiet.markers, marker("compaction")] })).toEqual([3, 9]);
   });
 });

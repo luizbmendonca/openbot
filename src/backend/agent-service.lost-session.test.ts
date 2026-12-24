@@ -1,7 +1,9 @@
 // @vitest-environment node
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isMissingSession, isSessionGoneOnRead } from "./agent-service";
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
+import { BotStore } from "./bot-store";
 import { MailboxStore } from "./mailbox-store";
 import { waitFor } from "./testing/agent-service-fakes";
 import { FakeCopilotSdk } from "./testing/copilot-sdk-fake";
@@ -111,7 +113,215 @@ function slowStarts(ms: number): void {
   });
 }
 
+/** Answers some of the requests to Codex in place of the fake; undefined leaves one to it. */
+function answerCodex(
+  answer: (method: string, params: { threadId?: string }) => Promise<unknown> | undefined,
+): void {
+  const ask = CodexAppServerClient.prototype.request;
+  vi.spyOn(CodexAppServerClient.prototype, "request").mockImplementation(function (
+    this: CodexAppServerClient,
+    ...args
+  ) {
+    const [method, params] = args;
+    return (answer(method, (params ?? {}) as { threadId?: string }) ??
+      ask.apply(this, args)) as never;
+  });
+}
+const refused = (says: string, code = -32600) => Promise.reject(new AppServerError(says, code));
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** What Codex 0.144 and 0.180 said when a required MCP server had lost its own session. */
+const REQUIRED_MCP =
+  "error resuming thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: need: handshaking with MCP server failed: JSON-RPC error: -32001: Session not found";
+
+describe("what each provider says of a session it no longer has", () => {
+  const ID = "01a2a641-4543-7000";
+  const OTHER = "01a2a641-4543-7000-9";
+
+  it.each([
+    ["codex", `no rollout found for thread id ${ID}`],
+    ["codex", `thread not found: ${ID}`],
+    ["claude", `No conversation found with session ID: ${ID}`],
+    ["claude", `Something else\nNo conversation found with session ID: ${ID}`],
+    [
+      "claude",
+      `Claude Code returned an error result: No conversation found with session ID: ${ID}`,
+    ],
+    // The answers of the pinned Copilot runtime to a resume, a message and a read.
+    [
+      "copilot",
+      `Request session.resume failed with message: Failed to load session events: Session not found: ${ID}`,
+    ],
+    ["copilot", `Request session.send failed with message: Session not found for sessionId: ${ID}`],
+    ["copilot", `Request session.getMessages failed with message: Session not found: ${ID}`],
+    ["copilot", "Request session.resume failed with message: Session not found"],
+  ] as const)("%s: %s", (provider, says) => {
+    expect(isMissingSession(provider, new Error(says), ID)).toBe(true);
+    expect(isSessionGoneOnRead(provider, new Error(says), ID)).toBe(true);
+    // Said of another session, or by another provider, it does not count.
+    if (says.includes(ID)) {
+      expect(isMissingSession(provider, new Error(says.replace(ID, OTHER)), ID)).toBe(false);
+    }
+    for (const other of ["codex", "claude", "copilot", "gemini", "grok"] as const) {
+      if (other !== provider) expect(isMissingSession(other, new Error(says), ID)).toBe(false);
+    }
+  });
+
+  it.each([
+    REQUIRED_MCP,
+    `session ${ID} is archived. Run \`codex unarchive ${ID}\` to unarchive it first.`,
+    "Session token not found",
+    "Conversation model not found",
+    "The session file does not exist",
+    "Unknown conversation model: x",
+    `error resuming thread: no rollout found for thread id ${ID}`,
+    `Request session.resume failed with message: MCP server "need": Session not found: ${ID}`,
+    "Request session.resume failed with message: Session not found on MCP server",
+    `The tool said: No conversation found with session ID: ${ID}`,
+    `thread not loaded: ${ID}`,
+    `invalid paginated history lineage for ${ID}: missing source rollout`,
+  ])("keeps the session on every provider: %s", (says) => {
+    for (const provider of ["codex", "claude", "copilot", "gemini", "grok"] as const) {
+      expect(isMissingSession(provider, new Error(says), ID)).toBe(false);
+    }
+  });
+});
+
 describe.sequential("a session that its provider refuses to resume", () => {
+  it.each([
+    [REQUIRED_MCP, -32603],
+    ["Session token not found", -32600],
+    ["Conversation model not found", -32600],
+    ["The session file does not exist", -32600],
+  ])("is kept on codex, and resumed by the next message, after: %s", async (says, code) => {
+    const provider = await bench.provider("codex");
+    const { lost: kept } = await earlier(provider);
+    let down = true;
+    answerCodex((method, { threadId }) =>
+      method === "thread/resume" && threadId === kept && down ? refused(says, code) : undefined,
+    );
+    const bastion = await bench.start(provider, TRANSCRIPT_ONLY);
+    await failedMessage(bastion, "Not now");
+    expect(threadOf(bastion)).toBe(kept);
+    down = false;
+    await bastion.turn("chief", NEXT);
+    expect(threadOf(bastion)).toBe(kept);
+    expect((await provider.turnTexts()).at(-1)).not.toContain(FIRST);
+  });
+
+  it.each([
+    (id: string) => `thread not loaded: ${id}`,
+    (id: string) => `invalid paginated history lineage for ${id}: missing source rollout`,
+  ])("is read on codex without a card, and replaces nothing (%s)", async (says) => {
+    const provider = await bench.provider("codex");
+    const { lost } = await earlier(provider);
+    answerCodex((method, { threadId }) => {
+      if (threadId !== lost) return undefined;
+      if (method === "thread/read") return refused(says(lost));
+      return method === "thread/resume" ? refused(missing.codex(lost)) : undefined;
+    });
+    const bastion = await bench.start(provider);
+    const read = await bastion.agents.readConversation("chief");
+    expect(read.messages.map((message) => message.text)).toEqual(
+      expect.arrayContaining([FIRST, ANSWER]),
+    );
+    expect(bastion.errors()).toEqual([]);
+    expect(threadOf(bastion)).toBe(lost);
+    await bastion.turn("chief", NEXT);
+    expect(threadOf(bastion)).not.toBe(lost);
+    expectTranscript((await provider.turnTexts()).at(-1), NEXT);
+  });
+
+  it("is told as replaced also when the new one could not be opened at once", async () => {
+    const provider = await bench.provider("codex");
+    const { lost } = await earlier(provider);
+    let down = true;
+    answerCodex((method, { threadId }) => {
+      if (method === "thread/resume" && threadId === lost) return refused(missing.codex(lost));
+      return method === "thread/start" && down ? refused("overloaded", -32001) : undefined;
+    });
+    const bastion = await bench.start(provider);
+    await failedMessage(bastion, "Not now");
+    down = false;
+    await bastion.turn("chief", NEXT);
+    expectTranscript((await provider.turnTexts()).at(-1), NEXT);
+    await bastion.agents.stop();
+    expect((await markers()).at(-1)).toEqual({
+      marker: "session_replaced",
+      threadId: threadOf(bastion),
+      previousThreadId: lost,
+    });
+  });
+
+  it.each(["thread/resume", "clearThreadId", "thread/start"])(
+    "never costs the other provider's session when the agent moves there during %s",
+    async (during) => {
+      const codex = await bench.provider("codex");
+      const claude = await bench.provider("claude");
+      const first = await bench.start(codex, claude.options);
+      await first.agent("chief");
+      await first.agents.updateBot({ botId: "chief", model: claude.model });
+      await first.turn("chief", "On Claude", {}, claude);
+      const onClaude = threadOf(first);
+      await first.agents.updateBot({ botId: "chief", model: codex.model });
+      await first.turn("chief", FIRST, { answer: ANSWER });
+      await first.agents.stop();
+      const lost = threadOf(first);
+
+      let reached = false;
+      let opened = 0;
+      let open = (): void => undefined;
+      const gate = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      const ask = CodexAppServerClient.prototype.request;
+      vi.spyOn(CodexAppServerClient.prototype, "request").mockImplementation(async function (
+        this: CodexAppServerClient,
+        ...args
+      ) {
+        const [method, params] = args;
+        if (method === "thread/start") opened += 1;
+        if (method === during) {
+          reached = true;
+          await gate;
+        }
+        const { threadId } = (params ?? {}) as { threadId?: string };
+        if (method === "thread/resume" && threadId === lost) return refused(missing.codex(lost));
+        return ask.apply(this, args) as never;
+      });
+      if (during === "clearThreadId") {
+        const clear = BotStore.prototype.clearThreadId;
+        vi.spyOn(BotStore.prototype, "clearThreadId").mockImplementation(async function (
+          this: BotStore,
+          id,
+        ) {
+          const cleared = await clear.call(this, id);
+          reached = true;
+          await gate;
+          return cleared;
+        });
+      }
+
+      const bastion = await bench.start(codex, { ...claude.options, ...TRANSCRIPT_ONLY });
+      const sent = await bastion.agents.sendMessage({ botId: "chief", text: NEXT });
+      await waitFor(() => reached);
+      await bastion.agents.updateBot({ botId: "chief", model: claude.model });
+      open();
+      // The message goes on where the agent is now, once, and nothing was sent to Codex.
+      await bastion.ended("chief", sent.deliveries[0]?.id);
+      expect(threadOf(bastion)).toBe(onClaude);
+      expect(bastion.store.find("chief")?.providerThreads?.claude).toBe(onClaude);
+      const told = await claude.turnTexts();
+      expect(told).toHaveLength(2);
+      expect(told[1]).toContain(`Person: ${FIRST}`);
+      expect(told[1]?.endsWith(NEXT)).toBe(true);
+      expect((await codex.turnTexts()).filter((text) => text.endsWith(NEXT))).toEqual([]);
+      // Codex was asked for a new session only when the agent was still there.
+      expect(opened).toBe(during === "thread/start" ? 1 : 0);
+      expect(bastion.errors()).toEqual([]);
+    },
+  );
+
   it.each([
     ["codex", "agent"],
     ["codex", "thread"],
@@ -164,7 +374,18 @@ describe.sequential("a session that its provider refuses to resume", () => {
     refuse(codex, lost, missing.codex(lost));
 
     const bastion = await bench.start(codex, claude.options);
+    const clearFresh = BotStore.prototype.clearFreshSession;
+    vi.spyOn(BotStore.prototype, "clearFreshSession").mockImplementation(async function (
+      this: BotStore,
+      ...args
+    ) {
+      await pause(60);
+      return clearFresh.apply(this, args);
+    });
     await bastion.turn("chief", NEXT);
+    // Bastion goes on recording the start of a turn after the provider took it, and clears the
+    // fresh mark there: only once that is over is the agent as the turn leaves it.
+    await waitFor(() => bastion.store.find("chief")?.providerFreshSessions === undefined);
     const bot = bastion.store.find("chief");
     expect(bot?.providerThreads).toEqual({ codex: threadOf(bastion), claude: onClaude });
     expect(threadOf(bastion)).not.toBe(lost);
@@ -314,6 +535,128 @@ describe.sequential("a Claude session that is gone, which shows only as a failed
   });
 });
 
+describe.sequential("dropping a Claude session that is gone", () => {
+  it("leaves nothing on a client that goes on, however many sessions it lost", async () => {
+    const provider = await bench.provider("claude");
+    if (!provider.claude) throw new Error("No fake Claude.");
+    provider.claude.exitsOnMissing = false;
+    const bastion = await bench.start(provider);
+    const botIds = Array.from({ length: 12 }, (_, index) => `agent-${index}`);
+    for (const botId of botIds) {
+      await bastion.agent(botId);
+      await bastion.turn(botId, FIRST, { answer: ANSWER });
+      provider.claude.missing.add(threadOf(bastion, botId));
+    }
+    const before = provider.claude.client?.listenerCount("exit");
+    for (const botId of botIds) await failedMessage(bastion, "Are you there?", botId);
+    await waitFor(() => botIds.every((botId) => bastion.store.find(botId)?.threadId === null));
+    expect(provider.claude.client?.listenerCount("exit")).toBe(before);
+    // Each queue goes on by itself after the wait.
+    await Promise.all(botIds.map((botId) => bastion.turn(botId, NEXT)));
+    expect(provider.claude.client?.listenerCount("exit")).toBe(before);
+  });
+
+  it("lets the queue go on as soon as the client exited, without the rest of the wait", async () => {
+    const provider = await bench.provider("claude");
+    const codex = await bench.provider("codex");
+    const { lost } = await earlier(provider);
+    provider.claude?.missing.add(lost);
+    const bastion = await bench.start(provider, codex.options);
+    // The wait never ends by itself here: only the exit can end it.
+    const after = globalThis.setTimeout;
+    let waits = 0;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((work: () => void, ms?: number) => {
+      const waiting = ms === 1_000 && new Error().stack?.includes("#dropMissingSession");
+      if (waiting) waits += 1;
+      return after(work, waiting ? 600_000 : ms);
+    }) as typeof setTimeout);
+    await failedMessage(bastion, "Are you there?");
+    await bastion.turn("chief", NEXT);
+    expect(waits).toBe(1);
+    expectTranscript((await provider.turnTexts()).at(-1), NEXT);
+  });
+
+  it("gives nothing back to an agent deleted while that is being saved", async () => {
+    const provider = await bench.provider("claude");
+    const { lost } = await earlier(provider);
+    provider.claude?.missing.add(lost);
+    const bastion = await bench.start(provider);
+    const clear = BotStore.prototype.clearThreadId;
+    let deleted = false;
+    let before = 0;
+    let saved = false;
+    vi.spyOn(BotStore.prototype, "clearThreadId").mockImplementation(async function (
+      this: BotStore,
+      id,
+    ) {
+      const cleared = await clear.call(this, id);
+      await bastion.agents.deleteBot("chief");
+      deleted = true;
+      before = bastion.events.length;
+      setTimeout(() => {
+        saved = true;
+      }, 50);
+      return cleared;
+    });
+    await bastion.agents.sendMessage({ botId: "chief", text: "Are you there?" });
+    await waitFor(() => deleted && saved);
+    expect(
+      bastion.events
+        .slice(before)
+        .filter((event) => event.type === "conversation" && event.snapshot.botId === "chief"),
+    ).toEqual([]);
+    expect(bastion.store.find("chief")).toBeUndefined();
+  });
+
+  it("holds the queue until the last who holds it lets go", async () => {
+    const provider = await bench.provider("claude");
+    const { lost } = await earlier(provider);
+    if (!provider.claude) throw new Error("No fake Claude.");
+    provider.claude.missing.add(lost);
+    provider.claude.exitsOnMissing = false;
+    const bastion = await bench.start(provider);
+    await failedMessage(bastion, "Are you there?");
+    await waitFor(() => bastion.store.find("chief")?.threadId === null);
+    // The queue waits for the client to exit. A drop that begins and ends meanwhile frees nothing.
+    const sent = await bastion.agents.sendMessage({ botId: "chief", text: NEXT });
+    expect(await bastion.agents.dropSession("chief")).toBeNull();
+    await pause(150);
+    expect(statusOf(bastion, sent.deliveries[0]?.id)).toBe("queued");
+    await bastion.ended("chief", sent.deliveries[0]?.id);
+  });
+});
+
+describe("a compaction between two turns", () => {
+  it("is not kept as something that a turn produced", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await bench.start(provider);
+    await bastion.agent("chief");
+    await bastion.turn("chief", FIRST, { answer: ANSWER });
+    const keeping = new Set<Set<unknown>>();
+    const add = Set.prototype.add;
+    const watched = vi.spyOn(Set.prototype, "add").mockImplementation(function (
+      this: Set<unknown>,
+      value,
+    ) {
+      if (value === "between:c-1") add.call(keeping, this);
+      return add.call(this, value);
+    });
+    const params = {
+      threadId: threadOf(bastion),
+      turnId: "between:c-1",
+      item: { type: "contextCompaction", id: "c-1" },
+    };
+    provider.claude?.client?.emit("notification", { method: "item/completed", params });
+    await bastion.turn("chief", NEXT);
+    watched.mockRestore();
+    expect([...keeping].filter((set) => set.has("between:c-1"))).toEqual([]);
+    await bastion.agents.stop();
+    expect(
+      (await bench.record("chief")).filter((event) => event.meta.marker === "compaction"),
+    ).toHaveLength(1);
+  });
+});
+
 describe.sequential("a session that an ACP agent replaced", () => {
   it.each(["agent", "thread"] as const)(
     "gets the transcript with its first message only (%s)",
@@ -378,6 +721,66 @@ describe.sequential("dropSession", () => {
       expectTranscript((await provider.turnTexts()).at(-1), NEXT);
     },
   );
+
+  it("comes before a message whose start was already asked for", async () => {
+    const provider = await bench.provider("codex");
+    const bastion = await bench.start(provider);
+    await bastion.agent("chief");
+    await bastion.turn("chief", FIRST, { answer: ANSWER });
+    const lost = threadOf(bastion);
+    await bastion.agents.setQueuePaused("chief", true);
+    const sent = await bastion.agents.sendMessage({ botId: "chief", text: NEXT });
+    // The session is dropped between the moment the queue is told to go on and the moment it does.
+    const during: unknown[] = [];
+    const clear = BotStore.prototype.clearThreadId;
+    vi.spyOn(BotStore.prototype, "clearThreadId").mockImplementation(async function (
+      this: BotStore,
+      id,
+    ) {
+      await pause(80);
+      during.push(statusOf(bastion, sent.deliveries[0]?.id));
+      return clear.call(this, id);
+    });
+    const later = globalThis.queueMicrotask;
+    let dropped: Promise<string | null> | null = null;
+    vi.spyOn(globalThis, "queueMicrotask").mockImplementation((work) => {
+      dropped ??= bastion.agents.dropSession("chief");
+      later(work);
+    });
+    await bastion.agents.setQueuePaused("chief", false);
+    expect(await dropped).toBe(lost);
+    expect(during).toEqual(["queued"]);
+    await bastion.ended("chief", sent.deliveries[0]?.id);
+    expect(threadOf(bastion)).not.toBe(lost);
+    expectTranscript((await provider.turnTexts()).at(-1), NEXT);
+  });
+
+  it("waits for the end of a turn that is still being recorded", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await bench.start(provider);
+    await bastion.agent("chief");
+    await bastion.turn("chief", FIRST, { answer: ANSWER });
+    let dropped: Promise<string | null> | null = null;
+    provider.claude?.client?.on("notification", ({ method }) => {
+      if (method === "turn/completed") dropped ??= bastion.agents.dropSession("chief");
+    });
+    const update = BotStore.prototype.updatePreview;
+    vi.spyOn(BotStore.prototype, "updatePreview").mockImplementation(async function (
+      this: BotStore,
+      ...args
+    ) {
+      await pause(80);
+      return update.apply(this, args);
+    });
+    const lost = threadOf(bastion);
+    await bastion.turn("chief", "Thank you");
+    expect(await dropped).toBe(lost);
+    await pause(120);
+    // What was still being recorded did not put the dropped session back on the conversation.
+    expect(bastion.shown("chief")?.threadId).toBeNull();
+    await bastion.turn("chief", NEXT);
+    expectTranscript((await provider.turnTexts()).at(-1), NEXT);
+  });
 
   it("still refuses while the agent is working, and its queue goes on afterwards", async () => {
     const provider = await bench.provider("codex");

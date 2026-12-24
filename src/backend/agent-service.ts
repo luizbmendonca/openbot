@@ -768,6 +768,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #turnCompletions = new Map<Promise<void>, string>();
   /** Agents whose queue starts nothing while their session is being dropped, by how many holds. */
   readonly #heldDrains = new Map<string, number>();
+  /** Queues held until this client exits or their time is over: see `#dropMissingSession`. */
+  readonly #exitWaits = new Set<{ client: AgentClient; over: () => void }>();
   /** Running turns that produced something: a part of an answer or a tool call. */
   readonly #productiveTurns = new Set<string>();
   readonly #lastConversationSignatures = new Map<string, string>();
@@ -1595,6 +1597,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#forgetMemoryRoute(threadId);
       await this.#forgetProviderThread(threadId);
     }
+    for (const provider of Object.keys(this.#providerRuntimes)) {
+      this.#droppedSessions.delete(`${provider}:${botId}`);
+    }
     this.#providerFailures.delete(botId);
     this.#resendOffers.delete(botId);
     this.#dismissedOffers.delete(botId);
@@ -1957,7 +1962,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     } catch (error) {
       // A session the provider no longer has (such as after a reinstall) keeps the local
       // conversation without an error card; its next turn resumes or replaces the session.
-      if (!isMissingSession(error)) {
+      if (!isSessionGoneOnRead(client.provider, error, bot.threadId)) {
         this.#emitError("thread_read_failed", error, botId);
       }
       const snapshot = this.#ensureSnapshot(botId, bot.threadId);
@@ -3124,7 +3129,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#emitError(`${client.provider}_diagnostic`, told);
       }
     });
-    client.once("exit", (error) => this.#handleExit(client, error));
+    client.once("exit", (error) => {
+      this.#handleExit(client, error);
+      for (const wait of [...this.#exitWaits]) if (wait.client === client) wait.over();
+    });
   }
 
   /**
@@ -3261,58 +3269,78 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     };
   }
 
-  /** `lostThreadId`: the session that could not be resumed, when the new one replaces it. */
-  async #ensureThread(
-    bot: BotSummary,
-    client: AgentClient,
-    lostThreadId: string | null = null,
-  ): Promise<string> {
+  /**
+   * The agent's session, open on this client: resumed, or started when it has none. Throws
+   * `StartOvertakenError`, and stores nothing, when the agent was moved to another provider or
+   * deleted meanwhile: what it has now is not this client's to change.
+   */
+  async #ensureThread(bot: BotSummary, client: AgentClient): Promise<string> {
     if (bot.threadId) {
       this.#threadToBot.set(bot.threadId, bot.id);
       if (!this.#loadedThreads.has(bot.threadId)) {
         try {
           await this.#resumeThread(bot, client);
         } catch (error) {
-          if (!isMissingSession(error)) throw error;
-          // The agent moved to another provider, or was deleted, while it was asked: what it has
-          // now is not the session that is gone.
-          if (this.#store.find(bot.id)?.threadId !== bot.threadId) throw error;
+          this.#requireNotOvertaken(bot, client, error);
+          if (!isMissingSession(client.provider, error, bot.threadId)) throw error;
           // The session is gone: a new one starts, and as it has seen nothing, the whole
           // transcript goes with its first message. The conversation on screen stays.
-          this.#forgetThread(bot.threadId);
           const snapshot = this.#snapshots.get(bot.id);
           if (snapshot?.threadId === bot.threadId) snapshot.threadId = null;
-          // clearThreadId marks the provider's session fresh, also across a restart.
-          const cleared = await this.#store.clearThreadId(bot.id);
-          return this.#ensureThread(cleared, client, bot.threadId);
+          const cleared = await this.#clearSession(bot, bot.threadId);
+          this.#requireNotOvertaken(cleared, client);
+          return this.#ensureThread(cleared, client);
         }
       }
       return bot.threadId;
     }
 
-    const response = await client.request<ThreadResponse>("thread/start", {
-      ...this.#threadParams(bot),
-      ephemeral: false,
-      serviceName: "openbot",
-      dynamicTools: [
-        ...BROWSER_DYNAMIC_TOOLS,
-        this.#openbotTools(bot),
-        BASTION_CONNECTIONS_DYNAMIC_TOOLS,
-        ...this.#memoryTools(),
-        ...(this.#extraTools?.namespaces ?? []),
-      ],
-    });
+    let response: ThreadResponse;
+    try {
+      response = await client.request<ThreadResponse>("thread/start", {
+        ...this.#threadParams(bot),
+        ephemeral: false,
+        serviceName: "openbot",
+        dynamicTools: [
+          ...BROWSER_DYNAMIC_TOOLS,
+          this.#openbotTools(bot),
+          BASTION_CONNECTIONS_DYNAMIC_TOOLS,
+          ...this.#memoryTools(),
+          ...(this.#extraTools?.namespaces ?? []),
+        ],
+      });
+    } catch (error) {
+      this.#requireNotOvertaken(bot, client, error);
+      throw error;
+    }
+    // The store files a session under the provider the agent has now, which must still be this one.
+    this.#requireNotOvertaken(bot, client);
     const threadId = response.thread.id;
     await this.#store.setThreadId(bot.id, threadId, { memoryTools: this.#memorySearch });
     this.#threadToBot.set(threadId, bot.id);
     this.#loadedThreads.add(threadId);
     this.#ensureSnapshot(bot.id, threadId);
     const dropped = `${client.provider}:${bot.id}`;
-    const replacedThreadId = lostThreadId ?? this.#droppedSessions.get(dropped) ?? null;
+    const replacedThreadId = this.#droppedSessions.get(dropped) ?? null;
     this.#droppedSessions.delete(dropped);
     if (replacedThreadId) this.#memory.sessionReplaced(bot.id, threadId, replacedThreadId);
     else this.#memory.sessionStarted(bot.id, threadId);
     return threadId;
+  }
+
+  /**
+   * Throws when the agent is gone, runs on another provider than this client's, or has another
+   * session than the one it had when `bot` was read. `cause`: what failed, when something did.
+   */
+  #requireNotOvertaken(bot: BotSummary, client: AgentClient, cause?: unknown): void {
+    const present = this.#store.find(bot.id);
+    if (
+      !present ||
+      providerForBot(present) !== client.provider ||
+      present.threadId !== bot.threadId
+    ) {
+      throw new StartOvertakenError(cause);
+    }
   }
 
   /**
@@ -3440,11 +3468,25 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // What was said is logged first, as before a provider switch: the transcript is made of it.
     await this.#captureBeforeSwitch(bot);
     if (!threadId || this.#store.find(bot.id)?.threadId !== threadId) return false;
-    this.#forgetThread(threadId);
-    await this.#store.clearThreadId(bot.id);
-    this.#droppedSessions.set(`${providerForBot(bot)}:${bot.id}`, threadId);
-    this.#resetConversation(bot.id, null);
+    await this.#clearSession(bot, threadId);
+    // Deleted, or moved to another provider, while that was saved: its conversation is not of the
+    // session that was dropped any more, and a deleted agent gets none back.
+    const present = this.#store.find(bot.id);
+    if (present && providerForBot(present) === providerForBot(bot)) {
+      this.#resetConversation(bot.id, null);
+    }
     return true;
+  }
+
+  /**
+   * Takes from the agent the session it has on its current provider, which is lost. The store
+   * marks the provider's session fresh, also across a restart; which one was lost is kept until a
+   * new one starts, however many attempts that takes, for the mark in memory.
+   */
+  #clearSession(bot: BotSummary, threadId: string): Promise<BotSummary> {
+    this.#forgetThread(threadId);
+    this.#droppedSessions.set(`${providerForBot(bot)}:${bot.id}`, threadId);
+    return this.#store.clearThreadId(bot.id);
   }
 
   /**
@@ -3464,12 +3506,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (bot?.threadId === threadId) await this.#loseSession(bot);
     } finally {
       if (client && this.#clients.get(client.provider) === client) {
-        const timer = setTimeout(release, LOST_SESSION_EXIT_GRACE_MS);
+        // One of the two comes first, and takes the other away: a client that goes on keeps
+        // nothing of the sessions it lost.
+        const wait = {
+          client,
+          over: (): void => {
+            clearTimeout(timer);
+            this.#exitWaits.delete(wait);
+            release();
+          },
+        };
+        const timer = setTimeout(wait.over, LOST_SESSION_EXIT_GRACE_MS);
         timer.unref?.();
-        client.once("exit", () => {
-          clearTimeout(timer);
-          release();
-        });
+        this.#exitWaits.add(wait);
       } else release();
     }
   }
@@ -3904,6 +3953,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       !this.#awaitingRecovery.has(delivery.id) &&
       (!agentCreated ||
         this.#store.list().some((candidate) => candidate.id === delivery.recipientBotId));
+    /** The session the turn is asked of, once it is open. */
+    let asked: { provider: AgentProvider; threadId: string } | null = null;
     try {
       this.#startedDeliveries.add(delivery.id);
       await this.#mailbox.markStarting(delivery.id);
@@ -3923,16 +3974,27 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         await this.ensureProvider(providerForBot(bot), { implicit: true });
         if (!stillStarting()) return;
         client = this.#requireReadyClient(providerForBot(bot));
-        threadId = await this.#ensureThread(bot, client);
+        try {
+          threadId = await this.#ensureThread(bot, client);
+        } catch (error) {
+          const moved = error instanceof StartOvertakenError ? this.#store.find(bot.id) : null;
+          if (!moved) throw error;
+          // The agent moved to another provider while this one was opening its session: the
+          // message, which nobody got yet, goes there.
+          if (!stillStarting()) return;
+          bot = moved;
+          continue;
+        }
         if (!stillStarting()) return;
         // Read once the session is there: one that was lost has just been told to memory.
         head = await this.#nextTurnHead(bot.id, delivery.id, command);
         if (!stillStarting()) return;
         const present = this.#store.find(bot.id);
-        if (!present || present.threadId === threadId || attempt === START_ATTEMPTS) break;
+        if (!present || present.threadId === threadId || attempt >= START_ATTEMPTS) break;
         // The agent moved to another provider meanwhile: the turn, and what it is told, are there.
         bot = present;
       }
+      asked = { provider: client.provider, threadId };
       const snapshot = this.#ensureSnapshot(bot.id, threadId);
       if (snapshot.activeTurnId) {
         const ended = await this.#markTerminal(
@@ -4104,8 +4166,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#memory.headDropped(delivery.recipientBotId, delivery.id);
       // The provider let go of a session it had open: the next message resumes it, or replaces it
       // when it is really gone.
-      const threadId = this.#store.find(delivery.recipientBotId)?.threadId;
-      if (threadId && isMissingSession(error)) this.#loadedThreads.delete(threadId);
+      if (asked && isMissingSession(asked.provider, error, asked.threadId)) {
+        this.#loadedThreads.delete(asked.threadId);
+      }
       const ended = await this.#markTerminal(
         delivery.id,
         "failed",
@@ -4889,8 +4952,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
   }
 
-  /** Read and forgotten when the turn ends; what comes after that belongs to no turn. */
+  /**
+   * Read and forgotten when the turn ends; what comes after that belongs to no turn. Neither does
+   * a compaction between two turns, which the adapters tell as of `between:<id>`: no turn by that
+   * id would ever end.
+   */
   #noteProduced(turnId: string): void {
+    if (turnId.startsWith("between:")) return;
     if (!this.#finishedTurns.has(turnId)) this.#productiveTurns.add(turnId);
   }
 
@@ -4913,14 +4981,21 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // Claude takes the resume and the message of a session it no longer has: the loss shows only
     // here, as a failed turn that produced nothing.
     const message = this.#turnErrors.get(turnId)?.message;
-    if (status !== "failed" || produced || !message || !isMissingClaudeSession(message)) {
+    const bot = this.#store.find(botId);
+    if (
+      status !== "failed" ||
+      produced ||
+      !message ||
+      !bot ||
+      providerForBot(bot) !== "claude" ||
+      !isMissingSession("claude", message, threadId)
+    ) {
       return this.#recordCompletion(botId, threadId, turnId, status);
     }
     // Both before anything is awaited: the queue must not go on yet, and the client that ran the
     // turn may exit right after it.
     const release = this.#holdDrain(botId);
-    const bot = this.#store.find(botId);
-    const client = bot ? this.#clientForBot(bot) : null;
+    const client = this.#clientForBot(bot);
     try {
       await this.#recordCompletion(botId, threadId, turnId, status);
     } finally {
@@ -5721,37 +5796,75 @@ function providerFailureStatus(
   return { state: "error", version: version ?? null, message };
 }
 
-/**
- * A provider's answer that the session (thread, conversation) asked for no longer exists: the
- * Copilot and ACP wordings, Claude's, Codex's missing thread or rollout, and a thread, session or
- * conversation named as not found. Any other failure, such as a model or a file that is not found,
- * keeps the stored session.
- */
-function isMissingSession(error: unknown): boolean {
-  if (isMissingCopilotSession(error) || isMissingClaudeSession(error)) return true;
-  const message = error instanceof Error ? error.message : String(error);
-  return (
-    /\bno rollout found\b/i.test(message) ||
-    /\b(?:thread|session|conversation)(?: id)?(?: [`'"]?[\w:.-]+[`'"]?)?:? (?:was )?(?:not found|does not exist|no longer exists)\b/i.test(
-      message,
-    ) ||
-    /\b(?:unknown|no such) (?:thread|session|conversation)\b/i.test(message)
-  );
+/** The agent was moved to another provider, or deleted, while a client was opening its session. */
+class StartOvertakenError extends Error {
+  constructor(cause?: unknown) {
+    super("The agent changed while its session was being opened.", { cause });
+    this.name = "StartOvertakenError";
+  }
 }
 
 /**
- * The Copilot runtime or Antigravity CLI has no session by that id (it was reinstalled, its state
- * was lost, or the session belongs to another project folder).
+ * Whether a provider's answer says that it no longer has the session `threadId`, so that a new one
+ * must take its place. What is lost that way does not come back, so each provider has its own
+ * short list of whole sentences, seen in its program, which name the session wherever it does.
+ * Anything else keeps the session: words such as "session not found" also come from what a session
+ * uses, such as an MCP server that Codex could not connect to.
  */
-function isMissingCopilotSession(error: unknown): boolean {
+export function isMissingSession(
+  provider: AgentProvider,
+  error: unknown,
+  threadId: string,
+): boolean {
   const message = error instanceof Error ? error.message : String(error);
+  const id = `${threadId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`;
+  const says = (pattern: string, flags = ""): boolean => new RegExp(pattern, flags).test(message);
+  switch (provider) {
+    case "codex":
+      return says(`^(?:no rollout found for thread id|thread not found:) ${id}`);
+    case "claude":
+      return (
+        // The CLI's sentence, on a line of its own among a turn's errors, or as the SDK quotes it.
+        // The bare words count only when they are the whole message, as a refused resume gives them.
+        says(
+          `^(?:Claude Code returned an error result: )?No conversation found with session ID: ${id}`,
+          "m",
+        ) || says("^session not found$")
+      );
+    case "copilot":
+      // The runtime names the session it was asked for, or none; the SDK says which request failed.
+      return says(
+        `^(?:Request session\\.[\\w.]+ failed with message: )?(?:Failed to load session events: )?Session not found(?:(?: for sessionId)?: ${id}|\\.?$)`,
+      );
+    default:
+      // An ACP adapter replaces a missing session itself and says so in its answer: whatever it
+      // refuses with is something else.
+      return false;
+  }
+}
+
+/**
+ * Whether a conversation could not be read because the provider no longer has its session: the
+ * local conversation is then all there is, and nothing went wrong that the person should see. It
+ * only decides that: the session is replaced when the next turn finds it missing, if it does.
+ */
+export function isSessionGoneOnRead(
+  provider: AgentProvider,
+  error: unknown,
+  threadId: string,
+): boolean {
+  if (isMissingSession(provider, error, threadId)) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  if (provider === "codex") {
+    // Codex 0.144 and 0.180, for a thread whose rollout file is gone.
+    return [
+      `thread not loaded: ${threadId}`,
+      `invalid paginated history lineage for ${threadId}: missing source rollout`,
+    ].includes(message);
+  }
+  if (provider === "claude" || provider === "copilot") return false;
+  // The ACP adapters replace nothing on a read and pass on what the agent said.
   return /session not found|No previous sessions found|Invalid session identifier/i.test(message);
-}
-
-/** How Claude Code ends a query that resumes a session it does not have, before any model call. */
-function isMissingClaudeSession(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /\bNo conversation found with session ID\b/i.test(message);
 }
 
 function isRequestTimeout(error: unknown, method: string): boolean {
