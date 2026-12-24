@@ -155,10 +155,23 @@ upkeep, which then has its tools. Give it another name before the run. 0.144.1 d
 The same happens with every MCP server in your `config.toml`, on 0.144.1 too, when Codex does not tell
 Bastion which servers it has.
 
-Another exception, seen with Codex 0.144.1 only: an agent role in your `config.toml` (`[agents.<name>]`)
-whose own file names an MCP server or turns on `apps`, `memories`, web search or image generation. Upkeep's
-model can start a sub-agent in that role, which then has them. This was seen without the port's own settings
-for Codex, as in the app.
+Another exception, seen with Codex 0.144.1 only: an agent role whose own file names an MCP server, a model
+provider or an address of its own, or turns on `apps`, `memories`, web search or image generation. The role is
+a file in `~/.codex/agents`, or one named under `[agents.<name>]` in your `config.toml`. Upkeep's model can
+start a sub-agent in that role, which then has them (`apps` and `memories` only when the file also turned them
+on under their older names, `connectors` and `memory_tool`). With a model provider or an address
+(`model_provider`, `openai_base_url`), the sub-agent's requests go there and not to the provider of the run,
+with the words upkeep's model gave it, your `AGENTS.md` and your sign-in token (seen with a pretend account).
+Take these out of the role's file before the run. A role file in `.codex/agents` of the folder upkeep runs in,
+the run's `OpenBot/Shared`, is found too when your `config.toml` trusts that folder or a Git repository that
+contains it. That folder is a new one in each run, and Codex was not seen to trust it by itself.
+
+One more, seen with Codex 0.144.1 and 0.177.4, with no setting of yours: upkeep's model can give a sub-agent a
+picture on your computer by its path, and Codex reads the file and sends it to the provider, or on 0.144.1 to
+the address of such a role. A text file was not sent. 0.180.0 refuses it. So keep the paths of private
+pictures out of the script.
+
+What a role gives and the picture were seen without the port's own settings for Codex, as in the app.
 
 **Look before the first run with a real provider.** The trace does not list what your own settings
 bring. To see it:

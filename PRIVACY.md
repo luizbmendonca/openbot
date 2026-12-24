@@ -146,7 +146,9 @@ The provider's program adds what it adds to every request, such as your own inst
 (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) and, with GitHub Copilot and perhaps Gemini and Grok, an
 `AGENTS.md` in `~/OpenBot/Shared`, where any agent can write.
 
-**To whom.** OpenBot sends the excerpts to the agent's current provider, and to nobody else, for this model:
+**To whom.** OpenBot sends the excerpts to the agent's current provider, and to nobody else, for the model
+below. From the provider's program on your computer, they or words of them can go further: see **What the
+model can reach** and **What your own hooks and telemetry get**.
 
 | Provider | Model |
 | --- | --- |
@@ -164,20 +166,40 @@ excerpts are still sent, up to three times, before OpenBot leaves them out.
 provider's program on your computer, with your own settings for it. With Codex, OpenBot turns off your
 apps, your plugins, your MCP servers, Codex's own memory, web search and image generation for the request,
 and gives the model no command tool. Codex still offers the model a few tools of its own, such as keeping a
-plan or starting a sub-agent. None of these can read your files or run a command, and by default a
-sub-agent has no command tool, no apps and no MCP server either. But we know of three cases in which
-something of yours stays in reach:
+plan or starting a sub-agent. None of these can run a command, and by default a sub-agent has no command
+tool, no apps and no MCP server either.
+
+**With Codex CLI 0.144.1 and 0.177.4, a picture on your computer can be sent.** If the model knows where the
+file is, it can give the picture to a sub-agent: Codex then reads the file and sends the picture to the
+provider. The excerpts can say where a file is, and you need not have set anything for this. In our tests
+Codex did not send a text file this way, and 0.180.0 refused the picture too.
+
+We also know of three cases in which more of yours stays in reach:
 
 - **An MCP server has a name with anything but letters, digits, `-` and `_`**, such as `corp.tools`. OpenBot
   does not turn that one off. Codex CLI 0.144.1 does not start such a server; 0.177.4 and 0.180.0 do.
 - **Codex does not tell OpenBot which servers you have**, because it answers with an error or not within
   ten seconds. OpenBot then sends the request all the same, with none of the servers in your Codex settings
   turned off.
-- **You have Codex CLI 0.144.1 and an agent role** (`[agents.<name>]` in your Codex settings) **whose own
-  file names an MCP server or turns on apps, memories, web search or image generation.** The model can start
-  a sub-agent in that role, and the sub-agent then has them: that server, the apps of your account, Codex's
-  own memory, whose summary goes to the provider with the sub-agent's requests, and web search, of the open
-  web too when the file says so. With 0.177.4 and 0.180.0, a sub-agent in such a role had none of them.
+- **You have Codex CLI 0.144.1 and an agent role whose own file names an MCP server, a model provider or an
+  address of its own, or turns on apps, memories, web search or image generation.** The model can start a
+  sub-agent in that role.
+  - The sub-agent then has what the file gives it: that server, the apps of your account, Codex's own
+    memory, whose summary goes out with the sub-agent's requests, and web search, of the open web too when
+    the file says so. In our tests it had the apps and the memory only when the file also turned them on
+    under their older names, `connectors` and `memory_tool`.
+  - **If the file names a model provider or an address of its own** (`model_provider`, `openai_base_url`),
+    **the sub-agent's requests go there and not to the agent's provider.** They carry what the model gave the
+    sub-agent, which can include words of the excerpts and a picture as above, and your `AGENTS.md`. They
+    also carry your sign-in: in our tests, with a made-up ChatGPT account, the other address got the same
+    sign-in token as the provider, whole.
+  - Codex finds a role in a file in `~/.codex/agents`, in a file named under `[agents.<name>]` in your Codex
+    settings, and in a file in `~/OpenBot/Shared/.codex/agents` if your Codex settings mark as trusted
+    `~/OpenBot/Shared` or a Git repository that contains it. Any agent can write in all of these places:
+    see [Agent access](#agent-access).
+
+  With 0.177.4 and 0.180.0, a sub-agent in such a role had none of these, and its requests stayed with the
+  provider.
 
 The model or its sub-agent can then call a tool of that server or app, or search the web, and **what it
 sends there can include words of the excerpts**. OpenBot tells Codex never to ask you for approval. Codex
@@ -185,9 +207,10 @@ still lets them use a tool that is marked as read-only. It refuses one that need
 Codex settings or the role's file approve that server's tools beforehand: then they can use it too, also to
 change something.
 
-To avoid the first case, give the server a plain name. To avoid the third, take these out of the role's
-file. OpenBot does not tell you when one of these cases happens, and only turning upkeep off rules out the
-second.
+To keep upkeep from sending a picture this way, use Codex CLI 0.180.0 or turn upkeep off. To avoid the first
+case, give the server a plain name. To avoid the third, take all of these out of the role's file, in each
+place where Codex finds one, or use 0.177.4 or 0.180.0. Only turning upkeep off rules out the second. OpenBot
+does not tell you when any of this happens.
 
 With Claude, the model gets no tools. With GitHub Copilot, OpenBot asks for a session with no tools, no MCP
 servers and no sub-agents, and refuses whatever the program asks leave for. With Gemini and Grok, OpenBot
@@ -217,8 +240,9 @@ total for all agents and threads, counted in tokens sent and received: 100,000 a
 of the day. One request can use more than expected, so a day can end over the limit. The count is an
 estimate, which can be too low, when the provider does not report its use: always with Gemini and Grok, and
 with the others when a request is cut off. The screen then says "about". With Codex, what a sub-agent uses
-is not counted at all, and the screen does not say so. The limit does not cover the notebook and the resume
-notice, which are part of the agent's turns.
+is not counted at all, and the screen does not say so. A sub-agent can also use another model of your
+provider, which may cost more. The limit does not cover the notebook and the resume notice, which are part
+of the agent's turns.
 
 **How to turn it off.** Open an agent's **Context** tab and, under **Memory upkeep**, switch off **Keep
 notes up to date in the background**. The switch is for all your agents and threads. Turning it off also

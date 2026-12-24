@@ -283,9 +283,9 @@ export const SETUP_INSTRUCTIONS = [
 // has no environment, see SETUP_THREAD_ENVIRONMENTS).
 //
 // features.multi_agent=false does not remove the sub-agent tools for every model: one whose data
-// bundled with Codex says `multi_agent_version: "v1"`, as gpt-5.6-luna, keeps them (seen with
-// Codex 0.144.1, 0.177.4 and 0.180.0). agents.enabled=false removes them on 0.177.4 and 0.180.0,
-// but 0.144.1 refuses a thread that has it, so it is not given here.
+// bundled with Codex says `multi_agent_version` "v1" or "v2", as gpt-5.6-luna and gpt-5.6-sol,
+// keeps them (seen with Codex 0.144.1, 0.177.4 and 0.180.0). agents.enabled=false removes them on
+// 0.177.4 and 0.180.0, but 0.144.1 refuses a thread that has it, so it is not given here.
 //
 // The rest keeps the assistant from calling the user's MCP tools directly (listing and test reads
 // use the bridge thread instead). MCP servers that come from plugins (cua_repl, node_repl,
