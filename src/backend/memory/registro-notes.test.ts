@@ -597,6 +597,45 @@ describe("the bounded reads", () => {
     expect(await pages(big, {})).toEqual({ found: [4, 3, 2, 1], count: 4 });
   });
 
+  it("goes by the order of recording when asked, whatever the times say", async () => {
+    const registro = await opened();
+    const day = 86_400_000;
+    await registro.appendMany([
+      marker("compaction", "a", { at: NOON + 9 * day }),
+      said("relógio adiantado", { at: NOON + 10 * day }),
+      said("relógio certo", { at: NOON + 1 }),
+      marker("provider_stopped", "b", { at: NOON + 2 }),
+    ]);
+    const order = "recorded" as const;
+    const markerTypes = ["compaction", "provider_stopped"] as const;
+    expect((await pages(registro, {})).found).toEqual([3, 2, 1, 5, 4]);
+    expect((await pages(registro, { order: "time" })).found).toEqual([3, 2, 1, 5, 4]);
+    expect((await pages(registro, { order })).found).toEqual([5, 4, 3, 2, 1]);
+    expect((await pages(registro, { order, limit: 1 })).found).toEqual([5, 4, 3, 2, 1]);
+    expect((await pages(registro, { markerTypes })).found).toEqual([2, 5]);
+    expect((await pages(registro, { markerTypes, order, limit: 1 })).found).toEqual([5, 2]);
+    // Only the id of a position counts.
+    const after = { at: 0, id: 2 };
+    expect((await pages(registro, { order, after })).found).toEqual([5, 4, 3]);
+    expect((await pages(registro, { order, after, markerTypes })).found).toEqual([5]);
+    await expect(registro.recentEvents({ order: "at" as never })).rejects.toBeInstanceOf(TypeError);
+
+    // It is bounded like the other: the same pages, none twice and none left out.
+    await registro.appendMany(
+      Array.from({ length: MEMORY_READ_WALK * 2 }, (_, index) => result(`saída ${index}`)),
+    );
+    const query = { order, actors: ["person" as const] };
+    expect(await pages(registro, query)).toEqual({ found: [4, 3, 1], count: 3 });
+    expect(await pages(registro, { ...query, after })).toEqual({ found: [4, 3], count: 3 });
+    const everything = await pages(registro, { order, limit: MEMORY_READ_LIMIT_MAX });
+    expect(everything.found).toEqual(
+      Array.from(
+        { length: MEMORY_READ_WALK * 2 + 5 },
+        (_, index) => MEMORY_READ_WALK * 2 + 5 - index,
+      ),
+    );
+  });
+
   it("finds markers by type without passing over the other events", async () => {
     const registro = await opened();
     await registro.appendMany([
@@ -680,6 +719,9 @@ describe("the bounded reads", () => {
     const position = { at: NOON, id: 1 };
     await registro.recentEvents({ before: position, after: { at: 0, id: 0 }, kinds: ["message"] });
     await registro.recentEvents({ markerTypes: ["compaction"], before: position, aboveId: 1 });
+    const order = "recorded" as const;
+    await registro.recentEvents({ order, before: position, after: position, kinds: ["message"] });
+    await registro.recentEvents({ order, markerTypes: ["compaction"], before: position });
     await registro.eventsAfter({ id: 0, actors: ["person"] });
     await registro.eventsByIds([1]);
     await registro.eventId("x");
@@ -708,6 +750,9 @@ describe("the bounded reads", () => {
     expect(planOf("ORDER BY e.at DESC")).toMatch(/USING INDEX events_at/);
     expect(planOf("ORDER BY e.at DESC")).not.toMatch(/TEMP B-TREE/);
     expect(planOf("ORDER BY +e.at")).toMatch(/USING INDEX sqlite_autoindex_events_1 \(key/);
+    expect(planOf("ORDER BY e.seq DESC")).toMatch(/^SEARCH e USING INTEGER PRIMARY KEY/);
+    expect(planOf("ORDER BY e.seq DESC")).not.toMatch(/TEMP B-TREE/);
+    expect(planOf("ORDER BY +e.seq")).toMatch(/USING INDEX sqlite_autoindex_events_1 \(key/);
     expect(planOf("OFFSET")).toMatch(/USING COVERING INDEX events_at/);
   });
 

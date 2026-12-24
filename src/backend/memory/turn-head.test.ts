@@ -39,6 +39,15 @@ describe("composeTurnHead", () => {
   });
 });
 
+describe("what is quoted", () => {
+  it("loses the controls that change the direction of a text, and nothing else", () => {
+    const controls = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069";
+    expect(oneLine(`pay ${controls} 10${controls}0\u202e`)).toBe("pay 100");
+    // Letters of a language written from right to left, and the marks beside the range, stay.
+    expect(oneLine("שלום \u200f\u2065é")).toBe("שלום \u200f\u2065é");
+  });
+});
+
 describe("stripTurnHead", () => {
   const orders = names.flatMap((first) =>
     names.filter((name) => name !== first).map((second) => [first, second] as const),

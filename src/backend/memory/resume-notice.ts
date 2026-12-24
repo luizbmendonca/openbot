@@ -1,7 +1,12 @@
 import { isAgentProviderId, providerLabel } from "../../shared/providers";
 import { isRecord } from "../protocol";
 import { localTime } from "./clock";
-import type { MemoryEventPart, MemoryMarkerType, MemoryPosition } from "./events";
+import {
+  MEMORY_ACTORS,
+  type MemoryEventPart,
+  type MemoryMarkerType,
+  type MemoryPosition,
+} from "./events";
 import type { Registro } from "./registro";
 import { cutEnd, cutStart, oneLine, turnHeadBlock } from "./turn-head";
 
@@ -111,13 +116,18 @@ export function isAction(call: ToolCall): boolean {
 }
 
 /**
- * The kind an ACP agent gave its call: kept in the details, or, in a record made before it was,
- * in the description the adapter wrote for a call that did not say what it was given.
+ * The kind an ACP agent gave its call: kept in the details, or in the description the adapter
+ * wrote for a call that did not say what it was given. Never in the tool's own arguments, which
+ * can hold a `kind` too. A record made before the details told the two apart is judged by the
+ * shape of what was recorded.
  */
 function acpKind({ meta, head }: ToolCall): string | null {
   if (typeof meta.kind === "string") return meta.kind;
+  const described = meta.input === "description";
+  if (!described && (meta.kind !== undefined || meta.input !== undefined)) return null;
   const said = parsedJson(head);
   if (!isRecord(said) || typeof said.kind !== "string") return null;
+  if (described) return said.kind;
   return Object.keys(said).every((key) => ["title", "kind", "locations"].includes(key))
     ? said.kind
     : null;
@@ -237,12 +247,20 @@ export interface LastTurn {
 export interface ResumeFacts {
   /** The interruptions no turn was told of yet, newest first. */
   markers: MemoryEventPart[];
-  /** What was said to the agent since the window began, newest first. */
+  /**
+   * What the person said to the agent since the window began, and the newest that another said
+   * after their last word. Newest first.
+   */
   messages: MemoryEventPart[];
+  /** The search for the person's requests stopped before the start of the record. */
+  olderUnread: boolean;
   /** Calls and results since the window began, newest first. */
   tools: MemoryEventPart[];
-  /** The actions before it. `more`: they were not counted to the end. */
-  earlier: { count: number; more: boolean };
+  /**
+   * The actions before it, and how many of them have an unknown result. `more`: they were not
+   * counted to the end.
+   */
+  earlier: { count: number; unknown: number; more: boolean };
   lastAnswer: MemoryEventPart | null;
   /** The whole text of the last plan of the window. */
   plan: string | null;
@@ -252,29 +270,54 @@ export interface ResumeFacts {
 
 /** Each page is one bounded read; between two the app goes on with its work. */
 const MESSAGE_PAGES = 10;
+/** The person's own words are looked for further back than the rest: 200,000 events. */
+const REQUEST_PAGES = 40;
 const TOOL_PAGES = 12;
 const ANSWER_PAGES = 10;
 const EARLIER_PAGES = 40;
 /** Counting what is only counted must not cost the notice its time. */
 const EARLIER_COUNT_MS = 250;
+const OTHER_ACTORS = MEMORY_ACTORS.filter((actor) => actor !== "person");
 const HEAD_CHARS = 400;
 const MESSAGE_HEAD_CHARS = 1_000;
 
 type RecentQuery = NonNullable<Parameters<ResumeNoticeReader["recentEvents"]>[0]>;
 
+/** Why a read ended before its end: nobody waits for the notice any more. */
+export class ResumeReadStopped extends Error {
+  constructor() {
+    super("The resume notice is not awaited any more.");
+    this.name = "ResumeReadStopped";
+  }
+}
+
+type Stop = () => boolean;
+
 /**
- * Follows a read back in time until `enough`, its end or its bound. `next` is where it stopped, or
- * null when nothing older is left.
+ * Before each read. The record answers at once, so without a turn of the event loop between two
+ * reads no timer could fire, the one that bounds the wait for the notice included.
+ */
+async function pause(stop: Stop | undefined): Promise<void> {
+  await new Promise((resolve) => setImmediate(resolve));
+  if (stop?.()) throw new ResumeReadStopped();
+}
+
+/**
+ * Follows a read back in the order of recording until `enough`, its end or its bound. `next` is
+ * where it stopped, or null when nothing older is left. By that order, and not by the clock: what
+ * was recorded last is what the agent did last, also after a clock that ran ahead was put right.
  */
 async function walkBack(
   reader: ResumeNoticeReader,
   query: RecentQuery,
   pages: number,
+  stop: Stop | undefined,
   take: (events: MemoryEventPart[]) => boolean | undefined,
 ): Promise<MemoryPosition | null> {
   let before = query.before ?? null;
   for (let page = 0; page < pages; page += 1) {
-    const read = await reader.recentEvents({ ...query, before });
+    await pause(stop);
+    const read = await reader.recentEvents({ ...query, order: "recorded", before });
     const enough = take(read.events) === true;
     if (enough || !read.next) return read.next;
     before = read.next;
@@ -282,10 +325,14 @@ async function walkBack(
   return before;
 }
 
-/** The interruptions recorded after `noticeTo`, newest first. */
+/**
+ * The interruptions recorded after `noticeTo`, newest first. `stop` is asked before each read:
+ * once it says true, nothing more is read and the promise rejects with ResumeReadStopped.
+ */
 export async function pendingMarkers(
   reader: ResumeNoticeReader,
   noticeTo: number,
+  stop?: () => boolean,
 ): Promise<MemoryEventPart[]> {
   const markers: MemoryEventPart[] = [];
   await walkBack(
@@ -299,6 +346,7 @@ export async function pendingMarkers(
       headChars: 0,
     },
     MESSAGE_PAGES,
+    stop,
     (events) => {
       markers.push(...events);
       return false;
@@ -307,20 +355,26 @@ export async function pendingMarkers(
   return markers;
 }
 
-/** Everything the notice says, besides what the service tells. Rejects as the reads do. */
+/**
+ * Everything the notice says, besides what the service tells. Rejects as the reads do, and with
+ * ResumeReadStopped as `pendingMarkers` does.
+ */
 export async function readResumeFacts(
   reader: ResumeNoticeReader,
   markers: MemoryEventPart[],
   lastTurn: LastTurn | null,
   now: () => number = Date.now,
+  stop?: () => boolean,
 ): Promise<ResumeFacts> {
+  // The person's words alone: whatever routines, agents and tools left after them, they are found.
   const messages: MemoryEventPart[] = [];
   let requests = 0;
   let start = null as MemoryPosition | null;
   const unread = await walkBack(
     reader,
-    { kinds: ["message"], limit: 100, headChars: MESSAGE_HEAD_CHARS },
-    MESSAGE_PAGES,
+    { kinds: ["message"], actors: ["person"], limit: 100, headChars: MESSAGE_HEAD_CHARS },
+    REQUEST_PAGES,
+    stop,
     (events) => {
       for (const event of events) {
         messages.push(event);
@@ -331,13 +385,33 @@ export async function readResumeFacts(
       }
     },
   );
+  const olderUnread = start === null && unread !== null;
   start ??= unread;
+  await walkBack(
+    reader,
+    {
+      kinds: ["message"],
+      actors: OTHER_ACTORS,
+      after: messages.find(isPersons) ?? null,
+      limit: 1,
+      headChars: MESSAGE_HEAD_CHARS,
+    },
+    MESSAGE_PAGES,
+    stop,
+    ([other]) => {
+      if (!other) return false;
+      messages.push(other);
+      messages.sort((left, right) => right.id - left.id);
+      return true;
+    },
+  );
 
   const tools: MemoryEventPart[] = [];
   const untold = await walkBack(
     reader,
     { kinds: ["tool_call", "tool_result"], limit: 1_000, headChars: HEAD_CHARS, after: start },
     TOOL_PAGES,
+    stop,
     (events) => {
       tools.push(...events);
       return false;
@@ -352,27 +426,38 @@ export async function readResumeFacts(
     reader,
     { kinds: ["answer"], limit: 1, headChars: 0, tailChars: HEAD_CHARS },
     ANSWER_PAGES,
+    stop,
     ([answer]) => {
       lastAnswer = answer ?? null;
       return Boolean(answer);
     },
   );
   const wanted = [plan, question].flatMap((event) => (event ? [event.id] : []));
+  if (wanted.length) await pause(stop);
   const whole = new Map(
     (wanted.length ? await reader.eventsByIds(wanted) : []).map(({ id, text }) => [id, text]),
   );
 
   // Last, and only for as long as it takes little time: what is before the window is a number.
-  const earlier = { count: 0, more: false };
+  const earlier = { count: 0, unknown: 0, more: false };
   const from = untold ?? start;
   if (from) {
     const until = now() + EARLIER_COUNT_MS;
+    // Newest first, a result comes before its call.
+    const answered = new Set(tools.filter(isResult).map(callId));
     const left = await walkBack(
       reader,
-      { kinds: ["tool_call"], limit: 1_000, headChars: HEAD_CHARS, before: from },
+      { kinds: ["tool_call", "tool_result"], limit: 1_000, headChars: HEAD_CHARS, before: from },
       EARLIER_PAGES,
+      stop,
       (events) => {
-        earlier.count += events.filter(isAction).length;
+        for (const event of events) {
+          if (isResult(event)) answered.add(callId(event));
+          else if (isAction(event)) {
+            earlier.count += 1;
+            if (isUnknown(event, answered.has(callId(event)))) earlier.unknown += 1;
+          }
+        }
         return now() > until;
       },
     );
@@ -381,6 +466,7 @@ export async function readResumeFacts(
   return {
     markers,
     messages,
+    olderUnread,
     tools,
     earlier,
     lastAnswer,
@@ -539,7 +625,10 @@ function happened({ meta, provider, at }: MemoryEventPart, zone: string): string
   }
 }
 
-function requestLines({ messages, timeZone }: ResumeNoticeInput, measure: Measure): string[] {
+function requestLines(
+  { messages, olderUnread, timeZone }: ResumeNoticeInput,
+  measure: Measure,
+): string[] {
   const quoted = (message: MemoryEventPart, limit: number) =>
     `"${cutEnd(oneLine(message.head), limit, isCut(message, MESSAGE_HEAD_CHARS))}"`;
   const stamp = (message: MemoryEventPart) => timeOf(message.at, timeZone);
@@ -564,7 +653,13 @@ function requestLines({ messages, timeZone }: ResumeNoticeInput, measure: Measur
       `- ${stamp(request)} (#${request.id}): ${quoted(request, index ? measure.older : measure.newest)}`,
     );
   }
-  if (!requests.length) lines.push("- none on record");
+  if (!requests.length) {
+    lines.push(
+      olderUnread
+        ? "- none found in the recent record: bastion_memory.search looks further back."
+        : "- none on record",
+    );
+  }
   const answered = messages.find((message) => isRequest(message) || isPromptAnswer(message));
   if (answered && isPromptAnswer(answered)) {
     lines.push(
@@ -584,12 +679,19 @@ function senderOf({ actor, meta }: MemoryEventPart): string {
 }
 
 const callId = (event: MemoryEventPart) => JSON.stringify([event.turnId, event.callId]);
+const isResult = (event: MemoryEventPart) => event.kind === "tool_result";
+
+/** Old history tells calls and not what came of them: nothing was cut off there. */
+const isHistory = ({ origin }: MemoryEventPart) => origin === "import" || origin === "sweep";
+
+/** Whether nobody knows what came of a call: it may have been cut off in the middle. */
+function isUnknown(call: MemoryEventPart, answered: boolean): boolean {
+  return !(call.callId && answered) && !isHistory(call);
+}
 
 /** The actions of the window, oldest first, each with what its result says. */
 function actionsOf({ tools, timeZone }: ResumeNoticeInput): Action[] {
-  const results = new Map(
-    tools.filter((event) => event.kind === "tool_result").map((event) => [callId(event), event]),
-  );
+  const results = new Map(tools.filter(isResult).map((event) => [callId(event), event]));
   return tools
     .filter(isAction)
     .reverse()
@@ -598,8 +700,7 @@ function actionsOf({ tools, timeZone }: ResumeNoticeInput): Action[] {
       const name = cutEnd(oneLine(call.tool ?? ""), NAME_CHARS) || "tool";
       const given = cutEnd(oneLine(call.head), ARGUMENTS_CHARS, isCut(call, HEAD_CHARS));
       const asked = `- ${timeOf(call.at, timeZone)} ${name}${given ? ` ${given}` : ""}`;
-      if (!result && (call.origin === "import" || call.origin === "sweep")) {
-        // Old history tells calls and not what came of them: nothing was cut off there.
+      if (!result && isHistory(call)) {
         return {
           line: `${asked} -> result not kept (#${call.id})`,
           unknown: false,
@@ -635,20 +736,30 @@ function actionLines(
   const order = actions
     .map((action, index) => ({ action, index }))
     .sort((left, right) => rank(left.action) - rank(right.action) || right.index - left.index);
-  const cut = (count: number) =>
-    `- ${earlier.more ? "More than " : ""}${count} more actions are not listed here: bastion_memory.timeline shows them.`;
+  const unknown = earlier.unknown + actions.filter((action) => action.unknown).length;
   const kept = new Set<number>();
-  let chars = cut(earlier.count + actions.length).length;
+  let chars = notListed(earlier.count + actions.length, unknown, earlier.more).length;
   for (const { action, index } of order) {
     chars += action.line.length + 1;
     if (kept.size >= limit || chars > ACTIONS_CHARS) break;
     kept.add(index);
   }
   const out = earlier.count + actions.length - kept.size;
+  const listed = actions.filter((_, index) => kept.has(index));
+  const left = unknown - listed.filter((action) => action.unknown).length;
   return [
-    ...actions.filter((_, index) => kept.has(index)).map((action) => action.line),
-    ...(out > 0 || earlier.more ? [cut(out)] : []),
+    ...listed.map((action) => action.line),
+    ...(out > 0 || earlier.more ? [notListed(out, left, earlier.more)] : []),
   ];
+}
+
+/** What says how many actions are left out, and how many of those have an unknown result. */
+function notListed(count: number, unknown: number, more: boolean): string {
+  if (count === 1 && !more) {
+    return `- 1 more action is not listed here${unknown ? ", with an unknown result" : ""}: bastion_memory.timeline shows it.`;
+  }
+  const open = unknown ? `, ${unknown} with an unknown result` : "";
+  return `- ${more ? "More than " : ""}${count} more actions are not listed here${open}: bastion_memory.timeline shows them.`;
 }
 
 const LAST_TURN_LINES: Readonly<Record<LastTurn["ended"], string>> = {

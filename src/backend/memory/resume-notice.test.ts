@@ -1,11 +1,18 @@
-import { describe, expect, it } from "vitest";
-import { type MemoryEventPart, promptKey } from "./events";
+// @vitest-environment node
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type MemoryEventInput, type MemoryEventPart, markerKey, promptKey } from "./events";
+import { MemoryStore, type Registro } from "./registro";
 import {
   isAction,
   isBareContinuation,
+  pendingMarkers,
   RESUME_NOTICE_CHARS,
   type ResumeNoticeInput,
   type ResumeNoticeReader,
+  ResumeReadStopped,
   readResumeFacts,
   resumeNotice,
 } from "./resume-notice";
@@ -52,7 +59,8 @@ function notice(more: Partial<ResumeNoticeInput> = {}): string {
     markers: [marker("compaction")],
     messages: [],
     tools: [],
-    earlier: { count: 0, more: false },
+    olderUnread: false,
+    earlier: { count: 0, unknown: 0, more: false },
     lastAnswer: null,
     plan: null,
     question: null,
@@ -194,8 +202,8 @@ describe("the requests", () => {
       said(`request ${index}`),
     ]).flat();
     const reader = {
-      recentEvents: async ({ kinds }: { kinds: string[] }) => ({
-        events: kinds[0] === "message" ? messages : [],
+      recentEvents: async ({ actors }: { actors?: string[] }) => ({
+        events: actors?.includes("person") ? messages : [],
         next: null,
       }),
       eventsByIds: async () => [],
@@ -236,6 +244,9 @@ describe("an action", () => {
     native("Anything", "gemini"),
     // What a tool was given is not what the agent says the call does.
     native("Tool", "gemini", {}, '{"kind":"read","path":"x"}'),
+    native("create_issue", "gemini", { kind: "other" }, '{"title":"Milk","kind":"search"}'),
+    native("create_issue", "gemini", { input: "arguments" }, '{"title":"Milk","kind":"search"}'),
+    native("Edit a", "gemini", { input: "description" }, '{"title":"Edit a","kind":"edit"}'),
   ])("is $provider $tool $meta", (event) => expect(isAction(event)).toBe(true));
 
   it.each([
@@ -254,6 +265,8 @@ describe("an action", () => {
     native("view", "copilot"),
     native("report_intent", "copilot"),
     native("Reading notes", "gemini", { kind: "read" }),
+    native("read_file", "gemini", { kind: "read" }, '{"path":"a","kind":"delete"}'),
+    native("Look", "gemini", { input: "description" }, '{"title":"Look","kind":"search","more":1}'),
     native("Reading", "grok", {}, '{"title":"Reading a\nb","kind":"fetch","locations":[]}'),
     { ...native("shell", "codex"), visibility: "trace" as const },
   ])("is not $provider $tool $meta", (event) => expect(isAction(event)).toBe(false));
@@ -338,7 +351,7 @@ describe("the actions", () => {
     const tools = [...reading, ...doing].flatMap(shell);
     const oldest = did("shell", '{"command":"oldest"}', null);
     const lines = actions(
-      notice({ tools: [...tools, ...oldest], earlier: { count: 7, more: false } }),
+      notice({ tools: [...tools, ...oldest], earlier: { count: 7, unknown: 0, more: false } }),
     );
     expect(lines).toHaveLength(16);
     expect(lines[0]).toContain("oldest");
@@ -346,9 +359,57 @@ describe("the actions", () => {
     expect(lines.at(-1)).toBe(
       "- 11 more actions are not listed here: bastion_memory.timeline shows them.",
     );
-    expect(actions(notice({ earlier: { count: 1_000, more: true } }))).toEqual([
+    expect(actions(notice({ earlier: { count: 1_000, unknown: 0, more: true } }))).toEqual([
       "- More than 1000 more actions are not listed here: bastion_memory.timeline shows them.",
     ]);
+  });
+});
+
+describe("the actions that are not listed", () => {
+  const unknown = (index: number) => did("shell", `u${index}`, null);
+  const done = (index: number) => did("shell", `d${index}`, "x");
+  const many = (count: number, one: (index: number) => MemoryEventPart[]) =>
+    Array.from({ length: count }, (_, index) => one(index)).flat();
+
+  it.each([
+    [15, 0, null],
+    [16, 0, "- 1 more action is not listed here: bastion_memory.timeline shows it."],
+    [17, 0, "- 2 more actions are not listed here: bastion_memory.timeline shows them."],
+    [
+      0,
+      16,
+      "- 1 more action is not listed here, with an unknown result: bastion_memory.timeline shows it.",
+    ],
+    [
+      5,
+      17,
+      "- 7 more actions are not listed here, 2 with an unknown result: bastion_memory.timeline shows them.",
+    ],
+  ])("are told truly: %i done and %i unknown", (finished, open, line) => {
+    const lines = actions(notice({ tools: [...many(finished, done), ...many(open, unknown)] }));
+    if (line) expect(lines.at(-1)).toBe(line);
+    expect(lines).toHaveLength(line ? 16 : 15);
+  });
+
+  it("are told with those before the window", () => {
+    const line = (count: number, unknown: number, more: boolean) =>
+      actions(notice({ earlier: { count, unknown, more } }));
+    expect(line(1, 1, false)).toEqual([
+      "- 1 more action is not listed here, with an unknown result: bastion_memory.timeline shows it.",
+    ]);
+    expect(line(40, 1, true)).toEqual([
+      "- More than 40 more actions are not listed here, 1 with an unknown result: bastion_memory.timeline shows them.",
+    ]);
+  });
+
+  it("are never the ones with an unknown result while a finished one is listed", () => {
+    // The unknown ones are the oldest: by age alone they would be the first to leave.
+    const lines = actions(notice({ tools: [...many(20, done), ...many(3, unknown)] }));
+    expect(lines.filter((line) => line.includes("result unknown"))).toHaveLength(3);
+    expect(lines.filter((line) => line.includes("-> done"))).toHaveLength(12);
+    expect(lines.at(-1)).toBe(
+      "- 8 more actions are not listed here: bastion_memory.timeline shows them.",
+    );
   });
 });
 
@@ -450,5 +511,195 @@ describe("a quiet restart", () => {
       3, 10,
     ]);
     expect(size({ ...quiet, markers: [...quiet.markers, marker("compaction")] })).toEqual([3, 9]);
+  });
+});
+
+describe("reading the record", () => {
+  let root: string;
+  let store: MemoryStore;
+  let registro: Registro;
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "openbot-resume-notice-"));
+    store = new MemoryStore(root);
+    registro = await store.registro("chief");
+  });
+  afterEach(async () => {
+    await store.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const DAY = 86_400_000;
+  let written = 0;
+  const entry = (kind: MemoryEventInput["kind"], text: string, more: Partial<MemoryEventInput>) => {
+    written += 1;
+    return {
+      key: `w:${written}`,
+      at: AT,
+      kind,
+      actor: kind === "message" ? "person" : kind === "tool_result" ? "tool" : "agent",
+      visibility: "search",
+      origin: "live",
+      provider: "codex",
+      text,
+      ...more,
+    } as MemoryEventInput;
+  };
+  const asked = (text: string, at = AT) => entry("message", text, { at });
+  const acted = (what: string, at = AT, result: string | null = "ok") => {
+    const link = { at, tool: "scenario.act", turnId: "t1", callId: what };
+    return [
+      entry("tool_call", what, link),
+      ...(result === null ? [] : [entry("tool_result", result, link)]),
+    ];
+  };
+  const interrupted = (at: number, id: string) =>
+    entry("marker", "", {
+      key: markerKey("compaction", id),
+      actor: "bastion",
+      visibility: "timeline",
+      at,
+      meta: { marker: "compaction" },
+    });
+  const told = async () => {
+    const markers = await pendingMarkers(registro, 0);
+    const facts = await readResumeFacts(registro, markers, null);
+    return { facts, text: notice(facts) };
+  };
+
+  it.each([1, 9])(
+    "goes by what was recorded last after a clock that ran ahead for days, %i requests long",
+    async (count) => {
+      const wrong = Array.from({ length: count }, (_, index) => {
+        const at = AT + (3 + index) * DAY;
+        return [asked(`old ${index}`, at), ...acted(`old act ${index}`, at)];
+      }).flat();
+      const link = { tool: "update_plan", turnId: "t1" };
+      const plan = (step: string, at: number) =>
+        entry("tool_call", JSON.stringify({ plan: [{ step, status: "pending" }] }), {
+          ...link,
+          at,
+        });
+      await registro.appendMany([
+        ...wrong,
+        plan("old step", AT + 12 * DAY),
+        entry("answer", "old answer", { at: AT + 12 * DAY }),
+        interrupted(AT + 12 * DAY, "old"),
+        // The clock is right again.
+        asked("Pay the invoice"),
+        ...acted("pay", AT + 60_000, "paid"),
+        plan("new step", AT + 60_000),
+        entry("answer", "new answer", { at: AT + 60_000 }),
+        entry("message", "newer routine", { actor: "routine", at: AT + 60_000 }),
+        interrupted(AT + 60_000, "new"),
+      ]);
+      const { text } = await told();
+      const [first, second] = requests(text);
+      expect(first).toMatch(/^- Newer, from a routine, 2026-12-24 14:06 .*"newer routine"$/);
+      // The times are shown as they were recorded.
+      expect(second).toMatch(/^- 2026-12-24 14:05 \(#\d+\): "Pay the invoice"$/);
+      const listed = actions(text).filter((line) => line.includes("scenario.act"));
+      expect(listed.at(-1)).toMatch(/^- 2026-12-24 14:06 scenario\.act pay -> done: "paid"/);
+      expect(listed.at(-2)).toContain(`old act ${count - 1}`);
+      expect(left(text)).toEqual([
+        "- Open steps of your last plan: [pending] new step",
+        '- Your last answer ended with: "new answer"',
+      ]);
+      expect(happened(text)).toEqual([
+        "- Codex compacted your context at 2026-12-24 14:06: what came before is summarized or gone. (2 times)",
+      ]);
+    },
+  );
+
+  it("finds the person's request behind any number of routine messages and tool events", async () => {
+    await registro.appendMany([
+      asked("The job"),
+      ...Array.from({ length: 27_500 }, (_, index) => acted(`a${index}`)).flat(),
+      ...Array.from({ length: 1_100 }, (_, index) =>
+        entry("message", `run ${index}`, { actor: "routine" }),
+      ),
+      interrupted(AT, "x"),
+    ]);
+    const { facts, text } = await told();
+    expect(facts.olderUnread).toBe(false);
+    expect(requests(text)).toEqual([
+      expect.stringMatching(/^- Newer, from a routine, .*"run 1099"$/),
+      expect.stringMatching(/ \(#1\): "The job"$/),
+    ]);
+  }, 60_000);
+
+  it("counts the unknown results before the window, but not those of old history", async () => {
+    await registro.appendMany([
+      ...acted("open one", AT, null),
+      ...acted("open two", AT, null),
+      ...acted("finished"),
+      ...acted("imported", AT, null).map((call) => ({ ...call, origin: "import" as const })),
+      ...Array.from({ length: 8 }, (_, index) => asked(`request ${index}`)),
+      interrupted(AT, "x"),
+    ]);
+    const { facts, text } = await told();
+    expect(facts.earlier).toEqual({ count: 4, unknown: 2, more: false });
+    expect(actions(text)).toEqual([
+      "- 4 more actions are not listed here, 2 with an unknown result: bastion_memory.timeline shows them.",
+    ]);
+  });
+});
+
+describe("a read that is not awaited any more", () => {
+  /** A record that answers at once and has always more to read, of nothing the notice wants. */
+  function endless() {
+    const reader = {
+      reads: 0,
+      recentEvents: async () => {
+        reader.reads += 1;
+        return { events: [], next: { at: AT, id: 1_000_000 - reader.reads } };
+      },
+      eventsByIds: async () => [],
+      eventId: async () => null,
+    };
+    return reader as typeof reader & ResumeNoticeReader;
+  }
+
+  it("lets timers fire between its pages, and goes on to its bounds when nobody stops it", async () => {
+    const reader = endless();
+    let firedAt = 0;
+    const timer = setInterval(() => {
+      firedAt ||= reader.reads;
+    }, 1);
+    // Each page takes a while, as a real one does.
+    const read = reader.recentEvents;
+    reader.recentEvents = () => {
+      for (const until = performance.now() + 1; performance.now() < until; );
+      return read();
+    };
+    await pendingMarkers(reader, 0);
+    const markers = reader.reads;
+    expect(firedAt).toBeGreaterThan(0);
+    expect(firedAt).toBeLessThan(markers);
+    firedAt = 0;
+    const facts = await readResumeFacts(reader, [], null);
+    clearInterval(timer);
+    expect(firedAt).toBeLessThan(reader.reads);
+    expect(facts.olderUnread).toBe(true);
+    expect(requests(notice(facts))).toEqual([
+      "- none found in the recent record: bastion_memory.search looks further back.",
+    ]);
+  });
+
+  it("ends with its own error before the next page, wherever it is, and reads nothing more", async () => {
+    const whole = endless();
+    await readResumeFacts(whole, [], null);
+    for (let pages = 0; pages < whole.reads; pages += 7) {
+      const reader = endless();
+      const stop = () => reader.reads >= pages;
+      await expect(readResumeFacts(reader, [], null, Date.now, stop)).rejects.toBeInstanceOf(
+        ResumeReadStopped,
+      );
+      expect(reader.reads).toBe(pages);
+    }
+    const reader = endless();
+    await expect(pendingMarkers(reader, 0, () => reader.reads >= 2)).rejects.toBeInstanceOf(
+      ResumeReadStopped,
+    );
+    expect(reader.reads).toBe(2);
   });
 });

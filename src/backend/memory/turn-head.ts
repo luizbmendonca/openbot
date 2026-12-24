@@ -119,10 +119,12 @@ export function stripTurnHead(text: string): string {
 
 /**
  * What is quoted inside a block, on one line: white space and control characters, together,
- * become one space, and half of a broken character becomes the replacement character.
+ * become one space, and half of a broken character becomes the replacement character. The controls
+ * that change the direction of a text are dropped: they could make the line read as another.
  */
 export function oneLine(text: string): string {
   return text
+    .replace(/[\u202a-\u202e\u2066-\u2069]/g, "")
     .replace(/[\s\p{Cc}]+/gu, " ")
     .replace(/\p{Cs}/gu, "\ufffd")
     .trim();

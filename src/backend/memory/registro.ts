@@ -483,6 +483,8 @@ const WHOLE_BY_ID = `SELECT ${HEAD_COLUMNS}, e.text FROM events e WHERE e.seq = 
 const WALK_BACK_END =
   "SELECT at, seq AS id FROM events WHERE (at, seq) < (?, ?) ORDER BY at DESC, seq DESC " +
   "LIMIT 1 OFFSET ?";
+/** The same in the order of recording: ids only increase, so as many ids hold at most as many events. */
+const WALK_BACK_END_BY_ID = "SELECT at, seq AS id FROM events WHERE seq >= ? ORDER BY seq LIMIT 1";
 const LAST_ID = "SELECT max(seq) AS id FROM events";
 
 const NOTE_ROWS =
@@ -832,6 +834,12 @@ export interface MemoryReadFilter {
 }
 
 export interface MemoryRecentQuery extends MemoryReadFilter {
+  /**
+   * What "newest" means: "time", the record's reading order, unless it says "recorded", the order
+   * in which the events were written. The two part when a wrong clock was put right. In the order
+   * of recording only the `id` of a position counts.
+   */
+  order?: "time" | "recorded" | null;
   /** Only markers of these types, which are found without passing over other events. */
   markerTypes?: readonly MemoryMarkerType[] | null;
   /** Only events before this position in the record's order; an event is a position. */
@@ -1037,6 +1045,12 @@ function checkedPosition(position: MemoryPosition | null | undefined): MemoryPos
     throw new TypeError("Invalid memory position.");
   }
   return position;
+}
+
+function checkedOrder(order: MemoryRecentQuery["order"]): "time" | "recorded" {
+  if (order === undefined || order === null) return "time";
+  if (order !== "time" && order !== "recorded") throw new TypeError("Invalid memory order.");
+  return order;
 }
 
 function checkedId(id: unknown): number {
@@ -1651,27 +1665,36 @@ class SqliteRegistro implements Registro {
         filter.sql.push("+e.seq > ?");
         filter.params.push(checkedId(query.aboveId));
       }
+      const byId = checkedOrder(query.order) === "recorded";
       let edge: MemoryPosition | null = null;
       let rows: Row[];
       if (query.markerTypes?.length) {
-        rows = this.#markers(query.markerTypes, filter, before, after, limit);
+        rows = this.#markers(query.markerTypes, filter, before, after, limit, byId);
       } else {
-        // The walk along events_at ends here, found or not. Its end is looked up first.
-        const start = before ?? { at: Number.MAX_SAFE_INTEGER, id: Number.MAX_SAFE_INTEGER };
-        const end = this.#statement(WALK_BACK_END).get(start.at, start.id, MEMORY_READ_WALK - 1);
+        const highest = Number.MAX_SAFE_INTEGER;
+        const start = before ?? { at: highest, id: highest };
+        // The walk ends here, found or not. Its end is looked up first.
+        const end = byId
+          ? this.#walkBackEndById(start.id)
+          : this.#statement(WALK_BACK_END).get(start.at, start.id, MEMORY_READ_WALK - 1);
         if (end) edge = { at: Number(end.at), id: Number(end.id) };
-        if (edge && after && (edge.at - after.at || edge.id - after.id) <= 0) edge = null;
-        const sql = ["(e.at, e.seq) < (?, ?)"];
-        const params = [start.at, start.id];
+        if (edge && after && ((byId ? 0 : edge.at - after.at) || edge.id - after.id) <= 0) {
+          edge = null;
+        }
         const least = edge ?? after;
+        const place = byId ? "e.seq" : "(e.at, e.seq)";
+        const mark = byId ? "?" : "(?, ?)";
+        const values = ({ at, id }: MemoryPosition) => (byId ? [id] : [at, id]);
+        const sql = [`${place} < ${mark}`];
+        const params = values(start);
         if (least) {
-          sql.push(`(e.at, e.seq) ${edge ? ">=" : ">"} (?, ?)`);
-          params.push(least.at, least.id);
+          sql.push(`${place} ${edge ? ">=" : ">"} ${mark}`);
+          params.push(...values(least));
         }
         rows = this.#db
           .prepare(
             `SELECT ${PICKED} FROM events e WHERE ${[...sql, ...filter.sql].join(" AND ")} ` +
-              "ORDER BY e.at DESC, e.seq DESC LIMIT ?",
+              `ORDER BY ${byId ? "" : "e.at DESC, "}e.seq DESC LIMIT ?`,
           )
           .all(...params, ...filter.params, limit);
       }
@@ -1790,6 +1813,12 @@ class SqliteRegistro implements Registro {
     return Number(this.#statement(LAST_ID).get()?.id ?? 0);
   }
 
+  /** The last event a walk in the order of recording passes over; undefined when it reaches the first. */
+  #walkBackEndById(start: number): Row | undefined {
+    const end = Math.min(start, this.#lastId() + 1) - MEMORY_READ_WALK;
+    return end > 1 ? this.#statement(WALK_BACK_END_BY_ID).get(end) : undefined;
+  }
+
   /**
    * The newest markers of some types. Their keys begin with the type, so the index of the keys
    * finds them; the `+` keeps SQLite from walking the whole record in reading order instead.
@@ -1800,6 +1829,7 @@ class SqliteRegistro implements Registro {
     before: MemoryPosition | null,
     after: MemoryPosition | null,
     limit: number,
+    byId: boolean,
   ): Row[] {
     const sql = ["e.key >= ?", "e.key < ?", "e.kind = 'marker'", ...filter.sql];
     const params = [...filter.params];
@@ -1808,12 +1838,12 @@ class SqliteRegistro implements Registro {
       [after, ">"],
     ] as const) {
       if (!position) continue;
-      sql.push(`(+e.at, +e.seq) ${operator} (?, ?)`);
-      params.push(position.at, position.id);
+      sql.push(byId ? `+e.seq ${operator} ?` : `(+e.at, +e.seq) ${operator} (?, ?)`);
+      params.push(...(byId ? [position.id] : [position.at, position.id]));
     }
     const statement = this.#db.prepare(
       `SELECT ${PICKED} FROM events e WHERE ${sql.join(" AND ")} ` +
-        "ORDER BY +e.at DESC, +e.seq DESC LIMIT ?",
+        `ORDER BY ${byId ? "" : "+e.at DESC, "}+e.seq DESC LIMIT ?`,
     );
     return [...new Set(types)]
       .flatMap((type) => {
@@ -1823,7 +1853,8 @@ class SqliteRegistro implements Registro {
         return statement.all(prefix, `${prefix.slice(0, -1)};`, ...params, limit);
       })
       .sort(
-        (left, right) => Number(right.at) - Number(left.at) || Number(right.id) - Number(left.id),
+        (left, right) =>
+          (byId ? 0 : Number(right.at) - Number(left.at)) || Number(right.id) - Number(left.id),
       )
       .slice(0, limit);
   }
