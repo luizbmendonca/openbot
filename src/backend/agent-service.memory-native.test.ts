@@ -6,8 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MEMORY_UNAVAILABLE_CODE } from "./memory/agent-memory";
 import type { MemoryEvent } from "./memory/events";
 import { NATIVE_TOOL_GRACE_MS } from "./memory/native-capture";
+import { nativeToolCall, nativeToolResult } from "./memory/native-tools";
 import { toolCallChanged, toolCallStarted, toolCallText } from "./testing/acp-agent-fake";
 import { waitFor } from "./testing/agent-service-fakes";
+import { copilotToolComplete, copilotToolStart } from "./testing/copilot-sdk-fake";
 import {
   attachHelpers,
   type Bastion,
@@ -295,6 +297,73 @@ describe.sequential("AgentService native tools in memory", () => {
       expect(JSON.stringify([warned.mock.calls, errors])).not.toContain("PRIVATE-WORD");
     });
   });
+
+  it.each([
+    [
+      "codex",
+      (input: object) => [
+        {
+          told: {
+            method: "item/completed",
+            item: {
+              type: "mcpToolCall",
+              id: "m-1",
+              server: "tracker",
+              tool: "create_issue",
+              arguments: input,
+              status: "completed",
+              result: { content: [{ type: "text", text: "Created ISSUE4711" }] },
+            },
+          },
+        },
+      ],
+    ],
+    [
+      "claude",
+      (input: object) => [
+        { told: nativeToolCall("m-1", "mcp__tracker__create_issue", input) },
+        {
+          told: nativeToolResult("m-1", "mcp__tracker__create_issue", "Created ISSUE4711", false),
+        },
+      ],
+    ],
+    [
+      "copilot",
+      (input: object) => [
+        { told: copilotToolStart("m-1", "tracker-create_issue", input) },
+        { told: copilotToolComplete("m-1", { content: "Created ISSUE4711" }) },
+      ],
+    ],
+    [
+      "gemini",
+      (input: object) => [
+        {
+          told: toolCallStarted("m-1", { title: "Create issue", kind: "other", rawInput: input }),
+        },
+        {
+          told: toolCallChanged("m-1", {
+            status: "completed",
+            content: [toolCallText("Created ISSUE4711")],
+          }),
+        },
+      ],
+    ],
+  ] as Array<[(typeof MEMORY_PROVIDERS)[number], (input: object) => ScriptedTelling[]]>)(
+    "finds again what a tool given only a title that names the memory returned, on %s",
+    async (name, calls) => {
+      const provider = await bench.provider(name);
+      const bastion = await bench.start(provider);
+      await bastion.agent("chief");
+      const title = "bastion_memory.search finds nothing after midnight";
+      await bastion.turn("chief", "File it", { calls: calls({ title }) });
+      await bastion.turn("chief", "Which number?", { calls: [search("ISSUE4711")] });
+      expect((await provider.answers()).at(-1)?.text).toContain("Created ISSUE4711");
+      const [call, result] = searchable(await recordAfterStop(bastion));
+      // Recorded as its arguments and nothing else.
+      expect(JSON.parse(call?.text ?? "")).toEqual({ title });
+      expect(result?.text).toBe("Created ISSUE4711");
+    },
+  );
 
   it("keeps an unknown Codex item, or one without the expected fields, as JSON", async () => {
     const provider = await bench.provider("codex");

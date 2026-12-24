@@ -84,6 +84,17 @@ Codex compact sooner, so a short script reaches several compactions. They do not
   port does not copy, read or print it. The person's own provider configuration applies too, such as
   `~/.codex/config.toml`: keep it the same for every run you compare. An older Codex (seen with
   0.144.1, not with 0.180.0) adds an entry there that trusts the run's temporary folder.
+- **Your own instruction files reach the model too, under every arm.** Seen with Codex 0.144.1, 0.177.4
+  and 0.180.0, by what the model receives: the text of `~/.codex/AGENTS.md` is in it, also with Codex's
+  own memory turned off (see below). With 0.144.1, so are the descriptions of your skills
+  (`~/.codex/skills`). For the other providers this is read in the code, not seen in a run. Bastion asks
+  Claude to load your own settings, the project's and the local ones; `CLAUDE.md` files come with them.
+  Gemini has your rules and settings in `~/.gemini`, such as `GEMINI.md`, and Bastion cannot turn them
+  off. Grok has yours in `~/.grok`. Copilot loads your custom instructions unless told not to, and
+  Bastion does not tell it. For Grok and Copilot, Bastion turns off the memory of their own, nothing
+  else. The port does not hide or change any of these files. A fact in one of them can answer
+  a question under any arm. So keep them the same for every run you compare, and free of the facts the
+  script asks about.
 - **The agent has full access to the computer, as in the app.** Run only scripts you trust.
 - **Codex has a memory of its own, and it is yours, not the run's.** Its `memories` feature is off
   until someone turns it on. When it is on in your `config.toml` and `~/.codex/memories` has a summary,
@@ -211,7 +222,12 @@ included. An entry's number, date and author do not count, nor do the lines Bast
 entries, nor the session marks it leaves in a `timeline`. The record lists the entries that came back,
 and which of them hold each text.
 
-`search` and `timeline` show each entry on one line and shorten long ones. So a fact far from the
+`search` and `timeline` show each entry on one line, with single spaces. So for these two, write an
+`expect` on one line with single spaces, also when the entry has line breaks or double spaces: written
+as in the entry, it is not found. `open` shows a text as it was written, and there `expect` must have
+the same line breaks and spaces.
+
+`search` and `timeline` also shorten long entries. So a fact far from the
 searched word, inside a long entry, gives `found: false` though it is in the record. Search for words
 that stand near the fact, or use `open`, which shows up to 16,000 characters as they were written.
 `open` needs the entry's number: `entries` in the record of an earlier `search` has it. What is

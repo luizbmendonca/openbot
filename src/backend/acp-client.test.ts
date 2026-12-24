@@ -1348,6 +1348,7 @@ describe("AcpAgentClient native tools", () => {
         name: "Edit notes.md",
         nameIsTitle: true,
         input: { title: "Edit notes.md", kind: "edit", locations: [{ path: file }] },
+        inputIsDescription: true,
       },
       {
         type: "toolResult",
@@ -1432,6 +1433,7 @@ describe("AcpAgentClient native tools", () => {
         name: "Write notes.md",
         nameIsTitle: true,
         input: { title: "Write notes.md", kind: "edit", locations: [{ path: file }] },
+        inputIsDescription: true,
       },
       {
         type: "toolResult",
@@ -1565,6 +1567,7 @@ describe("AcpAgentClient native tools", () => {
         name: "npm test",
         nameIsTitle: true,
         input: { title: "npm test", kind: "execute" },
+        inputIsDescription: true,
       },
       {
         type: "toolResult",
@@ -1951,6 +1954,7 @@ describe("AcpAgentClient native tools", () => {
         name: "sleep 600",
         nameIsTitle: true,
         input: { title: "sleep 600", kind: "execute" },
+        inputIsDescription: true,
       },
       {
         type: "toolCall",
@@ -1958,6 +1962,7 @@ describe("AcpAgentClient native tools", () => {
         name: "Read notes.md",
         nameIsTitle: true,
         input: { title: "Read notes.md", kind: "read" },
+        inputIsDescription: true,
       },
       { id: "turn-1:assistant", type: "agentMessage", text: "" },
     ]);

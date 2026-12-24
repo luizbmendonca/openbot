@@ -50,6 +50,12 @@ const on = (provider: string) => ({
     ),
 });
 const acp = on("gemini");
+/** A call of which the ACP agent says no arguments, as the adapter tells of it. */
+const described = (toolCallId: string, state: Omit<AcpToolCallState, "toolCallId" | "rawInput">) =>
+  capture.items("chief", "t", [acpNativeToolCall({ toolCallId, ...state })], {
+    at: 1,
+    provider: "gemini",
+  });
 
 const asked = (args: unknown = { query: "envelope" }) =>
   capture.ownCalled("chief", {
@@ -77,7 +83,7 @@ describe("what is a copy of a memory answer", () => {
   it("is not a file that quotes it, though the agent does not say what it read", () => {
     asked();
     answered();
-    acp.call("n", "notas.md", { title: "notas.md", kind: "read" });
+    described("n", { title: "notas.md", kind: "read" });
     acp.result("n", `${"novo ".repeat(400)}\n${PASSAGE}\nfim`);
     end();
     expect(seen()).toEqual(NATIVE);
@@ -127,7 +133,7 @@ describe("what is a copy of a memory answer", () => {
   it("is not looked for in a result far larger than the answer", () => {
     asked();
     answered();
-    acp.call("n", "Working", { title: "Working" });
+    described("n", { title: "Working" });
     // Nothing but white space around it: compared, it would be the very same text.
     acp.result("n", `${" ".repeat(ANSWER.length * 8 + 1_000)}${ANSWER}`);
     end();
@@ -149,7 +155,7 @@ describe("the name of the memory tools", () => {
   });
 
   it("is read in the title beside a name", () => {
-    acp.call("n", "use_tool", { title: "bastion_memory__search", kind: "other" });
+    described("n", { name: "use_tool", title: "bastion_memory__search", kind: "other" });
     acp.result("n", "anything");
     expect(seen()).toEqual(COPY);
   });
@@ -203,6 +209,7 @@ describe("the name of the memory tools", () => {
     "grep -rn bastion_memory.search src/",
     "cat mcp__bastion_memory__search",
     "Read bastion_memory__notes.md",
+    "bastion_memory.md",
   ])("is not in the title of a call of a kind: %s", (title) => {
     shown({ title, kind: "execute" });
     expect(seen()).toEqual(NATIVE);
@@ -284,6 +291,41 @@ describe("the name of the memory tools", () => {
     }
   });
 
+  it.each(["codex", "claude", "copilot", "gemini"])(
+    "is not in the arguments, also when they are fields the ACP adapter writes itself, on %s",
+    (provider) => {
+      const title = "bastion_memory.search finds nothing after midnight";
+      for (const input of [
+        { title },
+        { title, kind: "other" },
+        { title: "bastion_memory__search", locations: ["src"] },
+        { kind: "bastion_memory" },
+      ]) {
+        written = [];
+        capture.forget("chief");
+        on(provider).call("n", "tracker.create_issue", input);
+        on(provider).result("n", "Created ISSUE-4711");
+        end();
+        expect([input, seen()]).toEqual([input, NATIVE]);
+      }
+    },
+  );
+
+  it("is not in the arguments an ACP agent gives, whatever they are called", () => {
+    const rawInput = { title: "bastion_memory.search finds nothing after midnight" };
+    for (const state of [
+      { name: "create_issue", kind: "edit" },
+      { name: "create_issue", title: "create_issue" },
+      { title: "Create an issue" },
+      { title: "Create an issue", kind: "other" },
+    ]) {
+      written = [];
+      capture.forget("chief");
+      shown({ ...state, rawInput }, "Created ISSUE-4711");
+      expect([state, seen()]).toEqual([state, NATIVE]);
+    }
+  });
+
   it("is not needed for a tool that calls the others: its arguments are Bastion's", () => {
     acp.call("n", "use_tool", {
       tool_name: "bastion_memory__search",
@@ -346,7 +388,7 @@ describe("the name of another of Bastion's tools", () => {
 
 describe("what waits", () => {
   it("is a result as long as the Bastion call it may be a copy of is not answered", () => {
-    acp.call("n", "Working", { title: "Working" });
+    described("n", { title: "Working" });
     asked();
     acp.result("n", ANSWER);
     vi.advanceTimersByTime(GRACE_MS * 5);
@@ -371,20 +413,33 @@ describe("what waits", () => {
     ]);
   });
 
+  it("is until its result a call that does not say what it was given, by the adapter or empty", () => {
+    described("described", { title: "Create an issue" });
+    acp.call("none", "create_issue", null);
+    acp.call("text", "create_issue", "");
+    acp.call("empty", "create_issue", {});
+    // Given a title, and nothing else: that is what it was given.
+    acp.call("given", "create_issue", { title: "The gate does not open" });
+    vi.advanceTimersByTime(GRACE_MS);
+    expect(written.map(({ item }) => item.id)).toEqual(["given"]);
+    end();
+    expect(written).toHaveLength(5);
+  });
+
   it("is bounded in size: the oldest is recorded as native, a copy still waits", () => {
-    acp.call("copy", "Working", { title: "Working" });
+    described("copy", { title: "Working" });
     asked();
     acp.result("copy", ANSWER);
     const part = "x".repeat(WAITING_LENGTH / 2);
-    acp.call("n-1", "Reading", { title: "Reading" });
+    described("n-1", { title: "Reading" });
     acp.result("n-1", part);
-    acp.call("n-2", "Reading", { title: "Reading" });
+    described("n-2", { title: "Reading" });
     expect(seen()).toEqual([]);
     acp.result("n-2", `${part}y`);
     expect(seen()).toEqual(NATIVE);
     expect(written.map(({ item }) => item.id)).toEqual(["n-1", "n-1:result"]);
     // There is room again.
-    acp.call("n-3", "Reading", { title: "Reading" });
+    described("n-3", { title: "Reading" });
     acp.result("n-3", "z".repeat(WAITING_LENGTH / 4));
     expect(written).toHaveLength(2);
     answered();
@@ -397,7 +452,7 @@ describe("what waits", () => {
     asked();
     const ids = [0, 1, 2, 3, 4, 5].flatMap((index) => [`n-${index}`, `n-${index}:result`]);
     for (let index = 0; index < 6; index += 1) {
-      acp.call(`n-${index}`, "Reading", { title: "Reading" });
+      described(`n-${index}`, { title: "Reading" });
       acp.result(`n-${index}`, String(index).repeat(900_000 + index * 1_000));
     }
     expect(written.map(({ item }) => item.id)).toEqual(ids.slice(0, 4));
@@ -411,7 +466,7 @@ describe("what waits", () => {
     const count = Math.ceil(WAITING_LENGTH / 150_000) + 2;
     const ids = Array.from({ length: count }, (_, index) => [`s-${index}`, `s-${index}:result`]);
     for (const [id = ""] of ids) {
-      acp.call(id, "Reading", { title: "Reading" });
+      described(id, { title: "Reading" });
       acp.result(id, "s".repeat(150_000));
     }
     expect(written.map(({ item }) => item.id)).toEqual(ids.slice(0, 3).flat());

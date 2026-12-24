@@ -1097,6 +1097,32 @@ describe("recall", () => {
     expect(of("recall")[0].entries).toEqual([1]);
   });
 
+  it("finds a text of several lines on one line in a list, and as it was written in open", async () => {
+    const written = "Portão 14,\nlacre  ZX-991.";
+    const onOneLine = "Portão 14, lacre ZX-991.";
+    const { of } = await play([
+      CLOCK,
+      { event: "seed", events: [{ at: "2026-01-12T10:05", who: "person", text: written }] },
+      ...[
+        { args: { query: "lacre" } },
+        { tool: "timeline", args: { from: "2026-01-01" } },
+        { tool: "open", args: { id: 1 } },
+      ].map((fields) => recall({ ...fields, expect: [written, onOneLine] })),
+    ]);
+
+    expect(
+      of("recall").map(({ tool, entries, expected }) => [
+        tool,
+        entries,
+        ...expected.map(({ found }: { found: boolean }) => found),
+      ]),
+    ).toEqual([
+      ["search", [1], false, true],
+      ["timeline", [1], false, true],
+      ["open", [1], true, false],
+    ]);
+  });
+
   it("finds the evidence that oraculo put in a message before it", async () => {
     const { of } = await play(
       [
@@ -1469,6 +1495,18 @@ it("never writes a secret of the environment in the trace", async () => {
 
   expect(text).not.toContain("secret-value");
   expect(of("turn")[0].modelReply).toBe("É [environment secret].");
+});
+
+it("never writes a secret of the environment in the message of an error either", async () => {
+  vi.stubEnv("SOME_API_KEY", 'sk-very"secret-value');
+  const { text, of } = await play([
+    { ...READ_ONLY_TURN, fake: { fail: 'You have hit your usage limit: sk-very"secret-value.' } },
+  ]);
+
+  expect(text).not.toContain("secret-value");
+  expect(of("turn")[0].errors).toEqual([
+    { code: "agent_error", message: "You have hit your usage limit: [environment secret]." },
+  ]);
 });
 
 it("an interrupted run cleans up and ends its trace", async () => {

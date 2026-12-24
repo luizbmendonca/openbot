@@ -26,6 +26,12 @@ export interface NativeToolCallItem {
   /** The arguments as the provider gave them; null when it gave none. */
   input: unknown;
   /**
+   * The ACP agent did not say what the tool was given: `input` is what the adapter wrote of the call
+   * itself (its title, its kind, the files it touches). It cannot be told from the fields: a real
+   * tool may take a `title` too.
+   */
+  inputIsDescription?: true;
+  /**
    * The ACP agent gave no programmatic name: `name` is the title it shows, on one line and
    * shortened, so it cannot be told by comparing the two.
    */
@@ -973,20 +979,24 @@ export function isAcpToolCallFinished(state: AcpToolCallState): boolean {
 /**
  * An ACP tool call as a call. The name is the programmatic name when the agent gives one, else
  * the title, else the kind. The input is `rawInput`; an agent that sends none is recorded by what
- * it does say: the title, the kind and the files it touches. A name that is only the title is
- * marked as such, and the kind is then always told, in the input or beside it.
+ * it does say: the title, the kind and the files it touches, and that input is marked as such. So is
+ * a name that is only the title, and the kind is then always told, in the input or beside it.
  */
 export function acpNativeToolCall(state: AcpToolCallState): NativeToolCallItem {
-  const input = hasValue(state.rawInput)
+  const given = hasValue(state.rawInput);
+  const input = given
     ? state.rawInput
     : {
         ...(state.title ? { title: state.title } : {}),
         ...(state.kind ? { kind: state.kind } : {}),
         ...(state.locations?.length ? { locations: state.locations } : {}),
       };
-  const call = nativeToolCall(state.toolCallId, state.name || state.title || state.kind, input);
+  const call: NativeToolCallItem = {
+    ...nativeToolCall(state.toolCallId, state.name || state.title || state.kind, input),
+    ...(given ? {} : { inputIsDescription: true }),
+  };
   if (state.name || !state.title) return call;
-  const kind = hasValue(state.rawInput) ? state.kind : undefined;
+  const kind = given ? state.kind : undefined;
   return { ...call, nameIsTitle: true, ...(kind ? { kind } : {}) };
 }
 

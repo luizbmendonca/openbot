@@ -2054,7 +2054,7 @@ describe("the provider's own tools", () => {
     });
 
     it("recognises a short answer of a call that went on around Bastion's", async () => {
-      told(native("n-1", "Working", { title: "Working" }));
+      told({ ...native("n-1", "Working", { title: "Working" }), inputIsDescription: true });
       own("Sent.");
       told(returned("n-1", "Sent."));
       memory.turnEnded("chief", "turn-1", "completed");

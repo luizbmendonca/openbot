@@ -1450,6 +1450,7 @@ describe("ACP tool calls", () => {
       id: "c",
       name: "tool",
       input: {},
+      inputIsDescription: true,
     });
   });
 
@@ -1468,7 +1469,26 @@ describe("ACP tool calls", () => {
       name: "Edit notes.md",
       nameIsTitle: true,
       input: { title: "Edit notes.md", kind: "edit", locations: [{ path: "/repo/notes.md" }] },
+      inputIsDescription: true,
     });
+  });
+
+  it("marks an input it wrote itself, never one the agent gave", () => {
+    const call = { toolCallId: "c", title: "Create an issue", kind: "edit" };
+    for (const name of [undefined, "create_issue"]) {
+      for (const rawInput of [undefined, null, ""]) {
+        expect(acpNativeToolCall({ ...call, name, rawInput })).toMatchObject({
+          input: { title: "Create an issue", kind: "edit" },
+          inputIsDescription: true,
+        });
+      }
+      // The same fields, and none at all, when the agent gave them.
+      for (const rawInput of [{ title: "The gate does not open" }, { title: "a", kind: "b" }, {}]) {
+        const given = acpNativeToolCall({ ...call, name, rawInput });
+        expect(given.input).toBe(rawInput);
+        expect(given).not.toHaveProperty("inputIsDescription");
+      }
+    }
   });
 
   it("gives the result of a finished call: its content as text, else its raw output", () => {

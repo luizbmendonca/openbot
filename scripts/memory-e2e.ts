@@ -142,7 +142,8 @@ function loadPlaywright(): { _electron: ElectronLauncher } {
       "Playwright is required and was not found. Two ways work:",
       "- a local or global install (npm i -g playwright) that `npm root -g` finds;",
       "- NODE_PATH set to the folder that holds `playwright` (needed with Volta, where global",
-      "  packages live elsewhere).",
+      "  packages live elsewhere, for example in",
+      "  ~/.volta/tools/image/packages/playwright/lib/node_modules).",
       "",
     ].join("\n"),
   );

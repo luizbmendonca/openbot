@@ -191,8 +191,8 @@ export class NativeToolCapture {
         native.calledAt = ++turn.order;
         native.name = item.name;
         native.input = item.input;
-        native.silent = isSilent(item.input);
-        native.titles = titlesOf(item, native.silent);
+        native.silent = isSilent(item);
+        native.titles = titlesOf(item);
         native.call = { item, stamp };
       } else {
         if (native.resultSeen) continue;
@@ -499,9 +499,9 @@ const TOOL_NAME_FIELD = /^[\w.:/-]{1,120}$/;
  * only for a call without a kind, also when the adapter gives it as the name; a programmatic name
  * always counts.
  */
-function titlesOf(call: NativeToolCallItem, silent: boolean): string[] {
-  // A silent input is what the adapter wrote of the call: its title and its kind.
-  const said = silent && isRecord(call.input) ? call.input : {};
+function titlesOf(call: NativeToolCallItem): string[] {
+  // Only what the adapter wrote of the call: a `title` that a tool was given is an argument.
+  const said = call.inputIsDescription && isRecord(call.input) ? call.input : {};
   if (isAcpTitleToolName(call.kind ?? said.kind)) {
     return typeof said.title === "string" ? [call.name, said.title] : [call.name];
   }
@@ -524,12 +524,10 @@ function namesMemory(native: NativeCall): boolean {
   return native.titles.some((name) => MEMORY_NAME.test(name));
 }
 
-/** The fields the ACP adapter fills when the agent does not say what the tool was given. */
-const DESCRIPTION_FIELDS = new Set(["title", "kind", "locations"]);
-
-function isSilent(input: unknown): boolean {
-  if (input === null || input === undefined || input === "") return true;
-  return isRecord(input) && Object.keys(input).every((key) => DESCRIPTION_FIELDS.has(key));
+/** Whether the call does not say what the tool was given: an empty input, or one the adapter wrote. */
+function isSilent({ input, inputIsDescription }: NativeToolCallItem): boolean {
+  if (inputIsDescription || input === null || input === undefined || input === "") return true;
+  return isRecord(input) && Object.keys(input).length === 0;
 }
 
 function likenessOf(native: NativeCall, own: OwnCall): Likeness {
