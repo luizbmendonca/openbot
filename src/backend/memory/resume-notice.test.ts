@@ -568,6 +568,32 @@ describe("the size", () => {
     const cut = (length: number) => `- Your last answer ended with: "…${"z".repeat(length - 1)}"`;
     expect(new Set(shown)).toEqual(new Set([cut(300), cut(200), cut(100), NOT_ALL_LEFT]));
   });
+
+  it("does not drop a last answer for a line that is longer", () => {
+    const messages = Array.from({ length: 3 }, () => said("m".repeat(5_000)));
+    const tools = Array.from({ length: 15 }, () =>
+      did("shell", "a".repeat(500), "r".repeat(500)),
+    ).flat();
+    const full = (answer: string, more: Partial<ResumeNoticeInput> = {}) => {
+      const lastAnswer = event("answer", answer);
+      const notebookChanges = "n".repeat(1_500);
+      const text = notice({ messages, tools, lastAnswer, notebookChanges, ...more });
+      expect(text.length).toBeLessThanOrEqual(RESUME_NOTICE_CHARS);
+      return { left: part(text, "What was left", "nnn"), listed: actions(text) };
+    };
+    const line = (answer: string) => `- Your last answer ended with: "${answer}"`;
+    const longest = "z".repeat(NOT_ALL_LEFT.length - line("").length);
+    const dropped = full(`${longest}z`);
+    expect(dropped.left).toEqual([NOT_ALL_LEFT]);
+    for (const answer of ["Pronto, o relatório foi enviado.", longest]) {
+      const { left: kept, listed } = full(answer);
+      expect(kept).toEqual([line(answer)]);
+      expect(listed.length).toBeGreaterThanOrEqual(dropped.listed.length);
+      expect(listed.at(-1)).toContain(`- ${15 - (listed.length - 1)} more actions`);
+      // That line is there anyway when the search stopped early: dropping the answer saves its size.
+      expect(full(answer, { leftUnread: true }).left).toEqual([NOT_ALL_LEFT]);
+    }
+  });
 });
 
 describe("a quiet restart", () => {

@@ -807,6 +807,9 @@ const LAST_TURN_LINES: Readonly<Record<LastTurn["ended"], string>> = {
   completed: "- Your last turn ended normally.",
 };
 
+const LEFT_NOT_ALL =
+  "- What was left may not all be listed here: bastion_memory.timeline shows the last turns.";
+
 function leftLines(input: ResumeNoticeInput, measure: Measure): string[] {
   const { lastTurn, waiting, lastAnswer } = input;
   const lines: string[] = [];
@@ -820,16 +823,18 @@ function leftLines(input: ResumeNoticeInput, measure: Measure): string[] {
     lines.push(`- You asked the person and have no answer on record: "${question}"`);
   }
   const said = lastAnswer ? oneLine(lastAnswer.tail) : "";
-  const isAnswerDropped = said !== "" && measure.answer <= 0;
-  if (said && lastAnswer && !isAnswerDropped) {
-    const end = cutStart(said, measure.answer, isCut(lastAnswer, HEAD_CHARS));
-    lines.push(`- Your last answer ended with: "${end}"`);
-  }
+  const answerLine = (limit: number) =>
+    `- Your last answer ended with: "${cutStart(said, limit, (lastAnswer?.length ?? 0) > HEAD_CHARS)}"`;
+  // One that is no longer than the line which would tell of its loss stays: leaving it out would
+  // only make the notice longer. When that line is there anyway, leaving it out does save its size.
+  const isAnswerDropped =
+    said !== "" &&
+    measure.answer <= 0 &&
+    (input.leftUnread || answerLine(LAST_ANSWER_CHARS).length > LEFT_NOT_ALL.length);
+  if (said && !isAnswerDropped) lines.push(answerLine(measure.answer || LAST_ANSWER_CHARS));
   // Not looked for to the end, or left out for its size: either way this is not known to be all.
   if (input.leftUnread || isAnswerDropped) {
-    lines.push(
-      "- What was left may not all be listed here: bastion_memory.timeline shows the last turns.",
-    );
+    lines.push(LEFT_NOT_ALL);
   }
   return lines;
 }

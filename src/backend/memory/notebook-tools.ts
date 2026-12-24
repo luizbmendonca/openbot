@@ -85,7 +85,7 @@ const REFERS_TO = {
 const noteProperties = (kindWhenOmitted: string) =>
   ({
     text: string(
-      `What to remember, in one short sentence of at most ${NOTE_TEXT_CHARS} characters that can be understood on its own.`,
+      `What to remember, in one short sentence of at most ${NOTE_TEXT_CHARS} characters that can be understood on its own. Write a day as its date, never as "today" or "tomorrow".`,
     ),
     quote: string(
       `The exact sentence the note comes from, copied word for word from this conversation, at most ${NOTE_QUOTE_CHARS} characters.`,
@@ -122,7 +122,7 @@ export const BASTION_NOTEBOOK_DYNAMIC_TOOLS = {
       type: "function",
       name: "note",
       description:
-        "Write a short note in this agent's notebook, so that it stays remembered after a compaction, a restart or a change of model. Use it in the same turn when the person asks you to remember something or fixes a value, a rule or a preference. quote is the exact sentence the note comes from, copied from this conversation; Bastion checks it against its record and refuses it if it is not there. kind: decision (only the person's own words), fact (anything else worth keeping, with its source) or commitment (something promised for a date, with due). If the person only agreed (\"yes, do that\"), quote their words and give what they agreed to in refers_to_id and refers_to_quote. Afterwards tell the person what you noted.",
+        "Write a short note in this agent's notebook, so that it stays remembered after a compaction, a restart or a change of model. Use it in the same turn when the person asks you to remember something or fixes a value, a rule or a preference, and when they ask to be reminded of something on a day: note that as a commitment here even if you also set a reminder with another tool, because Bastion tells you of what is in this notebook on its day. quote is the exact sentence the note comes from, copied from this conversation; Bastion checks it against its record and refuses it if it is not there. kind: decision (only the person's own words), fact (anything else worth keeping, with its source) or commitment (something to do or to be reminded of on a date, with due). If the person only agreed (\"yes, do that\"), quote their words and give what they agreed to in refers_to_id and refers_to_quote. Afterwards tell the person what you noted.",
       inputSchema: {
         type: "object",
         properties: noteProperties("decision when omitted."),

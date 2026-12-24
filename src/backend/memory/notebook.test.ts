@@ -1016,6 +1016,65 @@ describe("what a note may rest on", () => {
           }
         });
 
+        it("also when one message announced both, but not as the value of today", () => {
+          const book = new History();
+          book.note("Teto 35", { quote: T35 }, book.say(T35));
+          const again = `Em março volta a valer que ${T35}`;
+          const both = book.say(`${T40}. ${again}`);
+          book.replace(1, T40, january, both);
+          book.now = local(1, 5, 0, 0, 2027);
+          for (const more of [{}, { from: "2027-01-05" }]) {
+            expect(reason(book, both, again, more)).toMatchObject(gone);
+            expect(book.tryReplace(2, "Teto 35", { quote: again, ...more }, both)).toMatchObject(
+              gone,
+            );
+          }
+          expect(reasonOf(reason(book, both, again, march))).toBe("ok");
+          book.replace(2, "Teto 35 de novo", { quote: again, ...march }, both);
+          expect(book.force(book.now)).toEqual([T40]);
+          expect(book.force(inMarch - 1)).toEqual([T40]);
+          expect(book.force(inMarch)).toEqual(["Teto 35 de novo"]);
+          // Once a later word took its place, the same message does not give it again.
+          book.replace(3, "não, em março o teto do projeto vai a R$ 45 mil", march);
+          expect(reasonOf(reason(book, both, again, march))).toBe("duplicate_source");
+        });
+
+        it("also when the first value ended by its own dates", () => {
+          const book = new History();
+          book.note("Teto 35", { quote: T35, until: "2026-12-31" }, book.say(T35));
+          book.now = local(12, 28);
+          const said = book.say(back);
+          book.now = local(1, 5, 0, 0, 2027);
+          for (const more of [{}, { from: "2027-01-05" }]) {
+            expect(reason(book, said, back, more)).toMatchObject(gone);
+          }
+          expect(reasonOf(consolidated(book, said, march)[0])).toBe("ok");
+          book.note("Teto 35 de novo", { quote: back, ...march }, said);
+          expect(book.force(inMarch - 1)).toEqual([]);
+          expect(book.force(inMarch)).toEqual(["Teto 35 de novo"]);
+        });
+
+        it("not once she cancelled it, in whatever earlier entry it stands", () => {
+          const { book } = scheduled();
+          const said = book.say(back);
+          const repeated = book.say(`repito, ${back}`);
+          book.now = local(1, 5, 0, 0, 2027);
+          book.replace(2, "Teto 35 de novo", { quote: back, ...march }, said);
+          book.withdraw(3, "Esquece março, não volta mais");
+          for (const source of [said, repeated]) {
+            const outcomes = [
+              reason(book, source, back, march),
+              book.tryReplace(2, "Teto 35", { quote: back, ...march }, source),
+              ...consolidated(book, source, march),
+            ];
+            expect(outcomes.map(reasonOf)).toEqual(outcomes.map(() => "duplicate_source"));
+            expect(outcomes[0]).toMatchObject({ note: { id: 3 } });
+          }
+          expect(book.force(inMarch)).toEqual([T40]);
+          // Announced again after that, it is hers.
+          expect(reasonOf(reason(book, book.say(back), back, march))).toBe("ok");
+        });
+
         it("not when she said it before the change in between was announced", () => {
           const book = new History();
           book.note("Teto 35", { quote: T35 }, book.say(T35));

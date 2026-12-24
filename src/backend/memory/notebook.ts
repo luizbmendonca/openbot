@@ -1490,7 +1490,8 @@ function endsBefore(
   const order = ({ entry, eventId }: NoteSource) =>
     entry ? compareSaid(source, entry) : source.id - eventId;
   // A note that is still to start makes nothing current now: it is one more change, which she can
-  // have announced before the day of the one in between.
+  // have announced before the day of the one in between, in the same message as that one, or before
+  // the last day of the value it gives again.
   const starts = validFrom === null ? null : reading.instantOf(validFrom, "from");
   const isChangeToCome = starts !== null && starts > now;
   // The notes that took a place and that the entry does not come after, by their words or by their
@@ -1506,7 +1507,10 @@ function endsBefore(
       newer.push({ other, again: null });
     } else if (statement) {
       const said = order(statement);
-      if (said <= 0) newer.push({ other, again: said ? null : normalizeQuote(statement.quote) });
+      if (said < 0) newer.push({ other, again: null });
+      else if (said === 0 && !isChangeToCome) {
+        newer.push({ other, again: normalizeQuote(statement.quote) });
+      }
     }
   }
   return (note) => {
@@ -1525,7 +1529,7 @@ function endsBefore(
         words && (words.entry || words.quote) ? order(words) > 0 : source.at > note.closure.at;
       if (!after) return false;
     }
-    if (note.kind === "commitment" || note.validUntil === null) return true;
+    if (note.kind === "commitment" || note.validUntil === null || isChangeToCome) return true;
     const end = reading.instantOf(note.validUntil, "to");
     return end === null || end > now || source.at >= end;
   };
