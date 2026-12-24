@@ -373,6 +373,14 @@ If it is not over by then, the `idle` sends nothing: its record has the outcome 
 `busy`, and the planted entries wait for the next seeded `idle`. If such a run comes between two of its
 requests, the `idle` goes back to the planted entries that this run passed over.
 
+The three tries are counted for a stretch of the record, whoever made them: Bastion's own run, an ordinary
+`idle` or a seeded one. After the third, upkeep gives the stretch up and goes on after it. So when
+Bastion's own run failed twice on a stretch, also if it was read after that, and the seeded `idle` that
+starts there fails once, the planted entries of that request are given up after one try, and no later
+`idle` sends them. The trace shows it: the last `failed` record of a stretch given up has `retryAt` `null`.
+A stretch that was given up before the seeded `idle` came does not count against it: the `idle` reads the
+planted entries there, with three tries of its own.
+
 An `idle` that finds the agent still busy, for example with a message sent after a turn that timed out,
 sends nothing. Its record has the outcome `none`, and `reason` is Bastion's own: `The agent is not idle.`
 For any other `idle` that sent nothing, `code` says why: see "The trace". But a seeded `idle` on a record

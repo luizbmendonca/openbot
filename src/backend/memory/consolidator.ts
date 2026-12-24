@@ -334,6 +334,17 @@ async function writeTries(registro: MemoryWorkRegistro, tries: Tries): Promise<v
   await registro.setMeta(MEMORY_WORK_TRIES_KEY, JSON.stringify(tries)).catch(() => undefined);
 }
 
+/**
+ * Moves the cursor past a stretch that is given up, and then forgets its tries: a cursor that is put
+ * back there (the test port does) finds a stretch that nobody has tried. Rejects, with the tries as
+ * they were, when the cursor cannot be moved.
+ */
+async function giveUp(registro: MemoryWorkRegistro, { through }: Tries): Promise<void> {
+  await registro.setMeta(MEMORY_WORK_CURSOR, String(through));
+  triesInMemory.delete(registro);
+  await registro.setMeta(MEMORY_WORK_TRIES_KEY, "null").catch(() => undefined);
+}
+
 /** Lets the app's own work run in between: the record is read, and entries prepared, in its thread. */
 function turnOfTheLoop(): Promise<void> {
   return new Promise((done) => setImmediate(done));
@@ -909,7 +920,7 @@ async function prepare(pass: MemoryWorkPass, result: MemoryWorkResult): Promise<
   let tries = await readTries(registro, cursor);
   if (tries && tries.count >= MEMORY_WORK_TRIES) {
     // The cursor could not be moved after the last try.
-    await registro.setMeta(MEMORY_WORK_CURSOR, String(tries.through));
+    await giveUp(registro, tries);
     cursor = tries.through;
     tries = null;
   }
@@ -969,8 +980,8 @@ async function prepare(pass: MemoryWorkPass, result: MemoryWorkResult): Promise<
       ended.retryAt = failed.at + MEMORY_WORK_RETRY_MS;
       ended.more = true;
     } else {
-      // Not moved: the next pass moves it, before anything is sent.
-      await registro.setMeta(MEMORY_WORK_CURSOR, String(material.through)).catch(() => undefined);
+      // When it cannot be moved, the next pass moves it, before anything is sent.
+      await giveUp(registro, failed).catch(() => undefined);
     }
   }
   if (ended.outcome !== "stopped" && !ended.more) {

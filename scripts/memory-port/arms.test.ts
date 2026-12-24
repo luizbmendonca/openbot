@@ -789,6 +789,71 @@ describe("idle", () => {
     expect(of("turn")[1].status).toBe("completed");
   });
 
+  describe("a seeded one after a stretch that failed three times", () => {
+    const FAILS = { event: "idle", id: "fails", fake: { fail: true } };
+    const SEEDED = { event: "idle", id: "seeded", seeded: true };
+
+    it.each<[string, Line[], number]>([
+      ["at once", [START, SEED, say("Um."), FAILS, SEEDED], 3],
+      ["with a turn between", [START, SEED, say("Um."), FAILS, say("Dois."), SEEDED], 5],
+      [
+        "after conversation that had been read",
+        [START, say("Zero."), { event: "idle" }, SEED, say("Um."), FAILS, say("Dois."), SEEDED],
+        5,
+      ],
+      [
+        "after a restart",
+        [START, SEED, say("Um."), FAILS, { event: "restart" }, say("Dois."), SEEDED],
+        5,
+      ],
+    ])("reads the planted entries: %s", async (_, script, entries) => {
+      let sent: string[] = [];
+      const { exitCode, of } = await play(
+        "completo",
+        [...script, { event: "idle", id: "again", seeded: true }],
+        {
+          args: CLAUDE,
+          hooks: {
+            after: async () => {
+              sent = ((await claude.provider?.workRequests()) ?? []).map(({ prompt }) => prompt);
+            },
+          },
+        },
+      );
+
+      expect(exitCode).toBe(EXIT.done);
+      const failed = { id: "fails", outcome: "failed", entries: 2 };
+      expect(of("upkeep").slice(-5)).toMatchObject([
+        failed,
+        failed,
+        failed,
+        { id: "seeded", outcome: "nothing", entries },
+        { id: "again", outcome: "none", code: "no_material" },
+      ]);
+      const holding = sent.map((text) => text.includes("Visitas às terças."));
+      expect(holding.filter(Boolean)).toHaveLength(1);
+      expect(holding.at(-1)).toBe(true);
+    });
+
+    it("counts its own failures: three of them give the planted entries up", async () => {
+      const { of } = await play("completo", [
+        START,
+        SEED,
+        say("Um."),
+        { ...SEEDED, fake: { fail: true } },
+        { event: "idle", id: "again", seeded: true },
+      ]);
+
+      const failed = { id: "seeded", outcome: "failed", entries: 3 };
+      expect(of("upkeep")).toMatchObject([
+        failed,
+        failed,
+        { ...failed, more: false },
+        { id: "again", outcome: "none", code: "no_material" },
+      ]);
+    });
+  });
+
   it("a run that the end of the port cut off still has its record and its cost", async () => {
     claude.slowWork = true;
     const stop = new AbortController();
@@ -947,6 +1012,18 @@ describe("idle", () => {
     const prompts = async () =>
       ((await claude.provider?.workRequests()) ?? []).map(({ prompt }) => prompt);
 
+    /** One more run of Bastion's own, from its first step to its last. */
+    const ownRunDone = async ({ service }: PortView) => {
+      const before = (await prompts()).length;
+      look();
+      await vi.waitFor(async () => {
+        const view = await service.getMemoryUpkeep("memory-port");
+        if (view.working || (await prompts()).length === before) throw new Error("Not yet.");
+      });
+      // The account is closed a little before the run is over.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    };
+
     it("a seeded one waits for it, and then reads the planted entries", async () => {
       let sent: string[] = [];
       const { of } = await play(
@@ -983,6 +1060,164 @@ describe("idle", () => {
       expect(sent).toHaveLength(2);
       expect(sent[0]).not.toContain("Visitas às terças.");
       expect(sent[1]).toContain("Visitas às terças.");
+    });
+
+    it("an interrupt ends the wait for it, and its cost is told", async () => {
+      const stop = new AbortController();
+      const { exitCode, of, records, end } = await play(
+        "completo",
+        [START, SEED, say("Um."), LATER, { event: "idle", id: "seeded", seeded: true }],
+        {
+          args: CLAUDE,
+          signal: stop.signal,
+          hooks: {
+            before: async (event, port) => {
+              if (event.event !== "idle") return;
+              await ownRunUnderWay(port);
+              // Its answer never comes. The interrupt does, once the idle has looked at the run.
+              const view = port.service.getMemoryUpkeep.bind(port.service);
+              vi.spyOn(port.service, "getMemoryUpkeep").mockImplementationOnce((botId) => {
+                setTimeout(() => stop.abort(), 100);
+                return view(botId);
+              });
+            },
+          },
+        },
+      );
+
+      expect(exitCode).toBe(EXIT.interrupted);
+      expect(of("upkeep")).toMatchObject([{ by: "itself", outcome: "stopped", estimated: true }]);
+      const { inputTokens } = of("upkeep")[0].usage;
+      expect(inputTokens).toBeGreaterThan(0);
+      expect(end.tokens.memory.upkeep).toMatchObject({ runs: 1, inputTokens, estimated: true });
+      expect(records.at(-1)).toMatchObject({ kind: "end", status: "interrupted" });
+    });
+
+    it("a seeded one reads the planted entries after three failures of its own runs", async () => {
+      const HALF_AN_HOUR = { event: "clock", advance: "31m" };
+      let sent: string[] = [];
+      const { of } = await play(
+        "completo",
+        [
+          START,
+          SEED,
+          say("Um."),
+          HALF_AN_HOUR,
+          HALF_AN_HOUR,
+          HALF_AN_HOUR,
+          { event: "idle", id: "seeded", seeded: true },
+        ],
+        {
+          args: CLAUDE,
+          hooks: {
+            after: async (event, port) => {
+              if (event.event === "clock" && event.advance !== null) {
+                await claude.provider?.work({ fails: true });
+                await ownRunDone(port);
+                await claude.provider?.work({});
+              }
+              sent = await prompts();
+            },
+          },
+        },
+      );
+
+      const failed = { by: "itself", outcome: "failed", entries: 2 };
+      expect(of("upkeep")).toMatchObject([
+        failed,
+        failed,
+        failed,
+        { by: "idle", id: "seeded", outcome: "nothing", entries: 3 },
+      ]);
+      expect(sent.map((text) => text.includes("Visitas às terças."))).toEqual([
+        false,
+        false,
+        false,
+        true,
+      ]);
+    });
+
+    it("two failures of its own runs and one of a seeded one give the planted entries up", async () => {
+      let sent: string[] = [];
+      const { of } = await play(
+        "completo",
+        [
+          START,
+          SEED,
+          say("Um."),
+          LATER,
+          { event: "clock", advance: "31m" },
+          { event: "idle", id: "seeded", seeded: true, fake: { fail: true } },
+          { event: "idle", id: "again", seeded: true },
+        ],
+        {
+          args: CLAUDE,
+          hooks: {
+            after: async (event, port) => {
+              if (event.event === "clock" && event.advance !== null) {
+                await claude.provider?.work({ fails: true });
+                await ownRunDone(port);
+                await claude.provider?.work({});
+              }
+              sent = await prompts();
+            },
+          },
+        },
+      );
+
+      // The guide says so, and that the last record of a stretch given up has no `retryAt`.
+      const itself = { by: "itself", outcome: "failed", retryAt: expect.any(String) };
+      expect(of("upkeep")).toMatchObject([
+        itself,
+        itself,
+        { by: "idle", id: "seeded", outcome: "failed", entries: 3, retryAt: null },
+        { by: "idle", id: "again", outcome: "none", code: "no_material" },
+      ]);
+      expect(sent.map((text) => text.includes("Visitas às terças."))).toEqual([false, false, true]);
+    });
+
+    it("one that comes just before the first request of a seeded one takes none from it", async () => {
+      let sent: string[] = [];
+      const { of } = await play(
+        "completo",
+        [
+          START,
+          SEED,
+          // More than one request: Bastion's run reads a part, and has more to read.
+          ...[1, 2, 3, 4].map((n) => say(`Fala ${n}. ${"palavra comum ".repeat(560)}`)),
+          LATER,
+          { event: "idle", id: "seeded", seeded: true },
+          { event: "idle", id: "again", seeded: true },
+        ],
+        {
+          args: CLAUDE,
+          hooks: {
+            before: async (event, port) => {
+              if (event.event !== "idle" || event.id !== "seeded") return;
+              await ownRunDone(port);
+              const upkeep = port.service.runUpkeep.bind(port.service);
+              vi.spyOn(port.service, "runUpkeep").mockImplementationOnce(async (...given) => {
+                // The cursor is back before the planted entry, and Bastion reads the same part again.
+                await ownRunDone(port);
+                return upkeep(...given);
+              });
+            },
+            after: async () => {
+              sent = await prompts();
+            },
+          },
+        },
+      );
+
+      const runs = of("upkeep");
+      const itself = runs.filter(({ by }) => by === "itself");
+      expect(itself).toHaveLength(2);
+      expect(itself[0]).toMatchObject({ outcome: "nothing", more: true });
+      expect(sent[1].slice(sent[1].indexOf("<entries>"))).toBe(
+        sent[0].slice(sent[0].indexOf("<entries>")),
+      );
+      expect(sent.filter((text) => text.includes("Visitas às terças."))).toHaveLength(1);
+      expect(runs.at(-1)).toMatchObject({ id: "again", outcome: "none", code: "no_material" });
     });
 
     it("a seeded one that waited in vain says `busy`, and the next one reads them", async () => {

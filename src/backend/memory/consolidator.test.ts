@@ -1236,6 +1236,56 @@ describe("a generation that fails", () => {
     expect(await inForce()).toEqual([NEW]);
   });
 
+  it("leaves no try behind once it is given up: a cursor put back there starts again", async () => {
+    const tries = async () => JSON.parse((await registro.getMeta("work.tries")) ?? "null");
+    const last = await entry(OLD);
+    const fail = async (count: number) => {
+      expect(await pass(scripted("no"))).toMatchObject({ outcome: "failed" });
+      expect(await tries()).toEqual(
+        count < 3 ? { cursor: 0, through: last, count, at: now } : null,
+      );
+      now += 30 * MINUTE;
+    };
+    for (const count of [1, 2, 3]) await fail(count);
+    expect(await cursor()).toBe(last);
+    // With the same record object: what is remembered beside the record is gone too.
+    await registro.setMeta(MEMORY_WORK_CURSOR, "0");
+    requests = [];
+    for (const count of [1, 2, 3]) await fail(count);
+    expect(requests).toHaveLength(3);
+    expect(await cursor()).toBe(last);
+
+    await registro.setMeta(MEMORY_WORK_CURSOR, "0");
+    expect(await pass(scripted(operations(add(last, OLD))))).toMatchObject({
+      outcome: "done",
+      entries: 1,
+    });
+    expect(await inForce()).toEqual([OLD]);
+  });
+
+  it("keeps the tries while the cursor cannot be moved, and forgets them when it is", async () => {
+    const last = await entry(OLD);
+    const stuck = recordWith({
+      setMeta: (key, value) =>
+        key === MEMORY_WORK_CURSOR
+          ? Promise.reject(new Error("full"))
+          : registro.setMeta(key, value),
+    });
+    for (let index = 0; index < 3; index += 1) {
+      expect(await pass(scripted("no"), { registro: stuck })).toMatchObject({ outcome: "failed" });
+      now += 30 * MINUTE;
+    }
+    expect(await cursor()).toBe(0);
+    expect(JSON.parse((await registro.getMeta("work.tries")) ?? "null")).toMatchObject({
+      count: 3,
+    });
+    // The next pass moves it, and sends nothing.
+    expect(await pass(scripted())).toMatchObject({ outcome: "skipped", code: "no_material" });
+    expect(requests).toHaveLength(3);
+    expect(await cursor()).toBe(last);
+    expect(JSON.parse((await registro.getMeta("work.tries")) ?? "null")).toBeNull();
+  });
+
   it("is not paid for again and again when the record cannot be written", async () => {
     await entry(OLD);
     const readOnly = {
