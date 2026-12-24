@@ -534,6 +534,40 @@ describe("the size", () => {
     const short = notice({ ...full, plan: null, question: null, messages: messages.slice(0, 1) });
     expect(actions(short).join("\n").length).toBeLessThanOrEqual(2_400);
   });
+
+  it("never says that nothing is open when the last answer was dropped for it", () => {
+    const long = (length: number) => ({
+      markers: [marker("compaction")],
+      messages: Array.from({ length: 3 }, () => said("m".repeat(5_000))),
+      tools: Array.from({ length: 15 }, () =>
+        did("shell", "a".repeat(500), "r".repeat(500)),
+      ).flat(),
+      lastAnswer: event("answer", "z".repeat(500)),
+      notebookChanges: "n".repeat(length),
+    });
+    const dropped = long(1_500);
+    for (const [more, before] of [
+      [{}, []],
+      [{ lastTurn: COMPLETED }, ["- Your last turn ended normally."]],
+      // Once, also when the search stopped early as well.
+      [{ leftUnread: true }, []],
+    ] as const) {
+      const text = notice({ ...dropped, ...more });
+      expect(part(text, "What was left", "nnn")).toEqual([...before, NOT_ALL_LEFT]);
+      expect(text).not.toContain(NOTHING_LEFT);
+      expect(text.length).toBeLessThanOrEqual(RESUME_NOTICE_CHARS);
+    }
+    // Nothing to drop, or only cut shorter: the notice says what it said.
+    for (const lastAnswer of [null, event("answer", " \n ")]) {
+      const text = notice({ ...dropped, lastAnswer });
+      expect(part(text, "What was left", "nnn")).toEqual([NOTHING_LEFT]);
+    }
+    const shown = Array.from({ length: 150 }, (_, step) =>
+      part(notice(long(step * 10 + 3)), "What was left", "nnn").join("\n"),
+    );
+    const cut = (length: number) => `- Your last answer ended with: "…${"z".repeat(length - 1)}"`;
+    expect(new Set(shown)).toEqual(new Set([cut(300), cut(200), cut(100), NOT_ALL_LEFT]));
+  });
 });
 
 describe("a quiet restart", () => {

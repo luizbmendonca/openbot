@@ -956,6 +956,78 @@ describe("what a note may rest on", () => {
         expect(book.force(book.now)).toEqual(["Teto 35"]);
         expect(reasonOf(reason(book, repeated))).toBe("ok");
       });
+
+      it("nor when the old value was then withdrawn too, and she gave it again", () => {
+        const { book, repeated } = scheduled();
+        book.withdraw(2, "Esquece a mudança de janeiro, fica como está");
+        book.withdraw(1);
+        book.now += HOUR;
+        const again = book.say(`voltei atrás, ${T35}`);
+        book.now = local(1, 5, 0, 0, 2027);
+        expect(book.force(book.now)).toEqual([]);
+        // What she said before she withdrew it is still old.
+        expect(reason(book, repeated)).toMatchObject(gone);
+        // A change that never began has no day for words to come before.
+        expect(reasonOf(reason(book, again))).toBe("ok");
+      });
+
+      describe("but a second change, announced before that day, can be noted after it", () => {
+        const back = `em março volta: ${T35}`;
+        const march = { from: "2027-03-01" };
+        const inMarch = local(3, 1, 0, 0, 2027);
+        const consolidated = (book: History, source: MemoryEvent, more: Partial<NoteRequest>) => {
+          const work = { consolidator: { sent: new Set([source.id]) }, key: "work:r1:0" };
+          const request = { text: "Teto de volta", quote: back, sourceId: source.id, ...more };
+          return [
+            planNote(request, book.context(source, work)),
+            planReplace({ noteId: 2, ...request }, book.context(source, work)),
+          ];
+        };
+
+        it("on the three roads, and the value in between holds until it starts", () => {
+          const { book } = scheduled();
+          const said = book.say(back);
+          book.now = local(1, 5, 0, 0, 2027);
+          expect(reasonOf(reason(book, said, back, march))).toBe("ok");
+          expect(consolidated(book, said, march).map(reasonOf)).toEqual(["ok", "ok"]);
+          book.replace(2, "Teto 35 de novo", { quote: back, ...march }, said);
+          expect(book.force(book.now)).toEqual([T40]);
+          expect(book.force(inMarch - 1)).toEqual([T40]);
+          expect(book.force(inMarch)).toEqual(["Teto 35 de novo"]);
+        });
+
+        it("only while it is still to start: from its own day it would be current at once", () => {
+          const { book } = scheduled();
+          const said = book.say(back);
+          const tried = (more: Partial<NoteRequest>) => [
+            reason(book, said, back, more),
+            book.tryReplace(2, "Teto 35", { quote: back, ...more }, said),
+            ...consolidated(book, said, more),
+          ];
+          const refused = Array.from({ length: 4 }, () => "duplicate_source");
+          book.now = local(1, 5, 0, 0, 2027);
+          expect(tried({}).map(reasonOf)).toEqual(refused);
+          expect(tried({ from: "2027-01-05" }).map(reasonOf)).toEqual(refused);
+          book.now = inMarch - 1;
+          expect(tried(march).map(reasonOf)).toEqual(["ok", "ok", "ok", "ok"]);
+          for (const late of [inMarch, inMarch + DAY]) {
+            book.now = late;
+            expect(tried(march).map(reasonOf)).toEqual(refused);
+          }
+        });
+
+        it("not when she said it before the change in between was announced", () => {
+          const book = new History();
+          book.note("Teto 35", { quote: T35 }, book.say(T35));
+          const said = book.say(back);
+          book.replace(1, T40, january);
+          book.now = local(1, 5, 0, 0, 2027);
+          expect(reason(book, said, back, march)).toMatchObject(gone);
+          expect(reasonOf(book.tryReplace(2, "Teto 35", { quote: back, ...march }, said))).not.toBe(
+            "ok",
+          );
+        });
+      });
     });
 
     it("quoted at more length than the note was, or at less", () => {

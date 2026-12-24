@@ -1477,10 +1477,11 @@ function contentOf(sources: readonly NoteSourceInput[]): string | null {
  * Tells of each note whether an entry was said after everything that ended it: the words of each
  * note that took its place, and the day that one was to start; the words that closed it, or the
  * closing itself when it had none; and the end of its dates. Words said before that are about the
- * value as it was.
+ * value as it was. `validFrom` is the start of the new note that these words are to give.
  */
 function endsBefore(
   source: MemoryEvent,
+  validFrom: string | null,
   notes: readonly MemoryNote[],
   { now, zone }: Pick<NoteContext, "now" | "zone">,
 ): (note: MemoryNote) => boolean {
@@ -1488,6 +1489,10 @@ function endsBefore(
   // One that the same answer plans, or that the record no longer has, is known by its id only.
   const order = ({ entry, eventId }: NoteSource) =>
     entry ? compareSaid(source, entry) : source.id - eventId;
+  // A note that is still to start makes nothing current now: it is one more change, which she can
+  // have announced before the day of the one in between.
+  const starts = validFrom === null ? null : reading.instantOf(validFrom, "from");
+  const isChangeToCome = starts !== null && starts > now;
   // The notes that took a place and that the entry does not come after, by their words or by their
   // day. Looked for once: a long history has many past notes of one sentence.
   const newer: { other: MemoryNote; again: string | null }[] = [];
@@ -1497,7 +1502,7 @@ function endsBefore(
     // day counts too when the change was only noted after it.
     const start = other.validFrom === null ? null : reading.instantOf(other.validFrom, "from");
     const statement = statementOf(other);
-    if (start !== null && start <= now && source.at < start) {
+    if (!isChangeToCome && start !== null && start <= now && source.at < start) {
       newer.push({ other, again: null });
     } else if (statement) {
       const said = order(statement);
@@ -1532,14 +1537,14 @@ function endsBefore(
  */
 function saidBefore(
   source: MemoryEvent,
-  sources: readonly NoteSourceInput[],
+  { sources, validFrom }: Pick<NoteCreation, "sources" | "validFrom">,
   notes: readonly MemoryNote[],
   statuses: ReadonlyMap<number, NoteStatus>,
   context: NoteContext,
 ): MemoryNote | null {
   const content = contentOf(sources);
   if (content === null) return null;
-  const endedBefore = endsBefore(source, notes, context);
+  const endedBefore = endsBefore(source, validFrom, notes, context);
   const found = notes.find((note) => {
     if (!isPast(statuses.get(note.id)) || statementOf(note)?.eventId === source.id) return false;
     const before = contentOf(note.sources.filter(({ act }) => act === "create"));
@@ -1578,7 +1583,7 @@ function repeated(
         placesOf(words, kept, 1).length &&
         overlap(context.evidence, quote, kept)
       );
-    }) ?? saidBefore(source, creation.sources, notes, statuses, context);
+    }) ?? saidBefore(source, creation, notes, statuses, context);
   if (left) return refusal("duplicate_source", { argument: "quote", note: left });
   if (target) return null;
   const same = notes.find(
@@ -1599,10 +1604,11 @@ function statementQuote(sources: readonly NoteSourceInput[]): string {
 
 /** What the consolidator may not add: what a note says already, or drew from the same words. */
 function duplicate(
-  { text, sources }: Pick<NoteCreation, "text" | "sources">,
+  creation: Pick<NoteCreation, "text" | "validFrom" | "sources">,
   source: MemoryEvent,
   context: NoteContext,
 ): NoteRefusal | null {
+  const { text, sources } = creation;
   const quote = statementQuote(sources);
   const planned = (context.consolidator?.planned ?? []).filter((write) => write.type === "create");
   const said = [...notesInForce(context.notes, context.now, context.zone), ...planned];
@@ -1618,7 +1624,7 @@ function duplicate(
   if (drawn) return refusal("duplicate_source");
   const notes = withPlanned(context);
   const statuses = noteStatuses(notes, context.now, context.zone);
-  const left = saidBefore(source, sources, notes, statuses, context);
+  const left = saidBefore(source, creation, notes, statuses, context);
   return left ? refusal("duplicate_source", { note: left }) : null;
 }
 

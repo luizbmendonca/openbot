@@ -820,11 +820,13 @@ function leftLines(input: ResumeNoticeInput, measure: Measure): string[] {
     lines.push(`- You asked the person and have no answer on record: "${question}"`);
   }
   const said = lastAnswer ? oneLine(lastAnswer.tail) : "";
-  if (said && lastAnswer && measure.answer > 0) {
+  const isAnswerDropped = said !== "" && measure.answer <= 0;
+  if (said && lastAnswer && !isAnswerDropped) {
     const end = cutStart(said, measure.answer, isCut(lastAnswer, HEAD_CHARS));
     lines.push(`- Your last answer ended with: "${end}"`);
   }
-  if (input.leftUnread) {
+  // Not looked for to the end, or left out for its size: either way this is not known to be all.
+  if (input.leftUnread || isAnswerDropped) {
     lines.push(
       "- What was left may not all be listed here: bastion_memory.timeline shows the last turns.",
     );
