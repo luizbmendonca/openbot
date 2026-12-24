@@ -2607,6 +2607,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#memory.recordedEvents(this.#requireExistingBot(botId).id, filter);
   }
 
+  /**
+   * Test seam: answers a memory tool from an agent's record, whatever the memory mode, and leaves
+   * nothing behind: no trace in the record, no line in the conversation.
+   */
+  async recallMemory(botId: string, call: DynamicToolCallParams): Promise<DynamicToolResult> {
+    return this.#memory.peek(this.#requireExistingBot(botId).id, call);
+  }
+
   #endRequestedCompaction(threadId: string): void {
     const requested = this.#requestedCompactions.get(threadId);
     if (!requested) return;
