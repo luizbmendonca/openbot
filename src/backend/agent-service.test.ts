@@ -2671,7 +2671,7 @@ describe.sequential("AgentService workflow steps (Codex)", () => {
     const saved = await workflows.save({
       name: "After the survey",
       definition: {
-        input: { kind: "routine-result", routineId: "routine-1" },
+        inputs: [{ kind: "routine-result", routineId: "routine-1" }],
         step: { kind: "ask-agent", botId: thread.id, request: "Summarize." },
         emailResult: false,
       },
