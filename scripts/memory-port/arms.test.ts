@@ -1045,10 +1045,21 @@ describe("idle", () => {
       "unusable",
       "account of memory upkeep cannot be used",
       async ({ root }) => {
-        // Not a file any more: it can be neither read nor replaced.
+        // Not a file any more: it can be neither read nor replaced. Bastion may still be writing
+        // the wait of the turn that has just ended, and that write puts the file back between
+        // the two steps: then once more.
         const file = join(root, "user-data", MEMORY_WORK_FILE);
-        await rm(file, { force: true });
-        await mkdir(file);
+        for (let tries = 0; ; tries += 1) {
+          await rm(file, { force: true });
+          const made = await mkdir(file).then(
+            () => true,
+            (error: NodeJS.ErrnoException) => {
+              if (error.code !== "EEXIST" || tries >= 50) throw error;
+              return false;
+            },
+          );
+          if (made) return;
+        }
       },
     ],
   ])("says `%s` when that is why nothing was sent", async (code, reason, breakIt) => {
