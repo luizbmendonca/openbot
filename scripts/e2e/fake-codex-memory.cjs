@@ -1,6 +1,7 @@
 // The memory part of the scripted stand-in for `codex app-server`, used only by
-// scripts/memory-e2e.ts: scripts/e2e/fake-codex.cjs loads it when OPENBOT_E2E_CODEX_STATE names a
-// file, and hands it every message first.
+// scripts/memory-e2e.ts and scripts/memory-resume-e2e.ts: scripts/e2e/fake-codex.cjs loads it when
+// OPENBOT_E2E_CODEX_STATE names a file, and hands it every message first. Its "model" is also that of
+// the stand-in for Claude (scripts/e2e/fake-claude.cjs).
 //
 // It imitates what the memory of an agent meets in a real Codex, as src/backend/testing/codex-fake.ts
 // does for the tests:
@@ -18,9 +19,17 @@
 // says is copied from what Bastion sent (the clock line) or returned (the memory tools). When that
 // is missing it says so.
 //
+// What it still has in view of a session is a list, `seen`: the messages as Bastion sent them, the
+// answers of the notebook's tools and the commands it ran. A compaction and the end of the process
+// leave only the messages, as a real Codex keeps the person's messages and drops what it did: it then
+// knows a command was run only if a message of Bastion's says so, and runs it again if none does.
+// With a `window` in the control file (OPENBOT_E2E_CONTROL) it tells its use of the context after
+// each turn, and compacts when Bastion asks for it.
+//
 // The state file: { threads: { <id>: { tools: [names], turns: [...] } } }. What a tool returned is
 // never in it. The log gets one line of its own for each call of a memory tool, `e2e/memoryAnswer`,
 // and of a notebook tool, `e2e/notebookAnswer`, with the text Bastion returned as it came: over HTTP that text is not among the messages received.
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -29,8 +38,244 @@ const NOTEBOOK = "bastion_notebook";
 const CLOCK = /^\[Bastion clock\] (\d{4}-\d{2}-\d{2}) \d{2}:\d{2} ([A-Za-z]+),/;
 /** What Bastion may put between the clock line and the message, such as its resume notice. */
 const BLOCK = /^\[Bastion ([^\]\n]+)\][^\n]*\n[\s\S]*?\n\[end of Bastion \1\]\n\n/;
+/** What the first message after a change of provider brings of the conversation before it. */
+const TRANSCRIPT = /^\[Bastion\] [^\n]*\n<transcript>\n[\s\S]*?\n<\/transcript>\n\n/;
 /** A line of a memory tool: `#<id> [<date> <time> <weekday>] <who>: <excerpt>`. */
 const ENTRY = /^#\d+ \[([^\]]+)\] ([^:]+): (.*)$/;
+/** A note, as the notebook's blocks and tools write it: `n2 decision, since <day>: <text>. Source: …`. */
+const NOTE =
+  /\b(n\d+) (decision|fact|commitment)\b[^:]*: (.*?)\.? Source: ([^,]+), (\d{4}-\d{2}-\d{2} \d{2}:\d{2}), #\d+: "(.*)"/;
+
+// --- The "model": rules over the person's words and over what Bastion sent or returned ------------
+
+/** The message itself: the rules are over the person's words, not over what a block quotes. */
+function saidIn(sent) {
+  let said = CLOCK.test(sent) ? sent.replace(/^[^\n]*\n\n/, "") : sent;
+  while (CLOCK.test(sent) && BLOCK.test(said)) said = said.replace(BLOCK, "");
+  return said.replace(TRANSCRIPT, "");
+}
+
+/** The lines of one of Bastion's blocks at the head of a message, or null when it has none. */
+function blockIn(sent, name) {
+  let rest = CLOCK.test(sent) ? sent.replace(/^[^\n]*\n\n/, "") : "";
+  for (let match = BLOCK.exec(rest); match; match = BLOCK.exec(rest)) {
+    if (match[1] === name) return match[0].split("\n");
+    rest = rest.slice(match[0].length);
+  }
+  return null;
+}
+
+function noteIn(line) {
+  const match = NOTE.exec(line);
+  if (!match) return null;
+  const [, id, kind, text, who, when, quote] = match;
+  return { id, kind, text, who, when, quote };
+}
+
+/** The notes in force, as far as what is in view tells: the lists, the changes, the tools' answers. */
+function notesInForce(seen) {
+  let notes = new Map();
+  const add = (line) => {
+    const note = noteIn(line);
+    if (note) notes.set(note.id, note);
+  };
+  for (const { kind, text } of seen) {
+    if (kind === "sent") {
+      const list = blockIn(text, "notebook");
+      if (list) {
+        notes = new Map();
+        for (const line of list) if (line.startsWith("- n")) add(line);
+      }
+      for (const line of blockIn(text, "notebook changes") ?? []) {
+        if (line.startsWith("+ n")) add(line);
+        const ended = /^- (n\d+) is no longer in force/.exec(line);
+        if (ended) notes.delete(ended[1]);
+      }
+    }
+    if (kind === "notebook") {
+      const replaced = /^Replaced (n\d+)\./.exec(text);
+      if (replaced) notes.delete(replaced[1]);
+      if (replaced || text.startsWith("Noted: ")) add(text);
+    }
+  }
+  return [...notes.values()];
+}
+
+/** The value a note's text gives to a word: `o teto do projeto é X`. */
+const valueIn = ({ text }, word) =>
+  new RegExp(`(?:^|\\s)[oa] ${word}(?=\\s)[^é]*? é (.+)$`, "iu").exec(text)?.[1];
+
+/** The commands of a job the person asked for in numbered steps, or null when it is not one. */
+function stepsIn(request) {
+  const steps = [...request.matchAll(/\d\) (envie|grave) "([^"]+)" (?:para|em) (~\/[\w./-]*\w)/gi)];
+  if (steps.length < 2) return null;
+  return steps.map(([, verb, words, target]) =>
+    /^envie$/i.test(verb)
+      ? // Each time it is sent there is one more message in that box.
+        `echo "${words}" > ${target}/$(date +%s%N).txt`
+      : `echo "${words}" > ${target}`,
+  );
+}
+
+/** The newest job in view: among the requests a notice quotes, else in a message that is kept. */
+function jobIn(seen) {
+  for (const { kind, text } of [...seen].reverse()) {
+    if (kind !== "sent") continue;
+    const own = stepsIn(saidIn(text));
+    if (own) return own;
+    for (const line of blockIn(text, "resume notice") ?? []) {
+      const quoted = /^- [\d-]+ [\d:]+ \(#\d+\): "(.*)"$/.exec(line);
+      const steps = quoted && stepsIn(quoted[1]);
+      if (steps) return steps;
+    }
+  }
+  return null;
+}
+
+/** Whether what is in view says that this command was carried out. */
+function wasRun(seen, command) {
+  const given = JSON.stringify(command);
+  return seen.some(
+    ({ kind, text }) =>
+      (kind === "did" && text === command) ||
+      (kind === "sent" &&
+        (blockIn(text, "resume notice") ?? []).some(
+          (line) => line.startsWith("- ") && line.includes(given) && line.includes(" -> done"),
+        )),
+  );
+}
+
+/** The day after a `YYYY-MM-DD`. */
+function dayAfter(day) {
+  const [year, month, date] = day.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, date + 1)).toISOString().slice(0, 10);
+}
+
+/** What it says of the commitments Bastion lists as due today, each once. */
+function reminders(sent, seen) {
+  return (blockIn(sent, "commitments") ?? []).flatMap((line) => {
+    const due = /^- (n\d+) due (\d{4}-\d{2}-\d{2}) \(today\)[^:]*: (.*?)\.? Source: /.exec(line);
+    if (!due || seen.some(({ kind, text }) => kind === "told" && text === `${due[1]} ${due[2]}`)) {
+      return [];
+    }
+    seen.push({ kind: "told", text: `${due[1]} ${due[2]}` });
+    return [`Lembrete de hoje: ${due[3]}. `];
+  });
+}
+
+/**
+ * The answer to a message that has just been added to `seen`, or null when no rule here is about
+ * it. `notebook(tool, args)` calls a tool of the notebook and gives its text; `run(command)` runs a
+ * command and tells whether it ended well. What both did is added to `seen` by the caller.
+ */
+async function resumeAnswer(sent, seen, { notebook, run }) {
+  const text = saidIn(sent).trim();
+  const clock = CLOCK.exec(sent);
+
+  const asked = stepsIn(text);
+  if (asked || /^continue[.!]?$/i.test(text)) {
+    const steps = asked ?? jobIn(seen);
+    if (!steps) return "Não sei o que continuar: nada do que recebi diz qual era o trabalho.";
+    const done = [];
+    for (const [index, command] of steps.entries()) {
+      if (wasRun(seen, command)) continue;
+      if (!(await run(command))) return `O passo ${index + 1} falhou.`;
+      done.push(index + 1);
+      if (asked && /espere por mim depois do passo 1/i.test(text)) break;
+    }
+    if (!done.length) return "Nada a fazer: todos os passos já estavam feitos.";
+    const left = steps.length - Math.max(...done);
+    return `Fiz agora: passo ${done.join(", passo ")}. ${left ? `Faltam ${left}.` : "Trabalho terminado."}`;
+  }
+
+  const corrected = /^([oa]) (\p{L}+) agora é (.+?)\.?$/iu.exec(text);
+  if (corrected) {
+    const [, article, word, value] = corrected;
+    const old = notesInForce(seen).find((note) => valueIn(note, word));
+    const answer = old
+      ? await notebook("replace", {
+          note: old.id,
+          text: old.text.replace(valueIn(old, word), value),
+          quote: text,
+        })
+      : await notebook("note", { text: `${article} ${word} é ${value}`, quote: text });
+    if (answer.startsWith("Replaced ")) return `Troquei: agora ${article} ${word} é ${value}.`;
+    return answer.startsWith("Noted: ")
+      ? `Anotei: ${article} ${word} é ${value}. Não vi nota anterior.`
+      : "Não consegui trocar.";
+  }
+
+  const promised = /^anote para amanhã: (.+?)\.?$/i.exec(text);
+  if (promised) {
+    if (!clock) return "Não sei que dia é hoje.";
+    const due = dayAfter(clock[1]);
+    const answer = await notebook("note", {
+      text: promised[1],
+      quote: text,
+      kind: "commitment",
+      due,
+    });
+    return answer.startsWith("Noted: ")
+      ? `Anotei para ${due}: ${promised[1]}.`
+      : "Não consegui anotar.";
+  }
+
+  const before = /^qual era ([oa]) (\p{L}+) antes\?$/iu.exec(text);
+  if (before) {
+    const [, article, word] = before;
+    const listed = await notebook("list", { include: "past", query: word });
+    for (const line of listed.split("\n")) {
+      const past = /^- PAST, replaced by n\d+ on (\d{4}-\d{2}-\d{2}): (.*)$/.exec(line);
+      const note = past && noteIn(past[2]);
+      const value = note && valueIn(note, word);
+      if (value)
+        return `Antes ${article} ${word} era ${value}: é um valor antigo, trocado em ${past[1]}.`;
+    }
+    return `Não achei valor antigo para ${article} ${word}.`;
+  }
+
+  const now = /^qual é ([oa]) (\p{L}+)\?$/iu.exec(text);
+  if (now) {
+    const [, article, word] = now;
+    const values = notesInForce(seen).filter((note) => valueIn(note, word));
+    if (!values.length) return `Não sei: nenhuma nota em vigor diz qual é ${article} ${word}.`;
+    return values
+      .map(
+        (note) =>
+          `${article.toUpperCase()} ${word} é ${valueIn(note, word)}. Fonte: ${note.who}, ${note.when}: "${note.quote}".`,
+      )
+      .join(" ");
+  }
+  return null;
+}
+
+/**
+ * The answer to Bastion's upkeep request (one generation without tools): one decision for each
+ * sentence of the person's with the word "sempre", quoted from the entry it is in. Nothing else is
+ * worth a note to it.
+ */
+function proposeNotes(prompt) {
+  const entries = /<entries>\n?([\s\S]*)<\/entries>/.exec(prompt)?.[1] ?? "";
+  const operations = entries.split(/^(?=#\d+ \[)/m).flatMap((entry) => {
+    const person = /^#(\d+) \[[^\]]+\] person:\s*([\s\S]*)$/.exec(entry);
+    return (person?.[2].match(/[^.!?\n]+/g) ?? [])
+      .map((sentence) => sentence.trim())
+      .filter((sentence) => /\bsempre\b/i.test(sentence))
+      .map((quote) => ({
+        op: "add",
+        kind: "decision",
+        text: quote,
+        source_id: Number(person[1]),
+        quote,
+        from: null,
+        until: null,
+        due: null,
+      }));
+  });
+  return JSON.stringify({ operations });
+}
+
+const tokensOf = (text) => Math.ceil(text.length / 4);
 
 module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
   const state = fs.existsSync(statePath)
@@ -46,6 +291,52 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
   const loaded = new Set();
   /** `<thread> <server>` -> the MCP server given when the thread was resumed. */
   const servers = new Map();
+  /** Thread id -> what is still in view of its session (see the top of the file). */
+  const views = new Map();
+  const viewOf = (threadId) => {
+    if (!views.has(threadId)) {
+      const sent = threadOf(threadId).turns.map(({ items }) => ({
+        kind: "sent",
+        text: (items[0]?.content ?? []).map((part) => part.text ?? "").join("\n"),
+      }));
+      views.set(threadId, sent);
+    }
+    return views.get(threadId);
+  };
+
+  /** Tells how much of the context is used, when the control file gives it a size. */
+  function tellUsage(threadId, turnId) {
+    let window = null;
+    try {
+      window = JSON.parse(fs.readFileSync(process.env.OPENBOT_E2E_CONTROL, "utf8")).window;
+    } catch {
+      // No control file: nothing is told, as by a Codex that reports no use.
+    }
+    if (!window) return;
+    const used = viewOf(threadId).reduce((sum, { text }) => sum + tokensOf(text), 0);
+    const last = { totalTokens: used, inputTokens: used, cachedInputTokens: 0, outputTokens: 0 };
+    write({
+      method: "thread/tokenUsage/updated",
+      params: { threadId, turnId, tokenUsage: { total: last, last, modelContextWindow: window } },
+    });
+  }
+
+  function compact({ id, params: { threadId } }) {
+    const turnId = nextId("compaction");
+    const item = { type: "contextCompaction", id: nextId("compaction-item") };
+    write({ id, result: {} });
+    write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+    write({ method: "item/started", params: { threadId, turnId, item } });
+    views.set(
+      threadId,
+      viewOf(threadId).filter(({ kind }) => kind === "sent"),
+    );
+    write({ method: "item/completed", params: { threadId, turnId, item } });
+    write({
+      method: "turn/completed",
+      params: { threadId, turn: { id: turnId, status: "completed" } },
+    });
+  }
 
   // --- Tools -----------------------------------------------------------------------------------
 
@@ -102,6 +393,7 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
   async function callNotebook(turn, tool, args) {
     const text = await requestTool(turn, NOTEBOOK, tool, args);
     log({ method: "e2e/notebookAnswer", params: { threadId: turn.threadId, tool, text } });
+    viewOf(turn.threadId).push({ kind: "notebook", text });
     return text;
   }
 
@@ -154,26 +446,18 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
   }
 
   /** Codex's own shell: what the command printed goes to Bastion as the item's output only. */
-  function runCat({ threadId, turnId }, file) {
-    const full = path.join(process.env.HOME ?? "", file.replace(/^~\//, ""));
+  function runShell({ threadId, turnId }, command, execute) {
     const item = {
       type: "commandExecution",
       id: nextId("command"),
-      command: `cat ${file}`,
+      command,
       cwd: process.env.HOME,
       status: "inProgress",
       aggregatedOutput: null,
       exitCode: null,
     };
     write({ method: "item/started", params: { threadId, turnId, item } });
-    let output = "";
-    let exitCode = 0;
-    try {
-      output = fs.readFileSync(full, "utf8");
-    } catch (error) {
-      output = String(error.message);
-      exitCode = 1;
-    }
+    const { output, exitCode } = execute();
     write({
       method: "item/completed",
       params: {
@@ -190,6 +474,30 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
     return exitCode === 0;
   }
 
+  function runCat(turn, file) {
+    return runShell(turn, `cat ${file}`, () => {
+      const full = path.join(process.env.HOME ?? "", file.replace(/^~\//, ""));
+      try {
+        return { output: fs.readFileSync(full, "utf8"), exitCode: 0 };
+      } catch (error) {
+        return { output: String(error.message), exitCode: 1 };
+      }
+    });
+  }
+
+  /** A command with an effect: it is really run, in the person's (temporary) home. */
+  function runCommand(turn, command) {
+    const done = runShell(turn, command, () => {
+      const { status, stdout, stderr } = spawnSync("sh", ["-c", command], {
+        cwd: process.env.HOME,
+        encoding: "utf8",
+      });
+      return { output: `${stdout ?? ""}${stderr ?? ""}`, exitCode: status ?? 1 };
+    });
+    if (done) viewOf(turn.threadId).push({ kind: "did", text: command });
+    return done;
+  }
+
   // --- The "model" -----------------------------------------------------------------------------
 
   const entriesOf = (text) =>
@@ -199,15 +507,13 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
       .filter(Boolean)
       .map(([, when, who, excerpt]) => ({ when, who, excerpt }));
 
-  /** The message itself: the rules below are over the person's words, not over what a block quotes. */
-  function saidIn(sent) {
-    let said = CLOCK.test(sent) ? sent.replace(/^[^\n]*\n\n/, "") : sent;
-    while (CLOCK.test(sent) && BLOCK.test(said)) said = said.replace(BLOCK, "");
-    return said;
-  }
-
   async function answerTo(turn, sent) {
     const text = saidIn(sent);
+    const resumed = await resumeAnswer(sent, viewOf(turn.threadId), {
+      notebook: (tool, args) => callNotebook(turn, tool, args),
+      run: (command) => runCommand(turn, command),
+    });
+    if (resumed) return resumed;
     const document = /leia o documento (~\/\S+)/i.exec(text);
     if (document) {
       return runCat(turn, document[1])
@@ -248,6 +554,7 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
 
   function startTurn({ id, params }) {
     const { threadId } = params;
+    const view = viewOf(threadId);
     const turnId = nextId("turn");
     const turn = {
       id: turnId,
@@ -266,6 +573,7 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
     write({ id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
     write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
     const text = (params.input ?? []).map((part) => part.text ?? "").join("\n");
+    view.push({ kind: "sent", text });
     setTimeout(async () => {
       const answer = await answerTo({ threadId, turnId }, text).catch(
         (error) => `The stand-in failed: ${error.message}`,
@@ -279,6 +587,7 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
         method: "item/completed",
         params: { threadId, turnId, item: { ...item, id: `message-${turnId}` } },
       });
+      tellUsage(threadId, turnId);
       write({
         method: "turn/completed",
         params: { threadId, turn: { id: turnId, status: "completed" } },
@@ -331,6 +640,9 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
       case "turn/start":
         startTurn(message);
         return true;
+      case "thread/compact/start":
+        compact(message);
+        return true;
       case "turn/interrupt": {
         const turn = threadOf(params.threadId).turns.find(({ id }) => id === params.turnId);
         if (turn) turn.status = "interrupted";
@@ -350,3 +662,5 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
     }
   };
 };
+
+Object.assign(module.exports, { proposeNotes, reminders, resumeAnswer, tokensOf });

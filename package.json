@@ -60,6 +60,7 @@
     "memory:port": "bun scripts/memory-port.ts",
     "test:threads-e2e": "bun run build && node --experimental-strip-types scripts/threads-e2e.ts",
     "test:memory-e2e": "bun run build && node --experimental-strip-types scripts/memory-e2e.ts",
+    "test:memory-resume-e2e": "bun run build && node --experimental-strip-types scripts/memory-resume-e2e.ts",
     "codex:doctor": "bun scripts/codex-doctor.ts",
     "release:preflight": "bun scripts/release-preflight.ts",
     "release:patch": "bun scripts/prepare-release.ts patch",

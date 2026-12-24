@@ -20,7 +20,7 @@
 //   (<thread_prompt>) answers in bullet points.
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
 // OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received. With
-// OPENBOT_E2E_CODEX_STATE (scripts/memory-e2e.ts only) sessions and turns are played by
+// OPENBOT_E2E_CODEX_STATE (scripts/memory-e2e.ts and scripts/memory-resume-e2e.ts) sessions and turns are played by
 // scripts/e2e/fake-codex-memory.cjs instead, which also logs what each memory tool returned.
 const fs = require("node:fs");
 
