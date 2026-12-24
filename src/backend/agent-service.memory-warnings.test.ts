@@ -1,9 +1,9 @@
 // @vitest-environment node
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { registroPath } from "./memory";
+import { MemoryStore, registroPath } from "./memory";
 import { MEMORY_UNAVAILABLE_CODE, MEMORY_UNAVAILABLE_TEXT } from "./memory/agent-memory";
-import { breakSearchIndex } from "./testing/damaged-record";
+import { breakMessageIndex, breakSearchIndex } from "./testing/damaged-record";
 import { type Bastion, MemoryBench } from "./testing/memory-bench";
 import type { ScriptedCall } from "./testing/memory-providers";
 
@@ -68,4 +68,60 @@ describe("a record whose search index is damaged", () => {
     expect(answers).toEqual(Array.from({ length: 5 }, () => works).flat());
     expect(cards(bastion)).toEqual([MEMORY_UNAVAILABLE_TEXT]);
   });
+});
+
+describe("a record with one damaged page of an index", () => {
+  it.each(["claude", "codex"] as const)(
+    "says once that nothing is recorded while only the answers are, on %s",
+    async (name) => {
+      const provider = await bench.provider(name);
+      const start = () =>
+        bench.start(provider, { clock: () => now, timeZone: "America/Sao_Paulo" });
+      const before = await start();
+      await before.agent("chief");
+      await before.turn("chief", "Qual era o protocolo?");
+      await before.agents.stop();
+
+      const store = new MemoryStore(bench.userData);
+      const old = { visibility: "search", provider: name } as const;
+      await (await store.registro("chief")).appendMany(
+        Array.from({ length: 400 }, (_, index) => index).flatMap((index) => [
+          {
+            ...old,
+            key: `msg:old-${index}`,
+            at: now - 2 * MINUTE,
+            kind: "message" as const,
+            actor: "person" as const,
+            text: `Antiga ${index}`,
+          },
+          {
+            ...old,
+            key: `msg:old-answer-${index}`,
+            at: now - 2 * MINUTE,
+            kind: "answer" as const,
+            actor: "agent" as const,
+            // Sorts before any turn of a provider, so that none shares a page with the messages.
+            turnId: `!old-${String(index).padStart(4, "0")}`,
+            text: `Resposta antiga ${index}`,
+          },
+        ]),
+      );
+      await store.close();
+      breakMessageIndex(registroPath(bench.userData, "chief"));
+
+      const bastion = await start();
+      for (let index = 0; index < 5; index += 1) {
+        now += MINUTE;
+        await bastion.turn("chief", `Depois ${index}`);
+      }
+      await bastion.agents.stop();
+      const kept = await bench.record("chief");
+      expect(kept.filter(({ text }) => text.startsWith("Depois"))).toEqual([]);
+      // The one of the first run too.
+      expect(
+        kept.filter(({ kind, origin }) => kind === "answer" && origin === "live"),
+      ).toHaveLength(6 + 400);
+      expect(cards(bastion)).toEqual([MEMORY_UNAVAILABLE_TEXT]);
+    },
+  );
 });

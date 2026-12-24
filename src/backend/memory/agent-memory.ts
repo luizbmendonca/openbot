@@ -423,13 +423,22 @@ interface Lane {
   swept: boolean;
   /** Settles when everything pending is written; null while nothing is. */
   writing: Promise<void> | null;
-  /** A write failed and nothing searchable was written since: the person was already told. */
-  failing: boolean;
+  /**
+   * What an episode of failed writes is about, as `likeOf` names it: what failed since the person
+   * was told. The episode ends when something like one of those is added. One damaged page of an index
+   * keeps what she says from being written and takes every answer, or the reverse: what is of
+   * another kind says nothing of it. Empty when it is not known what failed: anything searchable
+   * ends it then. Null while there is no episode.
+   */
+  failing: Set<string> | null;
+  /** A message of hers was recorded since the person was last told of a failed write. */
+  heard: boolean;
   /**
    * The tools that could not read the record, memory's and the notebook's by their full names, each
-   * until it can. While there is one the person was already told, and another lookup that fails says
-   * nothing. A record that cannot be read in one place may still be read in another and take what is
-   * said, so neither another tool that works nor a write says anything of it.
+   * until it can. While there is one the person was already told, by it or by the head of a turn,
+   * and another lookup that fails says nothing. A record that cannot be read in one place may still
+   * be read in another and take what is said, so neither another tool that works nor a write says
+   * anything of it.
    */
   readonly unreadable: Set<string>;
   /** The agent's record is being removed: nothing more of this lane is written. */
@@ -441,13 +450,29 @@ interface Lane {
   after: Promise<unknown> | null;
 }
 
+/** The entries a write added: none when they were there. Null when nothing was to be written. */
+type Written = readonly MemoryEventInput[] | null;
+
 /**
- * What a write added to the record: something the search tools find, like all that is said, or only
- * other entries (or none, when it was there). Null when nothing was to be written.
+ * What a lane writes on its own account. Each is tried again until it works, whatever else the
+ * record takes, so only itself says that it works.
  */
-type Written = "searchable" | "other" | null;
+type OwnWrite = "sweep" | "restart" | "receipt";
 
 const isSearchable = (event: MemoryEventInput): boolean => event.visibility === "search";
+
+/** Something the person said to the agent, or answered it. */
+const isHers = (event: MemoryEventInput): boolean =>
+  event.kind === "message" && event.actor === "person";
+
+/**
+ * What a write is about, for an episode of failed writes. An entry goes by its kind and by whether
+ * the search tools find it: a damaged search index takes the trace of a call and not the call.
+ */
+const likeOf = (written: MemoryEventInput | OwnWrite): string =>
+  typeof written === "string"
+    ? written
+    : `${written.kind}:${isSearchable(written) ? "searchable" : "other"}`;
 
 function newLane(after: Promise<unknown> | null = null): Lane {
   return {
@@ -461,7 +486,8 @@ function newLane(after: Promise<unknown> | null = null): Lane {
     last: null,
     swept: false,
     writing: null,
-    failing: false,
+    failing: null,
+    heard: false,
     unreadable: new Set(),
     forgotten: false,
     after,
@@ -1390,12 +1416,14 @@ export class AgentMemory {
           if (known !== undefined) {
             await registro.setMeta(NOTEBOOK_KNOWN_META_KEY, JSON.stringify(known));
           }
-          if (noticeTo === null) return;
-          const told = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
-          if (noticeTo > told) await registro.setMeta(RESUME_NOTICE_META_KEY, String(noticeTo));
+          if (noticeTo !== null) {
+            const told = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
+            if (noticeTo > told) await registro.setMeta(RESUME_NOTICE_META_KEY, String(noticeTo));
+          }
+          this.#succeeded(id, lane, [], "receipt");
         });
       } catch (error) {
-        this.#unwritten(id, lane, error);
+        this.#unwritten(id, lane, error, "receipt");
       }
     });
   }
@@ -1450,7 +1478,7 @@ export class AgentMemory {
       lane.sweeps.push(found);
       this.#start(botId, lane);
     } catch (error) {
-      this.#failed(botId, this.#lane(botId), error);
+      this.#failed(botId, this.#lane(botId), error, "sweep");
     }
   }
 
@@ -1557,7 +1585,12 @@ export class AgentMemory {
         next.restart ??= lane.restart;
         next.opening ||= lane.opening || lane.writing !== null;
         next.swept ||= lane.swept;
-        next.failing ||= lane.failing;
+        if (next.failing) {
+          for (const like of lane.failing ?? []) next.failing.add(like);
+        } else if (lane.failing) {
+          next.failing = new Set(lane.failing);
+          next.heard = lane.heard;
+        }
         for (const tool of lane.unreadable) next.unreadable.add(tool);
         emptyLane(lane);
         if (hasWork(next)) this.#start(botId, next);
@@ -1648,11 +1681,12 @@ export class AgentMemory {
 
   /** Builds an event and queues it for the agent's record. Never throws. */
   #record(botId: string, build: (stamp: EventStamp) => MemoryEventInput | null): void {
+    let event: MemoryEventInput | null = null;
     try {
       const provider = this.#providerOf(botId);
       // An agent that is gone gets no record back, whatever still arrives for it.
       if (provider === null) return;
-      const event = build({ at: this.#now(), provider });
+      event = build({ at: this.#now(), provider });
       if (!event) return;
       if ((event.kind === "message" || event.kind === "answer") && !this.#firstSaid.has(botId)) {
         this.#firstSaid.set(botId, event.key);
@@ -1664,7 +1698,7 @@ export class AgentMemory {
       lane.pendingBytes += bytes;
       this.#start(botId, lane);
     } catch (error) {
-      this.#failed(botId, this.#lane(botId), error);
+      this.#failed(botId, this.#lane(botId), error, event ?? undefined);
     }
   }
 
@@ -1712,11 +1746,11 @@ export class AgentMemory {
           } else {
             await this.#withRecord(botId, lane, async () => undefined);
           }
-          if (wrote) this.#succeeded(botId, lane, wrote);
+          if (wrote) this.#succeeded(botId, lane, wrote, sweep && "sweep");
         } catch (error) {
           // What failed is lost: it is never retried, so nothing is ever written out of order. A
           // later sweep brings back the messages and answers the session still holds.
-          this.#failed(botId, lane, error);
+          this.#failed(botId, lane, error, event ?? (sweep && "sweep"));
           // What was not kept is not the first thing this run has on record.
           if (event && this.#firstSaid.get(botId) === event.key) this.#firstSaid.delete(botId);
         }
@@ -1800,7 +1834,7 @@ export class AgentMemory {
     if (!(await this.#appendBatches(registro, lane, events))) return;
     // Last: an import cut off before this runs again, and adds only what is missing.
     await registro.setMeta(HISTORY_IMPORT_META_KEY, HISTORY_IMPORT_DONE);
-    this.#succeeded(botId, lane, events.some(isSearchable) ? "searchable" : "other");
+    this.#succeeded(botId, lane, events);
   }
 
   /** Adds what a reading of the session showed and the record lacks. */
@@ -1813,8 +1847,7 @@ export class AgentMemory {
     if (lane.forgotten || this.#closing) return null;
     const events = sweepEvents(candidates, recorded, this.#now());
     await this.#appendBatches(registro, lane, events);
-    if (!events.length) return null;
-    return events.some(isSearchable) ? "searchable" : "other";
+    return events.length ? events : null;
   }
 
   /**
@@ -1876,9 +1909,9 @@ export class AgentMemory {
         ? { ...event, at: lane.last, meta: { ...event.meta, sentAt: sentBy(event) } }
         : event;
     const { added } = await registro.append(placed);
-    if (!added) return "other";
+    if (!added) return [];
     this.#reached(lane, placed.at);
-    return isSearchable(placed) ? "searchable" : "other";
+    return [placed];
   }
 
   #reached(lane: Lane, at: number): void {
@@ -1886,15 +1919,20 @@ export class AgentMemory {
   }
 
   /**
-   * A write worked. When it added something searchable, a failure episode ends, and what it lost
-   * may be swept again. The rest does not end it: a record whose search index is damaged takes the
-   * trace of every lookup and none of what is said, and the person would be told again at each
-   * message. It ends for the writes only: a record with another part damaged takes every message
-   * and fails every search.
+   * A write worked, and added these entries: `own` when it was one of the lane's own. When one of
+   * them is like something the episode of failed writes is about, the episode ends, and what it lost
+   * may be swept again. What is of another kind does not end it: the record goes on refusing what it
+   * refused, and the person would be told again at each message. Nor does it end for reading: a
+   * record with another part damaged takes every message and fails every search.
    */
-  #succeeded(botId: string, lane: Lane, wrote: NonNullable<Written>): void {
-    if (lane.failing && wrote === "searchable") {
-      lane.failing = false;
+  #succeeded(botId: string, lane: Lane, added: readonly MemoryEventInput[], own?: OwnWrite): void {
+    if (added.some(isHers)) lane.heard = true;
+    const { failing } = lane;
+    const ends = failing?.size
+      ? (own !== undefined && failing.has(own)) || added.some((event) => failing.has(likeOf(event)))
+      : added.some(isSearchable);
+    if (failing && ends) {
+      lane.failing = null;
       lane.swept = false;
     }
     // The record works: the lookups it holds, if they could not be read, are read again.
@@ -1903,12 +1941,21 @@ export class AgentMemory {
   }
 
   /**
-   * A write failed: the first failure of an episode tells the person, the others say nothing. It
-   * tells also after a lookup did: that one spoke of reading only, and now what is said is lost.
+   * A write failed, that of `lost` when it is known: the first failure of an episode tells the
+   * person, the others say nothing. It tells also after a lookup did: that one spoke of reading
+   * only, and now what is said is lost. A message of hers is told of again when one of hers was
+   * recorded since the last telling: what was lost until now was something else, and now it is her
+   * words. That begins a new episode.
    */
-  #failed(botId: string, lane: Lane, error: unknown): void {
-    if (lane.failing || lane.forgotten) return;
-    lane.failing = true;
+  #failed(botId: string, lane: Lane, error: unknown, lost?: MemoryEventInput | OwnWrite): void {
+    if (lane.forgotten) return;
+    const hers = typeof lost === "object" && isHers(lost);
+    if (lane.failing && !(hers && lane.heard)) {
+      if (lost) lane.failing.add(likeOf(lost));
+      return;
+    }
+    lane.failing = new Set(lost ? [likeOf(lost)] : []);
+    lane.heard = false;
     try {
       console.warn(`Memory record unavailable (${failureCode(error)}).`);
       this.#onUnavailable(botId, "record");
@@ -1935,8 +1982,8 @@ export class AgentMemory {
   }
 
   /** The record could not be opened for a turn, or what a turn was told could not be kept there. */
-  #unwritten(botId: string, lane: Lane, error: unknown): void {
-    if (error instanceof MemoryUnavailableError) this.#failed(botId, lane, error);
+  #unwritten(botId: string, lane: Lane, error: unknown, own?: OwnWrite): void {
+    if (error instanceof MemoryUnavailableError) this.#failed(botId, lane, error, own);
     // Not the record's fault: the person has nothing to do about it.
     else console.warn(`Resume notice not written (${failureCode(error)}).`);
   }
@@ -1979,13 +2026,14 @@ export class AgentMemory {
           this.#headUnread(botId, lane, error);
           return false;
         }
-        if (marker) await this.#append(registro, lane, marker);
+        const added = marker ? await this.#append(registro, lane, marker) : null;
+        this.#succeeded(botId, lane, added ?? [], "restart");
         return true;
       });
       if (marked) run.over = true;
       else if (lane.forgotten) lane.restart = run;
     } catch (error) {
-      this.#failed(botId, lane, error);
+      this.#failed(botId, lane, error, "restart");
     }
   }
 
@@ -2398,16 +2446,18 @@ export class AgentMemory {
 
   /**
    * A lookup could not read the record: the first of an episode tells the person that it cannot be
-   * read, and the episode lasts until every tool that failed in it works again. It says nothing
-   * when a failed write, or the head of a turn, already told, and for an agent that is gone.
+   * read, and the episode lasts until every tool that failed in it works again. The head of a turn
+   * that could not be read told the same: a tool that fails while that lasts is of an episode the
+   * person knows of, also once the head can be read. It says nothing when a failed write already
+   * told, and for an agent that is gone.
    */
   #unreadable(botId: string, lane: Lane | undefined, tool: string, code: string): void {
     if (!lane || lane.forgotten || this.#providerOf(botId) === null) return;
-    if (lane.unreadable.size) {
+    if (lane.unreadable.size || this.#headsUnread.has(botId)) {
       lane.unreadable.add(tool);
       return;
     }
-    if (lane.failing || this.#headsUnread.has(botId)) return;
+    if (lane.failing) return;
     lane.unreadable.add(tool);
     try {
       console.warn(`Memory record unavailable (${code}).`);

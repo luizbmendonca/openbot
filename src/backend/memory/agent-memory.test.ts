@@ -2283,6 +2283,276 @@ function nowLine(text: string): string {
   return /Now: [^\n]+/.exec(text)?.[0] ?? "";
 }
 
+describe("a record that refuses some of what it is given", () => {
+  /** What each warning was of. */
+  let told: string[];
+  /** Which entries the record does not take. */
+  let refuses: (event: MemoryEventInput) => boolean;
+  /** The other calls to the record that fail. */
+  let broken: Set<"setMeta" | "search" | "registro" | "delete">;
+
+  const said = (event: MemoryEventInput) => event.visibility === "search";
+  const hers = (event: MemoryEventInput) => event.kind === "message";
+  const answers = (event: MemoryEventInput) => event.kind === "answer";
+  const fails = () => Promise.reject(new MemoryUnavailableError("corrupt"));
+
+  function over(options: Partial<AgentMemoryOptions> = {}): void {
+    let opened: AgentMemoryRegistro | null = null;
+    let from: Registro | null = null;
+    memory = memoryOver(
+      {
+        registro: async (botId) => {
+          if (broken.has("registro")) return fails();
+          const registro = await store.registro(botId);
+          if (opened && from === registro) return opened;
+          from = registro;
+          opened = {
+            ...withAppend(registro, (event) => (refuses(event) ? fails() : registro.append(event))),
+            appendMany: (events) => (events.some(refuses) ? fails() : registro.appendMany(events)),
+            setMeta: (key, value) =>
+              broken.has("setMeta") ? fails() : registro.setMeta(key, value),
+            search: (query) => (broken.has("search") ? fails() : registro.search(query)),
+          };
+          return opened;
+        },
+        delete: (botId) => (broken.has("delete") ? fails() : store.delete(botId)),
+        close: () => store.close(),
+      },
+      { onUnavailable: (_, what) => told.push(what), ...options },
+    );
+  }
+
+  beforeEach(() => {
+    told = [];
+    refuses = () => false;
+    broken = new Set();
+    over();
+  });
+
+  const say = async (id: string) => {
+    memory.message(delivery({ id }));
+    await memory.settled();
+  };
+  const reply = async (id: string) => {
+    memory.answer("chief", `turn-${id}`, answer({ id, turnId: `turn-${id}` }));
+    await memory.settled();
+  };
+  const search = (callId: string, query = "protocolo") =>
+    memory.lookup("chief", lookupCall("search", { query }, { callId }));
+  const found = (id: string) => () => [
+    {
+      event: { ...oldEvent(id, NOON), origin: "sweep" as const },
+      original: NOON,
+      places: true,
+      turns: [],
+      fromSession: null,
+    },
+  ];
+  /** One turn: her message, a lookup, a call to another tool and the answer. */
+  const turn = async (id: string) => {
+    memory.turnComing("chief");
+    await say(`m-${id}`);
+    await search(`s-${id}`);
+    const made = call({ callId: `c-${id}`, turnId: `turn-${id}` });
+    memory.toolCalled("chief", made);
+    memory.toolAnswered("chief", made, { success: true, contentItems: [] });
+    await reply(`i-${id}`);
+  };
+
+  it.each<[string, (event: MemoryEventInput) => boolean]>([
+    ["her messages", hers],
+    ["the answers", answers],
+    ["the calls", ({ kind }) => kind === "tool_call"],
+    ["the results", ({ kind }) => kind === "tool_result"],
+    ["the mark of a restart", ({ kind }) => kind === "marker"],
+    // The calls that are only a trace are taken: they are not like those that are refused.
+    ["all that a search would find", said],
+  ])("tells once while the record refuses %s and takes all the rest", async (_, refused) => {
+    await turn("0");
+    await memory.close();
+    over();
+    memory.runStarted("run-2");
+    refuses = refused;
+    const before = (await recorded("chief")).length;
+    for (const id of ["1", "2", "3", "4", "5"]) await turn(id);
+    expect((await recorded("chief")).length).toBeGreaterThan(before);
+    expect(told).toEqual(["record"]);
+    // Taken again: the next failure is a new episode.
+    refuses = () => false;
+    await turn("6");
+    refuses = refused;
+    memory.runStarted("run-3");
+    await turn("7");
+    expect(told).toHaveLength(2);
+  });
+
+  it("tells that her words are lost though something else was being lost already", async () => {
+    refuses = answers;
+    await reply("lost-1");
+    expect(told).toEqual(["record"]);
+    // Nothing of hers was recorded since: the person was told a moment ago.
+    refuses = (event) => answers(event) || hers(event);
+    await say("lost-2");
+    expect(told).toEqual(["record"]);
+    // A message is like one of those that failed: it ends the episode, and the answers begin another.
+    refuses = answers;
+    await say("kept-1");
+    await reply("lost-3");
+    expect(told).toEqual(["record", "record"]);
+    // Her messages were recorded all along: that they are not any more is news, once.
+    await say("kept-2");
+    refuses = (event) => answers(event) || hers(event);
+    for (const id of ["lost-4", "lost-5"]) {
+      await say(id);
+      await reply(`a-${id}`);
+    }
+    expect(told).toEqual(["record", "record", "record"]);
+    // From there on it is about her words: what is lost beside them does not tell again.
+    refuses = hers;
+    memory.toolCalled("chief", call());
+    await say("lost-6");
+    expect(told).toEqual(["record", "record", "record"]);
+  });
+
+  it("does not take a message of another agent for one of hers", async () => {
+    refuses = answers;
+    await reply("lost-1");
+    await say("kept");
+    refuses = said;
+    memory.message(delivery({ id: "from-scout", sender: { kind: "bot", botId: "scout" } }));
+    await memory.settled();
+    expect(told).toEqual(["record"]);
+  });
+
+  it("tells once of a sweep that fails each time while what is said is taken", async () => {
+    refuses = ({ origin }) => origin === "sweep";
+    for (const id of ["1", "2", "3"]) {
+      memory.sweep("chief", found("old"));
+      await say(`m-${id}`);
+      await reply(`i-${id}`);
+    }
+    expect(told).toEqual(["record"]);
+    // The sweep that adds what was lacking ends it.
+    refuses = () => false;
+    memory.sweep("chief", found("old"));
+    await memory.settled();
+    refuses = answers;
+    await reply("lost");
+    expect(told).toEqual(["record", "record"]);
+  });
+
+  it("tells once while what a turn was told cannot be kept", async () => {
+    const receive = async (id: string) => {
+      memory.compacted("chief", { turnId: `turn-${id}`, itemId: `c-${id}` });
+      const head = await memory.turnHead("chief", {
+        lastTurn: null,
+        waiting: 0,
+        session: "thread-1",
+      });
+      expect(head?.receipt).toBeTruthy();
+      memory.headSent("chief", id, head?.receipt ?? null);
+      await say(`m-${id}`);
+      memory.headSettled("chief", id, `turn-${id}`, "completed");
+      await memory.settled();
+    };
+    await say("m-0");
+    broken.add("setMeta");
+    for (const id of ["1", "2", "3"]) await receive(id);
+    expect(told).toEqual(["record"]);
+    broken.clear();
+    await receive("4");
+    broken.add("setMeta");
+    await receive("5");
+    expect(told).toEqual(["record", "record"]);
+  });
+
+  it("goes on with an episode when the removal of the record fails", async () => {
+    broken.add("delete");
+    // Failed writes: the message after the removal is of the episode before it.
+    refuses = hers;
+    await say("lost-1");
+    expect(await memory.forget("chief")).toBe(false);
+    await say("lost-2");
+    expect(told).toEqual(["record"]);
+    refuses = () => false;
+    await say("kept");
+    // And so is a lookup.
+    broken.add("search");
+    await search("s-1");
+    expect(told).toEqual(["record", "lookup"]);
+    expect(await memory.forget("chief")).toBe(false);
+    await search("s-2");
+    expect(told).toEqual(["record", "lookup"]);
+    // That her messages were being recorded is known after it as well.
+    refuses = answers;
+    await reply("lost-3");
+    await say("kept-2");
+    expect(await memory.forget("chief")).toBe(false);
+    refuses = said;
+    await say("lost-4");
+    expect(told).toEqual(["record", "lookup", "record", "record"]);
+  });
+
+  it("sweeps once more when an episode ended, for what it lost", async () => {
+    await say("kept-1");
+    memory.sweep("chief", found("swept-1"));
+    await memory.settled();
+    refuses = hers;
+    await say("lost");
+    refuses = () => false;
+    await say("kept-2");
+    memory.sweep("chief", found("lost"));
+    memory.sweep("chief", found("late"));
+    const keys = (await recorded("chief")).map(({ key }) => key);
+    expect(keys).toContain("msg:lost");
+    expect(keys).not.toContain("msg:late");
+    expect(told).toEqual(["record"]);
+  });
+
+  it("does not take a refused call of the tool that failed for a sign that it works", async () => {
+    broken.add("search");
+    await search("s-1");
+    expect((await search("s-2", "")).success).toBe(false);
+    await search("s-3");
+    expect(told).toEqual(["lookup"]);
+  });
+
+  it("does not end an episode with an import that added nothing like what was lost", async () => {
+    const mark: MemoryEventInput = {
+      key: "mk:provider_switch:old",
+      at: NOON - MINUTE,
+      kind: "marker",
+      actor: "bastion",
+      visibility: "timeline",
+      origin: "import",
+      provider: "codex",
+      text: "The provider changed.",
+    };
+    let history = [mark];
+    over({ history: () => history });
+    broken.add("registro");
+    await say("lost-1");
+    expect(told).toEqual(["record"]);
+    // The record opens and takes its import, and nothing of what is said.
+    broken.clear();
+    refuses = said;
+    await say("lost-2");
+    expect((await recorded("chief")).map(({ key }) => key)).toEqual([mark.key]);
+    expect(told).toEqual(["record"]);
+
+    // One that brings a message in ends it.
+    broken.add("registro");
+    history = [oldEvent("old", NOON)];
+    memory.message(delivery({ id: "lost-3", recipientBotId: "scout" }));
+    await memory.settled();
+    broken.clear();
+    refuses = ({ origin }) => origin !== "import";
+    memory.message(delivery({ id: "lost-4", recipientBotId: "scout" }));
+    await memory.settled();
+    expect(told).toEqual(["record", "record", "record"]);
+  });
+});
+
 describe("the provider's own tools", () => {
   const TEXT = "O protocolo da licitação é 2026/001.234-5, no edital publicado em 3 de março.";
 
@@ -2876,24 +3146,68 @@ describe("what goes before a message", () => {
       await memory.turnHead("chief", next);
       await look("c-1");
       expect(told).toEqual(["head"]);
-      // The head works again, and the lookups still do not.
+      // The head works again, and the lookups still do not: the fault that was told of goes on.
       answering = () => undefined;
       await memory.turnHead("chief", next);
       await look("c-2");
       await look("c-3");
-      expect(told).toEqual(["head", "lookup"]);
+      expect(told).toEqual(["head"]);
       answering = (query) => (isMarkers(query) ? broken() : undefined);
       await memory.turnHead("chief", next);
       await look("c-4");
-      expect(told).toEqual(["head", "lookup"]);
-      // A new episode of the head, once all worked.
+      expect(told).toEqual(["head"]);
+      // A new episode, once all worked: this time the lookup meets it first.
       search.mockRestore();
       answering = () => undefined;
       await memory.turnHead("chief", next);
       await look("c-5");
+      const again = vi.spyOn(registro, "search").mockImplementation(broken);
+      await look("c-6");
+      expect(told).toEqual(["head", "lookup"]);
+      answering = (query) => (isMarkers(query) ? broken() : undefined);
+      await memory.turnHead("chief", next);
+      await look("c-7");
+      expect(told).toEqual(["head", "lookup"]);
+      // And another of the head.
+      again.mockRestore();
+      answering = () => undefined;
+      await memory.turnHead("chief", next);
+      await look("c-8");
       answering = (query) => (isMarkers(query) ? broken() : undefined);
       await memory.turnHead("chief", next);
       expect(told).toEqual(["head", "lookup", "head"]);
+    });
+
+    it("counts a tool that fails while the head's warning stands, though writes fail too", async () => {
+      await open();
+      const registro = await store.registro("chief");
+      vi.spyOn(registro, "search").mockImplementation(broken);
+      const look = (callId: string) =>
+        memory.lookup("chief", lookupCall("search", { query: "x" }, { callId }));
+      answering = (query) => (isMarkers(query) ? broken() : undefined);
+      await memory.turnHead("chief", next);
+      const append = vi.spyOn(registro, "append").mockImplementation(broken);
+      memory.message(delivery({ id: "lost" }));
+      await look("c-1");
+      expect(told).toEqual(["head", "record"]);
+      append.mockRestore();
+      answering = () => undefined;
+      memory.message(delivery({ id: "kept" }));
+      await memory.turnHead("chief", next);
+      await look("c-2");
+      expect(told).toEqual(["head", "record"]);
+    });
+
+    it("tells of a head that cannot be read while writes fail", async () => {
+      await open();
+      const registro = await store.registro("chief");
+      vi.spyOn(registro, "append").mockImplementation(broken);
+      memory.message(delivery({ id: "lost" }));
+      await memory.settled();
+      expect(told).toEqual(["record"]);
+      answering = (query) => (isMarkers(query) ? broken() : undefined);
+      await memory.turnHead("chief", next);
+      expect(told).toEqual(["record", "head"]);
     });
 
     it("does not count a head as read whole when its notebook was not", async () => {
