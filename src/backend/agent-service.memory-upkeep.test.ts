@@ -171,6 +171,13 @@ describe.each(MEMORY_PROVIDERS)("on %s", (name) => {
     const bastion = await told(provider);
     // Gemini says once, with its first turn, which folders it cannot open.
     const errors = bastion.errors();
+    // The screen gets the end of a turn a moment after the queue does: what it shows is read then.
+    await waitFor(
+      () =>
+        bastion
+          .shown("chief")
+          ?.messages.some((message) => message.delivery?.status === "completed") === true,
+    );
     const shown = structuredClone(bastion.shown("chief")?.messages);
     const sessions = (await provider.sessions()).length;
     const agents = bastion.agents.listBots().map(({ id }) => id);
