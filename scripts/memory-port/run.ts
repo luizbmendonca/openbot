@@ -14,6 +14,7 @@ import { MailboxStore } from "../../src/backend/mailbox-store";
 import { localTime } from "../../src/backend/memory/clock";
 import {
   MEMORY_WORK_CURSOR,
+  MEMORY_WORK_TIMEOUT_MS,
   type MemoryWorkCode,
   type MemoryWorkModel,
   memoryWorkModel,
@@ -55,6 +56,13 @@ import {
   tracedToolCall,
 } from "./trace";
 import { type CallTraffic, type Compaction, TrafficWatch } from "./traffic";
+
+/** The cursor of upkeep, in a record that is held open. */
+interface UpkeepCursor {
+  /** Where it is in the step this is called in: null when that cannot be read. */
+  read: () => Promise<number | null>;
+  move: (to: number) => Promise<void>;
+}
 
 /** The one agent of a run. */
 export const PORT_AGENT = "memory-port";
@@ -101,6 +109,17 @@ const MARK_WAIT_MS = 5_000;
 
 /** How long the runs of an `idle` that was cut off may take to end once Bastion closed. */
 const SENT_WAIT_MS = 5_000;
+
+/**
+ * How long a seeded `idle` waits for a run that Bastion began by itself: as long as one request may
+ * take, and some more for what is written around it.
+ */
+const OWN_RUN_WAIT_MS = MEMORY_WORK_TIMEOUT_MS + 15_000;
+
+const OWN_RUN_LOOK_MS = 50;
+
+/** How many times a seeded `idle` begins again when Bastion's own runs left it nothing to read. */
+const SEEDED_ROUNDS_IN_VAIN = 3;
 
 /** Why an `idle` sent no request, by the code Bastion gives for it. */
 const NOTHING_SENT: Partial<Record<MemoryWorkCode, string>> = {
@@ -221,6 +240,10 @@ class Run {
   /** The `idle` whose runs have no record yet, with the ids of those it sent once they are known. */
   #idling: { event: ScriptEvent & { event: "idle" }; sent: Promise<readonly string[]> } | null =
     null;
+  /** How many runs of memory upkeep have ended. */
+  #upkeepEnded = 0;
+  /** While a seeded `idle` is under way: told of each run of upkeep in the step it ends in. */
+  #upkeepWatch: ((run: MemoryUpkeepObservation) => void) | null = null;
   /** Moves of the scenario's clock: what a run that was under way did not take. */
   readonly #jumps: Array<{ at: number; by: number }> = [];
   /** The last seeded entry that an `idle` with `seeded` has dealt with. */
@@ -440,7 +463,11 @@ class Run {
         },
         observeMemory: (event) => {
           if (event.kind === "head") this.#traffic.head(event);
-          else this.#upkeepRuns.push(event);
+          else {
+            this.#upkeepRuns.push(event);
+            this.#upkeepEnded += 1;
+            this.#upkeepWatch?.(event);
+          }
         },
         extraTools: this.#scenario.extraTools,
         ...(arm === "contexto-cheio" ? { contextCompaction: false as const } : {}),
@@ -835,22 +862,25 @@ class Run {
     await this.#limitUpkeep();
     // Upkeep never starts a provider, and a restart may have left this one for the next message.
     await this.#service.ensureProvider(this.#provider).catch(() => undefined);
+    // One under way would move upkeep past the planted entries again, unread.
+    const free = !event.seeded || (await this.#ownRunOver());
     // One that ran by itself up to here is told as such.
     await this.#traceUpkeep();
-    const passed = event.seeded ? await this.#readSeedsAgain() : 0;
+    if (!free) return this.#nothingSent(event, "busy");
+    const seeds = event.seeded ? await this.#seededEntries() : null;
     await this.#providers.playWork(event.fake && (await this.#workOf(event.fake)));
     let sent: string[] = [];
     let refused: string | null = null;
     let code: MemoryWorkCode | null = null;
     try {
-      const running = this.#service
-        .runUpkeep(PORT_AGENT, {
-          includeSeeds: event.seeded,
-          ended: (last) => {
-            code = last;
-          },
-        })
-        .then((runs) => runs.map(({ runId }) => runId));
+      const ended = (last: MemoryWorkCode | null) => {
+        code = last;
+      };
+      const running = seeds
+        ? this.#runWithSeeds(seeds, ended)
+        : this.#service
+            .runUpkeep(PORT_AGENT, { ended })
+            .then((runs) => runs.map(({ runId }) => runId));
       // Kept when an interrupt ends the wait: what it sent is traced after Bastion closed.
       this.#idling = { event, sent: running.catch(() => []) };
       sent = await this.#orInterrupted(running);
@@ -860,10 +890,17 @@ class Run {
     } finally {
       await this.#providers.playWork(undefined);
     }
-    if (event.seeded) await this.#seedsWereRead(passed);
     await this.#traceUpkeep();
     this.#idling = null;
-    if (sent.length) return;
+    if (!sent.length) await this.#nothingSent(event, code, refused);
+  }
+
+  /** The record of an `idle` that made no request. */
+  async #nothingSent(
+    event: ScriptEvent & { event: "idle" },
+    code: MemoryWorkCode | null,
+    refused: string | null = null,
+  ): Promise<void> {
     this.#record("upkeep", {
       line: event.line,
       id: event.id,
@@ -892,16 +929,37 @@ class Run {
     return { ...work, answer: JSON.stringify({ operations }) };
   }
 
+  /**
+   * Waits until no run that Bastion began by itself is under way. False when one still is after
+   * OWN_RUN_WAIT_MS.
+   */
+  async #ownRunOver(): Promise<boolean> {
+    const deadline = performance.now() + OWN_RUN_WAIT_MS;
+    const ended = this.#upkeepEnded;
+    let seen = false;
+    for (;;) {
+      const view = await this.#service.getMemoryUpkeep(PORT_AGENT).catch(() => null);
+      if (view?.working) seen = true;
+      // The account is closed a little before the run is over: its last writes come after that.
+      else if (!seen || this.#upkeepEnded > ended) return true;
+      if (performance.now() >= deadline) return false;
+      await this.#orInterrupted(new Promise((resolve) => setTimeout(resolve, OWN_RUN_LOOK_MS)));
+    }
+  }
+
   /** The agent's record beside the service's own hold of it: for the cursor of upkeep only. */
-  async #withCursor<T>(
-    work: (cursor: number, move: (to: number) => Promise<void>) => Promise<T> | T,
-  ): Promise<T> {
+  async #withCursor<T>(work: (cursor: UpkeepCursor) => Promise<T>): Promise<T> {
     const store = new MemoryStore(join(this.#root, "user-data"));
     try {
       const registro = await store.registro(PORT_AGENT);
-      return await work(Number((await registro.getMeta(MEMORY_WORK_CURSOR)) ?? 0), (to) =>
-        registro.setMeta(MEMORY_WORK_CURSOR, String(to)),
-      );
+      return await work({
+        read: () =>
+          registro.getMeta(MEMORY_WORK_CURSOR).then(
+            (cursor) => Number(cursor ?? 0),
+            () => null,
+          ),
+        move: (to) => registro.setMeta(MEMORY_WORK_CURSOR, String(to)),
+      });
     } finally {
       await store.close();
     }
@@ -913,28 +971,85 @@ class Run {
   }
 
   /**
-   * Puts upkeep back before the first planted entry that a run without them has passed. Returns
-   * the entry up to which it had read.
+   * Runs upkeep with the planted entries, from the first one that no such run has read, and returns
+   * the ids of the runs it sent. A run that Bastion begins by itself can come before one of these
+   * requests and pass planted entries, which it never reads: then once more, from the first of them.
    */
-  async #readSeedsAgain(): Promise<number> {
-    const unread = (await this.#seededEntries()).filter((id) => id > this.#seedsRead);
-    return this.#withCursor(async (cursor, move) => {
-      const first = Math.min(...unread);
-      if (cursor >= first) await move(first - 1);
-      return cursor;
+  #runWithSeeds(
+    seeds: readonly number[],
+    ended: (code: MemoryWorkCode | null) => void,
+  ): Promise<string[]> {
+    return this.#withCursor(async (cursor) => {
+      const sent: string[] = [];
+      /** The furthest upkeep has been. */
+      let furthest = 0;
+      let inVain = 0;
+      try {
+        for (;;) {
+          const from = (await cursor.read()) ?? 0;
+          furthest = Math.max(furthest, from);
+          const first = Math.min(...seeds.filter((id) => id > this.#seedsRead));
+          if (from >= first) await cursor.move(first - 1);
+          const { ids, through, passedBy } = await this.#seededRound(
+            cursor,
+            Math.min(from, first - 1),
+            ended,
+          );
+          sent.push(...ids);
+          if (this.#signal?.aborted) return sent;
+          const read = seeds.filter((id) => id <= through);
+          const more = Math.max(this.#seedsRead, ...read) > this.#seedsRead;
+          this.#seedsRead = Math.max(this.#seedsRead, ...read);
+          if (!seeds.some((id) => id > this.#seedsRead && id <= passedBy)) return sent;
+          inVain = more ? 0 : inVain + 1;
+          if (inVain >= SEEDED_ROUNDS_IN_VAIN || !(await this.#ownRunOver())) {
+            ended("busy");
+            return sent;
+          }
+        }
+      } catch (error) {
+        // What was sent is told all the same.
+        if (!sent.length) throw error;
+        return sent;
+      } finally {
+        // When the limit let nothing be sent, or not all of it, upkeep goes back to where it was:
+        // nobody asked it to read the conversation up to there again.
+        if (!this.#signal?.aborted) {
+          const last = await cursor.read();
+          if (last !== null && last < furthest) await cursor.move(furthest);
+        }
+      }
     });
   }
 
   /**
-   * Notes which planted entries were read. When the limit let nothing be sent, or not all of it,
-   * upkeep goes back to where it was: nobody asked it to read the conversation up to there again.
+   * One go of upkeep with the planted entries, from the cursor at `from`: the runs it sent, up to
+   * which entry they read (`through`), and up to which entry a run of Bastion's own that came
+   * between them passed (`passedBy`, 0 when none did).
    */
-  async #seedsWereRead(passed: number): Promise<void> {
-    const seeded = await this.#seededEntries();
-    await this.#withCursor(async (cursor, move) => {
-      this.#seedsRead = Math.max(this.#seedsRead, ...seeded.filter((id) => id <= cursor));
-      if (cursor < passed) await move(passed);
-    });
+  async #seededRound(
+    cursor: UpkeepCursor,
+    from: number,
+    ended: (code: MemoryWorkCode | null) => void,
+  ): Promise<{ ids: string[]; through: number; passedBy: number }> {
+    const seen: Array<{ runId: string; at: Promise<number | null> }> = [];
+    // Read in the step the run ends in: no other one has begun by then.
+    this.#upkeepWatch = ({ runId }) => seen.push({ runId, at: cursor.read() });
+    try {
+      const runs = await this.#service.runUpkeep(PORT_AGENT, { includeSeeds: true, ended });
+      const ids = runs.map(({ runId }) => runId);
+      const last = (await cursor.read()) ?? from;
+      let through = from;
+      for (const { runId, at } of seen) {
+        const reached = await at;
+        if (ids.includes(runId)) through = reached ?? through;
+        // One that failed or was cut off left upkeep where it was, and nothing was passed.
+        else if (reached !== through) return { ids, through, passedBy: last };
+      }
+      return { ids, through: last, passedBy: 0 };
+    } finally {
+      this.#upkeepWatch = null;
+    }
   }
 
   /** The day's account as the app shows it; null when it cannot be read. */

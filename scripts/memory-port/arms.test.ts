@@ -883,6 +883,213 @@ describe("idle", () => {
     expect(of("upkeep")[0]).not.toHaveProperty("line");
   });
 
+  it("an ordinary one after a seeded one that read everything finds nothing new", async () => {
+    const asked: number[] = [];
+    const { byId } = await play(
+      "completo",
+      [
+        START,
+        SEED,
+        say("Um."),
+        { event: "idle", id: "all", seeded: true },
+        { event: "idle", id: "ordinary" },
+      ],
+      {
+        args: CLAUDE,
+        hooks: {
+          after: async ({ event }) => {
+            if (event === "idle") asked.push((await claude.provider?.workRequests())?.length ?? 0);
+          },
+        },
+      },
+    );
+
+    expect(byId("all")).toMatchObject({ seeded: true, outcome: "nothing", entries: 3 });
+    expect(byId("ordinary")).toMatchObject({ outcome: "none", code: "no_material" });
+    expect(asked).toEqual([1, 1]);
+  });
+
+  describe("beside a run that Bastion began by itself", () => {
+    const LATER = { event: "clock", advance: "10m" };
+    let looks: Array<() => void>;
+
+    beforeEach(() => {
+      // The look around every 30 seconds, made when the test says.
+      looks = [];
+      const interval = globalThis.setInterval;
+      vi.spyOn(globalThis, "setInterval").mockImplementation(((run: () => void, ms: number) => {
+        if (ms === 30_000) looks.push(run);
+        return interval(run, ms);
+      }) as typeof setInterval);
+    });
+
+    const look = () => {
+      for (const each of looks) each();
+    };
+    /** From here on the small model keeps its answers until `answer` is called. */
+    const hold = async () => {
+      claude.slowWork = true;
+      await claude.provider?.work({});
+    };
+    const answer = async () => {
+      claude.slowWork = false;
+      await claude.provider?.work({});
+    };
+    const ownRunUnderWay = async ({ service }: PortView) => {
+      await hold();
+      look();
+      await vi.waitFor(async () => {
+        const view = await service.getMemoryUpkeep("memory-port");
+        if (!view.working) throw new Error("Not yet.");
+      });
+    };
+    const prompts = async () =>
+      ((await claude.provider?.workRequests()) ?? []).map(({ prompt }) => prompt);
+
+    it("a seeded one waits for it, and then reads the planted entries", async () => {
+      let sent: string[] = [];
+      const { of } = await play(
+        "completo",
+        [
+          START,
+          SEED,
+          say("Um."),
+          LATER,
+          { event: "idle", id: "seeded", seeded: true },
+          { event: "idle", id: "again", seeded: true },
+        ],
+        {
+          args: CLAUDE,
+          hooks: {
+            before: async (event, port) => {
+              if (event.event !== "idle" || event.id !== "seeded") return;
+              await ownRunUnderWay(port);
+              // Its answer comes once the idle has begun.
+              setTimeout(() => void answer(), 300);
+            },
+            after: async () => {
+              sent = await prompts();
+            },
+          },
+        },
+      );
+
+      expect(of("upkeep")).toMatchObject([
+        { by: "itself", outcome: "nothing", entries: 2 },
+        { by: "idle", id: "seeded", outcome: "nothing", entries: 3 },
+        { by: "idle", id: "again", outcome: "none", code: "no_material" },
+      ]);
+      expect(sent).toHaveLength(2);
+      expect(sent[0]).not.toContain("Visitas às terças.");
+      expect(sent[1]).toContain("Visitas às terças.");
+    });
+
+    it("a seeded one that waited in vain says `busy`, and the next one reads them", async () => {
+      const real = performance.now.bind(performance);
+      let ahead = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => real() + ahead);
+      let sent: string[] = [];
+      const { of } = await play(
+        "completo",
+        [
+          START,
+          SEED,
+          say("Um."),
+          LATER,
+          { event: "idle", id: "vain", seeded: true },
+          { event: "idle", id: "next", seeded: true },
+        ],
+        {
+          args: CLAUDE,
+          hooks: {
+            before: async (event, port) => {
+              if (event.event !== "idle") return;
+              if (event.id === "next") return void setTimeout(() => void answer(), 200);
+              await ownRunUnderWay(port);
+              // Its first look at the run is made, and then the time is up.
+              const view = port.service.getMemoryUpkeep.bind(port.service);
+              vi.spyOn(port.service, "getMemoryUpkeep").mockImplementationOnce((botId) => {
+                ahead = 76_000;
+                return view(botId);
+              });
+            },
+            after: async () => {
+              sent = await prompts();
+            },
+          },
+        },
+      );
+
+      expect(of("upkeep")).toMatchObject([
+        {
+          by: "idle",
+          id: "vain",
+          seeded: true,
+          outcome: "none",
+          code: "busy",
+          reason: "No request was sent: another run of memory upkeep is under way.",
+        },
+        { by: "itself", outcome: "nothing" },
+        { by: "idle", id: "next", outcome: "nothing", entries: 3 },
+      ]);
+      expect(sent.at(-1)).toContain("Visitas às terças.");
+    });
+
+    it("one that comes between two requests of a seeded one takes no planted entry from it", async () => {
+      const planted = Array.from({ length: 12 }, (_, n) => ({
+        at: "2026-02-10T11:00",
+        who: "person",
+        text: `Plantada ${n + 1}. ${"palavra comum ".repeat(560)}`,
+      }));
+      let sent: string[] = [];
+      const { of } = await play(
+        "completo",
+        [
+          START,
+          { event: "seed", events: planted },
+          say("Um."),
+          LATER,
+          { event: "idle", id: "seeded", seeded: true },
+          { event: "idle", id: "again", seeded: true },
+        ],
+        {
+          args: CLAUDE,
+          hooks: {
+            before: async (event) => {
+              if (event.event !== "idle" || event.id !== "seeded") return;
+              await hold();
+              // Bastion looks around while the first request waits for its answer.
+              void vi
+                .waitFor(async () => {
+                  if (!(await prompts()).length) throw new Error("Not yet.");
+                })
+                .then(() => {
+                  look();
+                  setTimeout(() => void answer(), 500);
+                });
+            },
+            after: async () => {
+              sent = await prompts();
+            },
+          },
+        },
+      );
+
+      const runs = of("upkeep");
+      expect(runs.slice(0, 2)).toMatchObject([
+        { by: "idle", id: "seeded" },
+        { by: "itself", entries: 2 },
+      ]);
+      expect(runs[1]).not.toHaveProperty("line");
+      for (const n of planted.keys()) {
+        const holding = sent.filter((text) => text.includes(`Plantada ${n + 1}. `));
+        expect(holding, `entry ${n + 1}`).toHaveLength(1);
+      }
+      expect(runs.at(-1)).toMatchObject({ id: "again", outcome: "none", code: "no_material" });
+      expect(runs).toHaveLength(sent.length + 1);
+    });
+  });
+
   describe("at the daily limit", () => {
     const long = (n: number) => say(`Fala ${n}. ${"palavra comum ".repeat(560)}`);
     const small = { usage: { inputTokens: 500, outputTokens: 5 } };

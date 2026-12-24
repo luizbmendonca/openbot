@@ -327,6 +327,11 @@ the daily limit stops a seeded `idle` before it sent anything, or before it read
 ordinary one goes on from where upkeep was before it. A planted entry still unread waits for the next
 seeded `idle`.
 
+A seeded `idle` first waits until a run that Bastion began by itself is over, for up to 75 real seconds.
+If it is not over by then, the `idle` sends nothing: its record has the outcome `none` and the code
+`busy`, and the planted entries wait for the next seeded `idle`. If such a run comes between two of its
+requests, the `idle` goes back to the planted entries that this run passed over.
+
 An `idle` that finds the agent still busy, for example with a message sent after a turn that timed out,
 sends nothing. Its record has the outcome `none`, and `reason` is Bastion's own: `The agent is not idle.`
 For any other `idle` that sent nothing, `code` says why: see "The trace".
@@ -538,5 +543,8 @@ With `--fake` there are only Codex and Claude.
 - `idle` says why it sent no request only when it sent none at all. When the first request was sent and
   the next one could not be, there is no record of the reason: the last one has `"more": true`, and
   `budget.limitReached` tells whether it was the limit.
+- With the fakes, `usage.cumulative` of a session that takes the id of an old probe's copy includes what
+  that copy had used; `delta`, `last` and `end.tokens` are right.
+- An interrupt in the first second, before anything ran, ends with code 1 and no trace.
 - `bytes` measures what Bastion sent, not the provider's own instructions or history. For the real
   size, use `usage`.
