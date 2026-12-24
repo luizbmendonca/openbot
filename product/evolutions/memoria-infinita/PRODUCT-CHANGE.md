@@ -46,8 +46,9 @@ Esta evolução realiza e amplia a
 - `[EVIDENCED]` Uma sessão do Codex guarda a lista de ferramentas com que começou e ignora
   ferramentas dadas na retomada. Conferido na fase 01 com os programas do Codex 0.144.1 e 0.180.0 e
   um modelo de mentira. Por isso as ferramentas de memória chegam a uma conversa antiga do Codex
-  por uma ponte local, informada a cada retomada, sem trocar de sessão. Claude, Copilot e ACP
-  recebem as ferramentas a cada retomada.
+  por uma ponte local, informada a cada retomada, sem trocar de sessão.
+- `[INFERRED]` Claude, Copilot e ACP recebem as ferramentas a cada retomada (lido no código e
+  conferido com programas de mentira, sem conta real).
 - Continuam como estão: a sessão e a compactação de cada provedor, a transcrição literal na troca,
   a aba Context como o lugar do que a pessoa escreve, as filas, a pesquisa delegada, as rotinas, os
   workflows, as conexões MCP e o controle de ação. O produto continua sem chave de API, sem
@@ -244,8 +245,8 @@ O detalhe de cada número, com as ressalvas de leitura, está em
   `[EVIDENCED]` No Claude, uma saída grande chega cortada perto de 30 mil caracteres (medido).
   `[INFERRED]` No Copilot o corte fica perto de 20 KB, e nos agentes ACP pode chegar só a linha
   exibida (lido no código e nos tipos, sem conta para medir).
-- `[EVIDENCED]` (fase 01) O resultado de ferramenta é guardado inteiro e sem cifra. Uma senha que
-  um comando imprime fica no registro e nos backups feitos depois.
+- `[EVIDENCED]` (fase 01) O resultado de ferramenta é guardado como chega, sem filtro e sem cifra.
+  Uma senha que um comando imprime fica no registro e nos backups feitos depois.
 - O que as ferramentas devolvem pode ser sensível, como e-mails e documentos. Tudo fica no
   computador. Um trecho só sai dele quando o agente o usa numa conversa com o provedor, como já
   acontece hoje com o que ele lê. A exportação de diagnóstico continua sem dados privados.

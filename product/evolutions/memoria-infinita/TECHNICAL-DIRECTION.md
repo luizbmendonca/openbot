@@ -46,9 +46,9 @@ retomada é ignorado. Uma sessão que começou antes de uma ferramenta existir s
 servidor MCP local informado em `config.mcp_servers` a cada retomada. É assim que a memória chega
 às conversas antigas do Codex, sem trocar de sessão, e esse caminho também rodou com o Codex
 0.177.4 e conta real no Mac do owner. Instruções permanentes alteradas chegam a uma sessão do
-Codex que já existe só depois da próxima compactação dela. Claude, Copilot e ACP recebem
-ferramentas e instruções a cada retomada. A fase 02 conta com instruções permanentes para o
-caderno e precisa levar isso em conta.
+Codex que já existe só depois da próxima compactação dela. `[INFERRED]` Claude, Copilot e ACP
+recebem ferramentas e instruções a cada retomada (lido no código e conferido com programas de
+mentira). A fase 02 conta com instruções permanentes para o caderno e precisa levar isso em conta.
 
 ## Direções por capacidade
 
