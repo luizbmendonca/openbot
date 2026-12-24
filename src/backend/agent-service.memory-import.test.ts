@@ -596,12 +596,33 @@ describe.sequential("AgentService memory import", () => {
     expect(texts(await bench.record("chief"))).toEqual(expected);
 
     // The log took those lines from the conversation: a record made from it leaves them out too.
-    expect(await conversationLogText(bench.userData)).toContain("task-notification");
-    await forgetRecords();
-    const again = await bench.start(claude);
-    await again.agents.readConversation("chief");
-    await again.agents.stop();
-    expect(texts(await bench.record("chief"))).toEqual(expected);
+    const logPath = join(bench.userData, "conversation-log.json");
+    expect(await readFile(logPath, "utf8")).toContain("task-notification");
+    // The log keeps the answer as it was heard, or as the session tells it when nothing else
+    // happened while the session was read: a record is made from each.
+    const heard = { id: `${delivery?.turnId}:assistant`, text: "Vou ler.\n\nFim." };
+    const told = { id: `${delivery?.turnId}-answer`, text: "Vou ler." };
+    const made = [
+      { answer: heard, record: expected },
+      { answer: told, record: ["Pedido real", "Vou ler.", "Fim."] },
+    ];
+    for (const { answer, record } of made) {
+      const log = JSON.parse(await readFile(logPath, "utf8"));
+      const entries: ConversationLogEntry[] = log.bots.chief.entries;
+      const logged = entries.filter(
+        (entry) => entry.turnId === delivery?.turnId && entry.author === "assistant",
+      );
+      expect(logged).toHaveLength(1);
+      Object.assign(logged[0] ?? {}, answer);
+      await writeFile(logPath, JSON.stringify(log));
+      await forgetRecords();
+      const again = await bench.start(claude);
+      // The import first: reading the session writes the log again.
+      expect(texts(await imported("chief"))).toEqual(record);
+      await again.agents.readConversation("chief");
+      await again.agents.stop();
+      expect(texts(await bench.record("chief"))).toEqual(record);
+    }
   });
 
   it("starts without waiting for the import", async () => {
