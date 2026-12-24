@@ -58,6 +58,8 @@ export function checkScenario(
     switch (event.event) {
       case "tool":
       case "later":
+      // Leaves no trace: the clock can still be set to a past time after it.
+      case "recall":
         continue;
       case "clock":
         if (event.set === null) clock.advance(event.advance ?? 0);

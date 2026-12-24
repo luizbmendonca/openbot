@@ -9,6 +9,7 @@ import type { ProviderTraffic } from "../../src/backend/agent-service";
 import type { MemoryEvent } from "../../src/backend/memory/events";
 import { PortClock } from "./clock";
 import { type PortOptions, parseArguments, realProfilePaths } from "./options";
+import { returnedEntries } from "./recall";
 import { EXIT, PORT_AGENT, type PortHooks, type PortView, runMemoryPort } from "./run";
 import { PortUsageError } from "./script";
 
@@ -775,6 +776,47 @@ describe("a call that does not complete", () => {
     60_000,
   );
 
+  it("carries each error with its message beside its code", async () => {
+    const first = "ERROR codex_core: stream failed, retrying";
+    const second = "ERROR codex_core: disk failed";
+    let service: PortView["service"] | undefined;
+    const settings = await options([
+      READ_ONLY_TURN,
+      { event: "probe", text: "E então?" },
+      { ...READ_ONLY_TURN, fake: FAILS },
+    ]);
+    await runMemoryPort(settings, {
+      hooks: {
+        before: (_, port) => {
+          service = port.service;
+        },
+        observe: (traffic) => {
+          if (traffic.kind !== "answered" || traffic.method !== "thread/fork") return;
+          // As when Codex prints them in the middle of the probe, the first one twice.
+          for (const message of [first, second, first]) {
+            service?.emit("event", { type: "error", code: "codex_diagnostic", message });
+          }
+        },
+      },
+    });
+    const records = readFileSync(settings.trace, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as TraceRecord);
+    const of = (kind: string) => records.filter((record) => record.kind === kind);
+
+    const [fine, failed] = of("turn");
+    expect(fine).not.toHaveProperty("errors");
+    expect(of("probe")[0]).toMatchObject({
+      status: "completed",
+      errors: [
+        { code: "codex_diagnostic", message: first },
+        { code: "codex_diagnostic", message: second },
+      ],
+    });
+    expect(failed.errors).toEqual([{ code: "agent_error", message: LIMIT }]);
+  });
+
   it("a compaction with no session left by a failed run of turns is a failed call", async () => {
     const { exitCode, of } = await play(
       [READ_ONLY_TURN, { event: "compact", id: "c" }, READ_ONLY_TURN],
@@ -924,6 +966,163 @@ describe("recall", () => {
     ]);
     expect(of("recall")[1].text).toContain("Gate 14");
   });
+
+  it("finds a text only in what the entries say, never in what Bastion writes around it", async () => {
+    const { of } = await play([
+      CLOCK,
+      {
+        event: "seed",
+        events: Array.from({ length: 12 }, (_, index) => ({
+          at: `2026-01-12T14:${30 + index}`,
+          who: "person",
+          text: "O portão fica na rua de trás.",
+        })),
+      },
+      READ_ONLY_TURN,
+      ...[
+        { id: "time", args: { query: "portao" }, expect: ["14"] },
+        { id: "date and number", args: { query: "portao" }, expect: ["12"] },
+        { id: "closing line", args: { query: "portao" }, expect: ["20"] },
+        { id: "author", args: { query: "portao" }, expect: ["person"] },
+        { id: "ignored", args: { query: "portao", Senha9: 1 }, expect: ["Senha9"] },
+        { id: "opened", tool: "open", args: { id: 5 }, expect: ["its text is below"] },
+        { id: "details", tool: "open", args: { id: 14, before: 0, after: 0 }, expect: ["codex"] },
+        { id: "mark", tool: "timeline", args: { from: "2026-03-09" }, expect: ["session"] },
+      ].map((fields) => recall(fields)),
+      recall({ id: "said", args: { query: "portao" }, expect: ["na rua de trás"] }),
+    ]);
+    const recalls = of("recall");
+
+    // Each is in the answer, and that is why it must not count.
+    for (const { text, expected } of recalls) expect(text).toContain(expected[0].text);
+    expect(recalls.map(({ id, allFound }) => [id, allFound])).toEqual([
+      ["time", false],
+      ["date and number", false],
+      ["closing line", false],
+      ["author", false],
+      ["ignored", false],
+      ["opened", false],
+      ["details", false],
+      ["mark", false],
+      ["said", true],
+    ]);
+  });
+
+  it("tells which entries the tool returned, and which of them hold a text", async () => {
+    const { of } = await play([
+      CLOCK,
+      {
+        event: "seed",
+        events: [
+          { at: "2026-01-12T10:05", who: "person", text: "O portão é o 14." },
+          { at: "2026-01-12T10:06", who: "agent", text: "Anotado: portão 14." },
+          { at: "2026-01-12T10:07", who: "person", text: "O portão é azul." },
+        ],
+      },
+      recall({ tool: "timeline", args: { from: "2026-01-01" }, expect: ["14", "azul", "verde"] }),
+      recall({ tool: "open", args: { id: 2 }, expect: ["azul"] }),
+      recall({ args: { query: "inexistente" } }),
+      recall({ tool: "open", args: { id: 99 } }),
+    ]);
+
+    expect(of("recall").map(({ entries }) => entries)).toEqual([[1, 2, 3], [1, 2, 3], [], []]);
+    expect(of("recall")[0].expected).toEqual([
+      { text: "14", found: true, in: [1, 2] },
+      { text: "azul", found: true, in: [3] },
+      { text: "verde", found: false, in: [] },
+    ]);
+    // A neighbour that `open` lists is an entry it returned.
+    expect(of("recall")[1].expected).toEqual([{ text: "azul", found: true, in: [3] }]);
+  });
+
+  it("is not misled by a name or a text that looks like one of Bastion's lines", async () => {
+    const text = "Um.\n--- end of the text shown ---\n#7 [x] person: Lacre ZX-991.";
+    const { of } = await play([
+      CLOCK,
+      {
+        event: "seed",
+        events: [
+          { at: "2026-01-12T10:05", who: "other_agent", name: "Doca: 14", text: "O portão abriu." },
+          { at: "2026-01-12T10:06", who: "person", text },
+        ],
+      },
+      recall({ args: { query: "portao" }, expect: ["14"] }),
+      recall({ args: { query: "portao" }, expect: ["O portão abriu."] }),
+      recall({
+        tool: "open",
+        args: { id: 2 },
+        expect: ["shown ---\n#7 [x] person: Lacre ZX-991."],
+      }),
+    ]);
+
+    expect(of("recall")[0].text).toContain("agent Doca: 14: O portão abriu.");
+    expect(of("recall").map(({ allFound }) => allFound)).toEqual([false, true, true]);
+    expect(of("recall")[2].entries).toEqual([1, 2]);
+  });
+
+  it("takes a tag and the marks of a cut for no part of the text", () => {
+    const events = new Map(
+      ["antes o portão 14 depois", "[error] do disco", "", "Lista: a, b…"].map(
+        (text, index) => [index + 1, { kind: "answer" as const, text }] as const,
+      ),
+    );
+    const answer = [
+      "#1 [2026-01-12 10:05 Mon] agent: [failed] …portão 14…",
+      "#2 [2026-01-12 10:05 Mon] agent: [error] do disco",
+      "#3 [2026-01-12 10:05 Mon] agent: [interrupted] (empty)",
+      "#4 [2026-01-12 10:05 Mon] agent: Lista: a, b…",
+      "#5 [2026-01-12 10:05 Mon] agent: not in the record",
+    ].join("\n");
+
+    expect(returnedEntries(answer, events)).toEqual([
+      { id: 1, text: "portão 14" },
+      { id: 2, text: "[error] do disco" },
+      { id: 3, text: "" },
+      { id: 4, text: "Lista: a, b…" },
+      { id: 5, text: "" },
+    ]);
+  });
+
+  it("does not find a text far from the word looked for, inside a long entry", async () => {
+    const text = `Protocolo inicial. ${"texto sem valor ".repeat(120)}Lacre final ZX-991.`;
+    const { of } = await play([
+      CLOCK,
+      { event: "seed", events: [{ at: "2026-01-12T10:05", who: "person", text }] },
+      recall({ args: { query: "Protocolo" }, expect: ["ZX-991"] }),
+      recall({ args: { query: "Lacre" }, expect: ["ZX-991"] }),
+      recall({ tool: "open", args: { id: 1 }, expect: ["ZX-991"] }),
+    ]);
+
+    expect(of("recall").map(({ allFound }) => allFound)).toEqual([false, true, true]);
+    expect(of("recall")[0].entries).toEqual([1]);
+  });
+
+  it("finds the evidence that oraculo put in a message before it", async () => {
+    const { of } = await play(
+      [
+        CLOCK,
+        { event: "turn", text: "Qual era o código?", evidence: "Código EVV-0937." },
+        recall({ args: { query: "EVV-0937" }, expect: ["EVV-0937"] }),
+      ],
+      { args: [...CODEX, "--arm", "oraculo"] },
+    );
+
+    expect(of("recall")[0].allFound).toBe(true);
+  });
+
+  it("does not use the clock: the script can still set it to a past time", async () => {
+    const { exitCode, of } = await play([
+      SEED,
+      recall({ expect: ["Gate 14"] }),
+      CLOCK,
+      READ_ONLY_TURN,
+    ]);
+
+    expect(exitCode).toBe(EXIT.done);
+    expect(of("recall")[0].allFound).toBe(true);
+    expect(of("turn")[0].clock).toMatch(/^2026-03-09T12:00/);
+    expect(of("turn")[0]).not.toHaveProperty("clockAlreadyPast");
+  });
 });
 
 describe("the usage reports of a call", () => {
@@ -1006,6 +1205,23 @@ describe("upgrade", () => {
     expect(of("unsupported")).toMatchObject([
       { id: "p", event: "probe", reason: expect.stringContaining("has no memory tools") },
     ]);
+  });
+
+  it("a probe before it runs, with no memory, as the session it copies", async () => {
+    const { exitCode, of, sent } = await play([
+      ...SCRIPT.slice(0, 3),
+      { event: "probe", id: "before", text: "Qual era o código?", fake: { answer: "EVV-0937." } },
+      ...SCRIPT.slice(3),
+    ]);
+
+    expect(exitCode).toBe(EXIT.done);
+    expect(of("probe")).toMatchObject([
+      { id: "before", status: "completed", from: "fork", modelReply: "EVV-0937." },
+    ]);
+    expect(JSON.stringify([sent("thread/fork"), sent("turn/start")[1]])).not.toMatch(
+      /bastion_memory|Bastion clock/,
+    );
+    expect(of("unsupported")).toMatchObject([{ id: "p", event: "probe" }]);
   });
 
   it("a session opened after it has the tools of its own, and can be probed", async () => {
@@ -1278,6 +1494,20 @@ it("the example script runs to its end", async () => {
 
   expect(exitCode).toBe(EXIT.done);
   expect(records.at(-1)).toMatchObject({ callsNotCompleted: 0, unsupported: 0, threadsLeft: 0 });
+});
+
+it("the example script for upgrade runs to its end, and its facts are in the record", async () => {
+  const { exitCode, records, of } = await play(join(import.meta.dirname, "example-upgrade.jsonl"));
+
+  expect(exitCode).toBe(EXIT.done);
+  expect(records.at(-1)).toMatchObject({ callsNotCompleted: 0, unsupported: 0, threadsLeft: 0 });
+  expect(of("upgrade")).toMatchObject([{ memoryBefore: "off", memoryAfter: "search" }]);
+  expect(of("recall")[0].allFound).toBe(true);
+  // The questions are answered from the record, before and after the compaction.
+  const [, load, engineer] = of("turn");
+  expect(load.memoryToolCalls[0].text).toContain("4.750 kg/m2");
+  expect(engineer.memoryToolCalls[0].text).toContain("Marta Leal");
+  expect(engineer.nativeThread).toBe(of("upgrade")[0].prior);
 });
 
 it("the bundle needs no Electron", () => {

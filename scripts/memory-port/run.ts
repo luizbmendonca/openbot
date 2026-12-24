@@ -10,11 +10,13 @@ import { MailboxStore } from "../../src/backend/mailbox-store";
 import type { MemoryEventInput } from "../../src/backend/memory/events";
 import { BASTION_MEMORY_NAMESPACE } from "../../src/backend/memory/memory-tools";
 import type { ProbeBridge, ProbeResult } from "../../src/backend/probe-bridge";
+import { getRecord, getString } from "../../src/backend/protocol";
 import { providerLabel, providerOfModel } from "../../src/shared/providers";
 import { cannotKeepWhole, checkScenario, timeOf, unsupportedSwitch } from "./check";
 import { PortClock } from "./clock";
 import { type PortOptions, refuseRealProfile } from "./options";
 import { checkSettings, FAKE_PROVIDERS, type PortProviders, portProviders } from "./providers";
+import { type ReturnedEntry, returnedEntries } from "./recall";
 import { Scenario } from "./scenario";
 import {
   ACTION_TOOL,
@@ -161,6 +163,8 @@ class Run {
   #model: PortOptions["model"];
   /** Error events of the service since the call began. */
   #errors: Array<{ code: string; message: string }> = [];
+  /** What the provider said in the last error it told. */
+  #providerError: string | null = null;
   readonly #results = new Map<string, TurnResult>();
   readonly #completed = new Set<string>();
   #happened = () => {};
@@ -235,7 +239,7 @@ class Run {
         id: event?.id,
         status,
         reason: error instanceof Error ? error.message : String(error),
-        errors: this.#codes(),
+        errors: this.#told(),
       });
     } finally {
       threads = await this.#deleteThreads();
@@ -335,6 +339,9 @@ class Run {
         timeZone,
         observe: (traffic) => {
           this.#traffic.observe(traffic);
+          if (traffic.kind === "notification" && traffic.method === "error") {
+            this.#providerError = getString(getRecord(traffic.params, "error"), "message");
+          }
           this.#hooks.observe?.(traffic);
         },
         extraTools: this.#scenario.extraTools,
@@ -348,7 +355,10 @@ class Run {
     });
     this.#service.on("event", (event) => {
       if (event.type === "error") {
-        this.#errors.push({ code: event.code, message: event.message });
+        // For an error of the provider's, Bastion raises the bare word: what it said came just before.
+        const bare = event.code === "agent_error" && event.message === "error";
+        const message = (bare ? this.#providerError : null) ?? event.message;
+        this.#errors.push({ code: event.code, message });
         // Bastion gave up on a compaction it had asked for.
         if (event.code.startsWith("context_compaction")) this.#traffic.compactionOver();
       }
@@ -546,7 +556,8 @@ class Run {
         `Bastion's ${providerLabel(this.#provider)} adapter cannot copy a session, so there is nothing to ask that would not change the conversation.`,
       );
     }
-    if (this.#armMemory === "search" && this.#startedWithoutMemory()) {
+    // Before an `upgrade` the agent has no memory either: a copy is then as its source.
+    if (this.#memory === "search" && this.#startedWithoutMemory()) {
       throw new UnsupportedError(
         "A copy of a session started without the memory tools has no memory tools.",
       );
@@ -671,7 +682,7 @@ class Run {
   /** Asks the record itself, with no model: whether the fact was there to be found. */
   async #recall(event: ScriptEvent & { event: "recall" }): Promise<void> {
     const { tool, args, expect } = event;
-    this.#clock.use();
+    // It does not use the clock: nothing is said or recorded at its time.
     const started = performance.now();
     const answer = await this.#service.recallMemory(PORT_AGENT, {
       threadId: "",
@@ -685,9 +696,11 @@ class Run {
     const text = answer.contentItems
       .map((item) => (item.type === "inputText" ? item.text : "[image]"))
       .join("\n");
-    // The first two lines repeat what was asked for and tell the time: they are not of the record.
-    const entries = answer.success ? text.split("\n").slice(2).join("\n") : "";
-    const expected = expect.map((wanted) => ({ text: wanted, found: entries.includes(wanted) }));
+    const entries = answer.success ? await this.#entriesOf(text) : [];
+    const expected = expect.map((wanted) => {
+      const holders = entries.filter((entry) => entry.text.includes(wanted)).map(({ id }) => id);
+      return { text: wanted, found: holders.length > 0, in: holders };
+    });
     this.#record("recall", {
       line: event.line,
       id: event.id,
@@ -697,9 +710,16 @@ class Run {
       text,
       bytes: Buffer.byteLength(text),
       ms,
+      entries: entries.map(({ id }) => id),
       expected,
       allFound: expected.length ? expected.every(({ found }) => found) : null,
     });
+  }
+
+  /** The entries a memory tool returned, each with what the answer shows of its text. */
+  async #entriesOf(answer: string): Promise<ReturnedEntry[]> {
+    const events = await this.#service.memoryEvents(PORT_AGENT);
+    return returnedEntries(answer, new Map(events.map((event) => [event.id, event])));
   }
 
   #replaced(event: ScriptEvent, prior: string | null, reason: string): void {
@@ -838,7 +858,7 @@ class Run {
       this.#counts.notCompleted += 1;
       this.#failuresInARow += 1;
     }
-    const errors = this.#codes();
+    const errors = this.#told();
     this.#record(kind, {
       line: event.line,
       id: event.id,
@@ -861,8 +881,10 @@ class Run {
     this.#record("unsupported", { line: event.line, id: event.id, reason, ...fields });
   }
 
-  #codes(): string[] {
-    return [...new Set(this.#errors.map(({ code }) => code))];
+  /** The errors Bastion raised, in order, each with its message; one told again is told once. */
+  #told(): Array<{ code: string; message: string }> {
+    const told = new Map(this.#errors.map((error) => [`${error.code}\n${error.message}`, error]));
+    return [...told.values()];
   }
 
   #reason(status: string): string {

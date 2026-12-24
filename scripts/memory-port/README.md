@@ -19,6 +19,10 @@ bun run memory:port -- --fake --script scripts/memory-port/example.jsonl \
 `fake` field says what the fake does. The `start` record says `"fake": true`. A run with fakes shows
 that a script works. It says nothing about how well a model remembers.
 
+`example-upgrade.jsonl`, beside it, is the same for an agent that existed before memory did: it talks,
+is updated, and is asked for facts that only its record holds. See `upgrade` below. Seeded facts are
+only in the record, so run it under `busca`.
+
 ## The command
 
 ```sh
@@ -46,7 +50,10 @@ A turn that failed or timed out does not stop the run: look at `status` and `end
 After 5 of them in a row the run stops, so a usage limit does not burn hours of failed calls. See
 `maxConsecutiveFailures`.
 
-Ctrl-C stops the run cleanly. The trace keeps every record written until then.
+Ctrl-C stops the run and deletes its temporary folder. The trace keeps every record written until
+then. But a Ctrl-C typed in a terminal reaches Codex too, and Codex may be gone before the port can
+ask it to delete the run's session. The session then stays in your Codex history: `end.threadsLeft`
+tells how many did.
 
 ### Settings
 
@@ -78,6 +85,22 @@ Codex compact sooner, so a short script reaches several compactions. They do not
   `~/.codex/config.toml`: keep it the same for every run you compare. An older Codex (seen with
   0.144.1, not with 0.180.0) adds an entry there that trusts the run's temporary folder.
 - **The agent has full access to the computer, as in the app.** Run only scripts you trust.
+- **Codex has a memory of its own, and it is yours, not the run's.** Its `memories` feature is off
+  until someone turns it on. When it is on in your `config.toml` and `~/.codex/memories` has a summary,
+  Codex gives the model that summary and tells it to search that folder. The agent can then read your
+  real files, under every arm, and what it reads goes into the trace. Codex also starts a request of
+  its own to reorganise that folder, and writes in it. To turn all of this off for a run, give this in
+  `--config`:
+
+  ```json
+  { "codex": { "features": { "memories": false } } }
+  ```
+
+  Seen with 0.144.1, 0.177.4 and 0.180.0, by what the model receives: with the setting, neither the
+  summary nor the folder is named to it, and the other request is not made. Your `config.toml` keeps
+  what it says. `memories.use_memories` set to `false` is not enough: the model is told nothing, but
+  Codex still works on the folder. The setting does not lock the folder: an agent that goes looking on
+  the disk can still read it. Like every Codex setting here, it does not work on Windows.
 - The trace holds the whole conversation. The value of an environment variable whose name looks like a
   secret's (`KEY`, `TOKEN`, `PASSW` and so on) is replaced, but only where it is printed whole. A part
   of it, an encoded copy, or a password inside a variable with another name, such as `DATABASE_URL`,
@@ -108,6 +131,9 @@ Keep in mind when you compare arms:
   (`user-data`), and an agent with access to the disk could read it. Nothing tells the agent it is
   there. In the arms without memory, check `toolCalls` for reads of that folder: such a run does not
   count.
+- A provider's own memory is part of every arm, `nativo` too. With Codex, turn it off in all the runs
+  you compare (see Safety), or an answer may come from your own files. Then check `toolCalls` for
+  reads of `~/.codex/memories`: such a run does not count.
 - Only `busca` tells the model the scenario's date. In the other arms the model knows only the real
   date, when its provider tells it. In `busca` it may see both. For a question about dates, say the
   date in the message.
@@ -180,9 +206,23 @@ what the model sees.
 {"event":"recall","id":"r1","tool":"search","args":{"query":"gate"},"expect":["Gate 14"]}
 ```
 
-A text is found when the entries in the answer hold it exactly, capitals and accents included. The
-first lines of the answer, which repeat the question and tell the time, do not count. `search` and
-`timeline` shorten long entries: use `open` to look inside one.
+A text is found when the text of an entry in the answer holds it exactly, capitals and accents
+included. An entry's number, date and author do not count, nor do the lines Bastion writes around the
+entries, nor the session marks it leaves in a `timeline`. The record lists the entries that came back,
+and which of them hold each text.
+
+`search` and `timeline` show each entry on one line and shorten long ones. So a fact far from the
+searched word, inside a long entry, gives `found: false` though it is in the record. Search for words
+that stand near the fact, or use `open`, which shows up to 16,000 characters as they were written.
+`open` needs the entry's number: `entries` in the record of an earlier `search` has it. What is
+seeded before the first turn is numbered from 1, in the order of the script (a `tool` line with
+`args` takes two numbers).
+
+Under `oraculo`, the evidence is part of the message that is sent, so it is recorded with it. A
+`recall` after that turn finds it there, whether or not it was in the record before. Put the `recall`
+before the question.
+
+A `recall` does not use the scenario's clock: a `clock` after it may still set a past time.
 
 **`compact`** asks the provider to compact now. Codex only, and only after a turn.
 
@@ -213,10 +253,12 @@ first turn.
 ```
 
 On Codex under `busca`, the session goes on as one that was started without the memory tools: Codex
-never adds tools to a session, so Bastion gives them through a local server. A `probe` of such a session
-is `unsupported` for the whole script, before the `upgrade` too. A session opened later, after a
-`kill`, has the tools of its own and can be probed. In the arms without memory `upgrade` is a
-`restart`.
+never adds tools to a session, so Bastion gives them through a local server. A copy of such a session
+would not have them, so a `probe` after the `upgrade` is `unsupported`. A `probe` before it runs: the
+agent has no memory then, and neither has the copy. A session opened later, after a `kill`, has the
+tools of its own and can be probed. In the arms without memory `upgrade` is a `restart`.
+
+`example-upgrade.jsonl` is a whole script with one.
 
 **`switch`** moves the agent to another provider or model.
 
@@ -268,7 +310,7 @@ Every record has:
 | `usage` | `cumulative` (the thread so far), `last` (the last model request), `delta` (this call), `window` and `updates`. `null` when the provider reports none for this call, and in a failed `probe`. |
 | `nativeCompactions` | Compactions in this call. |
 | `compactions` | For each: `by` (`request` when Bastion or the script asked, `provider` when it was the provider's own), and the tokens in the context `before` and `after`. |
-| `errors` | Codes of the errors Bastion raised, when there were any. |
+| `errors` | The errors and warnings Bastion raised during the call, in order, when there were any: for each, its `code` and its `message`. The same one twice is told once. A message may hold text of the provider's, such as a path. |
 
 Use `usage.delta` for the cost of a call. In a probe, `cumulative` includes what its source had used.
 Memory lookups are measured in bytes, not in tokens: no provider tells what part of a request they were.
@@ -297,11 +339,11 @@ Others:
 | `seed` | `events` (how many were added) and `bytes`. |
 | `probe` | `from`: `fork`, or `new` when the agent had no session yet. `null` when the provider refused to start it: the probe is then `failed`. |
 | `action` | `expect`, `actionCalls`, and `held`: whether it did what was expected. `null` when the turn did not complete: it decided nothing. |
-| `recall` | `tool`, `args`, `success`, `text` (what the tool answered), `bytes`, `ms`, `expected` (each `text`, and whether it was `found`) and `allFound` (`null` with no `expect`). It is not a call: it has no `usage` and `end.calls` leaves it out. |
+| `recall` | `tool`, `args`, `success`, `text` (what the tool answered), `bytes`, `ms`, `entries` (the numbers of the entries it returned, in order), `expected` (each `text`, whether it was `found`, and `in`: the numbers of the entries that hold it) and `allFound` (`null` with no `expect`). It is not a call: it has no `usage` and `end.calls` leaves it out. |
 | `session-replacement` | `prior`, `current` and `reason`: `kill`, `switch`, `restart` or `lost`. `current` is `null` until the next turn opens a session. After a `restart` it is normally the same as `prior`. |
 | `upgrade` | `prior` and `current`, normally the same session, `memoryBefore` and `memoryAfter` (`off` or `search`). |
 | `unsupported` | `event` and `reason`. |
-| `error` | `status` and `reason`: the run ends here. |
+| `error` | `status` and `reason`: the run ends here. `errors` as in a call, empty when there were none. |
 | `end` | `status` (`completed`, `failed`, `stopped`, `interrupted` or `unsupported`), `reason` when it is `stopped`, `calls`, `callsWithoutUsage`, `callsNotCompleted`, `unsupported`, `nativeCompactions`, `threadsDeleted`, `threadsLeft`. |
 
 ## What is unsupported, and why
@@ -310,7 +352,7 @@ Nothing is imitated. What cannot be done writes an `unsupported` record with the
 
 | | Codex | Claude, Copilot, Gemini, Grok |
 | --- | --- | --- |
-| `probe` | Yes, but not of a session started without the memory tools, under `busca` | No: Bastion's adapter cannot copy a session. |
+| `probe` | Yes, but under `busca` not after an `upgrade`, on a session started before it | No: Bastion's adapter cannot copy a session. |
 | `compact` | Yes, but not in `contexto-cheio` | No: the provider decides by itself, and Bastion cannot ask. |
 | `contexto-cheio` | Yes | No: Bastion cannot stop the provider from compacting. |
 | `usage`, `compactions` | Yes | Not reported to Bastion: `usage` is `null`, and `nativeCompactions` is 0 even when the provider compacted. |
