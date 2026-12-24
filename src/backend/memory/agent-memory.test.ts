@@ -2290,6 +2290,8 @@ describe("a record that refuses some of what it is given", () => {
   let refuses: (event: MemoryEventInput) => boolean;
   /** The other calls to the record that fail. */
   let broken: Set<"setMeta" | "search" | "registro" | "delete">;
+  /** What a write waits for once its entry is on record. */
+  let afterAppend: () => Promise<void> | undefined;
 
   const said = (event: MemoryEventInput) => event.visibility === "search";
   const hers = (event: MemoryEventInput) => event.kind === "message";
@@ -2307,7 +2309,12 @@ describe("a record that refuses some of what it is given", () => {
           if (opened && from === registro) return opened;
           from = registro;
           opened = {
-            ...withAppend(registro, (event) => (refuses(event) ? fails() : registro.append(event))),
+            ...withAppend(registro, async (event) => {
+              if (refuses(event)) return fails();
+              const result = await registro.append(event);
+              await afterAppend();
+              return result;
+            }),
             appendMany: (events) => (events.some(refuses) ? fails() : registro.appendMany(events)),
             setMeta: (key, value) =>
               broken.has("setMeta") ? fails() : registro.setMeta(key, value),
@@ -2326,6 +2333,7 @@ describe("a record that refuses some of what it is given", () => {
     told = [];
     refuses = () => false;
     broken = new Set();
+    afterAppend = () => undefined;
     over();
   });
 
@@ -2348,6 +2356,10 @@ describe("a record that refuses some of what it is given", () => {
       fromSession: null,
     },
   ];
+  /** A sweep whose reading of the session fails. */
+  const unreadable = () => {
+    throw new Error("The session cannot be read.");
+  };
   /** One turn: her message, a lookup, a call to another tool and the answer. */
   const turn = async (id: string) => {
     memory.turnComing("chief");
@@ -2491,6 +2503,133 @@ describe("a record that refuses some of what it is given", () => {
     refuses = said;
     await say("lost-4");
     expect(told).toEqual(["record", "lookup", "record", "record"]);
+  });
+
+  it.each<[string, string, number]>([
+    ["before a removal", "gives up", 20],
+    ["during a removal", "gives up", 20],
+    ["during a removal", "fails", MEMORY_SETTLE_WAIT_MS],
+  ])(
+    "knows, in an episode that began %s that %s, of her message that was being written",
+    async (began, ends, settleWaitMs) => {
+      over({ settleWaitMs });
+      broken.add("delete");
+      if (began === "before a removal") {
+        refuses = answers;
+        await reply("lost-1");
+        expect(told).toEqual(["record"]);
+      }
+      // On record, and the write has not returned when the removal begins.
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const written = new Promise<void>((resolve) => {
+        afterAppend = () => {
+          afterAppend = () => undefined;
+          resolve();
+          return held;
+        };
+      });
+      memory.message(delivery({ id: "kept" }));
+      await written;
+      const removal = memory.forget("chief");
+      if (began === "during a removal") {
+        memory.sweep("chief", unreadable);
+        expect(told).toEqual(["record"]);
+      }
+      if (ends === "fails") release();
+      expect(await removal).toBe(false);
+      release();
+      expect((await recorded("chief")).map(({ key }) => key)).toEqual(["msg:kept"]);
+      expect(told).toEqual(["record"]);
+      // One of hers was recorded since the person was told: that this one is lost is news.
+      refuses = said;
+      await say("lost-2");
+      expect(told).toEqual(["record", "record"]);
+    },
+  );
+
+  it("goes on with both episodes when one began during a removal that fails", async () => {
+    refuses = answers;
+    await reply("lost-1");
+    broken.add("delete");
+    const removal = memory.forget("chief");
+    memory.sweep("chief", unreadable);
+    expect(await removal).toBe(false);
+    expect(told).toEqual(["record", "record"]);
+    // An answer is like what the first was about: it ends what is left of both.
+    refuses = () => false;
+    await reply("kept");
+    refuses = answers;
+    await reply("lost-2");
+    expect(told).toEqual(["record", "record", "record"]);
+  });
+
+  it("tells of her message that found no room, though something else was being lost", async () => {
+    over({ pendingBytes: 1_000 });
+    refuses = answers;
+    await reply("lost-1");
+    await say("kept");
+    expect(told).toEqual(["record"]);
+    memory.message(delivery({ id: "lost-2", text: "x".repeat(2_000) }));
+    await memory.settled();
+    expect((await recorded("chief")).map(({ key }) => key)).toEqual(["msg:kept"]);
+    expect(told).toEqual(["record", "record"]);
+  });
+
+  it("takes only a message of hers for news of her words", async () => {
+    refuses = answers;
+    await reply("lost-1");
+    memory.message(delivery({ id: "from-scout", sender: { kind: "bot", botId: "scout" } }));
+    expect((await recorded("chief")).map(({ key }) => key)).toEqual(["msg:from-scout"]);
+    // None of hers was recorded since the person was told: that still stands.
+    refuses = said;
+    await say("lost-2");
+    expect(told).toEqual(["record"]);
+  });
+
+  it("begins an episode about her words alone when it tells of them", async () => {
+    refuses = answers;
+    await reply("lost-1");
+    await say("kept-1");
+    refuses = said;
+    await say("lost-2");
+    expect(told).toEqual(["record", "record"]);
+    // The answers were what the episode before was about: that they work again ends nothing.
+    refuses = hers;
+    await reply("kept-2");
+    await say("lost-3");
+    expect(told).toEqual(["record", "record"]);
+  });
+
+  it("ends a failure of unknown kind with anything a search would find, and nothing else", async () => {
+    const unopened = async () => {
+      broken.add("registro");
+      const request = { lastTurn: null, waiting: 0, session: "thread-1" };
+      expect(await memory.turnHead("chief", request)).toBeNull();
+      await memory.settled();
+      broken.clear();
+    };
+    await unopened();
+    expect(told).toEqual(["record"]);
+    // The mark of a compaction, which no search finds.
+    memory.compacted("chief", { turnId: "turn-1", itemId: "compaction-1" });
+    expect((await recorded("chief")).map(({ kind }) => kind)).toEqual(["marker"]);
+    await unopened();
+    expect(told).toEqual(["record"]);
+    await reply("kept");
+    await unopened();
+    expect(told).toEqual(["record", "record"]);
+  });
+
+  it("tells once of a session that cannot be read for a sweep while what is said is taken", async () => {
+    for (const id of ["1", "2", "3"]) {
+      memory.sweep("chief", unreadable);
+      await say(`m-${id}`);
+      await reply(`i-${id}`);
+    }
+    expect(told).toEqual(["record"]);
   });
 
   it("sweeps once more when an episode ended, for what it lost", async () => {

@@ -1589,8 +1589,10 @@ export class AgentMemory {
           for (const like of lane.failing ?? []) next.failing.add(like);
         } else if (lane.failing) {
           next.failing = new Set(lane.failing);
-          next.heard = lane.heard;
         }
+        // What the old lane is writing at this moment still reaches the record, and this one would
+        // not know: it counts as a message of hers. Rather a warning too many than one too few.
+        next.heard ||= lane.heard || lane.writing !== null;
         for (const tool of lane.unreadable) next.unreadable.add(tool);
         emptyLane(lane);
         if (hasWork(next)) this.#start(botId, next);
