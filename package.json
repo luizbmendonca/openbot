@@ -57,6 +57,7 @@
     "test:email-e2e": "bun run build && bun scripts/email-e2e.ts",
     "test:workflows-e2e": "bun run build && bun scripts/workflows-e2e.ts",
     "test:context-e2e": "bun run build && bun scripts/agent-context-e2e.ts",
+    "test:threads-e2e": "bun run build && node --experimental-strip-types scripts/threads-e2e.ts",
     "codex:doctor": "bun scripts/codex-doctor.ts",
     "release:preflight": "bun scripts/release-preflight.ts",
     "release:patch": "bun scripts/prepare-release.ts patch",

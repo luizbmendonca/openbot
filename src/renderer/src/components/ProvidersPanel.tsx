@@ -73,9 +73,9 @@ const COPY_FEEDBACK_MS = 1_400;
 
 function sectionOf(state: AgentProviderState): ProviderSection {
   if (state === "available") return "connected";
-  // Installed or not, Bastion has not looked at these yet: it checks them when an agent uses one.
   // Bastion is checking these now, at start or because an agent uses one.
   if (state === "checking") return "checking";
+  // Installed or not, Bastion has not looked at these yet: it checks them when an agent uses one.
   if (state === "not-started") return "not-checked";
   return "add";
 }
@@ -330,6 +330,12 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
                 </small>
               )}
             </Show>
+            <Show when={inChecking() && !entry().status?.message}>
+              <small class="provider-card-message">
+                {APP_NAME} is checking {label}. This can take up to 30 seconds. You can open the
+                steps meanwhile.
+              </small>
+            </Show>
             <Show when={notCheckedYet()}>
               <small class="provider-card-message">
                 {busy()
@@ -367,6 +373,18 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
           </Show>
           <Show when={notCheckedYet()}>
             <Show when={!open()}>{checkButton()}</Show>
+            <button
+              type="button"
+              class="provider-card-action provider-card-secondary"
+              aria-expanded={open()}
+              aria-controls={`provider-${id}-steps`}
+              aria-label={open() ? `Hide how to connect ${label}` : `How to connect ${label}`}
+              onClick={() => toggle(id)}
+            >
+              {open() ? "Hide steps" : "How to connect"}
+            </button>
+          </Show>
+          <Show when={inChecking()}>
             <button
               type="button"
               class="provider-card-action provider-card-secondary"
@@ -560,22 +578,24 @@ export function ProvidersPanel(props: ProvidersPanelProps) {
           </p>
         </Show>
 
-        <Show
-          when={footer()}
-          fallback={
-            <div class="initial-setup-actions">
-              <button
-                type="button"
-                class="initial-setup-secondary"
-                onClick={() => props.onClose?.()}
-              >
-                Close
-              </button>
-            </div>
-          }
-        >
-          {footer()}
-        </Show>
+        <div class="initial-setup-footer">
+          <Show
+            when={footer()}
+            fallback={
+              <div class="initial-setup-actions">
+                <button
+                  type="button"
+                  class="initial-setup-secondary"
+                  onClick={() => props.onClose?.()}
+                >
+                  Close
+                </button>
+              </div>
+            }
+          >
+            {footer()}
+          </Show>
+        </div>
       </section>
     </main>
   );

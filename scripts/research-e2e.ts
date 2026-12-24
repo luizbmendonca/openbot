@@ -59,6 +59,7 @@ interface Locator {
   evaluate(fn: (element: HTMLElement) => void): Promise<void>;
 }
 interface Page extends Locator {
+  url(): string;
   evaluate<T, A = unknown>(fn: (arg: A) => T | Promise<T>, arg?: A): Promise<T>;
   keyboard: { type(text: string): Promise<void>; press(key: string): Promise<void> };
   screenshot(options: { path: string; fullPage?: boolean }): Promise<unknown>;
@@ -66,6 +67,7 @@ interface Page extends Locator {
 }
 interface ElectronApplication {
   firstWindow(): Promise<Page>;
+  windows(): Page[];
   close(): Promise<void>;
   evaluate(fn: (electron: typeof import("electron")) => void): Promise<void>;
   process(): import("node:child_process").ChildProcess;
@@ -294,7 +296,12 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
     env,
     timeout: 60_000,
   });
-  const page = await app.firstWindow();
+  await app.firstWindow();
+  // The embedded browser's restored tabs are pages too: the app's window is the one not on the
+  // fixture origin.
+  const page = await waitUntil("the app window", async () =>
+    app.windows().find((candidate) => !candidate.url().startsWith(origin)),
+  );
   // A larger window than the default so a screenshot holds the reply and the card's header.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1440, 900));
   await page.getByRole("button", { name: "Open account menu" }).waitFor({ timeout: 30_000 });
@@ -805,8 +812,8 @@ try {
   if (app) {
     const appProcess = app.process();
     try {
-      const page = await app.firstWindow();
-      await page.screenshot({ path: join(root, "failure.png") }).catch(() => undefined);
+      const page = app.windows().find((candidate) => !candidate.url().startsWith(origin));
+      await page?.screenshot({ path: join(root, "failure.png") }).catch(() => undefined);
     } catch {
       // The window may be gone.
     }

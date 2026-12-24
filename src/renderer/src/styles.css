@@ -65,9 +65,24 @@ textarea {
   min-height: 100vh;
   display: grid;
   place-items: center;
+  --setup-screen-padding-bottom: 32px;
   overflow-y: auto;
-  padding: 52px 24px 32px;
+  padding: 52px 24px var(--setup-screen-padding-bottom);
   background: rgba(5, 5, 5, 0.98);
+}
+
+/*
+ * Only a strip at the top moves the window, like a title bar. A drag region over the whole screen
+ * swallowed the scroll wheel and clicks outside the panel, so the screen felt stuck.
+ */
+.initial-setup-screen::before {
+  content: "";
+  position: fixed;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 40px;
   -webkit-app-region: drag;
 }
 
@@ -78,6 +93,24 @@ textarea {
   align-items: stretch;
   text-align: left;
   -webkit-app-region: no-drag;
+}
+
+/* The panel takes focus so Escape and the keyboard work at once, without a ring around it. */
+.initial-setup:focus {
+  outline: none;
+}
+
+/* The panel's actions stay in view while its list scrolls. */
+.initial-setup-footer {
+  position: sticky;
+  z-index: 2;
+  /* Down to the window's edge, over the screen's bottom padding, so no card shows below it. */
+  bottom: calc(-1 * var(--setup-screen-padding-bottom));
+  margin: 8px -12px calc(-1 * var(--setup-screen-padding-bottom));
+  padding: 0 12px var(--setup-screen-padding-bottom);
+  background: linear-gradient(to bottom, rgba(5, 5, 5, 0), rgb(5, 5, 5) 18px);
+  /* Keeps the actions' top margin inside, over the gradient. */
+  display: flow-root;
 }
 
 .initial-setup-header {
@@ -157,6 +190,32 @@ textarea {
 .provider-picker-status-not-installed i,
 .provider-picker-status-error i {
   background: rgba(255, 255, 255, 0.25);
+}
+
+/* Checking: a small spinning ring instead of a still dot, so the card reads as in progress. */
+.provider-picker-status-checking {
+  color: var(--text-secondary);
+}
+
+.provider-picker-status-checking i {
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  border-top-color: var(--openbot-white);
+  background: transparent;
+  animation: provider-status-spin 0.9s linear infinite;
+}
+
+@keyframes provider-status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .provider-picker-status-checking i {
+    animation: none;
+  }
 }
 
 .mac-permission-copy {
@@ -727,8 +786,9 @@ textarea {
 
 @media (max-width: 620px) {
   .initial-setup-screen {
+    --setup-screen-padding-bottom: 24px;
     place-items: start center;
-    padding: 52px 18px 24px;
+    padding: 52px 18px var(--setup-screen-padding-bottom);
   }
 
   .initial-setup-actions,
@@ -1778,6 +1838,13 @@ textarea {
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sidebar-list-error {
+  margin: 8px 12px 0;
+  color: #ff8278;
+  font-size: 12px;
+  line-height: 16px;
 }
 
 .empty-search {
@@ -7257,4 +7324,79 @@ textarea {
   border: 0;
   border-top: 1px solid var(--openbot-line);
   border-radius: 0;
+}
+
+/* Threads: a standalone conversation shows a speech bubble where an agent shows its avatar. */
+.thread-mark {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--openbot-muted);
+}
+
+.thread-mark svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.thread-mark-large {
+  width: 44px;
+  height: 44px;
+  margin-bottom: 15px;
+}
+
+.thread-mark-large svg {
+  width: 22px;
+  height: 22px;
+}
+
+.conversation-title .thread-mark {
+  width: 20px;
+  height: 20px;
+  background: transparent;
+}
+
+.conversation-title .thread-mark svg {
+  width: 15px;
+  height: 15px;
+}
+
+.thread-title-input {
+  min-width: 160px;
+  max-width: 360px;
+  border: 1px solid var(--openbot-line-strong);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--openbot-white);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  padding: 2px 6px;
+  outline: none;
+}
+
+.thread-title-input:focus {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.thread-title-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.thread-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
 }
