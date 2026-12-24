@@ -1208,6 +1208,85 @@ describe("AgentMemory deletion and shutdown", () => {
     expect(warned).toEqual([]);
   });
 
+  it.each([
+    ["nothing was captured before", false],
+    ["something was captured before", true],
+  ])(
+    "keeps what is said during a second removal while the first still works: %s",
+    async (_case, before) => {
+      const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      let lost = 0;
+      // The moment that lost a message is a matter of milliseconds: many tries, at different ones.
+      for (let round = 0; round < 150; round += 1) {
+        const botId = `agent-${round}`;
+        providers.set(botId, "codex");
+        let slow = true;
+        const again = memoryOver(
+          {
+            registro: (id) => store.registro(id),
+            delete: async (id, request) => {
+              if (slow) await pause(12);
+              return store.delete(id, request);
+            },
+            close: async () => undefined,
+          },
+          { settleWaitMs: 6 },
+        );
+        if (before) {
+          again.message(delivery({ id: "before", recipientBotId: botId }));
+          await again.settled();
+        }
+        await again.forget(botId);
+        slow = false;
+        await pause(round % 8);
+        const forgetting = again.forget(botId);
+        again.message(delivery({ id: "during", recipientBotId: botId }));
+        await forgetting;
+        await again.settled();
+        // The first removal ends too before the record is read.
+        await pause(10);
+        await again.settled();
+        const kept = (await (await store.registro(botId)).events()).map(({ key }) => key);
+        if (!kept.includes("msg:during")) lost += 1;
+        await again.close();
+      }
+      expect(lost).toBe(0);
+      expect(warned).toEqual([]);
+    },
+    60_000,
+  );
+
+  it.each([
+    ["stays", false],
+    ["goes", true],
+  ])(
+    "asks for no record during a removal, whether or not anything was captured, when it %s",
+    async (_case, goes) => {
+      let end: () => void = () => undefined;
+      const ended = new Promise<void>((resolve, reject) => {
+        end = goes ? resolve : () => reject(new MemoryUnavailableError("io"));
+      });
+      const asked: string[] = [];
+      memory = memoryOver({
+        registro: (botId) => {
+          asked.push(botId);
+          return store.registro(botId);
+        },
+        delete: () => ended,
+        close: () => store.close(),
+      });
+      const forgetting = memory.forget("chief");
+      memory.message(delivery({ id: "during" }));
+      for (let turn = 0; turn < 5; turn += 1) await opening();
+      expect(asked).toEqual([]);
+      end();
+      await expect(forgetting).resolves.toBe(goes);
+      memory.message(delivery({ id: "after" }));
+      expect((await recorded("chief")).map(({ key }) => key)).toEqual(["msg:during", "msg:after"]);
+      expect(warned).toEqual([]);
+    },
+  );
+
   it("writes what is captured during a removal to the record that comes after it", async () => {
     memory.message(delivery({ id: "old" }));
     await memory.settled();

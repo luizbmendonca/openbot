@@ -4,6 +4,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationSnapshot } from "../shared/ipc";
+import { CodexAppServerClient } from "./app-server-client";
 import {
   CONVERSATION_LOG_MAX_ENTRIES,
   type ConversationLogEntry,
@@ -21,7 +22,11 @@ import {
 import { AgentMemory, MEMORY_UNAVAILABLE_CODE } from "./memory/agent-memory";
 import { createFakeCodex, fakeClaudeRuntime, waitFor } from "./testing/agent-service-fakes";
 import { type Bastion, MemoryBench } from "./testing/memory-bench";
-import { conversationLogText, type MemoryProvider } from "./testing/memory-providers";
+import {
+  conversationLogText,
+  lateMemoryNamespace,
+  type MemoryProvider,
+} from "./testing/memory-providers";
 
 /**
  * What an agent that existed before its memory record gets in it: the history Bastion holds, at
@@ -356,6 +361,58 @@ describe.sequential("AgentService memory import", () => {
     const { hits } = await (await search.registro("chief")).search({ query: '"Resposta 1"' });
     await search.close();
     expect(hits.map(({ excerpt }) => excerpt)).toEqual(["Resposta 1"]);
+  });
+
+  it("brings back nothing of a lookup made through the bridge, which the session holds as a tool item", async () => {
+    const codex = await bench.provider("codex");
+    const before = await bench.start(codex, { memory: { mode: "off" } });
+    await before.agent("chief");
+    await before.turn("chief", "Teto da compra: R$ 35 mil", { answer: "Anotado." });
+    await before.agents.stop();
+    const looking = await bench.start(codex);
+    const lookup = {
+      namespace: lateMemoryNamespace("codex"),
+      tool: "search",
+      arguments: { query: "compra" },
+    };
+    await looking.turn("chief", "Qual era o teto?", { calls: [lookup], answer: "35 mil." });
+    await looking.agents.stop();
+    const [found] = await codex.answers();
+    expect(found).toMatchObject({ success: true });
+    expect(found?.text).toMatch(/^Memory search for "compra"/);
+
+    // Without its record, the agent gets it back from what Bastion holds; without the log too, the
+    // sweep of the session is all there is for the answers.
+    await forgetRecords();
+    await rm(join(bench.userData, "conversation-log.json"));
+    const request = vi.spyOn(CodexAppServerClient.prototype, "request");
+    const bastion = await bench.start(codex);
+    await bastion.agents.readConversation("chief");
+    await waitFor(async () => texts(await bench.record("chief")).includes("35 mil."));
+    await bastion.agents.stop();
+
+    // The session was read with the call and its answer in it, as Codex keeps them.
+    const read = request.mock.calls.findIndex(([method]) => method === "thread/read");
+    const { thread } = (await request.mock.results[read].value) as {
+      thread: { turns: Array<{ items: Array<Record<string, unknown>> }> };
+    };
+    expect(thread.turns.map(({ items }) => items.map(({ type }) => type))).toEqual([
+      ["userMessage", "agentMessage"],
+      ["userMessage", "mcpToolCall", "agentMessage"],
+    ]);
+    expect(thread.turns[1]?.items[1]).toMatchObject({
+      server: "bastion_memory",
+      tool: "search",
+      status: "completed",
+      arguments: { query: "compra" },
+      result: { content: [{ type: "text", text: found?.text }] },
+    });
+    const record = await bench.record("chief");
+    expect(texts(record).sort()).toEqual(
+      ["Teto da compra: R$ 35 mil", "Anotado.", "Qual era o teto?", "35 mil."].sort(),
+    );
+    expect(record.filter(({ kind }) => kind.startsWith("tool"))).toEqual([]);
+    expect(JSON.stringify(record)).not.toContain("Memory search for");
   });
 
   it("adds nothing when Claude's session gives an answer under other ids", async () => {

@@ -21,7 +21,7 @@ import { join } from "node:path";
  * gets `unsupported call: <name>`, as the model does. An MCP server given at thread/resume in
  * `config.mcp_servers` is started for a thread this process had not loaded, over HTTP, and is not
  * remembered; the script calls it as the namespace `mcp__<server>`, and the call is shown as an
- * `mcpToolCall` item. What each scripted call was answered, `{ text, success }`, is added to the
+ * `mcpToolCall` item, live and in every later thread/read. What each scripted call was answered, `{ text, success }`, is added to the
  * file `<script>.answers`, one line each.
  * `<script>.tools` holds the names of each thread's own tools, and `<script>.tools.mcp` the thread,
  * the name and the tools of the MCP server that was last ready.
@@ -164,6 +164,13 @@ const startMcpServers = (threadId, config) => {
     });
   }
 };
+// A completed call to an MCP server stays in the thread, and a reading gives it back.
+const keepMcpToolCall = (turnId, item) => {
+  const turn = turns.get(turnId);
+  if (!turn || item.type !== "mcpToolCall") return;
+  turn.items.push(item);
+  saveTurns();
+};
 const callMcpServer = async (threadId, turnId, index, call) => {
   const name = String(call.namespace || "").replace(/^mcp__/, "");
   const server = String(call.namespace || "").startsWith("mcp__") && mcpServers.get(threadId + " " + name);
@@ -179,7 +186,9 @@ const callMcpServer = async (threadId, turnId, index, call) => {
     error = { message: failure.message };
   }
   const failed = Boolean(error || result.isError);
-  write({ method: "item/completed", params: { threadId, turnId, item: { ...item, status: failed ? "failed" : "completed", result: result && { content: result.content, structuredContent: null, _meta: null }, error, durationMs: 1 } } });
+  const completed = { ...item, status: failed ? "failed" : "completed", result: result && { content: result.content, structuredContent: null, _meta: null }, error, durationMs: 1 };
+  keepMcpToolCall(turnId, completed);
+  write({ method: "item/completed", params: { threadId, turnId, item: completed } });
   return { text: error ? error.message : result.content.map((part) => part.text || "").join("\\n"), success: !failed };
 };
 // The model got the answer to a scripted call: it is kept for the test, and the turn goes on.
@@ -193,6 +202,7 @@ const nextScriptedCall = (turnId, index) => {
   if (!step) return;
   const call = (step.calls || [])[index];
   if (call && call.told) {
+    if (call.told.method === "item/completed") keepMcpToolCall(turnId, call.told.item);
     write({ method: call.told.method, params: { threadId, turnId, item: call.told.item } });
     nextScriptedCall(turnId, index + 1);
     return;
@@ -212,7 +222,8 @@ const nextScriptedCall = (turnId, index) => {
   turn.items.push(item);
   saveTurns();
   write({ method: "item/completed", params: { threadId, turnId, item } });
-  answered(threadId, turnId, [turn.items, scriptedTurns.get(turnId).results], step.answer);
+  // What an MCP server answered is among the results already.
+  answered(threadId, turnId, [turn.items.filter((kept) => kept.type !== "mcpToolCall"), scriptedTurns.get(turnId).results], step.answer);
   write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
 };
 const startScriptedTurn = (turnId, params) => {

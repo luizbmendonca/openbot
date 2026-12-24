@@ -979,7 +979,9 @@ export class AgentMemory {
   /**
    * Stops writing what an agent's lane holds, because its record is to be removed. What is captured
    * from now on belongs to a new lane, and to the record that comes after: it waits until it is
-   * known whether there is one. `gone`: the agent is, so what waited is lost whatever happens.
+   * known whether there is one. That holds also for an agent nothing was captured for in this run:
+   * an earlier removal may still be closing its record, and a write would be lost under it.
+   * `gone`: the agent is, so what waited is lost whatever happens.
    */
   #setAside(botId: string, gone: boolean): LeavingLane {
     const forgetTurns = () => {
@@ -987,45 +989,40 @@ export class AgentMemory {
       this.#lookups.delete(botId);
     };
     if (gone) forgetTurns();
-    const lane = this.#lanes.get(botId);
+    const lane = this.#lane(botId);
     let decide: () => void = () => undefined;
     const decided = new Promise<void>((resolve) => {
       decide = resolve;
     });
-    let next: Lane | null = null;
-    if (lane) {
-      lane.forgotten = true;
-      if (gone) emptyLane(lane);
-      next = newLane(Promise.all([lane.after, decided]));
-      this.#lanes.set(botId, next);
-    }
+    lane.forgotten = true;
+    if (gone) emptyLane(lane);
+    const next = newLane(Promise.all([lane.after, decided]));
+    this.#lanes.set(botId, next);
     let over = false;
     return {
-      written: Promise.all([lane?.after, lane?.writing]).then(() => undefined),
+      written: Promise.all([lane.after, lane.writing]).then(() => undefined),
       removed: () => {
         if (over) return;
         over = true;
         if (!gone) forgetTurns();
-        if (lane) emptyLane(lane);
-        if (next && !next.writing && this.#lanes.get(botId) === next) this.#lanes.delete(botId);
+        emptyLane(lane);
+        if (!next.writing && this.#lanes.get(botId) === next) this.#lanes.delete(botId);
         decide();
       },
       kept: () => {
         if (over) return;
         over = true;
-        if (lane && next) {
-          // One that is being written at this moment is written again: its key makes that nothing.
-          next.pending.unshift(...lane.pending);
-          next.pendingBytes += lane.pendingBytes;
-          next.sweeps.unshift(...lane.sweeps);
-          next.opening ||= lane.opening || lane.writing !== null;
-          next.swept ||= lane.swept;
-          next.failing ||= lane.failing;
-          next.unreadable ||= lane.unreadable;
-          next.told ||= lane.told;
-          emptyLane(lane);
-          if (next.pending.length || next.sweeps.length || next.opening) this.#start(botId, next);
-        }
+        // One that is being written at this moment is written again: its key makes that nothing.
+        next.pending.unshift(...lane.pending);
+        next.pendingBytes += lane.pendingBytes;
+        next.sweeps.unshift(...lane.sweeps);
+        next.opening ||= lane.opening || lane.writing !== null;
+        next.swept ||= lane.swept;
+        next.failing ||= lane.failing;
+        next.unreadable ||= lane.unreadable;
+        next.told ||= lane.told;
+        emptyLane(lane);
+        if (next.pending.length || next.sweeps.length || next.opening) this.#start(botId, next);
         decide();
       },
     };

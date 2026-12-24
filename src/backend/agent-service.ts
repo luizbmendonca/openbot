@@ -691,8 +691,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #memoryRoutes = new Map<string, Promise<McpBridgeRegistration>>();
   /** Those of them that were told to have no memory tools, until they have them again. */
   readonly #memoryRoutesFailed = new Set<string>();
-  /** Every address given in this run, which no message may show. */
-  readonly #memoryAddresses = new Set<string>();
+  /** The id of every route given in this run, which no message may show. */
+  readonly #memoryRouteIds = new Set<string>();
   /** The clock of memory, in epoch milliseconds. Not the retry cooldown's: see `#now`. */
   readonly #clock: () => number;
   /** The IANA time zone memory reads and shows dates in. */
@@ -3284,7 +3284,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#memoryRoutes.set(threadId, route);
       }
       const { url, headers } = (await route).server;
-      this.#memoryAddresses.add(url);
+      this.#memoryRouteIds.add(url.slice(url.lastIndexOf("/") + 1));
       return {
         [BASTION_MEMORY_NAMESPACE]: {
           url,
@@ -3335,15 +3335,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   /**
-   * What a provider printed, without the lines that show the address of a memory route: Codex
-   * prints it at each try to reach it, and then says by itself that the server failed.
+   * What a provider printed, without the lines that show a memory route: Codex prints it at each
+   * try to reach it, and then says by itself that the server failed. The route's own id is looked
+   * for, not its address: with a more talkative log Codex prints the host and the path apart.
    */
   #withoutMemoryRoutes(message: string): string {
-    const addresses = [...this.#memoryAddresses];
-    if (!addresses.some((address) => message.includes(address))) return message;
+    const routeIds = [...this.#memoryRouteIds];
+    if (!routeIds.some((routeId) => message.includes(routeId))) return message;
     return message
       .split("\n")
-      .filter((line) => !addresses.some((address) => line.includes(address)))
+      .filter((line) => !routeIds.some((routeId) => line.includes(routeId)))
       .join("\n");
   }
 

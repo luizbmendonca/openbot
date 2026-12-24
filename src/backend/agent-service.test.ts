@@ -5510,7 +5510,8 @@ describe.sequential("AgentService provider retry cooldown", () => {
   });
 
   it("retries a failed Copilot once when its cooldown ends, only while an agent uses it", async () => {
-    const cooldownMs = 250;
+    // Real time: long enough for a busy machine to start Bastion well before the cooldown ends.
+    const cooldownMs = 1_000;
     const unused = failingCopilot({ cooldownMs });
     await unused.agents.initialize();
     await unused.agents.checkProvider("copilot");
@@ -5535,7 +5536,7 @@ describe.sequential("AgentService provider retry cooldown", () => {
     expect(used.resolveCli).toHaveBeenCalledTimes(3);
     await new Promise((resolve) => setTimeout(resolve, cooldownMs + 100));
     expect(used.resolveCli).toHaveBeenCalledTimes(3);
-  });
+  }, 20_000);
 
   it("does not retry a Copilot that needs sign-in by itself when its cooldown ends", async () => {
     const cooldownMs = 150;

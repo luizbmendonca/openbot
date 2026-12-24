@@ -10,6 +10,7 @@ import {
   writeRestorePending,
 } from "../main/profile-backup";
 import { LoopbackMcpBridge } from "./acp-mcp-bridge";
+import { AppServerError, CodexAppServerClient } from "./app-server-client";
 import { MEMORY_UNAVAILABLE_CODE } from "./memory/agent-memory";
 import { fakeClaudeRuntime, protocolMessages, waitFor } from "./testing/agent-service-fakes";
 import { type Bastion, lookupLines, MemoryBench } from "./testing/memory-bench";
@@ -80,6 +81,18 @@ async function olderSession(botId = "chief", text = "The code is WOMBAT"): Promi
   const threadId = before.store.find(botId)?.threadId;
   if (!threadId) throw new Error("No session.");
   return threadId;
+}
+
+/** What the bridge answers a request that has the route and the secret of this server. */
+async function statusOf({ url, http_headers }: GivenServer): Promise<number> {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+  return (await fetch(url, { method: "POST", headers: http_headers, body })).status;
+}
+
+/** The connection to Codex that is in use, to say on it what Codex would. */
+function codexConnection(): () => CodexAppServerClient {
+  const request = vi.spyOn(CodexAppServerClient.prototype, "request");
+  return () => request.mock.contexts.at(-1) as CodexAppServerClient;
 }
 
 describe.sequential("a Codex session that was started without the memory tools", () => {
@@ -212,6 +225,56 @@ describe.sequential("a Codex session that was started without the memory tools",
     expect(await ask()).toBe(401);
   });
 
+  it("answers nothing on the route of a session that was dropped", async () => {
+    const dropped = await olderSession();
+    const bastion = await bench.start(codex);
+    await bastion.turn("chief", "Look once", { calls: [bridged("WOMBAT")] });
+    const [server] = (await givenServers()) as GivenServer[];
+    expect(await statusOf(server)).toBe(200);
+    await bastion.agents.dropSession("chief");
+    expect(await statusOf(server)).toBe(401);
+    // The session that takes its place has the tools as its own.
+    await bastion.turn("chief", "Look again", { calls: [search("WOMBAT")] });
+    expect((await lastAnswer())?.text).toContain("The code is WOMBAT");
+    expect(bastion.store.find("chief")?.threadId).not.toBe(dropped);
+  });
+
+  // Codex tells it at the resume, or, of a session it still lists as archived, when it is to be
+  // unarchived: only the first is also a refusal of the setting, which closes the route by itself.
+  it.each(["thread/resume", "thread/unarchive"])(
+    "answers nothing on the route of a session that %s finds missing when its agent comes back",
+    async (finds) => {
+      const lost = await olderSession();
+      const claude = await bench.provider("claude");
+      const bastion = await bench.start(codex, claude.options);
+      await bastion.turn("chief", "Look once", { calls: [bridged("WOMBAT")] });
+      const [server] = (await givenServers()) as GivenServer[];
+      await bastion.agents.updateBot({ botId: "chief", model: claude.model });
+      await bastion.turn("chief", "On Claude", {}, claude);
+      expect(await statusOf(server)).toBe(200);
+
+      const ask = CodexAppServerClient.prototype.request;
+      vi.spyOn(CodexAppServerClient.prototype, "request").mockImplementation(function (
+        this: CodexAppServerClient,
+        ...args
+      ) {
+        const [method] = args;
+        if (method !== "thread/resume" && method !== finds) return ask.apply(this, args);
+        const says =
+          method === finds
+            ? `no rollout found for thread id ${lost}`
+            : `session ${lost} is archived. Run codex unarchive ${lost} to unarchive it first.`;
+        return Promise.reject(new AppServerError(says, -32600));
+      });
+      await bastion.agents.updateBot({ botId: "chief", model: codex.model });
+      await bastion.turn("chief", "Back here", { calls: [search("WOMBAT")] });
+      expect(bastion.store.find("chief")?.threadId).not.toBe(lost);
+      expect((await lastAnswer())?.text).toContain("The code is WOMBAT");
+      expect(await statusOf(server)).toBe(401);
+      expect(warnings(bastion)).toEqual([]);
+    },
+  );
+
   it("answers the other tools and what is refused with the same texts", async () => {
     await olderSession();
     const bastion = await bench.start(codex);
@@ -269,6 +332,26 @@ describe.sequential("a Codex session that was started without the memory tools",
       memoryToolThreads: [bastion.store.find("chief")?.providerThreads?.claude],
     });
   });
+});
+
+describe.sequential("a session of another provider that was started without the memory tools", () => {
+  it.each(["claude", "copilot", "gemini"] as const)(
+    "has them at its next resume on %s, and never the bridge",
+    async (name) => {
+      const provider = await bench.provider(name);
+      const before = await bench.start(provider, OFF);
+      await before.agent("chief");
+      await before.turn("chief", "The code is WOMBAT");
+      await before.agents.stop();
+      const register = vi.spyOn(LoopbackMcpBridge.prototype, "register");
+      const bastion = await bench.start(provider);
+      await bastion.turn("chief", "Which code?", { calls: [search("WOMBAT")] });
+      expect((await provider.answers()).at(-1)?.text).toContain("The code is WOMBAT");
+      // An ACP agent gets every tool of Bastion's through a bridge, under other names.
+      expect(register.mock.calls.filter(([, , server]) => server === "bastion_memory")).toEqual([]);
+      expect(warnings(bastion)).toEqual([]);
+    },
+  );
 });
 
 describe.sequential("a Codex session that was started with the memory tools", () => {
@@ -380,6 +463,53 @@ describe.sequential("when the bridge fails", () => {
     expect(warned.mock.calls).toEqual([["Memory tools unavailable (bridge)."]]);
     // Codex printed the address too: its line became no error of its own.
     expect(bastion.errors()).toEqual([MEMORY_UNAVAILABLE_CODE]);
+  });
+
+  it("warns again of a failure that comes after the server was ready", async () => {
+    const threadId = await olderSession();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const connection = codexConnection();
+    const bastion = await bench.start(codex);
+    await bastion.turn("chief", "Go on");
+    const say = (status: string) =>
+      connection().emit("notification", {
+        method: "mcpServer/startupStatus/updated",
+        params: { threadId, name: "bastion_memory", status, error: null },
+      });
+    say("failed");
+    say("failed");
+    expect(warnings(bastion)).toEqual([WARNING]);
+    say("ready");
+    expect(warnings(bastion)).toEqual([WARNING]);
+    say("failed");
+    say("failed");
+    expect(warnings(bastion)).toEqual([WARNING, WARNING]);
+  });
+
+  it("tells no line that Codex prints with the route, whole or apart from its host, and every other", async () => {
+    await olderSession();
+    const connection = codexConnection();
+    const bastion = await bench.start(codex);
+    await bastion.turn("chief", "Go on");
+    const [server] = (await givenServers()) as GivenServer[];
+    const { pathname } = new URL(server.url);
+    const route = pathname.split("/").at(-1) as string;
+    const apart = `WARN http_client: post_message failed endpoint_host="127.0.0.1" endpoint_path="${pathname}"`;
+    const whole = `ERROR rmcp: error sending request for url (${server.url})`;
+    const diagnostics = () =>
+      bastion.events.flatMap((event) =>
+        event.type === "error" && event.code === "codex_diagnostic" ? [event.message] : [],
+      );
+    for (const line of [apart, whole, `ERROR route=${route} failed`]) {
+      connection().emit("diagnostic", line);
+    }
+    expect(diagnostics()).toEqual([]);
+    // Another server's line with the same shape is told, also when it comes together with one.
+    const other = apart.replace(pathname, "/mcp/docs");
+    connection().emit("diagnostic", other);
+    connection().emit("diagnostic", [apart, "ERROR disk failed", whole].join("\n"));
+    expect(diagnostics()).toEqual([other, "ERROR disk failed"]);
+    expect(JSON.stringify(bastion.events)).not.toContain(route);
   });
 
   it("resumes without it when Codex refuses the setting, and warns once", async () => {
