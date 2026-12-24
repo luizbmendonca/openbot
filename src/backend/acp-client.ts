@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import type {
   AuthMethod,
@@ -397,6 +397,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     peer?.close();
     if (transport) await transport.close().catch(() => undefined);
     if (this.#ownsBridge) await this.#bridge.close().catch(() => undefined);
+    // The end of a turn is announced before it is saved: whoever starts next must find it.
+    if (this.#stateDirectory) await ledgersSettled(this.#stateDirectory);
   }
 
   async request<T>(method: string, params: unknown): Promise<T> {
@@ -1579,6 +1581,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     const path = this.#ledgerPath(sessionId);
     if (!path) return;
     try {
+      // A client whose agent just exited may still be saving it.
+      await ledgerWork.get(path);
       const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
       if (!isRecord(parsed) || !Array.isArray(parsed.turns)) return;
       this.#ledgers.set(sessionId, {
@@ -1598,21 +1602,28 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     }
   }
 
+  /** Saves the ledger as it is when its turn to be written comes, whole or not at all. */
   async #saveLedger(sessionId: string): Promise<void> {
-    const path = this.#ledgerPath(sessionId);
-    const ledger = this.#ledgers.get(sessionId);
-    if (!path || !ledger || !this.#stateDirectory) return;
-    try {
-      await mkdir(this.#stateDirectory, { recursive: true, mode: 0o700 });
-      await writeFile(path, JSON.stringify(ledger), { mode: 0o600 });
-    } catch {
-      this.emit("diagnostic", `${this.#profile.label} turn ledger could not be saved.`);
-    }
+    const directory = this.#stateDirectory;
+    if (!directory) return;
+    const path = acpLedgerPath(directory, sessionId);
+    await queueLedgerWork(path, async () => {
+      const ledger = this.#ledgers.get(sessionId);
+      if (!ledger) return;
+      const temporaryPath = ledgerTemporaryPath(path);
+      try {
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        await writeFile(temporaryPath, JSON.stringify(ledger), { mode: 0o600 });
+        await rename(temporaryPath, path);
+      } catch {
+        await rm(temporaryPath, { force: true }).catch(() => undefined);
+        this.emit("diagnostic", `${this.#profile.label} turn ledger could not be saved.`);
+      }
+    });
   }
 
   async #removeLedger(sessionId: string): Promise<void> {
-    const path = this.#ledgerPath(sessionId);
-    if (path) await rm(path, { force: true }).catch(() => undefined);
+    if (this.#stateDirectory) await removeAcpLedger(this.#stateDirectory, sessionId);
   }
 
   /** The thread's agent was deleted: Bastion forgets its session and removes its ledger. */
@@ -1701,7 +1712,42 @@ function acpLedgerPath(stateDirectory: string, threadId: string): string {
 
 /** Removes a thread's turn ledger without a running client (its agent was deleted). */
 export async function removeAcpLedger(stateDirectory: string, threadId: string): Promise<void> {
-  await rm(acpLedgerPath(stateDirectory, threadId), { force: true }).catch(() => undefined);
+  const path = acpLedgerPath(stateDirectory, threadId);
+  // After a write in progress, which would put the file back.
+  await queueLedgerWork(path, async () => {
+    for (const file of [path, ledgerTemporaryPath(path)]) {
+      await rm(file, { force: true }).catch(() => undefined);
+    }
+  });
+}
+
+/** One name per ledger, so what an interrupted write leaves is replaced by the next one. */
+function ledgerTemporaryPath(path: string): string {
+  return `${path}.tmp`;
+}
+
+/**
+ * The last write or removal asked for each ledger file, while it is not done. Shared by every
+ * client of the process: one that takes over from another works on the same files.
+ */
+const ledgerWork = new Map<string, Promise<void>>();
+
+/** Runs `work` once everything asked before for the same file is done, however it ended. */
+function queueLedgerWork(path: string, work: () => Promise<void>): Promise<void> {
+  const before = ledgerWork.get(path) ?? Promise.resolve();
+  const queued = before.then(work, work).finally(() => {
+    if (ledgerWork.get(path) === queued) ledgerWork.delete(path);
+  });
+  ledgerWork.set(path, queued);
+  return queued;
+}
+
+/** Waits for what was asked so far for the ledgers of a folder. */
+async function ledgersSettled(stateDirectory: string): Promise<void> {
+  const folder = join(stateDirectory, sep);
+  await Promise.allSettled(
+    [...ledgerWork].map(([path, work]) => (path.startsWith(folder) ? work : null)),
+  );
 }
 
 /** The agent refused the signed-in account; params `{ provider, message, signInRequired }`. */

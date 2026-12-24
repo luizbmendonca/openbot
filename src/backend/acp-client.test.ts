@@ -1,16 +1,17 @@
 // @vitest-environment node
 
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { RequestError } from "@agentclientprotocol/sdk";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ACP_ACCOUNT_ACCEPTED,
   ACP_ACCOUNT_REFUSED,
   AcpAgentClient,
   type AcpAgentProfile,
   AcpSignInError,
+  removeAcpLedger,
   unwrapJsonMessage,
 } from "./acp-client";
 import { LoopbackMcpBridge } from "./acp-mcp-bridge";
@@ -36,6 +37,46 @@ const PROFILE: AcpAgentProfile = {
   // Never the settings of the machine running the tests.
   configuredMcpServerNames: async () => [],
 };
+
+/** A disk that can be held in the middle of writing a ledger: half of it is there, no more. */
+const disk = vi.hoisted(() => ({
+  held: null as Promise<void> | null,
+  writing: 0,
+  mostWriting: 0,
+}));
+
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  return {
+    ...real,
+    writeFile: async (...args: Parameters<typeof real.writeFile>) => {
+      const [path, data, options] = args;
+      if (!disk.held || !String(path).includes("acp-sessions")) return real.writeFile(...args);
+      disk.writing += 1;
+      disk.mostWriting = Math.max(disk.mostWriting, disk.writing);
+      try {
+        await real.writeFile(path, String(data).slice(0, String(data).length / 2), options);
+        await disk.held;
+        await real.writeFile(...args);
+      } finally {
+        disk.writing -= 1;
+      }
+    },
+  };
+});
+
+/** Holds every ledger write from now on, until the returned function is called. */
+function holdDisk(): () => void {
+  let release: () => void = () => undefined;
+  disk.mostWriting = 0;
+  disk.held = new Promise((resolve) => {
+    release = () => {
+      disk.held = null;
+      resolve();
+    };
+  });
+  return release;
+}
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "bastion-acp-"));
@@ -1009,6 +1050,139 @@ describe("AcpAgentClient", () => {
     expect(await readFile(join(directory, `${threadId}.json`), "utf8")).not.toContain("Private");
     await h.client.forgetThread(threadId);
     expect(await readdir(directory)).toEqual([]);
+  });
+
+  describe("saving the ledger", () => {
+    type Saved = { turns: Array<{ id: string; status?: string }> };
+    type Read = { thread: { turns: Array<{ id: string; status: string }> } };
+    const directory = () => join(root, "acp-sessions");
+    const saved = async (threadId: string): Promise<Saved> =>
+      JSON.parse(await readFile(join(directory(), `${threadId}.json`), "utf8"));
+    const readTurns = async (h: Harness, threadId: string) =>
+      (await h.client.request<Read>("thread/read", { threadId, includeTurns: true })).thread.turns;
+
+    /** A thread whose first turn just ended, with the write of its end held half-way. */
+    async function endedWhileSaving(
+      h: Harness,
+    ): Promise<{ threadId: string; release: () => void }> {
+      const threadId = await startThread(h);
+      let finish: () => void = () => undefined;
+      const answered = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      h.agent.onPrompt = async () => {
+        await answered;
+        return "end_turn";
+      };
+      await h.client.request("turn/start", turnStart(threadId, "Hello", "delivery-1"));
+      const release = holdDisk();
+      finish();
+      await waitFor(() => Boolean(completion(h, "delivery-1")) && disk.writing === 1);
+      return { threadId, release };
+    }
+
+    it("keeps the file whole while it is written, and leaves nothing beside it", async () => {
+      const h = await harness();
+      const { threadId, release } = await endedWhileSaving(h);
+      try {
+        // What an app that ends now leaves: the turn as it was before its end.
+        expect((await saved(threadId)).turns).toEqual([
+          expect.objectContaining({ id: "delivery-1" }),
+        ]);
+      } finally {
+        release();
+      }
+      await h.client.stop();
+      expect((await saved(threadId)).turns).toEqual([
+        expect.objectContaining({ id: "delivery-1", status: "completed" }),
+      ]);
+      expect(await readdir(directory())).toEqual([`${threadId}.json`]);
+    });
+
+    it("finishes saving before it stops, so the next client finds the turn ended", async () => {
+      const first = await harness();
+      const { threadId, release } = await endedWhileSaving(first);
+      let stopped = false;
+      const stopping = first.client.stop().then(() => {
+        stopped = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const stoppedWhileSaving = stopped;
+      release();
+      await stopping;
+      expect(stoppedWhileSaving).toBe(false);
+
+      const second = await harness({ agent: first.agent });
+      expect(await readTurns(second, threadId)).toMatchObject([
+        { id: "delivery-1", status: "completed" },
+      ]);
+    });
+
+    it("gives the client that takes over from an exited one what that one was saving", async () => {
+      const first = await harness();
+      const { threadId, release } = await endedWhileSaving(first);
+      first.agent.kill();
+      const second = await harness({ agent: first.agent });
+      const reading = readTurns(second, threadId);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      release();
+      expect(await reading).toMatchObject([{ id: "delivery-1", status: "completed" }]);
+    });
+
+    it("writes one state at a time, the newest last", async () => {
+      const h = await harness();
+      const { threadId, release } = await endedWhileSaving(h);
+      const next = h.client.request("turn/start", turnStart(threadId, "Again", "delivery-2"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const mostWriting = disk.mostWriting;
+      release();
+      await next;
+      expect(mostWriting).toBe(1);
+      await waitFor(() => Boolean(completion(h, "delivery-2")));
+      await h.client.stop();
+      expect((await saved(threadId)).turns).toEqual([
+        expect.objectContaining({ id: "delivery-1", status: "completed" }),
+        expect.objectContaining({ id: "delivery-2", status: "completed" }),
+      ]);
+    });
+
+    it("does not bring back the ledger of a thread deleted while it was written", async () => {
+      for (const remove of [
+        (h: Harness, threadId: string) => h.client.forgetThread(threadId),
+        // Deleted with no client of the provider running, as the last one still saves.
+        (_: Harness, threadId: string) => removeAcpLedger(directory(), threadId),
+      ]) {
+        const h = await harness();
+        const { threadId, release } = await endedWhileSaving(h);
+        const removing = remove(h, threadId);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        release();
+        await removing;
+        await h.client.stop();
+        expect(await readdir(directory())).toEqual([]);
+      }
+    });
+
+    it("keeps a replaced session when the app ended while its ledger was written", async () => {
+      const agent = new FakeAcpAgent();
+      const zero = await harness({ agent });
+      const threadId = await startThread(zero);
+      await zero.client.stop();
+      agent.sessions.clear();
+      const first = await harness({ agent });
+      const resume = (h: Harness) =>
+        h.client.request<unknown>("thread/resume", { threadId, ...startParams() });
+      expect(await resume(first)).toHaveProperty("sessionReplaced");
+      await first.client.stop();
+      await writeFile(join(directory(), `${threadId}.json.tmp`), '{"cwd":"/');
+
+      const second = await harness({ agent });
+      expect(await resume(second)).toEqual({ thread: { id: threadId } });
+      await second.client.request("turn/start", turnStart(threadId, "Hello", "delivery-1"));
+      await waitFor(() => Boolean(completion(second, "delivery-1")));
+      await second.client.stop();
+      expect(await readdir(directory())).toEqual([`${threadId}.json`]);
+    });
   });
 
   it("reports the agent's exit and leaves the running turn to recovery", async () => {

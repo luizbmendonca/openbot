@@ -996,6 +996,64 @@ describe("ClaudeAgentClient dynamic namespaces", () => {
     await client.stop();
   });
 
+  it("gives an optional argument its declared default when it is absent or null", async () => {
+    const harness = await createProfileHarness((client, requestId) =>
+      client.respond(requestId, { success: true, contentItems: [] }),
+    );
+    const { client, options, requests } = harness;
+    const inputSchema = {
+      type: "object",
+      properties: {
+        text: { type: "string" },
+        limit: { type: "integer", default: 10, maximum: 50, description: "How many." },
+        order: { enum: ["newest", "oldest"], default: "newest" },
+        note: { type: "string" },
+      },
+      required: ["text"],
+    };
+    await client.request(
+      "thread/start",
+      agentThread(harness.root, [
+        ...AGENT_TOOLS,
+        {
+          type: "namespace",
+          name: "bastion_notes",
+          tools: [{ type: "function", name: "add", inputSchema }],
+        },
+      ]),
+    );
+    const mcp = await connect(options[0], "bastion_notes");
+    const sent = async (args: Record<string, unknown>) => {
+      expect(await mcp.callTool({ name: "add", arguments: args })).toMatchObject({
+        isError: false,
+      });
+      const params = requests.at(-1)?.params as { arguments: unknown };
+      return JSON.parse(JSON.stringify(params.arguments));
+    };
+
+    const defaults = { text: "hi", limit: 10, order: "newest" };
+    expect(await sent({ text: "hi" })).toEqual(defaults);
+    expect(await sent({ text: "hi", limit: null, order: null, note: null })).toEqual(defaults);
+    expect(await sent({ text: "hi", limit: 5, order: "oldest" })).toEqual({
+      text: "hi",
+      limit: 5,
+      order: "oldest",
+    });
+    expect(await mcp.callTool({ name: "add", arguments: { text: "hi", limit: 51 } })).toMatchObject(
+      { isError: true },
+    );
+
+    // The model is told of the default, and that it may leave the argument out.
+    const listed = (await mcp.listTools()).tools[0]?.inputSchema;
+    expect(listed?.required).toEqual(["text"]);
+    expect(listed?.properties?.limit).toMatchObject({
+      default: 10,
+      description: "How many.",
+    });
+    await mcp.close();
+    await client.stop();
+  });
+
   it("returns a failing result to the model as an error, with its text", async () => {
     const unavailable =
       "Memory is unavailable right now. Answer from what you can see and tell the person you could not check memory.";
@@ -1806,6 +1864,50 @@ describe("ClaudeAgentClient native tools", () => {
       "toolu_1:result",
     ]);
     await client.stop();
+  });
+
+  it("still takes an unmarked notice for one when only another stop request is refused", async () => {
+    // An older Claude Code, which does not mark its notices. The refused request comes after the
+    // accepted one, or while it is still waiting for its answer.
+    for (const overlapping of [false, true]) {
+      const { client, notifications, output, generator, threadId } = await createHarness();
+      const turnId = "a4a4a4a4-a4a4-4a4a-8a4a-a4a4a4a4a4a4";
+      await startTurn(client, threadId, turnId);
+      output.push(
+        assistantBlocks(threadId, "message-1", [
+          toolUse("toolu_1", "Bash", { command: "sleep 9" }),
+        ]),
+      );
+      await waitFor(() => toolItems(notifications).length === 1);
+
+      let accept: () => void = () => undefined;
+      const answer = new Promise<void>((resolve) => {
+        accept = resolve;
+      });
+      generator.interrupt = async () => {
+        await answer;
+        return undefined;
+      };
+      const accepted = client.request("turn/interrupt", { threadId, turnId });
+      if (!overlapping) {
+        accept();
+        await accepted;
+      }
+      generator.interrupt = async () => {
+        throw new Error("Already stopping.");
+      };
+      await expect(client.request("turn/interrupt", { threadId, turnId })).rejects.toThrow(
+        "Already stopping.",
+      );
+      accept();
+      await accepted;
+
+      output.push(toolResults(threadId, [toolResult("toolu_1", STOPPED_TOOL_NOTICE, true)]));
+      output.push(interruptedResult(threadId, turnId));
+      await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+      expect(toolItems(notifications).map((item) => item.id)).toEqual(["toolu_1"]);
+      await client.stop();
+    }
   });
 
   it("reports a call and its result once, and nothing outside a turn", async () => {

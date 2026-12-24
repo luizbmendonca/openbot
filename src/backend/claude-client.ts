@@ -125,8 +125,11 @@ interface ActiveTurn {
    * (a result block carries none) and whether the result was reported too.
    */
   nativeTools: Map<string, { name: string; answered: boolean }>;
-  /** The turn was asked to stop, and Claude Code did not refuse: an error may be its notice. */
-  interrupted?: boolean;
+  /**
+   * How many requests to stop the turn Claude Code did not refuse. With one or more, an error may
+   * be its notice; a refused request takes back only itself.
+   */
+  stopRequests: number;
 }
 
 /** How Claude Code marks its notice for a tool that a stop cut short or kept from running. */
@@ -281,12 +284,12 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         const runtime = this.#requireThread(requiredString(params, "threadId"));
         // Before the request: Claude Code answers the tools it stops while this is awaited.
         const turn = runtime.activeTurn;
-        if (turn) turn.interrupted = true;
+        if (turn) turn.stopRequests += 1;
         try {
           await runtime.query.interrupt();
         } catch (error) {
-          // The turn goes on, and so do its tools.
-          if (turn) turn.interrupted = false;
+          // The turn goes on, and so do its tools, unless another request to stop it holds.
+          if (turn) turn.stopRequests -= 1;
           throw error;
         }
         return {} as T;
@@ -561,6 +564,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       text: "",
       assistantMessages: new Map<string, string>(),
       nativeTools: new Map(),
+      stopRequests: 0,
     };
     runtime.activeTurn = activeTurn;
     this.emit("notification", {
@@ -753,7 +757,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       if (!call || call.answered) continue;
       const kind = notRun.get(result.callId);
       if (kind !== undefined && STOPPED_TOOL_KINDS.has(kind)) continue;
-      if (turn.interrupted && (kind !== undefined || result.isError)) continue;
+      if (turn.stopRequests > 0 && (kind !== undefined || result.isError)) continue;
       call.answered = true;
       this.#emitNativeTool(runtime, turn, result);
     }
@@ -1263,7 +1267,8 @@ function hasParentResearchTool(params: unknown): boolean {
  * argument's own schema, and Zod keeps the description of an optional argument one level below:
  * it is put back where the SDK reads it, so the model sees every argument described.
  *
- * A model may give an optional argument as null to say it gives none: it is taken as absent.
+ * A model may give an optional argument as null to say it gives none: it is taken as absent, so
+ * it gets the default the schema declares for it, if any.
  */
 function zodShape(schema: unknown): z.ZodRawShape {
   const parsed = z.fromJSONSchema(schema as Parameters<typeof z.fromJSONSchema>[0]);
@@ -1271,11 +1276,14 @@ function zodShape(schema: unknown): z.ZodRawShape {
   const declared = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
   const shape: Record<string, z.ZodType> = { ...parsed.shape };
   for (const [key, declaredArgument] of Object.entries(shape)) {
-    const optional = declaredArgument.safeParse(undefined).success;
-    const argument =
-      optional && !declaredArgument.safeParse(null).success
-        ? z.preprocess((value) => value ?? undefined, declaredArgument).optional()
-        : declaredArgument;
+    const absent = declaredArgument.safeParse(undefined);
+    let argument = declaredArgument;
+    if (absent.success && !declaredArgument.safeParse(null).success) {
+      const nullAsAbsent = z.preprocess((value) => value ?? undefined, declaredArgument);
+      // An outer `optional()` would answer for a missing argument before its default applies.
+      argument =
+        absent.data === undefined ? nullAsAbsent.optional() : nullAsAbsent.default(absent.data);
+    }
     const description = getString(declared[key], "description");
     shape[key] = description && !argument.description ? argument.describe(description) : argument;
   }
