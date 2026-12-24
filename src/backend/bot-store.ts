@@ -387,17 +387,18 @@ export class BotStore {
       bot.providerThreads = threads;
     }
     keepMemoryToolThreads(bot, bot.memoryToolThreads);
-    if (bot.providerSeenUntil) {
-      const seen = { ...bot.providerSeenUntil };
-      delete seen[provider];
-      bot.providerSeenUntil = seen;
-    }
-    // Its new session has seen nothing, not even what was said on it before: kept across restarts.
-    if (!bot.providerFreshSessions?.includes(provider)) {
-      bot.providerFreshSessions = [...(bot.providerFreshSessions ?? []), provider];
-    }
+    markFresh(bot, provider);
     await this.#persist();
     return { ...bot };
+  }
+
+  /**
+   * The provider replaced the agent's session under the id it already had: like a new one, it has
+   * seen nothing of the conversation.
+   */
+  async markFreshSession(id: string, provider: AgentProviderId): Promise<void> {
+    markFresh(this.#requireBot(id), provider);
+    await this.#persist();
   }
 
   /** The provider's new session got its first message: from now on it has its own history. */
@@ -645,6 +646,18 @@ function migrateStoredBot(bot: StoredBot): StoredBot {
   // Only a thread can wait for its title, and only with `true`.
   if (bot.titlePending !== true || !isThread(bot)) delete migrated.titlePending;
   return migrated;
+}
+
+/** The provider's session has seen nothing, not even what was said on it: kept across restarts. */
+function markFresh(bot: StoredBot, provider: AgentProviderId): void {
+  if (bot.providerSeenUntil) {
+    const seen = { ...bot.providerSeenUntil };
+    delete seen[provider];
+    bot.providerSeenUntil = seen;
+  }
+  if (!bot.providerFreshSessions?.includes(provider)) {
+    bot.providerFreshSessions = [...(bot.providerFreshSessions ?? []), provider];
+  }
 }
 
 /** Keeps which of the agent's sessions were started with the memory tools; one it left is dropped. */

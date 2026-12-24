@@ -484,6 +484,33 @@ describe("BotStore", () => {
     expect(cleared.providerSeenUntil).not.toHaveProperty("claude");
   });
 
+  it("marks a session its provider replaced as one that has seen nothing, across a restart", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const store = new BotStore(join(root, "user-data"), join(root, "home"));
+    await store.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "gemini:auto" });
+    await store.setThreadId("chief", "gemini-thread");
+    await store.setProviderSeenUntil("chief", "gemini", "2026-12-24T10:00:00.000Z");
+    await store.setProviderSeenUntil("chief", "codex", "2026-12-24T09:00:00.000Z");
+    await store.markFreshSession("chief", "gemini");
+    await store.markFreshSession("chief", "gemini");
+
+    const reopened = new BotStore(join(root, "user-data"), join(root, "home"));
+    await reopened.initialize();
+    // The thread keeps its id: only what the provider saw is forgotten.
+    expect(reopened.find("chief")).toMatchObject({
+      threadId: "gemini-thread",
+      providerThreads: { gemini: "gemini-thread" },
+      providerFreshSessions: ["gemini"],
+      providerSeenUntil: { codex: "2026-12-24T09:00:00.000Z" },
+    });
+    expect(reopened.find("chief")?.providerSeenUntil).not.toHaveProperty("gemini");
+    await reopened.clearFreshSession("chief", "gemini");
+    expect(reopened.find("chief")).not.toHaveProperty("providerFreshSessions");
+  });
+
   it("keeps the session and records nothing on a model change within the provider", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);

@@ -50,6 +50,10 @@ export function fakeClaudeRuntime(root: string) {
     requests: [] as Array<{ method: string; params: unknown }>,
     /** When set, thread/resume fails with it. */
     resumeError: null as Error | null,
+    /** Sessions Claude no longer has: it takes their resume and fails their turns (see onTurn). */
+    missing: new Set<string>(),
+    /** Whether the client exits after such a turn, as the real one does some 60 ms later. */
+    exitsOnMissing: true,
     runtime: null as unknown as NonNullable<AgentServiceOptions["providers"]>["claude"],
   };
   state.runtime = {
@@ -80,10 +84,13 @@ export function fakeClaudeRuntime(root: string) {
               return { thread: { id: `claude-thread-${started.length}` } };
             }
             case "thread/read": {
-              const id = state.ownThreads ? threadOf(params) : state.threadId;
+              const id = (state.ownThreads && threadOf(params)) || state.threadId;
               const thread = {
                 id,
-                turns: state.readTurns.filter((turn) => [undefined, id].includes(threadOf(turn))),
+                // Claude reads a session it does not have as an empty one.
+                turns: state.readTurns.filter(
+                  (turn) => !state.missing.has(id) && [undefined, id].includes(threadOf(turn)),
+                ),
               };
               state.reads += 1;
               if (state.readGate) await state.readGate;

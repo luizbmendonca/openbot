@@ -336,6 +336,12 @@ const TOOL_JOURNAL_LIMIT = 200;
 
 const CONTEXT_COMPACTION_THRESHOLD = 0.8;
 const CONTEXT_COMPACTION_TIMEOUT_MS = 120_000;
+/**
+ * How long an agent's queue waits, after a turn found its session missing, for the client that ran
+ * the turn to exit. Claude's does, some 60 ms after the turn: a message sent to it meanwhile would
+ * be cut off with it. A client that goes on costs the queue this wait, once per lost session.
+ */
+const LOST_SESSION_EXIT_GRACE_MS = 1_000;
 
 const INITIAL_STATUS: AgentStatus = {
   phase: "idle",
@@ -709,8 +715,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #snapshots = new Map<string, ConversationSnapshot>();
   readonly #threadToBot = new Map<string, string>();
   readonly #loadedThreads = new Set<string>();
-  /** Sessions a switch back to their provider restored; one that cannot resume is replaced. */
-  readonly #restoredThreads = new Set<string>();
   readonly #pendingPrompts = new Map<RequestId, PendingPrompt>();
   readonly #itemTurns = new Map<string, string>();
   readonly #turnAssociations = new Map<string, Promise<void>>();
@@ -722,7 +726,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #drainingBots = new Set<string>();
   readonly #scheduledDrains = new Set<string>();
   readonly #drainTasks = new Map<string, Promise<void>>();
-  readonly #turnCompletions = new Set<Promise<void>>();
+  /** The turns' completions still being recorded, each with its agent. */
+  readonly #turnCompletions = new Map<Promise<void>, string>();
+  /** Agents whose queue starts nothing while their session is being dropped, by how many holds. */
+  readonly #heldDrains = new Map<string, number>();
+  /** Running turns that produced something: a part of an answer or a tool call. */
+  readonly #productiveTurns = new Set<string>();
   readonly #lastConversationSignatures = new Map<string, string>();
   readonly #contextBudgets = new Map<string, ThreadContextBudget>();
   readonly #compactingBots = new Set<string>();
@@ -1155,7 +1164,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (bot.threadId) {
         // A restored session is resumed with the current instructions before its next turn.
         this.#loadedThreads.delete(bot.threadId);
-        this.#restoredThreads.add(bot.threadId);
       }
       const messages = this.#mailbox.conversationMessages(bot.id);
       if (
@@ -1541,7 +1549,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     for (const threadId of threads) {
       this.#threadToBot.delete(threadId);
       this.#loadedThreads.delete(threadId);
-      this.#restoredThreads.delete(threadId);
       this.#forgetMemoryRoute(threadId);
       await this.#forgetProviderThread(threadId);
     }
@@ -1815,6 +1822,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const turnAssociations = [...this.#turnAssociations.values()];
     this.#turnAssociations.clear();
     this.#scheduledDrains.clear();
+    this.#productiveTurns.clear();
     this.#browser.clearControls();
     for (const runtime of Object.values(this.#providerRuntimes)) runtime.cancel?.();
     // Connections stop first (synchronously): the test reads that stopping Codex cuts off keep
@@ -1828,7 +1836,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // stores to finish writing, so stopping never leaves a state file half-replaced.
     await Promise.allSettled([
       ...turnAssociations,
-      ...this.#turnCompletions,
+      ...this.#turnCompletions.keys(),
       ...this.#drainTasks.values(),
       this.#research?.settle(),
       this.#steps?.settle(),
@@ -1903,9 +1911,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#sweepMemory(bot, snapshot, response.thread);
       return structuredClone(snapshot);
     } catch (error) {
-      // A Copilot or Gemini session the runtime no longer has (such as after a reinstall) keeps the
-      // local conversation without an error card; its next turn resumes or recreates the session.
-      if (!isLazyProvider(providerForBot(bot)) || !isMissingCopilotSession(error)) {
+      // A session the provider no longer has (such as after a reinstall) keeps the local
+      // conversation without an error card; its next turn resumes or replaces the session.
+      if (!isMissingSession(error)) {
         this.#emitError("thread_read_failed", error, botId);
       }
       const snapshot = this.#ensureSnapshot(botId, bot.threadId);
@@ -2533,22 +2541,23 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    * the thread that was dropped, or null when there was none.
    */
   async dropSession(botId: string): Promise<string | null> {
-    const bot = this.#requireExistingBot(botId);
-    if (this.#snapshots.get(botId)?.activeTurnId || this.#compactingBots.has(botId)) {
-      throw new Error("The agent is working.");
+    this.#requireExistingBot(botId);
+    const release = this.#holdDrain(botId);
+    try {
+      // What still runs of the last turn would undo the change: the start clears the fresh mark
+      // after the provider took the turn, even when the turn has already ended.
+      await this.#startsSettled(botId);
+      for (const [completion, owner] of this.#turnCompletions) {
+        if (owner === botId) await completion;
+      }
+      const bot = this.#requireExistingBot(botId);
+      if (this.#snapshots.get(botId)?.activeTurnId || this.#compactingBots.has(botId)) {
+        throw new Error("The agent is working.");
+      }
+      return bot.threadId && (await this.#loseSession(bot)) ? bot.threadId : null;
+    } finally {
+      release();
     }
-    if (!bot.threadId) return null;
-    // What was said is logged first, as before a provider switch: the transcript is made of it.
-    await this.#captureBeforeSwitch(bot);
-    this.#restoredThreads.delete(bot.threadId);
-    this.#loadedThreads.delete(bot.threadId);
-    this.#threadToBot.delete(bot.threadId);
-    this.#contextBudgets.delete(bot.threadId);
-    this.#forgetMemoryRoute(bot.threadId);
-    await this.#store.clearThreadId(botId);
-    this.#droppedSessions.set(`${providerForBot(bot)}:${botId}`, bot.threadId);
-    this.#resetConversation(botId, null);
-    return bot.threadId;
   }
 
   /**
@@ -3212,21 +3221,22 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (bot.threadId) {
       this.#threadToBot.set(bot.threadId, bot.id);
       if (!this.#loadedThreads.has(bot.threadId)) {
-        const restored = this.#restoredThreads.has(bot.threadId);
         try {
           await this.#resumeThread(bot, client);
         } catch (error) {
-          if (!restored || !isMissingSession(error)) throw error;
-          // The session a switch back restored is gone: a new one starts, and as it has seen
-          // nothing, the whole transcript goes with its first message.
-          this.#restoredThreads.delete(bot.threadId);
-          this.#threadToBot.delete(bot.threadId);
-          this.#forgetMemoryRoute(bot.threadId);
+          if (!isMissingSession(error)) throw error;
+          // The agent moved to another provider, or was deleted, while it was asked: what it has
+          // now is not the session that is gone.
+          if (this.#store.find(bot.id)?.threadId !== bot.threadId) throw error;
+          // The session is gone: a new one starts, and as it has seen nothing, the whole
+          // transcript goes with its first message. The conversation on screen stays.
+          this.#forgetThread(bot.threadId);
+          const snapshot = this.#snapshots.get(bot.id);
+          if (snapshot?.threadId === bot.threadId) snapshot.threadId = null;
           // clearThreadId marks the provider's session fresh, also across a restart.
           const cleared = await this.#store.clearThreadId(bot.id);
           return this.#ensureThread(cleared, client, bot.threadId);
         }
-        this.#restoredThreads.delete(bot.threadId);
       }
       return bot.threadId;
     }
@@ -3363,6 +3373,58 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#memoryRoutes.delete(threadId);
   }
 
+  /** Forgets what this session holds of a provider session the agent no longer has. */
+  #forgetThread(threadId: string): void {
+    this.#loadedThreads.delete(threadId);
+    this.#threadToBot.delete(threadId);
+    this.#contextBudgets.delete(threadId);
+    this.#forgetMemoryRoute(threadId);
+  }
+
+  /**
+   * Gives up the agent's session on its current provider: the next turn opens a new one, which
+   * gets the transcript of the conversation. False when the agent has another session by now. Its
+   * drains must be held, and its last start over (`#startsSettled`).
+   */
+  async #loseSession(bot: BotSummary): Promise<boolean> {
+    const { threadId } = bot;
+    // What was said is logged first, as before a provider switch: the transcript is made of it.
+    await this.#captureBeforeSwitch(bot);
+    if (!threadId || this.#store.find(bot.id)?.threadId !== threadId) return false;
+    this.#forgetThread(threadId);
+    await this.#store.clearThreadId(bot.id);
+    this.#droppedSessions.set(`${providerForBot(bot)}:${bot.id}`, threadId);
+    this.#resetConversation(bot.id, null);
+    return true;
+  }
+
+  /**
+   * After a turn that failed because the provider no longer has the agent's session. That message
+   * shows as failed and is not sent again; the next one goes on in a new session.
+   */
+  async #dropMissingSession(
+    botId: string,
+    threadId: string,
+    client: AgentClient | null,
+    release: () => void,
+  ): Promise<void> {
+    try {
+      // The start of that turn may still be clearing the mark that brings the transcript.
+      await this.#startsSettled(botId);
+      const bot = this.#store.find(botId);
+      if (bot?.threadId === threadId) await this.#loseSession(bot);
+    } finally {
+      if (client && this.#clients.get(client.provider) === client) {
+        const timer = setTimeout(release, LOST_SESSION_EXIT_GRACE_MS);
+        timer.unref?.();
+        client.once("exit", () => {
+          clearTimeout(timer);
+          release();
+        });
+      } else release();
+    }
+  }
+
   async #resumeThread(bot: BotSummary, client: AgentClient): Promise<void> {
     if (!bot.threadId) return;
     const memoryServers = await this.#memoryServers(bot, client);
@@ -3412,6 +3474,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const sessionId = getString(replaced, "sessionId");
     const previousSessionId = getString(replaced, "previousSessionId");
     if (sessionId && previousSessionId) {
+      // The new session has seen nothing: its first message carries the transcript.
+      await this.#store.markFreshSession(bot.id, client.provider);
       this.#memory.sessionReplaced(bot.id, sessionId, previousSessionId);
     } else {
       this.#memory.sessionResumed(bot.id, bot.threadId);
@@ -3473,6 +3537,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           const call = request.params;
           // Memory keeps an agent's own calls only: a setup session's thread is no agent's.
           const callerBotId = this.#threadToBot.get(call.threadId);
+          if (callerBotId) this.#noteProduced(call.turnId);
           if (callerBotId && this.#memorySearch && isMemoryToolCall(call)) {
             // A memory tool reads the record of the agent whose turn called it, whatever its
             // arguments say, and always gets an answer: memory never fails a turn.
@@ -3703,7 +3768,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#status.phase !== "ready" ||
       this.#drainingBots.has(botId) ||
       this.#scheduledDrains.has(botId) ||
-      this.#compactingBots.has(botId)
+      this.#compactingBots.has(botId) ||
+      this.#heldDrains.has(botId)
     ) {
       return;
     }
@@ -3718,11 +3784,41 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     });
   }
 
+  /** Keeps the agent's queue from starting anything until the returned release is called. */
+  #holdDrain(botId: string): () => void {
+    this.#heldDrains.set(botId, (this.#heldDrains.get(botId) ?? 0) + 1);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      const others = (this.#heldDrains.get(botId) ?? 1) - 1;
+      if (others > 0) {
+        this.#heldDrains.set(botId, others);
+        return;
+      }
+      this.#heldDrains.delete(botId);
+      this.#scheduleDrain(botId);
+    };
+  }
+
+  /**
+   * Settles once no start of this agent is in flight. A start goes on after the provider took the
+   * turn (it records it as running, then clears the fresh mark), also when the turn ended before.
+   */
+  async #startsSettled(botId: string): Promise<void> {
+    for (;;) {
+      const task = this.#drainTasks.get(botId);
+      if (!task) return;
+      await task.catch(() => undefined);
+    }
+  }
+
   async #drainBot(botId: string): Promise<void> {
     if (
       this.#stopping ||
       this.#drainingBots.has(botId) ||
       this.#compactingBots.has(botId) ||
+      this.#heldDrains.has(botId) ||
       this.#status.phase !== "ready"
     )
       return;
@@ -3937,6 +4033,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         );
         return;
       }
+      // The provider let go of a session it had open: the next message resumes it, or replaces it
+      // when it is really gone.
+      const threadId = this.#store.find(delivery.recipientBotId)?.threadId;
+      if (threadId && isMissingSession(error)) this.#loadedThreads.delete(threadId);
       const ended = await this.#markTerminal(
         delivery.id,
         "failed",
@@ -4499,6 +4599,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         // The provider's own tools go to memory only: the screen and #itemTurns, which tells the
         // turn of a message, know nothing of them.
         this.#memory.nativeTool(botId, turnId, item, notification.method === "item/completed");
+        // The adapters end every turn with an answer item, empty when nothing was said.
+        if (item.type !== "userMessage" && (item.type !== "agentMessage" || item.text)) {
+          this.#noteProduced(turnId);
+        }
         const itemId = getString(item, "id");
         if (item.type === "contextCompaction") {
           if (notification.method === "item/completed") {
@@ -4529,6 +4633,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const delta = getString(params, "delta");
         if (!turnId || !itemId || delta === null) return;
         this.#itemTurns.set(itemId, turnId);
+        if (delta) this.#noteProduced(turnId);
         const snapshot = this.#ensureSnapshot(botId, threadId);
         let message = snapshot.messages.find((candidate) => candidate.id === itemId);
         if (!message) {
@@ -4569,13 +4674,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#memory.turnEnded(botId, turnId, status);
         if (this.#contextBudgets.get(threadId)?.compactionTurnId === turnId) {
           this.#turnErrors.delete(turnId);
+          this.#productiveTurns.delete(turnId);
           this.#finishContextCompaction(botId, threadId, status);
           return;
         }
         const completion = this.#completeTurn(botId, threadId, turnId, status).catch((error) =>
           this.#emitError("turn_completion_failed", error, botId),
         );
-        this.#turnCompletions.add(completion);
+        this.#turnCompletions.set(completion, botId);
         void completion.finally(() => this.#turnCompletions.delete(completion));
         return;
       }
@@ -4636,6 +4742,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
   }
 
+  /** Read and forgotten when the turn ends; what comes after that belongs to no turn. */
+  #noteProduced(turnId: string): void {
+    if (!this.#finishedTurns.has(turnId)) this.#productiveTurns.add(turnId);
+  }
+
   #rememberFinishedTurn(turnId: string): void {
     this.#finishedTurns.add(turnId);
     // Only a recent completion can race its own start; keep the set small.
@@ -4646,6 +4757,31 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   async #completeTurn(
+    botId: string,
+    threadId: string,
+    turnId: string,
+    status: string,
+  ): Promise<void> {
+    const produced = this.#productiveTurns.delete(turnId);
+    // Claude takes the resume and the message of a session it no longer has: the loss shows only
+    // here, as a failed turn that produced nothing.
+    const message = this.#turnErrors.get(turnId)?.message;
+    if (status !== "failed" || produced || !message || !isMissingClaudeSession(message)) {
+      return this.#recordCompletion(botId, threadId, turnId, status);
+    }
+    // Both before anything is awaited: the queue must not go on yet, and the client that ran the
+    // turn may exit right after it.
+    const release = this.#holdDrain(botId);
+    const bot = this.#store.find(botId);
+    const client = bot ? this.#clientForBot(bot) : null;
+    try {
+      await this.#recordCompletion(botId, threadId, turnId, status);
+    } finally {
+      await this.#dropMissingSession(botId, threadId, client, release);
+    }
+  }
+
+  async #recordCompletion(
     botId: string,
     threadId: string,
     turnId: string,
@@ -4878,6 +5014,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const bot = this.#store.list().find((candidate) => candidate.id === snapshot.botId);
       if (!bot || providerForBot(bot) !== provider) continue;
       snapshot.activeTurnId = null;
+      this.#productiveTurns.delete(turnId);
       this.#memory.nativeToolsEnded(snapshot.botId, turnId);
       for (const message of snapshot.messages) {
         if (this.#itemTurns.get(message.id) !== turnId || message.status !== "streaming") continue;
@@ -5432,12 +5569,12 @@ function providerFailureStatus(
 
 /**
  * A provider's answer that the session (thread, conversation) asked for no longer exists: the
- * Copilot and ACP wordings, Codex's missing thread or rollout, and a thread, session or
+ * Copilot and ACP wordings, Claude's, Codex's missing thread or rollout, and a thread, session or
  * conversation named as not found. Any other failure, such as a model or a file that is not found,
  * keeps the stored session.
  */
 function isMissingSession(error: unknown): boolean {
-  if (isMissingCopilotSession(error)) return true;
+  if (isMissingCopilotSession(error) || isMissingClaudeSession(error)) return true;
   const message = error instanceof Error ? error.message : String(error);
   return (
     /\bno rollout found\b/i.test(message) ||
@@ -5455,6 +5592,12 @@ function isMissingSession(error: unknown): boolean {
 function isMissingCopilotSession(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /session not found|No previous sessions found|Invalid session identifier/i.test(message);
+}
+
+/** How Claude Code ends a query that resumes a session it does not have, before any model call. */
+function isMissingClaudeSession(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /\bNo conversation found with session ID\b/i.test(message);
 }
 
 function isRequestTimeout(error: unknown, method: string): boolean {

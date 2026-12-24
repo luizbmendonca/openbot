@@ -63,6 +63,8 @@ export interface ScriptedTurn {
   answer?: string;
   /** The turn makes its calls and stays running until it is interrupted. */
   hold?: boolean;
+  /** Claude only: the turn fails with this error after its calls, and its `answer` if it has one. */
+  fails?: string;
 }
 
 /** What a session was opened with. */
@@ -84,6 +86,8 @@ export interface MemoryProvider {
   provider: AgentProvider;
   /** The fake ACP agent behind Gemini, for what only an ACP agent does. */
   acp?: FakeAcpAgent;
+  /** The fake runtime behind Claude, for what only Claude does. */
+  claude?: ReturnType<typeof fakeClaudeRuntime>;
   model: AgentModelId;
   options: AgentServiceOptions;
   native: NativeTelling;
@@ -240,7 +244,14 @@ function claude(root: string): MemoryProvider {
   fake.onTurn = async (turnId, params) => {
     const client = fake.client;
     const { threadId, input, clientUserMessageId } = params as Record<string, unknown>;
-    const step = stepFor(scripts, turnText(params));
+    // What the real CLI was seen to do with a session it does not have: the turn fails with this
+    // sentence before any model call, and the client exits a moment later.
+    const lost = fake.missing.has(String(threadId))
+      ? `No conversation found with session ID: ${threadId}`
+      : null;
+    const step: ScriptedTurn = lost
+      ? { when: "", fails: lost }
+      : stepFor(scripts, turnText(params));
     const items: unknown[] = [
       { type: "userMessage", id: `user-${turnId}`, clientId: clientUserMessageId, content: input },
     ];
@@ -289,8 +300,23 @@ function claude(root: string): MemoryProvider {
     const item = {
       id: `${turnId}:assistant`,
       type: "agentMessage",
-      text: step.answer ?? DEFAULT_ANSWER,
+      text: step.answer ?? (step.fails ? "" : DEFAULT_ANSWER),
     };
+    if (step.fails) {
+      turn.status = "failed";
+      for (const [method, more] of [
+        ["item/completed", { turnId, item }],
+        ["error", { turnId, message: step.fails }],
+        ["turn/completed", { turn: { id: turnId, status: "failed" } }],
+      ] as const) {
+        client?.emit("notification", { method, params: { threadId, ...more } });
+      }
+      if (lost && fake.exitsOnMissing) {
+        const error = new Error(`Claude Code returned an error result: ${lost}`);
+        setTimeout(() => client?.emit("exit", error), 60);
+      }
+      return;
+    }
     turn.status = "completed";
     items.push(item);
     client?.emit("notification", { method: "item/completed", params: { threadId, turnId, item } });
@@ -301,6 +327,7 @@ function claude(root: string): MemoryProvider {
   };
   return {
     provider: "claude",
+    claude: fake,
     model: "claude-opus-5",
     options: { providers: { claude: fake.runtime } },
     native: {
