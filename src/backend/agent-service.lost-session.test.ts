@@ -9,6 +9,7 @@ import { waitFor } from "./testing/agent-service-fakes";
 import { FakeCopilotSdk } from "./testing/copilot-sdk-fake";
 import { type Bastion, MemoryBench } from "./testing/memory-bench";
 import type { MemoryProvider } from "./testing/memory-providers";
+import { screenAtRest } from "./testing/screen";
 
 /**
  * A provider can lose the session of an agent: it was reinstalled, its files were removed, the
@@ -458,6 +459,10 @@ describe.sequential("a session that its provider refuses to resume", () => {
         await waitFor(() => !bastion.store.find(botId));
         open();
         await deleted;
+        // How its message ended is the last thing the screen is told of the thread.
+        await waitFor(
+          () => bastion.shown(botId)?.messages.at(-1)?.delivery?.status === "interrupted",
+        );
         const told = bastion.events.length;
         await pause(150);
         expect(rejected).toEqual([]);
@@ -582,6 +587,7 @@ describe.sequential("a session that its provider refuses to resume", () => {
     await bastion.turn(botId, NEXT, { answer: "WOMBAT." });
     const replacing = threadOf(bastion, botId);
     expect(replacing).not.toBe(lost);
+    await screenAtRest(bastion, botId);
     expect(bastion.shown(botId)?.threadId).toBe(replacing);
     expectTranscript((await provider.turnTexts()).at(-1), NEXT);
     expect(shownTexts(bastion, botId)).toEqual([FIRST, ANSWER, NEXT, "WOMBAT."]);
@@ -700,6 +706,7 @@ describe.sequential("a Claude session that is gone, which shows only as a failed
       expect(sent).toHaveLength(3);
       expectTranscript(sent[2], NEXT);
       expect(sent[2]).not.toContain("Are you there?");
+      await screenAtRest(bastion, botId);
       expect(shownTexts(bastion, botId)).toEqual([
         FIRST,
         ANSWER,
@@ -802,7 +809,10 @@ describe.sequential("dropping a Claude session that is gone", () => {
     const after = globalThis.setTimeout;
     let waits = 0;
     vi.spyOn(globalThis, "setTimeout").mockImplementation(((work: () => void, ms?: number) => {
-      const waiting = new Error().stack?.includes("#dropMissingSession");
+      const stack = new Error().stack;
+      // However the screen is told, the queue does not wait for that.
+      const waiting =
+        stack?.includes("#dropMissingSession") && !stack.includes("#emitConversation");
       if (waiting) waits += 1;
       return after(work, waiting ? 600_000 : ms);
     }) as typeof setTimeout);
@@ -1023,6 +1033,10 @@ describe.sequential("dropSession", () => {
     const lost = threadOf(bastion);
     await bastion.turn("chief", "Thank you");
     expect(await dropped).toBe(lost);
+    // The screen shows the conversation without a session, with the turn that ended in it.
+    await waitFor(
+      () => bastion.shown("chief")?.threadId === null && shownTexts(bastion).includes("Thank you"),
+    );
     await pause(120);
     // What was still being recorded did not put the dropped session back on the conversation.
     expect(bastion.shown("chief")?.threadId).toBeNull();

@@ -22,6 +22,7 @@ import {
   type ScriptedCall,
   type ScriptedTelling,
 } from "./testing/memory-providers";
+import { runningTurn, screenAtRest } from "./testing/screen";
 
 /**
  * What a provider's own tools were asked and returned, recorded by a real AgentService over the
@@ -194,7 +195,7 @@ describe.sequential("AgentService native tools in memory", () => {
       });
       await bastion.agents.sendMessage({ botId: "chief", text: "Keep going" });
       await waitFor(async () => (await provider.answers()).length === 1);
-      const turnId = bastion.shown("chief")?.activeTurnId ?? "";
+      const turnId = await runningTurn(bastion, "chief");
       await bastion.agents.interrupt("chief", turnId);
       await waitFor(() => !bastion.shown("chief")?.activeTurnId);
       const record = await recordAfterStop(bastion);
@@ -209,6 +210,7 @@ describe.sequential("AgentService native tools in memory", () => {
       const plain = [listAgents, search("nothing yet")];
       await bastion.agent("chief");
       await bastion.turn("chief", "Without", { calls: plain, answer: "Done." });
+      await screenAtRest(bastion, "chief");
       const without = said(bastion);
       await bastion.turn("chief", "Without", {
         calls: [
@@ -218,6 +220,7 @@ describe.sequential("AgentService native tools in memory", () => {
         ],
         answer: "Done.",
       });
+      await screenAtRest(bastion, "chief");
       const both = said(bastion);
       expect(both?.slice(0, without?.length)).toEqual(without);
       expect(both?.slice(without?.length)).toEqual(without);
@@ -292,6 +295,7 @@ describe.sequential("AgentService native tools in memory", () => {
       });
       await waitFor(() => bastion.errors().includes(MEMORY_UNAVAILABLE_CODE));
       expect(memoryErrors(bastion)).toEqual([MEMORY_UNAVAILABLE_CODE]);
+      await screenAtRest(bastion, "chief");
       expect(said(bastion)?.at(-1)?.text).toBe("Read.");
       const errors = bastion.events.filter((event) => event.type === "error");
       expect(JSON.stringify([warned.mock.calls, errors])).not.toContain("PRIVATE-WORD");

@@ -19,6 +19,7 @@ import {
   type MemoryProvider,
   type ScriptedCall,
 } from "./testing/memory-providers";
+import { screenAtRest } from "./testing/screen";
 
 /**
  * A Codex session keeps the tools it was started with. One that was started without the memory
@@ -111,6 +112,7 @@ describe.sequential("a Codex session that was started without the memory tools",
       expect(bastion.store.find("chief")?.threadId).toBe(threadId);
       const turnId = `turn-${run + 1}`;
       const line = { id: `memory-lookup-${turnId}`, turnId, text: "Consulted memory" };
+      await screenAtRest(bastion, "chief");
       expect(lookupLines(bastion.shown("chief")?.messages).at(-1)).toMatchObject(line);
       const { messages } = await bastion.agents.readConversation("chief");
       expect(lookupLines(messages)).toHaveLength(run);
@@ -191,6 +193,7 @@ describe.sequential("a Codex session that was started without the memory tools",
     const [first, second] = await givenServers();
     expect(first).not.toBeNull();
     expect(second).toEqual(first);
+    await screenAtRest(bastion, "chief");
     expect(lookupLines(bastion.shown("chief")?.messages).map(({ text }) => text)).toEqual([
       "Consulted memory",
       "Consulted memory (2 lookups)",
@@ -302,6 +305,7 @@ describe.sequential("a Codex session that was started without the memory tools",
     expect(answers[3]?.text).toBe("unsupported call: mcp__bastion_memoryforget");
     expect(answers[4]?.text).toBe("unsupported call: bastion_memorysearch");
     // What was refused before the record was read is no lookup.
+    await screenAtRest(bastion, "chief");
     expect(lookupLines(bastion.shown("chief")?.messages)).toMatchObject([
       { text: "Consulted memory (2 lookups)" },
     ]);
@@ -319,6 +323,7 @@ describe.sequential("a Codex session that was started without the memory tools",
       success: false,
       text: "unsupported call: mcp__bastion_memorysearch",
     });
+    await screenAtRest(bastion, "chief");
     expect(lookupLines(bastion.shown("chief")?.messages)).toEqual([]);
   });
 
@@ -427,6 +432,7 @@ describe.sequential("when the bridge fails", () => {
     await bastion.turn("chief", "Go on", { calls: [bridged("WOMBAT")], answer: "Gone on." });
     await bastion.agents.updateBot({ botId: "chief", description: "Be brief." });
     await bastion.turn("chief", "And on", { answer: "Still here." });
+    await screenAtRest(bastion, "chief");
     expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("Still here.");
     expect(await givenServers()).toEqual([null, null]);
     expect(warnings(bastion)).toEqual([WARNING]);
@@ -461,6 +467,7 @@ describe.sequential("when the bridge fails", () => {
       await bastion.turn("chief", text, { calls: [bridged("WOMBAT")], answer: "Gone on." });
     }
     expect(await lastAnswer()).toMatchObject({ success: false });
+    await screenAtRest(bastion, "chief");
     expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("Gone on.");
     expect(lookupLines(bastion.shown("chief")?.messages)).toEqual([]);
     expect(warnings(bastion)).toEqual([WARNING]);
@@ -524,6 +531,7 @@ describe.sequential("when the bridge fails", () => {
     process.env.OPENBOT_FAKE_OWN_MCP_SERVER = "bastion_memory";
     const bastion = await bench.start(codex);
     await bastion.turn("chief", "Go on", { answer: "Gone on." });
+    await screenAtRest(bastion, "chief");
     expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("Gone on.");
     expect(bastion.store.find("chief")?.threadId).toBe(threadId);
     expect((await givenServers()).map((server) => server !== null)).toEqual([true, false]);

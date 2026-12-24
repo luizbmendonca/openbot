@@ -19,8 +19,10 @@ import {
   conversationLogText,
   lateMemoryNamespace,
   MEMORY_PROVIDERS,
+  type MemoryProvider,
   type ScriptedCall,
 } from "./testing/memory-providers";
+import { runningTurn, screenAtRest } from "./testing/screen";
 
 /**
  * The memory tools in a real AgentService over the four provider fakes: who gets them, what they
@@ -61,6 +63,23 @@ const lastAnswer = async (bastion: Bastion) => (await bastion.provider.answers()
 async function blockRecord(botId: string): Promise<void> {
   await mkdir(join(bench.userData, "memory"), { recursive: true });
   await writeFile(join(bench.userData, "memory", botId), "not a folder");
+}
+
+/**
+ * Claude's adapter tells that a turn started before anything of it. The fake does not: Bastion then
+ * shows the turn as running only once its start is on disk, and on a slow one that comes after the
+ * turn's first call.
+ */
+function turnsToldFirst(claude: NonNullable<MemoryProvider["claude"]>): void {
+  const play = claude.onTurn;
+  claude.onTurn = async (turnId, params) => {
+    const { threadId } = params as { threadId: string };
+    claude.client?.emit("notification", {
+      method: "turn/started",
+      params: { threadId, turn: { id: turnId, status: "inProgress" } },
+    });
+    await play?.(turnId, params);
+  };
 }
 
 describe.sequential("AgentService memory tools", () => {
@@ -168,6 +187,7 @@ describe.sequential("AgentService memory tools", () => {
 
     it("shows one line per turn while it runs, and shows it again after a re-read and a restart", async () => {
       const provider = await bench.provider(name);
+      if (provider.claude) turnsToldFirst(provider.claude);
       // The real clock, which dates the messages too: a line sorts among them by its time.
       const bastion = await bench.start(provider, { timeZone: ZONE });
       await bastion.agent("chief");
@@ -178,6 +198,7 @@ describe.sequential("AgentService memory tools", () => {
         answer: "Thrice.",
       });
 
+      await screenAtRest(bastion, "chief");
       // While each turn ran, the line stood after the person's message, before the answer came.
       const running = bastion.events.flatMap((event) =>
         event.type === "conversation" && event.snapshot.activeTurnId
@@ -344,6 +365,7 @@ describe.sequential("AgentService memory tools", () => {
         { text: MEMORY_TOOL_UNAVAILABLE_TEXT, success: false },
         { text: MEMORY_TOOL_UNAVAILABLE_TEXT, success: false },
       ]);
+      await screenAtRest(bastion, "chief");
       expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("I could not check.");
       // Memory was not consulted: no line said so, not even for a moment.
       const everShown = bastion.events.flatMap((event) =>
@@ -410,6 +432,8 @@ describe.sequential("AgentService memory tools", () => {
       { id: "memory-lookup-turn-1", turnId: "turn-1", text: "Consulted memory" },
     ]);
     expect(sent.deliveries).toHaveLength(1);
+    // The screen has the turn before it is stopped: what it shows next is the end of it.
+    expect(await runningTurn(bastion, "chief")).toBe("turn-1");
     await bastion.agents.interrupt("chief", "turn-1");
     await waitFor(() => !bastion.shown("chief")?.activeTurnId);
     expect(lookupLines(bastion.shown("chief")?.messages)).toHaveLength(1);

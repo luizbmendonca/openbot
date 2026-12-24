@@ -43,6 +43,7 @@ import {
 } from "./testing/agent-service-fakes";
 import { copilotEvent } from "./testing/copilot-sdk-fake";
 import { memoryOffService } from "./testing/memory-off-service";
+import { screenAtRest } from "./testing/screen";
 import { WorkflowService } from "./workflow-service";
 import { WorkflowStepConversations } from "./workflow-step-conversations";
 import { WorkflowStore } from "./workflow-store";
@@ -1808,6 +1809,7 @@ describe.sequential("AgentService memory capture", () => {
       await ended(agents, "scout", scout.deliveries[0]?.id);
 
       // The turns ran the same for both: on screen, in the queue and at the provider.
+      for (const botId of ["chief", "inbox-manager"]) await screenAtRest({ agents, events }, botId);
       expect(shown(events, "chief")).toEqual([
         { author: "user", text: "PRIVATE-FIRST", status: "completed" },
         { author: "assistant", text: "Still answering", status: "completed" },
@@ -1928,6 +1930,7 @@ describe.sequential("AgentService memory capture", () => {
       expect(given("request-1")).toMatchObject({ success: true });
       expect(JSON.stringify(given("request-1"))).toContain("chief");
       expect(JSON.stringify(given("prompt-1"))).toContain("PRIVATE-ANSWER");
+      await screenAtRest({ agents, events }, "chief");
       expect(shown(events, "chief")).toEqual([
         { author: "user", text: "PRIVATE-REQUEST", status: "completed" },
         { author: "assistant", text: "PRIVATE-REPLY", status: "completed" },
@@ -1970,6 +1973,7 @@ describe.sequential("AgentService memory capture", () => {
       expect(listed).toMatchObject({ resultType: "success" });
       expect((listed as { textResultForLlm: string }).textResultForLlm).toContain('"id":"chief"');
       await expect(answer).resolves.toEqual({ answer: "PRIVATE-ANSWER", wasFreeform: false });
+      await screenAtRest({ agents, events }, "chief");
       expect(shown(events, "chief")).toEqual([
         { author: "user", text: "PRIVATE-REQUEST", status: "completed" },
         { author: "assistant", text: "PRIVATE-REPLY", status: "completed" },
@@ -2011,6 +2015,7 @@ describe.sequential("AgentService memory capture", () => {
         '"id":"chief"',
       );
       expect(JSON.stringify(answered)).toContain("PRIVATE-ANSWER");
+      await screenAtRest({ agents, events }, "chief");
       expect(shown(events, "chief")).toEqual([
         { author: "user", text: "PRIVATE-REQUEST", status: "completed" },
         { author: "assistant", text: "PRIVATE-REPLY", status: "completed" },

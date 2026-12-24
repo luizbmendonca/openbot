@@ -41,6 +41,7 @@ import {
   type ScriptedCall,
   type ScriptedTurn,
 } from "./testing/memory-providers";
+import { runningTurn, screenAtRest } from "./testing/screen";
 
 /**
  * The notebook in a real AgentService over the four provider fakes: what the person asks to
@@ -359,6 +360,7 @@ describe.sequential("the notebook", () => {
       const [, unavailable, found] = await provider.answers();
       expect(unavailable).toEqual({ success: false, text: NOTEBOOK_TOOL_UNAVAILABLE_TEXT });
       expect(found?.text).toContain(REMEMBER);
+      await screenAtRest(bastion, "chief");
       expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("Sigo.");
     });
   });
@@ -687,7 +689,7 @@ describe.sequential("the notebook", () => {
     await provider.script({ when: REMEMBER, calls: [CEILING], hold: true });
     await bastion.agents.sendMessage({ botId: "chief", text: REMEMBER });
     await waitFor(async () => (await provider.answers()).length === 1);
-    await bastion.agents.interrupt("chief", bastion.shown("chief")?.activeTurnId ?? "");
+    await bastion.agents.interrupt("chief", await runningTurn(bastion, "chief"));
     await waitFor(
       () => bastion.agents.listQueue("chief").deliveries.at(-1)?.status === "interrupted",
     );
@@ -880,6 +882,7 @@ describe.sequential("a Codex session older than the notebook", () => {
           text: expect.stringContaining(`Noted: n${run} decision`),
         });
         expect(bastion.store.find("chief")?.threadId).toBe(threadId);
+        await screenAtRest(bastion, "chief");
         expect(lookupLines(bastion.shown("chief")?.messages)).toEqual([]);
         const { messages } = await bastion.agents.readConversation("chief");
         expect(lookupLines(messages)).toEqual([]);
@@ -1175,6 +1178,7 @@ describe.sequential("when the bridge cannot give the notebook", () => {
     process.env.OPENBOT_FAKE_OWN_MCP_SERVER = "bastion_notebook";
     const bastion = await start(codex);
     await bastion.turn("chief", "Siga", { answer: "Sigo." });
+    await screenAtRest(bastion, "chief");
     expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("Sigo.");
     expect(bastion.store.find("chief")?.threadId).toBe(threadId);
     expect((await givenServers()).map((servers) => Object.keys(servers))).toEqual([

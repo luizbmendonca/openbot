@@ -37,6 +37,7 @@ import {
 } from "./testing/agent-service-fakes";
 import { copilotEvent, FAKE_COPILOT_MODELS, type FakeCopilotSdk } from "./testing/copilot-sdk-fake";
 import { memoryOffService } from "./testing/memory-off-service";
+import { screenAtRest } from "./testing/screen";
 import { WorkflowService } from "./workflow-service";
 import { WorkflowStepConversations } from "./workflow-step-conversations";
 import { WorkflowStore } from "./workflow-store";
@@ -512,12 +513,17 @@ describe.sequential("AgentService", () => {
       botId: "chief",
       description: "Review supplier contracts. Always point out the penalty clause.",
     });
-    const lineEvent = events.findLast((event) => event.type === "conversation");
     const updateLines = (messages: Array<{ itemType?: string; text: string; createdAt: string }>) =>
       messages.filter((message) => message.itemType === "instructionsUpdated");
-    expect(
-      lineEvent?.type === "conversation" ? updateLines(lineEvent.snapshot.messages) : [],
-    ).toEqual([expect.objectContaining({ text: "Instructions updated", author: "system" })]);
+    const shownLines = () => {
+      const lineEvent = events.findLast((event) => event.type === "conversation");
+      return lineEvent?.type === "conversation" ? updateLines(lineEvent.snapshot.messages) : [];
+    };
+    // The edit alone brings the line to the screen: nothing reads the conversation before that.
+    await waitFor(() => shownLines().length > 0);
+    expect(shownLines()).toEqual([
+      expect.objectContaining({ text: "Instructions updated", author: "system" }),
+    ]);
     const conversation = await service.readConversation("chief");
     expect(updateLines(conversation.messages)).toHaveLength(1);
     expect(updateLines(conversation.messages)[0]?.createdAt).toBe(
@@ -3469,6 +3475,27 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     expect(events).toContainEqual(
       expect.objectContaining({ type: "turn-completed", botId: "chief", status: "interrupted" }),
     );
+    // The delivery is not settled before the history is read, and is no longer shown as working.
+    expect(service.listQueue("chief").deliveries[0]).toMatchObject({
+      status: "running",
+      awaitingRecovery: true,
+    });
+    expect(events).toContainEqual({
+      type: "queue-changed",
+      snapshot: expect.objectContaining({
+        deliveries: [expect.objectContaining({ id: deliveryId, awaitingRecovery: true })],
+      }),
+    });
+    expect(results).toEqual([]);
+    expect(copilot.sdks).toHaveLength(1);
+    // The screen has it too while the restart is still held: nothing else ended the turn there.
+    await waitFor(() =>
+      events.some(
+        (event) =>
+          event.type === "conversation" &&
+          event.snapshot.messages.some((message) => message.status === "interrupted"),
+      ),
+    );
     expect(events).toContainEqual(
       expect.objectContaining({
         type: "conversation",
@@ -3484,17 +3511,6 @@ describe.sequential("AgentService with GitHub Copilot", () => {
         }),
       }),
     );
-    // The delivery is not settled before the history is read, and is no longer shown as working.
-    expect(service.listQueue("chief").deliveries[0]).toMatchObject({
-      status: "running",
-      awaitingRecovery: true,
-    });
-    expect(events).toContainEqual({
-      type: "queue-changed",
-      snapshot: expect.objectContaining({
-        deliveries: [expect.objectContaining({ id: deliveryId, awaitingRecovery: true })],
-      }),
-    });
     expect(results).toEqual([]);
     expect(copilot.sdks).toHaveLength(1);
 
@@ -3573,6 +3589,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     const sent = copilot.sdks.flatMap((candidate) => candidate.sessions.flatMap((s) => s.sent));
     expect(sent.filter((options) => options.prompt.includes("Answer the routine"))).toHaveLength(1);
     // The recovered reply replaces the stopped partial one on screen, without a reread.
+    await screenAtRest({ agents: service, events }, "chief");
     const shown = events.filter((event) => event.type === "conversation").at(-1);
     if (shown?.type !== "conversation") throw new Error("No conversation was emitted.");
     const replies = shown.snapshot.messages.filter((message) => message.author === "assistant");
@@ -4585,6 +4602,8 @@ describe.sequential("AgentService fallback model", () => {
         },
       },
     });
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
     await service.initialize();
     await store.getOrCreate("chief");
     await store.getOrCreate("scout", "Scout");
@@ -4628,7 +4647,7 @@ describe.sequential("AgentService fallback model", () => {
         service?.listQueue("chief").deliveries.find((delivery) => delivery.id === deliveryId)
           ?.status === "failed",
     );
-    return { service, copilot, claude, control, deliveryId, session, agentMessageId };
+    return { service, copilot, claude, control, deliveryId, session, agentMessageId, events };
   }
 
   it("keeps the resend offer when the fallback provider fails to start, and resends exactly once", async () => {
@@ -4690,8 +4709,11 @@ describe.sequential("AgentService fallback model", () => {
   });
 
   it("keeps the conversation through the fallback switch, live and after a reload", async () => {
-    const { service, claude } = await failCopilotReply();
+    const { service, claude, events: told } = await failCopilotReply();
     await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");
+    // The offer stands while the end of the failed turn is still being written, and the person is
+    // told of it only after that: the switch comes once the turn is over.
+    await waitFor(() => told.some((event) => event.type === "turn-completed"));
     const before = await service.readConversation("chief");
     expect(before.messages.some((message) => message.text === "Long task")).toBe(true);
     const events: AgentEvent[] = [];
@@ -4703,6 +4725,10 @@ describe.sequential("AgentService fallback model", () => {
 
     await service.switchToFallback("chief");
     // The renderer ignores older revisions: the rebuilt conversation must come after the old one.
+    await waitFor(() => {
+      const last = conversationEvents().at(-1);
+      return last?.threadId === null && last.revision > before.revision;
+    });
     const switched = conversationEvents().at(-1);
     expect(switched?.revision).toBeGreaterThan(before.revision);
     expect(switched?.threadId).toBeNull();
@@ -4738,6 +4764,7 @@ describe.sequential("AgentService fallback model", () => {
         "completed",
     );
 
+    await screenAtRest({ agents: service, events }, "chief");
     // Live: every emitted snapshot is newer than the last, and the latest shows the reply.
     const revisions = conversationEvents().map((snapshot) => snapshot.revision);
     expect(revisions).toEqual([...revisions].sort((left, right) => left - right));

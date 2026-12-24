@@ -7,6 +7,7 @@ import { systemTimeZone } from "./memory/clock";
 import { fakeClaudeRuntime, waitFor } from "./testing/agent-service-fakes";
 import { attachHelpers, type Bastion, MemoryBench, runWorkflowStep } from "./testing/memory-bench";
 import { conversationLogText, MEMORY_PROVIDERS } from "./testing/memory-providers";
+import { screenAtRest } from "./testing/screen";
 
 /**
  * What tells an agent the time and that it has a memory, in a real AgentService over the four
@@ -121,6 +122,7 @@ describe.sequential("AgentService clock line and standing paragraph", () => {
       }
 
       // Neither shows, and neither is what anybody said.
+      for (const botId of ["chief", "sales", thread]) await screenAtRest(bastion, botId);
       const seen = everShown(bastion);
       expect(seen).toContain("Weekly numbers");
       for (const botId of ["chief", "sales", thread]) {
@@ -181,6 +183,7 @@ describe.sequential("AgentService clock line and standing paragraph", () => {
         "completed",
         "completed",
       ]);
+      await screenAtRest(bastion, "chief");
       expect(everShown(bastion)).not.toContain("Bastion clock");
       await bastion.agents.stop();
       const log = await conversationLogText(bench.userData);

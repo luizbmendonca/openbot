@@ -16,6 +16,7 @@ import { MEMORY_WORK_FILE, MemoryWorkStore } from "./memory/work-store";
 import { waitFor } from "./testing/agent-service-fakes";
 import { attachHelpers, type Bastion, MemoryBench, runWorkflowStep } from "./testing/memory-bench";
 import { MEMORY_PROVIDERS, type MemoryProvider } from "./testing/memory-providers";
+import { runningTurn, screenAtRest } from "./testing/screen";
 
 /**
  * Memory upkeep in a real AgentService over the four provider fakes: after five quiet minutes a
@@ -458,8 +459,8 @@ describe("an agent that is not idle", () => {
     const bastion = await told(provider);
     await provider.script({ when: "Pergunte", hold: true });
     await bastion.agents.sendMessage({ botId: "chief", text: "Pergunte" });
-    await waitFor(() => Boolean(bastion.shown("chief")?.activeTurnId));
-    const turnId = String(bastion.shown("chief")?.activeTurnId);
+    // The turn of this message, not the one before it that the screen may still show.
+    const turnId = await runningTurn(bastion, "chief");
     provider.claude?.client?.emit("request", {
       id: "ask-1",
       method: "item/tool/requestUserInput",
@@ -874,11 +875,11 @@ describe("the switch", () => {
     await bastion.agents.updateMemoryUpkeep({ enabled: false });
     await provider.script({ when: "SECRET, long", hold: true });
     await bastion.agents.sendMessage({ botId: "chief", text: "SECRET, long" });
-    await waitFor(() => Boolean(bastion.shown("chief")?.activeTurnId));
+    const turnId = await runningTurn(bastion, "chief");
     const sent = await bastion.agents.sendMessage({ botId: "chief", text: "SECRET, queued" });
     await bastion.agents.updateMemoryUpkeep({ enabled: true });
     await waitFor(async () => (await file()).starting === undefined);
-    await bastion.agents.interrupt("chief", String(bastion.shown("chief")?.activeTurnId));
+    await bastion.agents.interrupt("chief", turnId);
     await waitFor(() => bastion.shown("chief")?.activeTurnId === null);
     await bastion.agents.setQueuePaused("chief", false);
     await bastion.ended("chief", sent.deliveries[0]?.id);
@@ -1285,6 +1286,7 @@ describe("a run that fails", () => {
     await provider.work({ answer: await adding(), usage: USAGE });
     // The agent's own turn is what it always was.
     await bastion.turn("chief", "Tudo certo?");
+    await screenAtRest(bastion, "chief");
     expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("Ok.");
     later(5);
     await lookUntil(provider, 2);
