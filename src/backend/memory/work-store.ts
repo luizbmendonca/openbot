@@ -59,6 +59,12 @@ interface MemoryWorkState {
   runs: MemoryWorkRun[];
   /** Agents with something left to read when the app closes. */
   waiting: string[];
+  /**
+   * Agents whose record still holds, after their cursor, what was said while upkeep was off: none
+   * of them runs until its cursor was put past that. Written in the step that switches upkeep on,
+   * so neither a crash nor a record that cannot be opened ever lets it be read. Absent when none.
+   */
+  starting?: string[];
 }
 
 /** The file as it is now, or `usable: false` when nothing may run because of it. */
@@ -69,6 +75,8 @@ interface UsableView {
   day: string;
   runs: MemoryWorkRun[];
   waiting: string[];
+  /** Agents that may not run before their cursor passes what was said while upkeep was off. */
+  starting?: string[];
   usedTokens: number;
   /** Some of `usedTokens` is an estimate. */
   estimated: boolean;
@@ -145,8 +153,15 @@ export class MemoryWorkStore {
     }
   }
 
-  /** Rejects with a TypeError for a value that is not a choice; then nothing changes. */
-  async updateSettings(change: Partial<MemoryWorkSettings>): Promise<MemoryWorkView> {
+  /**
+   * Rejects with a TypeError for a value that is not a choice; then nothing changes. When it
+   * switches upkeep on, `agents`, all that have a record, go in `starting` in the same write, and
+   * nothing waits any more.
+   */
+  async updateSettings(
+    change: Partial<MemoryWorkSettings>,
+    agents: readonly string[] = [],
+  ): Promise<MemoryWorkView> {
     const { enabled, dailyLimitTokens } = change;
     if (enabled !== undefined && typeof enabled !== "boolean") {
       throw new TypeError("Invalid memory upkeep switch.");
@@ -155,6 +170,10 @@ export class MemoryWorkStore {
       throw new TypeError("Invalid memory upkeep limit.");
     }
     return this.#change((state) => {
+      if (enabled === true && !state.settings.enabled) {
+        state.starting = [...new Set([...(state.starting ?? []), ...agents])];
+        state.waiting = [];
+      }
       if (enabled !== undefined) state.settings.enabled = enabled;
       if (dailyLimitTokens !== undefined && dailyLimitTokens !== state.settings.dailyLimitTokens) {
         state.settings.dailyLimitTokens = dailyLimitTokens;
@@ -257,15 +276,32 @@ export class MemoryWorkStore {
     }
   }
 
+  /** The agent's cursor is past what was said while upkeep was off. Never rejects. */
+  async setStarted(botId: string): Promise<boolean> {
+    try {
+      await this.#change((state) => {
+        if (!state.starting?.includes(botId)) return false;
+        state.starting = state.starting.filter((id) => id !== botId);
+        return true;
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** A deleted agent: today's cost stays, without saying whose it was. Never rejects. */
   async forget(botId: string): Promise<boolean> {
     try {
       await this.#change((state) => {
         const known =
-          state.waiting.includes(botId) || state.runs.some((run) => run.botId === botId);
+          state.waiting.includes(botId) ||
+          state.starting?.includes(botId) ||
+          state.runs.some((run) => run.botId === botId);
         state.waiting = state.waiting.filter((id) => id !== botId);
+        state.starting = state.starting?.filter((id) => id !== botId);
         for (const run of state.runs) if (run.botId === botId) run.botId = null;
-        return known;
+        return known === true;
       });
       return true;
     } catch {
@@ -329,6 +365,7 @@ export class MemoryWorkStore {
   }
 
   async #write(state: MemoryWorkState): Promise<void> {
+    if (!state.starting?.length) delete state.starting;
     const temporaryPath = `${this.#path}.${process.pid}.${randomUUID()}.tmp`;
     try {
       await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
@@ -344,13 +381,14 @@ export class MemoryWorkStore {
   }
 
   #view(state: MemoryWorkState): MemoryWorkView {
-    const { settings, day, runs, waiting } = structuredClone(state);
+    const { settings, day, runs, waiting, starting } = structuredClone(state);
     return {
       usable: true,
       settings,
       day,
       runs,
       waiting,
+      ...(starting?.length ? { starting } : {}),
       usedTokens: usedBy(runs),
       estimated: runs.some((run) => run.estimated && tokensOf(run) > 0),
       limitReached: this.#shared.limitDay === day,
@@ -382,7 +420,9 @@ function isStoredState(value: unknown): value is MemoryWorkState {
     Array.isArray(value.runs) &&
     value.runs.every(isStoredRun) &&
     Array.isArray(value.waiting) &&
-    value.waiting.every((id) => typeof id === "string")
+    value.waiting.every((id) => typeof id === "string") &&
+    (value.starting === undefined ||
+      (Array.isArray(value.starting) && value.starting.every((id) => typeof id === "string")))
   );
 }
 

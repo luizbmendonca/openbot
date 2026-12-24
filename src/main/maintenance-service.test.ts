@@ -133,7 +133,7 @@ async function seedMemory(): Promise<void> {
 }
 
 describe("exportDiagnostics", () => {
-  it("adds agent memory as four numbers and nothing else", async () => {
+  it("adds agent memory as six numbers and nothing else", async () => {
     await seedMemory();
     const chiefFolder = dirname(registroPath(electron.userData, "chief"));
     const before = (await readdir(chiefFolder)).sort();
@@ -143,14 +143,18 @@ describe("exportDiagnostics", () => {
     expect(document.memory).toEqual({
       agents: 2,
       events: 15,
+      notes: 0,
       bytes: expect.any(Number),
       unreadable: 0,
+      upkeepRunsToday: 0,
     });
     expect(Object.keys(document.memory as object)).toEqual([
       "agents",
       "events",
+      "notes",
       "bytes",
       "unreadable",
+      "upkeepRunsToday",
     ]);
     for (const value of Object.values(document.memory as object)) {
       expect(value).toBeTypeOf("number");
@@ -187,8 +191,10 @@ describe("exportDiagnostics", () => {
     expect(document.memory).toEqual({
       agents: 3,
       events: 15,
+      notes: 0,
       bytes: expect.any(Number),
       unreadable: 1,
+      upkeepRunsToday: 0,
     });
     expect(await readFile(broken, "utf8")).toBe("this is not a database ".repeat(20));
     expect(await readdir(dirname(broken))).toEqual([REGISTRO_FILE]);
@@ -203,8 +209,10 @@ describe("exportDiagnostics", () => {
     expect((await exported()).document.memory).toEqual({
       agents: 2,
       events: 1,
+      notes: 0,
       bytes: expect.any(Number),
       unreadable: 0,
+      upkeepRunsToday: 0,
     });
   });
 
@@ -212,8 +220,10 @@ describe("exportDiagnostics", () => {
     expect((await exported()).document.memory).toEqual({
       agents: 0,
       events: 0,
+      notes: 0,
       bytes: 0,
       unreadable: 0,
+      upkeepRunsToday: 0,
     });
     expect(await readdir(electron.userData)).toEqual([]);
 
@@ -221,8 +231,10 @@ describe("exportDiagnostics", () => {
     expect((await exported()).document.memory).toEqual({
       agents: 0,
       events: 0,
+      notes: 0,
       bytes: 0,
       unreadable: 1,
+      upkeepRunsToday: 0,
     });
   });
 

@@ -5,7 +5,9 @@ import { app, type BrowserWindow, dialog } from "electron";
 import type { AgentService } from "../backend/agent-service";
 import { workspaceRootFor } from "../backend/bot-store";
 import type { BrowserHost } from "../backend/browser-host";
+import { systemTimeZone } from "../backend/memory/clock";
 import { memoryStats } from "../backend/memory/profile";
+import { MemoryWorkStore } from "../backend/memory/work-store";
 import { APP_NAME } from "../shared/branding";
 import type { ExportResult, RestoreResult } from "../shared/ipc";
 import {
@@ -154,9 +156,14 @@ export async function exportDiagnostics(
   const memory = await memoryStats(app.getPath("userData")).catch(() => ({
     agents: 0,
     events: 0,
+    notes: 0,
     bytes: 0,
     unreadable: 1,
   }));
+  const upkeep = await new MemoryWorkStore(app.getPath("userData"), {
+    now: Date.now,
+    timeZone: systemTimeZone(),
+  }).read();
   const diagnostics = {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
@@ -188,8 +195,11 @@ export async function exportDiagnostics(
     memory: {
       agents: memory.agents,
       events: memory.events,
+      notes: memory.notes,
       bytes: memory.bytes,
       unreadable: memory.unreadable,
+      // Null when the file that counts them cannot be read.
+      upkeepRunsToday: upkeep.usable ? upkeep.runs.length : null,
     },
     update: {
       phase: update.phase,

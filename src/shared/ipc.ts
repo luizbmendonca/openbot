@@ -49,6 +49,8 @@ export const IPC_CHANNELS = {
   agentResendAfterFallback: "agent:resend-after-fallback",
   agentDismissFallbackOffer: "agent:dismiss-fallback-offer",
   agentRetryProvider: "agent:retry-provider",
+  agentGetMemoryUpkeep: "agent:get-memory-upkeep",
+  agentUpdateMemoryUpkeep: "agent:update-memory-upkeep",
   agentEvent: "agent:event",
   connectionsList: "connections:list",
   connectionsTest: "connections:test",
@@ -797,10 +799,42 @@ export interface RespondToPromptInput {
   answers: Record<string, string[]>;
 }
 
+/** Memory upkeep: what the person set, and what it used today, in tokens, input plus output. */
+export interface MemoryUpkeepView {
+  /** False: today's use cannot be read or kept, so nothing runs; the other fields say nothing. */
+  usable: boolean;
+  /** For all agents and threads. */
+  enabled: boolean;
+  dailyLimitTokens: number;
+  /** The values `dailyLimitTokens` can take, lowest first. */
+  limits: number[];
+  /** Of all agents and threads, deleted ones included. */
+  usedTokens: number;
+  /** Some of `usedTokens` is an estimate: a provider did not tell its use. */
+  estimated: boolean;
+  /** The part of it of the agent or thread asked about; 0 when none was named. */
+  agentTokens: number;
+  agentEstimated: boolean;
+  /** The last run did not fit in what is left of today: the next one is tomorrow's. */
+  limitReached: boolean;
+  /** Whose notes are being kept up to date at this moment. */
+  working: { botId: string; name: string } | null;
+}
+
+export interface UpdateMemoryUpkeepInput {
+  enabled?: boolean;
+  /** One of `MemoryUpkeepView.limits`. */
+  dailyLimitTokens?: number;
+  /** The agent or thread `agentTokens` of the answer is about. It limits the change to nobody. */
+  botId?: string;
+}
+
 export type AgentEvent =
   | { type: "status"; status: AgentStatus }
   | { type: "usage-changed"; usage: AccountUsage }
   | { type: "bots-changed"; bots: BotSummary[] }
+  /** Something of MemoryUpkeepView changed: whoever shows it reads it again. */
+  | { type: "memory-upkeep-changed" }
   | { type: "conversation"; snapshot: ConversationSnapshot }
   | {
       type: "conversation-delta";
@@ -1123,6 +1157,9 @@ export interface AgentDesktopApi {
   dismissFallbackOffer: (botId: string) => Promise<void>;
   /** The person asked to retry a failed provider now, even within its retry cooldown. */
   retryProvider: (provider: AgentProviderId) => Promise<AgentProviderStatus>;
+  getMemoryUpkeep: (botId: string) => Promise<MemoryUpkeepView>;
+  /** Rejects when the change could not be kept; nothing changed then. */
+  updateMemoryUpkeep: (input: UpdateMemoryUpkeepInput) => Promise<MemoryUpkeepView>;
   onEvent: (listener: (event: AgentEvent) => void) => () => void;
 }
 

@@ -31,6 +31,7 @@ import type {
   DraftAttachment,
   FallbackOffer,
   McpConnection,
+  MemoryUpkeepView,
   OriginDiscovery,
   OriginsSnapshot,
   QueuedMessageReceipt,
@@ -41,6 +42,7 @@ import type {
   SetMessageReactionInput,
   UncertainToolCall,
   UpdateBotInput,
+  UpdateMemoryUpkeepInput,
 } from "../shared/ipc";
 import {
   INSTRUCTIONS_UPDATED_ITEM_TYPE,
@@ -74,6 +76,7 @@ import {
   draftSetupPrompt,
   draftSetupQuestions,
   type OneShotGenerator,
+  type OneShotRequest,
   type SetupDraftModel,
 } from "./agent-setup-drafter";
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
@@ -146,6 +149,8 @@ import {
   MEMORY_STANDING_INSTRUCTIONS,
   MEMORY_UNAVAILABLE_CODE,
   MEMORY_UNAVAILABLE_TEXT,
+  MemoryUpkeep,
+  type MemoryUpkeepRun,
   NOTEBOOK_STANDING_INSTRUCTIONS,
   NOTEBOOK_UNAVAILABLE_TEXT,
   RESUME_NOTICE_STANDING_INSTRUCTIONS,
@@ -153,6 +158,7 @@ import {
   type TurnHeadRequest,
 } from "./memory/agent-memory";
 import { isTimeZone, systemTimeZone } from "./memory/clock";
+import { memoryWorkModel } from "./memory/consolidator";
 import type { MemoryEvent, MemoryEventInput } from "./memory/events";
 import {
   type HistoryNames,
@@ -175,6 +181,12 @@ import {
 } from "./memory/notebook-tools";
 import type { MemoryEventFilter } from "./memory/registro";
 import { composeTurnHead, isCommandText } from "./memory/turn-head";
+import {
+  MEMORY_WORK_DAILY_LIMIT,
+  MEMORY_WORK_DAILY_LIMITS,
+  MemoryWorkStore,
+  type MemoryWorkView,
+} from "./memory/work-store";
 import { ProbeBridge } from "./probe-bridge";
 import {
   type AccountRateLimitResult,
@@ -528,7 +540,8 @@ export interface AgentServiceOptions {
    * and its instructions say so. `notebook`: the tools to keep notes with validity, the notes in
    * force, their changes and the commitments that fall due at the head of a turn, and what its
    * instructions say of them.
-   * `consolidator`: notes proposed outside the conversation, which needs `notebook`; not built yet.
+   * `consolidator`: notes proposed outside the conversation, while the agent is idle, which needs
+   * `notebook`. The person switches it on and off in the app: `updateMemoryUpkeep`.
    */
   memory?: {
     mode?: "search" | "off";
@@ -562,13 +575,21 @@ export interface AgentServiceOptions {
   contextCompaction?: false;
   /**
    * Test seam (scripts/memory-port): told of what Bastion puts before a message, each time it
-   * composes it. What it throws is ignored. Bastion itself never sets it.
+   * composes it, and of each run of memory upkeep once it ended. What it throws is ignored.
+   * Bastion itself never sets it.
    */
   observeMemory?: (event: MemoryObservation) => void;
 }
 
 /** Test seam: see AgentServiceOptions.observeMemory. */
-export interface MemoryObservation {
+export type MemoryObservation = MemoryHeadObservation | MemoryUpkeepObservation;
+
+/** A run that was sent, with its cost, its sizes and what became of its operations: no text. */
+export interface MemoryUpkeepObservation extends MemoryUpkeepRun {
+  kind: "upkeep";
+}
+
+export interface MemoryHeadObservation {
   kind: "head";
   botId: string;
   /** The delivery the turn carries; null when there is none. */
@@ -603,6 +624,18 @@ export interface ExtraTools {
     context: { probe: boolean },
   ) => Promise<DynamicToolResult> | DynamicToolResult;
 }
+
+/** A client that answers a prompt outside any agent's session by itself. */
+type OneShotClient = AgentClient & {
+  generateOnce: (request: OneShotRequest & { cwd: string }) => Promise<string>;
+};
+
+function answersOnce(client: AgentClient): client is OneShotClient {
+  return "generateOnce" in client;
+}
+
+/** The states of a message that is still to be answered. */
+const WAITING_DELIVERIES: ReadonlySet<string> = new Set(["queued", "starting", "running"]);
 
 /**
  * The service's memory clock. A clock that was injected and fails, or gives no time, never stops
@@ -739,6 +772,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    * it or fails with it; when it cannot be written, the agent's conversation says so once.
    */
   readonly #memory: AgentMemory;
+  /** Adds notes to the agents' notebooks while they are idle. No turn ever waits for it. */
+  readonly #upkeep: MemoryUpkeep;
   /** Agents and standalone threads have the memory tools: false in mode `off`. */
   readonly #memorySearch: boolean;
   /** After an interruption the agent's next turn starts with a notice of it. */
@@ -829,6 +864,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #research: ResearchBridge | null = null;
   /** Workflow step sessions; like research children, their threads are not agents. */
   #steps: WorkflowStepBridge | null = null;
+  /** The agent each workflow step under way asks, by step session. */
+  readonly #stepAgents = new Map<string, string>();
   #turnResultListener: TurnResultListener | null = null;
   /** Per agent: what its provider's latest failure cut off. Never switches anything by itself. */
   readonly #providerFailures = new Map<string, ProviderFailure>();
@@ -890,6 +927,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#observeMemory = options.observeMemory ?? null;
     this.#clock = memoryClock(options.clock);
     this.#timeZone = isTimeZone(options.timeZone) ? options.timeZone : systemTimeZone();
+    const upkeep = this.#notebook && options.memory?.consolidator !== false;
     this.#memory = new AgentMemory(new MemoryStore(store.userDataPath), {
       providerOf: (botId) => {
         const bot = this.#store.find(botId);
@@ -903,6 +941,32 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       onLookupsRead: (botId) => this.#showMemoryLookups(botId),
       notice: this.#resumeNotice,
       notebook: this.#notebook,
+      upkeep,
+    });
+    this.#upkeep = new MemoryUpkeep({
+      memory: this.#memory,
+      store: new MemoryWorkStore(store.userDataPath, {
+        now: this.#clock,
+        timeZone: this.#timeZone,
+      }),
+      now: this.#clock,
+      timeZone: this.#timeZone,
+      runs: upkeep,
+      target: (botId) => {
+        const bot = this.#store.find(botId);
+        if (!bot) return null;
+        const provider = providerForBot(bot);
+        return { provider, model: memoryWorkModel(provider, this.#models, bot.model) };
+      },
+      idle: (botId) => this.#idleForUpkeep(botId),
+      generate: async (provider, request) => {
+        const client = this.#clients.get(provider);
+        if (!client?.running) throw new Error(`${providerLabel(provider)} is not available.`);
+        return this.#generateOnce(client, request);
+      },
+      recorded: () => this.#store.list().flatMap((bot) => (this.#hasTalked(bot) ? [bot.id] : [])),
+      changed: () => this.#emit({ type: "memory-upkeep-changed" }),
+      observe: (run) => this.#observeMemory?.({ kind: "upkeep", ...run }),
     });
     this.#observe = options.observe ?? null;
     this.#extraTools = options.extraTools ?? null;
@@ -1224,6 +1288,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (previous && providerChange) await this.#captureBeforeSwitch(previous);
     let bot = await this.#store.updateBot(input);
     if (previous && providerForBot(previous) !== providerForBot(bot)) {
+      // What upkeep asked of the provider being left is nobody's any more.
+      this.#upkeep.interrupt(bot.id);
       // The conversation continues: it stays on screen with a note where the switch happened, the
       // new provider resumes its own session if it had one, and gets what it has not seen.
       if (previous.threadId) {
@@ -1491,15 +1557,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (!this.#clients.has(provider) && this.#initialized) await this.ensureProvider(provider);
       const client = this.#clients.get(provider);
       if (!client?.running) throw new Error(`${providerLabel(provider)} is not available.`);
-      if (
-        client instanceof ClaudeAgentClient ||
-        client instanceof CopilotAgentClient ||
-        client instanceof AcpAgentClient
-      ) {
-        return client.generateOnce({ ...request, cwd: this.#store.sharedRoot });
-      }
-      return this.#setupDrafter.generate(client, request);
+      return this.#generateOnce(client, request);
     };
+  }
+
+  /** One answer in a session of its own, which never becomes an agent's. Codex has no such call. */
+  #generateOnce(client: AgentClient, request: OneShotRequest): Promise<string> {
+    return answersOnce(client)
+      ? client.generateOnce({ ...request, cwd: this.#store.sharedRoot })
+      : this.#setupDrafter.generate(client, request);
   }
 
   /** The agent's model, with a moderate effort so a draft answers well within its time limit. */
@@ -1586,6 +1652,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** Forgets everything Bastion keeps about a deleted agent or thread. */
   async #forgetOwner(bot: BotSummary): Promise<void> {
     const botId = bot.id;
+    this.#upkeep.interrupt(botId);
     // The memory record goes first: if it cannot be removed, the agent or thread stays whole
     // and the person can try again, instead of a deleted one leaving what it said on disk.
     if (!(await this.#memory.forget(botId))) {
@@ -1598,6 +1665,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // Nothing is recorded for an agent the store no longer has: this removes what may have been
     // recorded since the first removal, now or, if the record is stuck, whenever it can.
     await this.#memory.forget(botId, { evenLate: true });
+    await this.#upkeep.forget(botId);
     this.#snapshots.delete(botId);
     this.#lastConversationSignatures.delete(botId);
     this.#drainingBots.delete(botId);
@@ -1658,6 +1726,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     ]);
     this.#initialized = true;
     this.#memory.runStarted(randomUUID());
+    this.#upkeep.start();
     // Not waited for: what agents said before they had a memory record becomes searchable while
     // Bastion starts and works as usual.
     void this.#importMemoryHistories();
@@ -1684,15 +1753,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     for (const { id } of this.#store.list()) {
       if (this.#stopping) return;
       const bot = this.#store.find(id);
-      const talked =
-        bot &&
-        (this.#conversationLog.entries(id).length > 0 ||
-          this.#mailbox.listQueue(id).deliveries.length > 0 ||
-          (bot.conversationBreaks?.length ?? 0) > 0);
       // An agent nobody talked to yet has nothing to import, and gets its record with its first
       // message.
-      if (talked) await this.#memory.importHistory(id);
+      if (bot && this.#hasTalked(bot)) await this.#memory.importHistory(id);
     }
+  }
+
+  /** Whether something was ever said to or by an agent, as far as Bastion's stores know. */
+  #hasTalked(bot: BotSummary): boolean {
+    return (
+      this.#conversationLog.entries(bot.id).length > 0 ||
+      this.#mailbox.listQueue(bot.id).deliveries.length > 0 ||
+      (bot.conversationBreaks?.length ?? 0) > 0
+    );
   }
 
   /** The events of what Bastion holds of an agent's conversation, read in one step. */
@@ -1884,6 +1957,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async stop(): Promise<void> {
     this.#stopping = true;
     this.#initialized = false;
+    // Cut off now, before its provider is: what it cost is on the account already.
+    const upkeepStopped = this.#upkeep.stop();
     for (const timer of this.#restartTimers.values()) clearTimeout(timer);
     this.#restartTimers.clear();
     for (const timer of this.#autoRetryTimers.values()) clearTimeout(timer);
@@ -1895,6 +1970,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const turnAssociations = [...this.#turnAssociations.values()];
     this.#turnAssociations.clear();
     this.#scheduledDrains.clear();
+    this.#stepAgents.clear();
     this.#productiveTurns.clear();
     this.#browser.clearControls();
     for (const runtime of Object.values(this.#providerRuntimes)) runtime.cancel?.();
@@ -1914,6 +1990,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ...this.#drainTasks.values(),
       this.#research?.settle(),
       this.#steps?.settle(),
+      upkeepStopped,
     ]);
     // Last to be able to open it: a turn that was still starting when its provider stopped.
     this.#memoryRoutes.clear();
@@ -1922,6 +1999,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#store.flush(),
       this.#mailbox.flush(),
       this.#conversationLog.flush(),
+      this.#upkeep.flush(),
       this.#memory.close(),
     ]);
     this.#setStatus({ phase: "stopped", message: null });
@@ -2373,6 +2451,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       recipientBotIds: [bot.id],
       ...input,
     });
+    this.#yieldUpkeep(bot.id);
     const delivery = this.#mailbox.getDelivery(receipt.deliveries[0].id);
     if (!delivery) throw new Error("Unable to create queued message.");
     this.#syncMailboxMessages(this.#ensureSnapshot(bot.id, bot.threadId));
@@ -2555,7 +2634,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    * child. Nothing is enqueued in the agent's mailbox and its conversation receives nothing.
    */
   attachWorkflowSteps(conversations: WorkflowStepConversations): WorkflowStepBridge {
-    this.#steps = new WorkflowStepBridge({
+    const steps = new WorkflowStepBridge({
       clientFor: async (provider) => {
         await this.ensureProvider(provider, { implicit: true });
         return this.#requireReadyClient(provider);
@@ -2571,7 +2650,113 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       connections: this.#connections,
       conversations,
     });
-    return this.#steps;
+    // From the moment one is asked for to its end: the agent is not idle meanwhile.
+    const start = steps.start.bind(steps);
+    steps.start = async (input) => {
+      this.#stepAgents.set(input.session.id, input.session.botId);
+      try {
+        return await start(input);
+      } catch (error) {
+        this.#stepAgents.delete(input.session.id);
+        throw error;
+      }
+    };
+    steps.onEnded((sessionId) => this.#stepAgents.delete(sessionId));
+    this.#steps = steps;
+    return steps;
+  }
+
+  // --- Memory upkeep -----------------------------------------------------------------------------
+
+  /** What the person is shown of memory upkeep, with the part of today's use that is `botId`'s. */
+  async getMemoryUpkeep(botId: string): Promise<MemoryUpkeepView> {
+    this.#requireExistingBot(botId);
+    return this.#upkeepView(await this.#upkeep.read(), botId);
+  }
+
+  /**
+   * Switches memory upkeep on or off for all agents and threads, or sets its daily limit. Rejects
+   * when the change could not be kept; then nothing changed.
+   */
+  async updateMemoryUpkeep({
+    botId,
+    ...change
+  }: UpdateMemoryUpkeepInput): Promise<MemoryUpkeepView> {
+    return this.#upkeepView(await this.#upkeep.update(change), botId);
+  }
+
+  #upkeepView(view: MemoryWorkView, botId?: string): MemoryUpkeepView {
+    const limits = [...MEMORY_WORK_DAILY_LIMITS];
+    if (!view.usable) {
+      return {
+        usable: false,
+        enabled: false,
+        dailyLimitTokens: MEMORY_WORK_DAILY_LIMIT,
+        limits,
+        usedTokens: 0,
+        estimated: false,
+        agentTokens: 0,
+        agentEstimated: false,
+        limitReached: false,
+        working: null,
+      };
+    }
+    const own = view.runs.filter((run) => botId !== undefined && run.botId === botId);
+    const running = view.runs.find((run) => run.outcome === "running")?.botId;
+    const working = running ? this.#store.find(running) : undefined;
+    return {
+      usable: true,
+      ...view.settings,
+      limits,
+      usedTokens: view.usedTokens,
+      estimated: view.estimated,
+      agentTokens: own.reduce((sum, run) => sum + run.inputTokens + run.outputTokens, 0),
+      agentEstimated: own.some((run) => run.estimated && run.inputTokens + run.outputTokens > 0),
+      limitReached: view.limitReached,
+      working: working ? { botId: working.id, name: working.name } : null,
+    };
+  }
+
+  /**
+   * Whether memory upkeep may use this agent's provider now: nothing of the agent is happening or
+   * waiting, and its provider is there. It looks and never starts anything, in one step, so it can
+   * be asked right before a note is written.
+   *
+   * A drain that is scheduled or under way needs no look of its own: the first lasts one microtask
+   * and does something only for a queued message, the second is in `#drainTasks` until its end.
+   */
+  #idleForUpkeep(botId: string): boolean {
+    const bot = this.#store.find(botId);
+    if (!this.#initialized || this.#stopping || !bot || bot.setup) return false;
+    if (this.#snapshots.get(botId)?.activeTurnId) return false;
+    // The tail of a start goes on after its turn may have ended.
+    if (this.#drainTasks.has(botId) || this.#compactingBots.has(botId)) return false;
+    if ([...this.#turnCompletions.values()].includes(botId)) return false;
+    // Queued, also in a paused queue; starting or running, also when it only awaits recovery.
+    const { deliveries } = this.#mailbox.listQueue(botId);
+    if (deliveries.some(({ status }) => WAITING_DELIVERIES.has(status))) return false;
+    for (const prompt of this.#pendingPrompts.values()) {
+      // One whose turn was stopped stays there, and nobody can answer it any more.
+      if (prompt.botId === botId && !this.#finishedTurns.has(prompt.turnId)) return false;
+    }
+    if ([...this.#stepAgents.values()].includes(botId)) return false;
+    const provider = providerForBot(bot);
+    // One that refused the account, or is still connecting, does not say it is available; one that
+    // failed to start and cools down is not there.
+    if (!this.#providerWorking(provider) || !this.#clients.get(provider)?.running) return false;
+    // Last, because it copies the board: asked for by the agent, or done with its setup.
+    return !this.#research?.service
+      .board()
+      .runs.some(
+        (run) => run.status === "running" && (run.botId === botId || run.executorBotId === botId),
+      );
+  }
+
+  /** Something came for the agent: what upkeep is doing for it ends here, unwritten. */
+  #yieldUpkeep(botId: string): void {
+    if (this.#upkeep.workingFor(botId) && !this.#idleForUpkeep(botId)) {
+      this.#upkeep.interrupt(botId);
+    }
   }
 
   // --- Test seams: used by the test port only (scripts/memory-port) -------------------------------
@@ -2691,6 +2876,23 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (!client?.running) return false;
     await client.request("thread/delete", { threadId });
     return true;
+  }
+
+  /**
+   * Test seam: runs memory upkeep for an agent now, without the five quiet minutes and without the
+   * wait after a failure, until nothing is left to read or no budget is; everything else holds.
+   * Returns the runs that were sent; none when it is switched off, for one. Rejects when the agent
+   * is not idle.
+   */
+  async runUpkeep(
+    botId: string,
+    options: { includeSeeds?: boolean } = {},
+  ): Promise<MemoryUpkeepRun[]> {
+    this.#requireExistingBot(botId);
+    // A turn that has just ended may still be being recorded.
+    await this.#startsSettled(botId);
+    for (const [completion, owner] of this.#turnCompletions) if (owner === botId) await completion;
+    return this.#upkeep.run(botId, options);
   }
 
   /** Test seam: puts past events in an agent's memory record. Returns how many were new. */
@@ -4301,6 +4503,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     threadId: string,
     command: boolean,
   ): Promise<TurnHead | null> {
+    this.#upkeep.interrupt(botId);
     this.#memory.turnComing(botId);
     if (!this.#turnHeads || command) return null;
     this.#readingHead.add(deliveryId);
@@ -4587,11 +4790,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     terminal: "completed" | "failed" | "interrupted",
     error: string | null = null,
   ): Promise<boolean> {
-    const before = this.#mailbox.getDelivery(deliveryId)?.delivery.status;
+    const before = this.#mailbox.getDelivery(deliveryId)?.delivery;
     await this.#mailbox.markTerminal(deliveryId, terminal, error);
     this.#awaitingRecovery.delete(deliveryId);
     this.#startedDeliveries.delete(deliveryId);
-    return before === "starting" || before === "running";
+    const ended = before?.status === "starting" || before?.status === "running";
+    // However it ended, what was said may be worth a note once the agent is idle.
+    if (ended && this.#store.find(before.recipientBotId)) {
+      this.#upkeep.turnEnded(before.recipientBotId);
+    }
+    return ended;
   }
 
   /**
@@ -4853,6 +5061,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #emitQueue(botId: string): void {
+    // Told after every message that is queued, whoever sent it.
+    this.#yieldUpkeep(botId);
     const queue = this.listQueue(botId);
     this.#offerSignatures.set(botId, JSON.stringify(queue.fallbackOffer ?? null));
     this.#emit({ type: "queue-changed", snapshot: queue });
@@ -4912,6 +5122,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         const snapshot = this.#ensureSnapshot(botId, threadId);
         snapshot.activeTurnId = turnId;
+        this.#upkeep.interrupt(botId);
         const association = this.#associateStartedTurn(botId, threadId, turnId);
         this.#turnAssociations.set(turnId, association);
         void association.finally(() => {

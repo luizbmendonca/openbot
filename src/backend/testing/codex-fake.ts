@@ -27,6 +27,10 @@ import { join } from "node:path";
  * `<script>.tools` holds the names of each thread's own tools, and `<script>.tools.mcp` the thread,
  * the name and the tools of each MCP server that was ready, one line each, the last one last.
  *
+ * A one-shot whose instructions start with BASTION_MEMORY_WORK is answered as the file
+ * `<script>.work` says, `{ answer, usage, fails, hold }` (`<log>.work` without a script), and
+ * with no operations when there is none; with `hold`, once the file no longer says it.
+ *
  * OPENBOT_FAKE_OWN_MCP_SERVER names a server of the person's own Codex settings that is a program: as
  * a real one does, it refuses to resume a thread with an address for a server of that name.
  *
@@ -57,6 +61,7 @@ let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
 const startedThreads = new Set();
 const setupThreads = new Set();
 const draftThreads = new Set();
+const workThreads = new Set();
 const setupTurns = new Map();
 const researchThreads = new Set();
 const researchTurns = new Map();
@@ -76,6 +81,15 @@ const nextResearchCall = (turnId, index) => {
     if (turn.done) return;
     write({ id: "research-call-" + turnId + "-" + index, method: "item/tool/call", params: { threadId: turn.threadId, turnId, callId: "research-" + index, namespace: call.namespace || "openbot_research", tool: call.tool, arguments: call.arguments } });
   }, call.delayMs || 5);
+};
+const answerWork = (threadId, turnId) => {
+  const path = (scriptPath || log) + ".work";
+  const work = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {};
+  if (!workThreads.has(threadId)) return;
+  if (work.hold) return void setTimeout(() => answerWork(threadId, turnId), 5);
+  if (work.usage) write({ method: "thread/tokenUsage/updated", params: { threadId, turnId, tokenUsage: { total: work.usage, last: work.usage, modelContextWindow: 100000 } } });
+  if (!work.fails) write({ method: "item/completed", params: { threadId, turnId, item: { type: "agentMessage", id: "work-message-" + turnId, text: work.answer || '{"operations":[]}' } } });
+  write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: work.fails ? "failed" : "completed" } } });
 };
 const finishSetupTurn = (threadId, turnId, text) => {
   const item = { type: "agentMessage", id: "setup-message-" + turnId, text };
@@ -265,6 +279,7 @@ process.stdin.on("data", (chunk) => {
         if (message.params.ephemeral && scriptPath) ephemeralThreads.add(threadId);
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "bastion_setup")) setupThreads.add(threadId);
         if (String(message.params.developerInstructions || "").startsWith("BASTION_AGENT_SETUP_DRAFT")) draftThreads.add(threadId);
+        if (String(message.params.developerInstructions || "").startsWith("BASTION_MEMORY_WORK")) workThreads.add(threadId);
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "openbot_research")) {
           researchThreads.add(threadId);
           if (process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING) write({ method: "warning", params: { threadId, message: process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING } });
@@ -370,7 +385,13 @@ process.stdin.on("data", (chunk) => {
           finishSetupTurn(setup.threadId, turnId, "Review the preview card. You pasted Bearer sk-TEST-4444444444444444444444.");
         }
       }
-      if (message.method === "turn/start" && draftThreads.has(message.params.threadId)) {
+      if (message.method === "turn/start" && workThreads.has(message.params.threadId)) {
+        const threadId = message.params.threadId;
+        const turnId = "work-turn-" + (++turnCounter);
+        write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+        write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+        answerWork(threadId, turnId);
+      } else if (message.method === "turn/start" && draftThreads.has(message.params.threadId)) {
         const turnId = "draft-turn-" + (++turnCounter);
         const threadId = message.params.threadId;
         const asked = message.params.input.map((item) => item.text).join(" ");
@@ -475,6 +496,7 @@ process.stdin.on("data", (chunk) => {
       }
       if (message.method === "turn/interrupt") {
         write({ id: message.id, result: {} });
+        workThreads.delete(message.params.threadId);
         const researchTurn = researchTurns.get(message.params.turnId);
         if (researchTurn) {
           researchTurn.done = true;

@@ -106,6 +106,8 @@ const openbotApi: OpenBotDesktopApi = {
     dismissFallbackOffer: (botId) =>
       ipcRenderer.invoke(IPC_CHANNELS.agentDismissFallbackOffer, botId),
     retryProvider: (provider) => ipcRenderer.invoke(IPC_CHANNELS.agentRetryProvider, provider),
+    getMemoryUpkeep: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentGetMemoryUpkeep, botId),
+    updateMemoryUpkeep: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentUpdateMemoryUpkeep, input),
     onEvent: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, payload: AgentEvent) => listener(payload);
       ipcRenderer.on(IPC_CHANNELS.agentEvent, handler);

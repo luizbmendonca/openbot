@@ -218,6 +218,47 @@ describe("switch, waiting and deleted agents", () => {
   });
 });
 
+describe("who still has to start after upkeep was switched on", () => {
+  it("is written with the switch, and only by turning it on", async () => {
+    await store.setWaiting("chief", true);
+    await store.updateSettings({ enabled: true }, ["chief"]);
+    expect(await onDisk()).toMatchObject({ waiting: ["chief"] });
+    expect(await onDisk()).not.toHaveProperty("starting");
+    await store.updateSettings({ enabled: false }, ["chief"]);
+    expect(await onDisk()).not.toHaveProperty("starting");
+    expect(await usable()).toMatchObject({ waiting: ["chief"] });
+
+    // What waited was said before or while it was off.
+    expect(await store.updateSettings({ enabled: true }, ["chief", "scout"])).toMatchObject({
+      settings: { enabled: true },
+      waiting: [],
+      starting: ["chief", "scout"],
+    });
+    await store.setStarted("scout");
+    store = open();
+    expect(await usable()).toMatchObject({ starting: ["chief"] });
+  });
+
+  it("stays until each one started or was deleted, also over another switch", async () => {
+    await store.updateSettings({ enabled: false });
+    await store.updateSettings({ enabled: true }, ["chief", "scout"]);
+    await store.updateSettings({ enabled: false });
+    await store.updateSettings({ enabled: true }, ["chief", "third"]);
+    expect((await usable()).starting?.toSorted()).toEqual(["chief", "scout", "third"]);
+    await store.forget("scout");
+    await store.setStarted("third");
+    await store.setStarted("chief");
+    expect(await usable()).not.toHaveProperty("starting");
+    expect(await onDisk()).not.toHaveProperty("starting");
+  });
+
+  it("is part of what makes a file unusable", async () => {
+    await store.updateSettings({ enabled: false });
+    await writeFile(path(), JSON.stringify({ ...(await onDisk()), starting: [5] }));
+    expect(await store.read()).toEqual({ usable: false });
+  });
+});
+
 describe("two stores on one file", () => {
   it("share one account and never run together", async () => {
     const other = open();

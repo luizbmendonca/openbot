@@ -989,7 +989,7 @@ describe.sequential("the resume notice", () => {
         commitments: null,
       },
     ]);
-    expect(seen[1]?.notice).toContain(START);
+    expect(seen[1]).toHaveProperty("notice", expect.stringContaining(START));
   });
 
   it("goes with a probe as with the next turn, and a probe settles and marks nothing", async () => {

@@ -28,6 +28,7 @@ import {
   type TurnHeadRequest,
 } from "./agent-memory";
 import { systemTimeZone } from "./clock";
+import { MEMORY_WORK_CURSOR } from "./consolidator";
 import type { MemoryEvent, MemoryEventInput } from "./events";
 import { MEMORY_TOOL_UNAVAILABLE_TEXT } from "./memory-tools";
 import { NOTEBOOK_TOOL_UNAVAILABLE_TEXT } from "./notebook-tools";
@@ -111,6 +112,8 @@ function withAppend(
     eventId: (key) => registro.eventId(key),
     notes: () => registro.notes(),
     changeNotes: (decide) => registro.changeNotes(decide),
+    lastEventId: () => registro.lastEventId(),
+    notebookProblem: () => registro.notebookProblem(),
   };
 }
 
@@ -2684,5 +2687,70 @@ describe("the notebook", () => {
     expect(head).toMatchObject({ notice: null });
     expect(head?.notebook).toMatch(/^\[Bastion notebook\] /);
     expect((await told("d-3"))?.notebook).toBeNull();
+  });
+});
+
+describe("what upkeep reads", () => {
+  const cursorOf = async (botId = "chief") =>
+    (await store.registro(botId)).getMeta(MEMORY_WORK_CURSOR);
+
+  it("starts after the import and before the first live event", async () => {
+    memory = memoryOver(store, {
+      upkeep: true,
+      history: () => [oldEvent("a", NOON - 2 * MINUTE), oldEvent("b", NOON - MINUTE)],
+    });
+    memory.message(delivery());
+    expect((await recorded("chief")).map(({ id }) => id)).toEqual([1, 2, 3]);
+    expect(await cursorOf()).toBe("2");
+    // Only the first time.
+    await memory.close();
+    memory.message(delivery({ id: "delivery-2" }));
+    expect(await recorded("chief")).toHaveLength(4);
+    expect(await cursorOf()).toBe("2");
+    expect(await memory.skipUnread("chief")).toBe(true);
+    expect(await cursorOf()).toBe("4");
+  });
+
+  it("starts nowhere without upkeep", async () => {
+    memory.message(delivery());
+    await recorded("chief");
+    expect(await cursorOf()).toBeNull();
+  });
+
+  it("is what was captured before each step, and nothing once the agent is gone", async () => {
+    const record = memory.workRecord("chief");
+    expect(memory.workRecord("chief")).toBe(record);
+    memory.message(delivery());
+    expect(await record.lastEventId()).toBe(1);
+    const waiting = record.setMeta(MEMORY_WORK_CURSOR, "1");
+    const forgotten = memory.forget("chief");
+    // Done before the removal or given up by it: it never stays unanswered.
+    await waiting.catch(() => undefined);
+    expect(await forgotten).toBe(true);
+    providers.delete("chief");
+    await expect(record.lastEventId()).rejects.toThrow("The agent's record is gone.");
+    expect(await memory.openForWork("chief")).toBe(false);
+    expect(await memory.skipUnread("chief")).toBe(false);
+    expect(await exists(dirname(registroPath(root, "chief")))).toBe(false);
+  });
+
+  it("is quiet once nothing was recorded for a while, or waits to be", async () => {
+    memory = memoryOver(store, { now: () => clock });
+    expect(memory.quietFor("chief", 0)).toBe(false);
+    memory.message(delivery());
+    expect(memory.quietFor("chief", 0)).toBe(false);
+    expect(await memory.openForWork("chief")).toBe(true);
+    expect(memory.quietFor("chief", 0)).toBe(true);
+    expect(memory.quietFor("chief", 5 * MINUTE)).toBe(false);
+    clock += 5 * MINUTE - 1;
+    expect(memory.quietFor("chief", 5 * MINUTE)).toBe(false);
+    clock += 1;
+    expect(memory.quietFor("chief", 5 * MINUTE)).toBe(true);
+    // After a restart it is the record that tells.
+    await memory.close();
+    memory = memoryOver(store, { now: () => clock });
+    expect(memory.quietFor("chief", 5 * MINUTE)).toBe(false);
+    await memory.openForWork("chief");
+    expect(memory.quietFor("chief", 5 * MINUTE)).toBe(true);
   });
 });

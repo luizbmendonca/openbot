@@ -14,6 +14,7 @@ import {
   type MemoryWorkPass,
   memoryWorkModel,
   runMemoryWork,
+  skipUnread,
   startWorkCursor,
 } from "./consolidator";
 import { type MemoryEventInput, messageKey, toolCallKey, toolResultKey } from "./events";
@@ -401,6 +402,18 @@ describe("the material", () => {
     expect(await startWorkCursor(other)).toBe(1);
     expect(requests).toEqual([]);
     expect((await used()).runs).toEqual([]);
+  });
+
+  it("starts after what was skipped, tries that failed included", async () => {
+    await entry(OLD);
+    await pass(scripted());
+    await answered("Certo.");
+    await skipUnread(registro);
+    const id = await entry(NEW);
+    const result = await pass(scripted(operations(add(id, NEW))));
+    expect(result).toMatchObject({ outcome: "done", entries: 1 });
+    expect(requests.at(-1)?.prompt).not.toContain(OLD);
+    expect(await cursor()).toBe(id);
   });
 
   it("needs a new message by the person, however much else was said", async () => {

@@ -1,5 +1,6 @@
 import type {
   AgentPromptQuestion,
+  AgentProviderId,
   ConversationBreak,
   ConversationMessage,
   QueueDelivery,
@@ -12,6 +13,16 @@ import {
   type RequestId,
 } from "../protocol";
 import { CLOCK_LINE_PREFIX, isTimeZone, systemTimeZone } from "./clock";
+import {
+  MEMORY_WORK_RETRY_MS,
+  type MemoryWorkGenerator,
+  type MemoryWorkModel,
+  type MemoryWorkRegistro,
+  type MemoryWorkResult,
+  runMemoryWork,
+  skipUnread,
+  startWorkCursor,
+} from "./consolidator";
 import {
   type MemoryEvent,
   type MemoryEventInput,
@@ -80,6 +91,7 @@ import {
   resumeNotice,
 } from "./resume-notice";
 import { type TurnHeadBlocks, turnHeadBlock } from "./turn-head";
+import type { MemoryWorkSettings, MemoryWorkStore, MemoryWorkView } from "./work-store";
 
 /**
  * What the agent service calls to keep each agent's memory record as its conversation happens:
@@ -97,7 +109,8 @@ import { type TurnHeadBlocks, turnHeadBlock } from "./turn-head";
  * lookup is the one thing of a turn that waits for memory: for its own answer, and not for long.
  *
  * The agent's notebook lives in the same record: `notebook` answers its tools, and `turnHead` gives
- * what a turn is told of it.
+ * what a turn is told of it. `MemoryUpkeep`, at the end of this file, adds notes to it while the
+ * agent is idle.
  */
 
 /** The code of the error event that says an agent's memory record cannot be written. */
@@ -154,6 +167,11 @@ export const NOTEBOOK_UNAVAILABLE_TEXT =
  * one.
  */
 export const TURN_HEAD_TIMEOUT_MS = 1_000;
+
+/** How often upkeep looks for an agent that has something to read and is idle. */
+export const MEMORY_UPKEEP_LOOK_MS = 30_000;
+/** How long an agent's record must have been without a new event before upkeep reads it. */
+export const MEMORY_UPKEEP_QUIET_MS = 5 * 60_000;
 
 /** Beside a record's events: the id of the last interruption a turn was really told of. */
 export const RESUME_NOTICE_META_KEY = "resume.notice_to";
@@ -214,6 +232,8 @@ export type AgentMemoryRegistro = Pick<
   | "eventId"
   | "notes"
   | "changeNotes"
+  | "lastEventId"
+  | "notebookProblem"
 >;
 
 /** What AgentMemory needs of the memory store; MemoryStore provides it. */
@@ -255,6 +275,11 @@ export interface AgentMemoryOptions {
   notice?: boolean;
   /** `false`: `turnHead` gives nothing of the notebook. */
   notebook?: boolean;
+  /**
+   * `true`: a record that is opened for the first time starts its upkeep there, so that nothing
+   * said before is ever read by it. See `MemoryUpkeep`.
+   */
+  upkeep?: boolean;
   /** The longest `turnHead` waits; TURN_HEAD_TIMEOUT_MS when absent. */
   turnHeadTimeoutMs?: number;
   /** The longest `lookupsReady` waits; MEMORY_LOOKUPS_READ_WAIT_MS when absent. */
@@ -810,6 +835,7 @@ export class AgentMemory {
   readonly #turnHeadTimeoutMs: number;
   readonly #notice: boolean;
   readonly #notebook: boolean;
+  readonly #upkeep: boolean;
   readonly #lookupTimeoutMs: number;
   readonly #lookupsReadWaitMs: number;
   readonly #settleWaitMs: number;
@@ -831,6 +857,10 @@ export class AgentMemory {
   readonly #receipts = new Map<string, { deliveryId: string; receipt: TurnHeadReceipt }>();
   /** The agents whose notebook could not be read for their latest turn: the log says it once. */
   readonly #notebooksUnread = new Set<string>();
+  /** What upkeep reads and writes each agent's record through. */
+  readonly #workRecords = new Map<string, MemoryWorkRegistro>();
+  /** Per agent, what gives up the steps of upkeep that wait for its record. */
+  readonly #workSteps = new Map<string, Set<() => void>>();
   /** The plan updates of each agent's latest turn that had any. */
   readonly #plans = new Map<string, { turnId: string; updates: number }>();
   /** The records are being closed: an import or a sweep under way stops and runs again later. */
@@ -846,6 +876,7 @@ export class AgentMemory {
     this.#timeZone = isTimeZone(options.timeZone) ? options.timeZone : systemTimeZone();
     this.#notice = options.notice !== false;
     this.#notebook = options.notebook !== false;
+    this.#upkeep = options.upkeep === true;
     this.#turnHeadTimeoutMs = waitOf(options.turnHeadTimeoutMs, TURN_HEAD_TIMEOUT_MS);
     this.#lookupTimeoutMs = waitOf(options.lookupTimeoutMs, MEMORY_LOOKUP_TIMEOUT_MS);
     this.#lookupsReadWaitMs = waitOf(options.lookupsReadWaitMs, MEMORY_LOOKUPS_READ_WAIT_MS);
@@ -1412,6 +1443,9 @@ export class AgentMemory {
       this.#receipts.delete(botId);
       this.#notebooksUnread.delete(botId);
       this.#plans.delete(botId);
+      this.#workRecords.delete(botId);
+      for (const giveUp of this.#workSteps.get(botId) ?? []) giveUp();
+      this.#workSteps.delete(botId);
     };
     if (gone) forgetTurns();
     const lane = this.#lane(botId);
@@ -1664,6 +1698,13 @@ export class AgentMemory {
     const until = present + HISTORY_FUTURE_TOLERANCE_MS;
     const [latest] = await registro.recorded({ last: 1, until });
     lane.last = latest?.at ?? null;
+    if (this.#upkeep) {
+      // After the import and before the first live write: what was there is never upkeep's.
+      await startWorkCursor(registro).catch((error) => {
+        // Whatever fails, a pass that finds no cursor sets one and reads nothing.
+        if (isClosed(error)) throw error;
+      });
+    }
     lane.opened = registro;
   }
 
@@ -1999,6 +2040,84 @@ export class AgentMemory {
     };
   }
 
+  // --- Upkeep ------------------------------------------------------------------------------------
+
+  /**
+   * The agent's record as upkeep uses it: always the same object for an agent. Every call is a
+   * short step of its own in the agent's lane, after everything captured so far, so the record is
+   * neither closed nor removed under it, and nothing of a run holds the lane while its model
+   * answers. A call for an agent that is gone, or goes meanwhile, rejects.
+   */
+  workRecord(botId: string): MemoryWorkRegistro {
+    const known = this.#workRecords.get(botId);
+    if (known) return known;
+    const step = <T>(work: (registro: AgentMemoryRegistro) => Promise<T>) =>
+      this.#inLane(botId, work);
+    const record: MemoryWorkRegistro = {
+      eventsAfter: (query) => step((registro) => registro.eventsAfter(query)),
+      eventsByIds: (...args) => step((registro) => registro.eventsByIds(...args)),
+      eventId: (key) => step((registro) => registro.eventId(key)),
+      recentEvents: (query) => step((registro) => registro.recentEvents(query)),
+      lastEventId: () => step((registro) => registro.lastEventId()),
+      notebookProblem: () => step((registro) => registro.notebookProblem()),
+      notes: () => step((registro) => registro.notes()),
+      changeNotes: (change) => step((registro) => registro.changeNotes(change)),
+      getMeta: (key) => step((registro) => registro.getMeta(key)),
+      setMeta: (key, value) => step((registro) => registro.setMeta(key, value)),
+    };
+    this.#workRecords.set(botId, record);
+    return record;
+  }
+
+  /** Opens the agent's record, so that `quietFor` can tell. False when it cannot be used. */
+  openForWork(botId: string): Promise<boolean> {
+    return this.#inLane(botId, async () => true).catch(() => false);
+  }
+
+  /**
+   * Whether nothing was recorded for the agent in the last `ms`, by the clock of memory, and
+   * nothing waits to be. False for a record that is not open: see `openForWork`.
+   */
+  quietFor(botId: string, ms: number): boolean {
+    const lane = this.#lanes.get(botId);
+    if (!lane?.opened || lane.pending.length) return false;
+    return lane.last === null || this.#now() - lane.last >= ms;
+  }
+
+  /** Upkeep never reads what the agent's record holds now. False when that could not be kept. */
+  skipUnread(botId: string): Promise<boolean> {
+    return this.#inLane(botId, async (registro) => {
+      await skipUnread(registro);
+      return true;
+    }).catch(() => false);
+  }
+
+  /** Runs `work` as a job of the agent's lane and gives what it gives, or rejects. */
+  #inLane<T>(botId: string, work: (registro: AgentMemoryRegistro) => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      // The jobs of a lane that is set aside for good never run.
+      const giveUp = () => reject(new Error("The agent's record is gone."));
+      const steps = this.#workSteps.get(botId) ?? new Set();
+      this.#workSteps.set(botId, steps);
+      steps.add(giveUp);
+      const queued = this.#later(botId, async (id, lane) => {
+        try {
+          await this.#withRecord(id, lane, async (registro) => resolve(await work(registro)));
+          // Nothing when it was done; the record was being removed otherwise.
+          giveUp();
+        } catch (error) {
+          reject(error);
+        } finally {
+          steps.delete(giveUp);
+        }
+      });
+      if (!queued) {
+        steps.delete(giveUp);
+        giveUp();
+      }
+    });
+  }
+
   // --- Lookups -----------------------------------------------------------------------------------
 
   /** What a memory tool answers from the agent's record. Never rejects. */
@@ -2207,5 +2326,347 @@ export class AgentMemory {
         },
       );
     log.ready = this.#inTime(reading, this.#lookupsReadWaitMs).then(() => undefined);
+  }
+}
+
+// --- Upkeep --------------------------------------------------------------------------------------
+
+/** One run of upkeep: codes, counts and ids only, all of it safe to log. */
+export interface MemoryUpkeepRun extends MemoryWorkResult {
+  runId: string;
+  botId: string;
+  provider: AgentProviderId;
+  /** Epoch milliseconds, on the clock of memory. */
+  startedAt: number;
+  endedAt: number;
+}
+
+export interface MemoryUpkeepOptions {
+  memory: Pick<AgentMemory, "workRecord" | "openForWork" | "quietFor" | "skipUnread">;
+  store: MemoryWorkStore;
+  /** The clock of memory and its zone. */
+  now: () => number;
+  timeZone: string;
+  /** `false`: no run ever starts, whatever the person's switch says. */
+  runs: boolean;
+  /** Where the agent's run goes now, and with what model; null when there is no such agent. */
+  target: (botId: string) => { provider: AgentProviderId; model: MemoryWorkModel } | null;
+  /**
+   * Whether nothing is happening or waiting for the agent and its provider can be asked now. It
+   * answers in the same step, from what the service knows, and starts nothing.
+   */
+  idle: (botId: string) => boolean;
+  /** One answer of the provider, which is never started for it. */
+  generate: (
+    provider: AgentProviderId,
+    request: Parameters<MemoryWorkGenerator>[0],
+  ) => Promise<string>;
+  /** The agents that may have a record. */
+  recorded: () => string[];
+  /** Something of what the person is shown about upkeep changed. */
+  changed: () => void;
+  observe?: (run: MemoryUpkeepRun) => void;
+}
+
+/**
+ * When upkeep runs, on whom, and how it stops. While an agent has been idle for five minutes, a
+ * pass of the consolidator reads what was said since the last one and changes its notebook. One
+ * pass at a time in the whole app, and never at a turn's expense: a turn does not wait for a pass,
+ * for its settling or for its model, and one that comes cuts it off.
+ *
+ * Nothing here ever reaches the conversation: a run that fails leaves one log line with a code.
+ */
+export class MemoryUpkeep {
+  readonly #options: MemoryUpkeepOptions;
+  readonly #store: MemoryWorkStore;
+  /**
+   * The agents with something left to read, the one that waits longest first. The file has them
+   * too, for the next time Bastion opens.
+   */
+  readonly #waiting = new Set<string>();
+  /** Until when an agent is left alone after a failure, on the clock of memory. */
+  readonly #held = new Map<string, number>();
+  #timer: ReturnType<typeof setInterval> | null = null;
+  #look: Promise<void> | null = null;
+  /** The pass under way, and those asked for after it. Never rejects. */
+  #passes: Promise<unknown> = Promise.resolve();
+  #current: { botId: string; controller: AbortController } | null = null;
+  #stopped = true;
+  /** How many times upkeep was switched on: a skip of an earlier time settles nothing. */
+  #switchedOn = 0;
+  #skipping: { time: number; done: Promise<void> } | null = null;
+  /** What the person was last told, to tell only of changes; null before the first reading. */
+  #told: string | null = null;
+
+  constructor(options: MemoryUpkeepOptions) {
+    this.#options = options;
+    this.#store = options.store;
+  }
+
+  start(): void {
+    if (!this.#options.runs || this.#timer) return;
+    this.#stopped = false;
+    // What is there now is no news.
+    void this.#tell();
+    this.#timer = setInterval(() => this.#lookAround(), MEMORY_UPKEEP_LOOK_MS);
+    this.#timer.unref?.();
+  }
+
+  /**
+   * Cuts off the run under way, in the step it is called, and settles once its cost is written
+   * down: that takes a file write, not an answer of the model. Never rejects, never waits long.
+   */
+  async stop(): Promise<void> {
+    this.#stopped = true;
+    if (this.#timer) clearInterval(this.#timer);
+    this.#timer = null;
+    this.interrupt();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, MEMORY_SETTLE_WAIT_MS);
+    });
+    await Promise.race([Promise.all([this.#look, this.#passes, this.#skipping?.done]), late]);
+    clearTimeout(timer);
+  }
+
+  /** Settles once every change of the file asked for so far is written. */
+  async flush(): Promise<void> {
+    await this.#store.read();
+  }
+
+  /** Something was said to or by the agent, and its turn is over: there may be something to note. */
+  turnEnded(botId: string): void {
+    if (!this.#options.runs) return;
+    this.#waiting.add(botId);
+    void this.#store.setWaiting(botId, true);
+  }
+
+  workingFor(botId: string): boolean {
+    return this.#current?.botId === botId;
+  }
+
+  /** The agent, or any, has something else to do: its run ends now and writes nothing. */
+  interrupt(botId?: string): void {
+    if (botId === undefined || this.workingFor(botId)) this.#current?.controller.abort();
+  }
+
+  /** The agent was deleted. Today's cost stays, without saying whose it was. */
+  async forget(botId: string): Promise<void> {
+    this.interrupt(botId);
+    this.#waiting.delete(botId);
+    this.#held.delete(botId);
+    await this.#store.forget(botId);
+  }
+
+  read(): Promise<MemoryWorkView> {
+    return this.#store.read();
+  }
+
+  /**
+   * Changes the person's settings; rejects as the store does, and then nothing changed. Switched
+   * off, the run under way ends. Switched on, it starts from here: what was said while it was off
+   * is never read.
+   */
+  async update(change: Partial<MemoryWorkSettings>): Promise<MemoryWorkView> {
+    if (change.enabled === false) this.interrupt();
+    if (change.enabled === true) this.#switchedOn += 1;
+    const view = await this.#store.updateSettings(
+      change,
+      change.enabled === true ? this.#options.recorded() : [],
+    );
+    void this.#tell();
+    // Not waited for: until an agent's turn comes here, it has no run.
+    if (change.enabled === true) void this.#skipWhatWasOff();
+    return view;
+  }
+
+  /**
+   * Test seam: runs the agent's passes now, without the five minutes and without the wait after a
+   * failure, until there is nothing more to read or no budget. Everything else holds.
+   */
+  async run(botId: string, { includeSeeds = false } = {}): Promise<MemoryUpkeepRun[]> {
+    const runs: MemoryUpkeepRun[] = [];
+    for (;;) {
+      const passed = await this.#pass(botId, { now: true, includeSeeds });
+      if (!passed && !runs.length) throw new Error("The agent is not idle.");
+      if (!passed?.run) return runs;
+      runs.push(passed.run);
+      if (!passed.result.more || passed.result.outcome === "stopped") return runs;
+    }
+  }
+
+  #lookAround(): void {
+    if (this.#look || this.#stopped) return;
+    this.#look = this.#lookOnce()
+      .catch(() => console.warn("Memory upkeep failed (internal)."))
+      .finally(() => {
+        this.#look = null;
+      });
+  }
+
+  async #lookOnce(): Promise<void> {
+    // A new day shows here.
+    await this.#tell();
+    const view = await this.#store.read();
+    if (!view.usable || !view.settings.enabled) return;
+    for (const botId of view.waiting) {
+      if (this.#options.target(botId)) this.#waiting.add(botId);
+      else await this.#store.forget(botId);
+    }
+    // The last run asked for did not fit in today: the next one is tomorrow's.
+    if (view.limitReached) return;
+    for (const botId of [...this.#waiting]) {
+      if (this.#stopped) return;
+      if (this.#isHeld(botId)) continue;
+      const passed = await this.#pass(botId, { now: false, includeSeeds: false });
+      const code = passed?.result.code;
+      if (code === "limit" || code === "off" || code === "unusable") return;
+    }
+  }
+
+  /** A clock set back does not make the wait after a failure longer. */
+  #isHeld(botId: string): boolean {
+    const left = (this.#held.get(botId) ?? 0) - this.#options.now();
+    if (left > 0 && left <= MEMORY_WORK_RETRY_MS) return true;
+    this.#held.delete(botId);
+    return false;
+  }
+
+  /** One pass for one agent once those before it ended; null when it is not idle by then. */
+  #pass(
+    botId: string,
+    how: { now: boolean; includeSeeds: boolean },
+  ): Promise<{ result: MemoryWorkResult; run: MemoryUpkeepRun | null } | null> {
+    const pass = this.#passes.then(() => this.#passOnce(botId, how));
+    this.#passes = pass.catch(() => undefined);
+    return pass;
+  }
+
+  async #passOnce(
+    botId: string,
+    how: { now: boolean; includeSeeds: boolean },
+  ): Promise<{ result: MemoryWorkResult; run: MemoryUpkeepRun | null } | null> {
+    const { memory, now, timeZone, target, idle, generate, observe } = this.#options;
+    const to = target(botId);
+    if (this.#stopped || !to || !idle(botId)) return null;
+    const { provider } = to;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const stillIdle = () =>
+      !signal.aborted &&
+      target(botId)?.provider === provider &&
+      idle(botId) &&
+      (how.now || memory.quietFor(botId, MEMORY_UPKEEP_QUIET_MS));
+    // From here on a message for the agent cuts this off.
+    this.#current = { botId, controller };
+    let result: MemoryWorkResult;
+    let times = { startedAt: 0, endedAt: 0 };
+    try {
+      await this.#skipWhatWasOff();
+      const view = await this.#store.read();
+      if (view.usable && view.starting?.includes(botId)) return null;
+      // A record that cannot be opened is for the pass to tell.
+      if ((await memory.openForWork(botId)) && !stillIdle()) return null;
+      // A turn that ends from here on puts it back.
+      this.#waiting.delete(botId);
+      result = await runMemoryWork({
+        botId,
+        registro: memory.workRecord(botId),
+        provider,
+        model: to.model,
+        generate: (request) => generate(provider, request),
+        store: {
+          reserve: async (run) => {
+            const reserved = await this.#store.reserve(run);
+            times = { startedAt: now(), endedAt: now() };
+            void this.#tell();
+            return reserved;
+          },
+          settle: async (id, settlement) => {
+            const settled = await this.#store.settle(id, settlement);
+            times.endedAt = now();
+            void this.#tell();
+            return settled;
+          },
+        },
+        now,
+        timeZone,
+        signal,
+        stillIdle,
+        includeSeeds: how.includeSeeds,
+        ignoreRetryWait: how.now,
+      });
+    } finally {
+      this.#current = null;
+    }
+    const unread = result.code === "record_unavailable";
+    if (result.outcome === "failed" || unread) {
+      console.warn(`Memory upkeep failed (${result.code ?? "unknown"}).`);
+    }
+    // One that cannot be read now may be later.
+    const again = result.more || unread;
+    const until = unread ? now() + MEMORY_WORK_RETRY_MS : result.retryAt;
+    if (until === null) this.#held.delete(botId);
+    else this.#held.set(botId, until);
+    if (!target(botId)) await this.forget(botId);
+    else {
+      // Last in the line: the others come first.
+      if (again) this.#waiting.add(botId);
+      await this.#store.setWaiting(botId, this.#waiting.has(botId));
+    }
+    if (result.runId === null) return { result, run: null };
+    const run = { ...result, ...times, runId: result.runId, botId, provider };
+    try {
+      observe?.(run);
+    } catch {
+      // A test that watches never changes what it watches.
+    }
+    return { result, run };
+  }
+
+  /**
+   * Puts the cursor of every agent that is still to start past what its record holds. One whose
+   * record cannot be used stays where it is, without a run, and is tried again. Never rejects.
+   */
+  #skipWhatWasOff(): Promise<void> {
+    const time = this.#switchedOn;
+    // Once for each time it is switched on: a second skip would pass what was said since.
+    if (this.#skipping?.time === time) return this.#skipping.done;
+    const skipping = { time, done: this.#skipOnce(time) };
+    this.#skipping = skipping;
+    void skipping.done.then(() => {
+      if (this.#skipping === skipping) this.#skipping = null;
+    });
+    return skipping.done;
+  }
+
+  async #skipOnce(time: number): Promise<void> {
+    const view = await this.#store.read();
+    if (!view.usable) return;
+    for (const botId of view.starting ?? []) {
+      if (this.#stopped) return;
+      if (!this.#options.target(botId)) await this.#store.forget(botId);
+      else if (await this.#options.memory.skipUnread(botId)) {
+        // Switched off and on again meanwhile: what was said in between is to be passed too.
+        if (time !== this.#switchedOn) return;
+        await this.#store.setStarted(botId);
+      }
+    }
+  }
+
+  /** Tells that what the person is shown changed, if it did since the last time. */
+  async #tell(): Promise<void> {
+    const view = await this.#store.read();
+    // Who waits is not shown.
+    const shown = view.usable ? { ...view, waiting: null, starting: undefined } : view;
+    const now = JSON.stringify(shown);
+    const before = this.#told;
+    this.#told = now;
+    if (before === null || before === now) return;
+    try {
+      this.#options.changed();
+    } catch {
+      // Whoever listens never stops upkeep.
+    }
   }
 }

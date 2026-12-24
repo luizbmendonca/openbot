@@ -4,6 +4,7 @@ import type { SessionConfig } from "@github/copilot-sdk";
 import type { AgentModelId } from "../../shared/ipc";
 import type { AgentProvider } from "../agent-client";
 import type { AgentServiceOptions } from "../agent-service";
+import { MEMORY_WORK_MARKER } from "../memory/consolidator";
 import { BASTION_MEMORY_NAMESPACE } from "../memory/memory-tools";
 import { nativeToolCall, nativeToolResult } from "../memory/native-tools";
 import { BASTION_NOTEBOOK_NAMESPACE } from "../memory/notebook-tools";
@@ -88,6 +89,26 @@ export interface OpenedSession {
   instructions: string;
 }
 
+/** How the provider answers the one-shots of memory upkeep, from now on. */
+export interface ScriptedWork {
+  /** No operations when absent. */
+  answer?: string;
+  /** What the provider says it used; Gemini never says. */
+  usage?: { inputTokens: number; outputTokens: number };
+  /** The generation fails instead. */
+  fails?: boolean;
+  /** Nothing is answered until `work` is called again without it. */
+  hold?: boolean;
+}
+
+/** A one-shot of memory upkeep as the provider got it. */
+export interface WorkRequest {
+  model: string | null;
+  effort: string | null;
+  system: string;
+  prompt: string;
+}
+
 export interface ToolAnswer {
   text: string;
   success: boolean;
@@ -110,6 +131,9 @@ export interface MemoryProvider {
   /** What each scripted call was answered, in order. */
   answers(): Promise<ToolAnswer[]>;
   sessions(): Promise<OpenedSession[]>;
+  work(script: ScriptedWork): Promise<void>;
+  /** The one-shots of memory upkeep so far. None is among the turns or the sessions above. */
+  workRequests(): Promise<WorkRequest[]>;
 }
 
 /**
@@ -160,6 +184,21 @@ function bridgedTools(
   return { memoryTools, notebookTools };
 }
 
+const isWork = (system: unknown) => String(system ?? "").startsWith(MEMORY_WORK_MARKER);
+
+/** The answer to a one-shot of memory upkeep, for a fake that runs in this process. */
+async function workAnswer(
+  script: () => ScriptedWork,
+  tellUsage: (usage: NonNullable<ScriptedWork["usage"]>) => void = () => undefined,
+  stopped: () => boolean = () => false,
+): Promise<string> {
+  while (script().hold && !stopped()) await new Promise((resolve) => setTimeout(resolve, 5));
+  const { answer = '{"operations":[]}', usage, fails } = script();
+  if (usage) tellUsage(usage);
+  if (stopped() || fails) throw new Error("The scripted generation failed.");
+  return answer;
+}
+
 function openedSession(request: { method?: unknown; params?: unknown }): OpenedSession {
   const params = request.params as { threadId?: string; developerInstructions?: string };
   return {
@@ -171,8 +210,9 @@ function openedSession(request: { method?: unknown; params?: unknown }): OpenedS
   };
 }
 
-const opensSession = (request: { method?: unknown }) =>
-  request.method === "thread/start" || request.method === "thread/resume";
+const opensSession = (request: { method?: unknown; params?: unknown }) =>
+  (request.method === "thread/start" || request.method === "thread/resume") &&
+  !isWork((request.params as { developerInstructions?: string }).developerInstructions);
 
 function dynamicAnswer(result: unknown): ToolAnswer {
   const { contentItems = [], success } = result as {
@@ -192,6 +232,8 @@ async function codex(root: string): Promise<MemoryProvider> {
   const scripts: ScriptedTurn[] = [];
   await writeFile(scriptPath, "[]");
   process.env.OPENBOT_FAKE_TURN_SCRIPT = scriptPath;
+  // Codex answers a request of upkeep in a turn of an ephemeral thread.
+  const isWorkTurn = (text: string) => text.startsWith("Now: ") && text.includes("\n<entries>\n");
   return {
     provider: "codex",
     model: "gpt-5.6-luna",
@@ -233,7 +275,29 @@ async function codex(root: string): Promise<MemoryProvider> {
     turnTexts: async () =>
       (await protocolMessages(logPath))
         .filter((message) => message.method === "turn/start")
-        .map((message) => turnText(message.params)),
+        .map((message) => turnText(message.params))
+        .filter((text) => !isWorkTurn(text)),
+    work: async (script) => {
+      const { usage } = script;
+      const told = usage && { ...usage, totalTokens: usage.inputTokens + usage.outputTokens };
+      await writeFile(`${scriptPath}.work.next`, JSON.stringify({ ...script, usage: told }));
+      await rename(`${scriptPath}.work.next`, `${scriptPath}.work`);
+    },
+    workRequests: async () => {
+      const messages = await protocolMessages(logPath);
+      const systems = messages.flatMap(({ method, params }) => {
+        const { developerInstructions = "" } = (params ?? {}) as { developerInstructions?: string };
+        return method === "thread/start" && isWork(developerInstructions)
+          ? [developerInstructions]
+          : [];
+      });
+      return messages
+        .filter(({ method, params }) => method === "turn/start" && isWorkTurn(turnText(params)))
+        .map(({ params }, index) => {
+          const { model = null, effort = null } = params as Partial<WorkRequest>;
+          return { model, effort, system: systems[index] ?? "", prompt: turnText(params) };
+        });
+    },
     answers: async () => {
       const lines = await readFile(`${scriptPath}.answers`, "utf8").catch(() => "");
       return lines
@@ -275,7 +339,17 @@ function claude(root: string): MemoryProvider {
   const fake = fakeClaudeRuntime(root);
   const scripts: ScriptedTurn[] = [];
   const answers: ToolAnswer[] = [];
+  const requests: WorkRequest[] = [];
+  let work: ScriptedWork = {};
   fake.ownThreads = true;
+  fake.onGenerate = ({ model, effort = null, system, prompt, signal, onUsage }) => {
+    requests.push({ model, effort, system, prompt });
+    return workAnswer(
+      () => work,
+      onUsage,
+      () => signal.aborted,
+    );
+  };
   fake.onTurn = async (turnId, params) => {
     const client = fake.client;
     const { threadId, input, clientUserMessageId } = params as Record<string, unknown>;
@@ -393,6 +467,10 @@ function claude(root: string): MemoryProvider {
         .map((request) => turnText(request.params)),
     answers: async () => answers,
     sessions: async () => fake.requests.filter(opensSession).map(openedSession),
+    work: async (script) => {
+      work = script;
+    },
+    workRequests: async () => requests,
   };
 }
 
@@ -402,6 +480,8 @@ function copilot(root: string): MemoryProvider {
   const answers: ToolAnswer[] = [];
   const sent: string[] = [];
   const opened: OpenedSession[] = [];
+  const requests: WorkRequest[] = [];
+  let work: ScriptedWork = {};
   /** The events of each session, which outlive the runtime. */
   const histories = new Map<string, ReturnType<typeof copilotEvent>[]>();
   const fake = fakeCopilot(root, {
@@ -474,8 +554,35 @@ function copilot(root: string): MemoryProvider {
       };
       const create = sdk.createSession.bind(sdk);
       const resume = sdk.resumeSession.bind(sdk);
-      sdk.createSession = (config) =>
-        attend("started", config.sessionId ?? "generated", config, () => create(config));
+      const attendWork = async (config: SessionConfig, system: string) => {
+        const session = (await create(config)) as unknown as (typeof sdk.sessions)[number];
+        const send = session.send.bind(session);
+        session.send = async (options) => {
+          const messageId = await send(options);
+          const { model = null, reasoningEffort: effort = null } = config;
+          requests.push({ model, effort, system, prompt: options.prompt });
+          void workAnswer(
+            () => work,
+            (usage) => session.emit(copilotEvent("assistant.usage", usage)),
+            () => session.aborted > 0,
+          ).then(
+            (content) => {
+              session.emit(copilotEvent("assistant.message", { messageId: "work", content }));
+              session.emit(copilotEvent("session.idle", {}));
+            },
+            (error: Error) =>
+              session.emit(copilotEvent("session.error", { message: error.message })),
+          );
+          return messageId;
+        };
+        return session;
+      };
+      sdk.createSession = (config) => {
+        const { content } = (config.systemMessage ?? {}) as { content?: string };
+        return isWork(content)
+          ? attendWork(config, content ?? "")
+          : attend("started", config.sessionId ?? "generated", config, () => create(config));
+      };
       sdk.resumeSession = (id, config) => attend("resumed", id, config, () => resume(id, config));
     },
   });
@@ -497,6 +604,10 @@ function copilot(root: string): MemoryProvider {
     turnTexts: async () => sent,
     answers: async () => answers,
     sessions: async () => opened,
+    work: async (script) => {
+      work = script;
+    },
+    workRequests: async () => requests,
   };
 }
 
@@ -513,11 +624,24 @@ function gemini(root: string): MemoryProvider {
   const answers: ToolAnswer[] = [];
   const sent: string[] = [];
   const opened: OpenedSession[] = [];
+  const requests: WorkRequest[] = [];
+  let work: ScriptedWork = {};
   const fake = fakeAcp(root);
   const seen = new Set<string>();
   fake.agent.onPrompt = async (context) => {
     const instructions = ACP_INSTRUCTIONS.exec(context.text)?.[1];
     const text = context.text.replace(ACP_INSTRUCTIONS, "");
+    if (instructions !== undefined && isWork(instructions)) {
+      const model = fake.agent.sessions.get(context.sessionId)?.model ?? null;
+      requests.push({ model, effort: null, system: instructions, prompt: text });
+      const answer = await workAnswer(
+        () => work,
+        undefined,
+        () => context.signal.aborted,
+      );
+      await context.update(textChunk(answer));
+      return "end_turn";
+    }
     sent.push(text);
     const { tools } = (await context.listTools()) as { tools: Array<{ name: string }> };
     if (instructions !== undefined || !seen.has(context.sessionId)) {
@@ -583,6 +707,10 @@ function gemini(root: string): MemoryProvider {
     turnTexts: async () => sent,
     answers: async () => answers,
     sessions: async () => opened,
+    work: async (script) => {
+      work = script;
+    },
+    workRequests: async () => requests,
   };
 }
 

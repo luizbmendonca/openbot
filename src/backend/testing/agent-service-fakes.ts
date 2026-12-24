@@ -3,6 +3,7 @@ import { chmod, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AcpAgentClient, type AcpAgentProfile } from "../acp-client";
 import type { AgentService, AgentServiceOptions } from "../agent-service";
+import type { OneShotRequest } from "../agent-setup-drafter";
 import { BotStore } from "../bot-store";
 import type { BrowserHost } from "../browser-host";
 import { CopilotAgentClient } from "../copilot-client";
@@ -48,6 +49,8 @@ export function fakeClaudeRuntime(root: string) {
     reads: 0,
     /** Every request received, with its params. */
     requests: [] as Array<{ method: string; params: unknown }>,
+    /** When set, answers each one-shot generation; otherwise it answers with no operations. */
+    onGenerate: null as ((request: FakeOneShot) => Promise<string>) | null,
     /** When set, thread/resume fails with it. */
     resumeError: null as Error | null,
     /** Sessions Claude no longer has: it takes their resume and fails their turns (see onTurn). */
@@ -110,6 +113,9 @@ export function fakeClaudeRuntime(root: string) {
               return {};
           }
         },
+        async generateOnce(request: FakeOneShot) {
+          return state.onGenerate ? state.onGenerate(request) : '{"operations":[]}';
+        },
         notify() {},
         respond(id: unknown, result: unknown) {
           state.responses.push({ id, result });
@@ -145,6 +151,9 @@ export function turnText(params: unknown): string {
     .map((item) => item.text ?? "")
     .join("\n");
 }
+
+/** What the service gives a one-shot generation of an adapter. */
+export type FakeOneShot = OneShotRequest & { cwd: string };
 
 interface AgentClientLike {
   running: boolean;

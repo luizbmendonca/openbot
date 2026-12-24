@@ -168,6 +168,16 @@ export async function startWorkCursor(
   return last;
 }
 
+/**
+ * Puts the cursor past everything recorded so far, whatever it was: what was said while upkeep was
+ * switched off is never read. Rejects as the record does.
+ */
+export async function skipUnread(
+  registro: Pick<Registro, "setMeta" | "lastEventId">,
+): Promise<void> {
+  await registro.setMeta(MEMORY_WORK_CURSOR, String(await registro.lastEventId()));
+}
+
 /** Failed tries of one stretch of the record: after `cursor`, up to `through`. */
 interface Tries {
   cursor: number;
