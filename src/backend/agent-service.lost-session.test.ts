@@ -1011,6 +1011,12 @@ describe.sequential("dropSession", () => {
       later(work);
     });
     await bastion.agents.setQueuePaused("chief", false);
+    // Bastion may still be recording the start of the turn that ended: the queue then goes on when
+    // that is over, not at once.
+    await waitFor(
+      () => dropped !== null,
+      () => "the queue to go on after it was unpaused",
+    );
     expect(await dropped).toBe(lost);
     expect(during).toEqual(["queued"]);
     await bastion.ended("chief", sent.deliveries[0]?.id);

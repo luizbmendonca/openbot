@@ -166,7 +166,23 @@ const file = async () =>
     runs: Array<Record<string, unknown>>;
     waiting: string[];
     starting?: string[];
+    switchedOn?: { at: number; systemAt: number } | null;
   };
+/**
+ * Waits until the system's clock is past the instant upkeep was last switched on. A message of that
+ * same instant counts as sent before it and is never read, so after a switch a message that must be
+ * read is sent only from here on.
+ */
+async function pastTheSwitch(): Promise<void> {
+  let at: number | undefined;
+  await waitFor(
+    async () => {
+      at = (await file()).switchedOn?.systemAt;
+      return at !== undefined && Date.now() > at;
+    },
+    () => `the clock to pass the switch of upkeep (${at ?? "never switched on"})`,
+  );
+}
 const upkeepEvents = (bastion: Bastion) =>
   bastion.events.filter((event) => event.type === "memory-upkeep-changed").length;
 const quiet = (bastion: Bastion) => bastion.agents.getMemoryUpkeep("chief");
@@ -857,6 +873,7 @@ describe("the switch", () => {
     await waitFor(async () => (await file()).starting === undefined);
     later(10);
     await expectNoCall(provider);
+    await pastTheSwitch();
     await bastion.turn("chief", "Agora pode anotar.");
     later(5);
     await lookUntil(provider, 1);
@@ -884,6 +901,7 @@ describe("the switch", () => {
       await bastion.ended("chief", sent.deliveries[0]?.id);
       later(6);
       await expectNoCall(provider);
+      await pastTheSwitch();
       await bastion.turn("chief", "Agora pode anotar.");
       later(5);
       await lookUntil(provider, 1);
@@ -906,6 +924,7 @@ describe("the switch", () => {
     await waitFor(() => bastion.shown("chief")?.activeTurnId === null);
     await bastion.agents.setQueuePaused("chief", false);
     await bastion.ended("chief", sent.deliveries[0]?.id);
+    await pastTheSwitch();
     await bastion.turn("chief", "Agora pode anotar.");
     later(6);
     await lookUntil(provider, 1);
@@ -928,6 +947,7 @@ describe("the switch", () => {
       ],
     });
     await bastion.agents.updateMemoryUpkeep({ enabled: true });
+    await pastTheSwitch();
     await bastion.turn("chief", "Oi de novo");
     later(6);
     await lookUntil(provider, 1);
@@ -946,6 +966,7 @@ describe("the switch", () => {
     await bastion.agents.stop();
     expect((await file()).starting).toEqual(["chief"]);
     bastion = await start(provider);
+    await pastTheSwitch();
     await bastion.turn("chief", "Dito com ele ligado.");
     later(6);
     await lookUntil(provider, 1);
@@ -1070,6 +1091,7 @@ describe("the switch", () => {
       });
     });
     bastion = await start(provider);
+    await pastTheSwitch();
     await bastion.turn("chief", "Já ligado.");
     // The file is told by the first look that finds the agent idle.
     await waitFor(async () => {
