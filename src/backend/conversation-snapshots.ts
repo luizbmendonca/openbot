@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { ConversationMessage, ConversationSnapshot } from "../shared/ipc";
 import type { DeliveryContext } from "./mailbox-store";
 import type { ThreadItem, ThreadResponse } from "./protocol";
@@ -138,9 +139,35 @@ export function sortConversationMessages(messages: ConversationMessage[]): void 
     const leftTime = Date.parse(left.createdAt);
     const rightTime = Date.parse(right.createdAt);
     if (!Number.isFinite(leftTime) || !Number.isFinite(rightTime)) return 0;
-    return leftTime - rightTime;
+    if (leftTime !== rightTime) return leftTime - rightTime;
+    // A switch note is later than everything said before it (see `conversationBreakTime`), so a
+    // message within the same millisecond was said after the switch and follows the note.
+    return Number(isConversationBreakNote(right)) - Number(isConversationBreakNote(left));
   });
 }
+
+/**
+ * The time of a provider switch's note, strictly later than every message said before the switch.
+ * A switch within the millisecond of the latest message waits that millisecond out, so the time
+ * stays true and whatever is said after the switch carries the note's time or a later one; a
+ * message stamped further ahead (another clock) is passed by a millisecond instead.
+ */
+export async function conversationBreakTime(
+  earlierTimes: Iterable<string>,
+  now: () => number = Date.now,
+): Promise<string> {
+  let latest = Number.NEGATIVE_INFINITY;
+  for (const time of earlierTimes) {
+    const parsed = Date.parse(time);
+    if (Number.isFinite(parsed) && parsed > latest) latest = parsed;
+  }
+  for (let waits = 0; now() <= latest && waits < BREAK_TIME_MAX_WAITS; waits += 1) {
+    await delay(1);
+  }
+  return new Date(Math.max(now(), latest + 1)).toISOString();
+}
+
+const BREAK_TIME_MAX_WAITS = 5;
 
 function turnMessageRank(message: ConversationMessage): number {
   if (message.exchange?.direction === "incoming" || message.author === "user") return 0;

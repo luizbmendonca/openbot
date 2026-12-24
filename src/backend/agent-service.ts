@@ -106,6 +106,7 @@ import { BASTION_SETUP_NAMESPACE, ConnectionSetupSession } from "./connections/s
 import { ConversationLogStore } from "./conversation-log-store";
 import {
   CONVERSATION_BREAK_ID_PREFIX,
+  conversationBreakTime,
   isConversationBreakNote,
   keepStoppedReplies,
   mergeConversationSnapshots,
@@ -988,8 +989,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           )
           .map((message) => message.id);
         const { omitted } = this.#transcriptFor(bot, new Set(carriedDeliveryIds));
+        const said = [
+          ...messages,
+          ...this.#conversationLog.entries(bot.id),
+          ...(this.#snapshots.get(bot.id)?.messages ?? []),
+        ];
         bot = await this.#store.addConversationBreak(bot.id, {
-          at: new Date().toISOString(),
+          at: await conversationBreakTime(said.map((message) => message.createdAt)),
           fromModel: previous.model,
           toModel: bot.model,
           carriedDeliveryIds,
