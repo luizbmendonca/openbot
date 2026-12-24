@@ -282,7 +282,8 @@ O detalhe de cada número, com as ressalvas de leitura, está em
 - `[OPEN]` (fase 01) Se o Bastion recupera o que as ferramentas devolveram antes da atualização.
   A conversa antiga é levada para o registro; os resultados antigos de ferramenta não, embora as
   sessões que os provedores ainda guardam tenham parte deles. Recuperar pede mais uma fatia.
-  Decisão do owner pendente.
+  Decisão do owner pendente. Enquanto ela não vem, o trabalho segue a recomendação do
+  desenvolvimento: recuperar numa fatia depois da fase 03 e antes do merge.
 - `[OPEN]` Quando a PR entra na `main`. O owner autorizou o ramo e a PR em rascunho, não o merge.
 
 ## Decisão do owner
