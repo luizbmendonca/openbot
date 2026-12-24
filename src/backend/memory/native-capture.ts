@@ -496,16 +496,16 @@ const TOOL_NAME_FIELD = /^[\w.:/-]{1,120}$/;
 
 /**
  * What the call calls itself: its name, and the title an ACP agent shows beside it. A title counts
- * only for a call without a kind, also when the adapter gives it as the name.
+ * only for a call without a kind, also when the adapter gives it as the name; a programmatic name
+ * always counts.
  */
 function titlesOf(call: NativeToolCallItem, silent: boolean): string[] {
   // A silent input is what the adapter wrote of the call: its title and its kind.
   const said = silent && isRecord(call.input) ? call.input : {};
-  const title = typeof said.title === "string" ? said.title : null;
   if (isAcpTitleToolName(call.kind ?? said.kind)) {
-    return title === null ? [call.name] : [call.name, title];
+    return typeof said.title === "string" ? [call.name, said.title] : [call.name];
   }
-  return call.kind !== undefined || call.name === title ? [] : [call.name];
+  return call.nameIsTitle ? [] : [call.name];
 }
 
 /** The same, and the tool named in its arguments. */

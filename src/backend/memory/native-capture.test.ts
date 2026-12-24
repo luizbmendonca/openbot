@@ -212,6 +212,39 @@ describe("the name of the memory tools", () => {
     expect(seen()).toEqual(NATIVE);
   });
 
+  const LONG =
+    "grep -rn --include='*.ts' --exclude-dir=node_modules bastion_memory.search src/backend src/main scripts";
+  it.each([
+    ["over 80 characters", LONG],
+    ["on two lines", "cd src\ngrep -rn bastion_memory__search ."],
+    ["with a double space", "grep -rn  bastion_memory.search src/"],
+    ["ending in a line break", "grep -rn bastion_memory__open src\n"],
+    [
+      "over 80 characters, the bare word first",
+      `bastion_memory ${"notes of the folder ".repeat(5)}`,
+    ],
+  ])("is not in the title of a call of a kind that gives no arguments, %s", (_case, title) => {
+    shown({ title, kind: "execute" });
+    expect(seen()).toEqual(NATIVE);
+  });
+
+  it.each(["bastion_memory.search", "mcp__bastion_memory__search", "bastion_memory__search"])(
+    "is in the programmatic name of a call of a kind, whatever its title: %s",
+    (name) => {
+      for (const more of [
+        {},
+        { title: "Look" },
+        { title: name },
+        { title: name, rawInput: { query: "x" } },
+      ]) {
+        written = [];
+        capture.forget("chief");
+        shown({ name, kind: "search", ...more });
+        expect([more, seen()]).toEqual([more, COPY]);
+      }
+    },
+  );
+
   it("is not in such a title either when the agent searched its memory in the turn", () => {
     asked();
     shown({ title: "grep -rn bastion_memory__search src/", kind: "execute" });
@@ -259,6 +292,55 @@ describe("the name of the memory tools", () => {
     asked();
     end();
     expect(seen()).toEqual([["toolCall", "trace"]]);
+  });
+});
+
+describe("the name of another of Bastion's tools", () => {
+  // Too short to prove anything without the name.
+  const SHORT = "Delivered.";
+  const told = (state: Omit<AcpToolCallState, "toolCallId">) => {
+    capture.ownCalled("chief", {
+      turnId: "t",
+      callId: "own",
+      namespace: "openbot",
+      tool: "send_message",
+      arguments: { to: "ana" },
+      memory: false,
+    });
+    answered(SHORT);
+    capture.items("chief", "t", [acpNativeToolCall({ toolCallId: "n", ...state })], {
+      at: 1,
+      provider: "gemini",
+    });
+    acp.result("n", SHORT);
+    end();
+  };
+
+  it.each([undefined, "other", "edit"])(
+    "tells its call shown again under its programmatic name, of kind %s",
+    (kind) => {
+      for (const title of [undefined, "Send a message", "openbot__send_message"]) {
+        written = [];
+        capture.forget("chief");
+        told({ name: "openbot__send_message", title, kind });
+        expect([title, seen()]).toEqual([title, []]);
+      }
+    },
+  );
+
+  it("is not in the title of a call of a kind: that call did happen", () => {
+    const title = "grep -h openbot__send_message notes.log";
+    for (const rawInput of [undefined, { command: title }]) {
+      written = [];
+      capture.forget("chief");
+      told({ title, kind: "execute", rawInput });
+      expect(seen()).toEqual(NATIVE);
+    }
+    // Without a kind the title may be the tool's name.
+    written = [];
+    capture.forget("chief");
+    told({ title });
+    expect(seen()).toEqual([]);
   });
 });
 

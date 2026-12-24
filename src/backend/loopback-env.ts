@@ -26,10 +26,17 @@ export function loopbackDirectEnv(
   return env;
 }
 
-/** The person's list first, as they wrote it; `*` already keeps every address from the proxy. */
+/**
+ * The person's list first, as they wrote it; `*` already keeps every address from the proxy. An
+ * address is there only as a whole entry between commas: Codex splits at nothing else, so one that
+ * is separated by spaces is added again, which does no harm to a program that does read it.
+ */
 function withLoopback(list = ""): string {
   if (list.trim() === "*") return list;
-  const hosts = list.toLowerCase().split(/[\s,]+/);
+  const hosts = list
+    .toLowerCase()
+    .split(",")
+    .map((entry) => entry.trim());
   const missing = LOOPBACK_HOSTS.filter((host) => !hosts.includes(host));
   if (missing.length === 0) return list;
   const kept = list.replace(/[\s,]+$/, "");

@@ -55,8 +55,8 @@ describe("loopbackDirectEnv", () => {
   });
 
   it("adds nothing twice", () => {
-    expect(lists({ NO_PROXY: "LOCALHOST corp.example", no_proxy: "localhost, 127.0.0.1" })).toEqual(
-      ["LOCALHOST corp.example,127.0.0.1", "localhost, 127.0.0.1"],
+    expect(lists({ NO_PROXY: "LOCALHOST,corp.example", no_proxy: "localhost, 127.0.0.1" })).toEqual(
+      ["LOCALHOST,corp.example,127.0.0.1", "localhost, 127.0.0.1"],
     );
     const once = loopbackDirectEnv({ NO_PROXY: "corp.example" });
     expect(loopbackDirectEnv(once)).toEqual(once);
@@ -64,6 +64,19 @@ describe("loopbackDirectEnv", () => {
     expect(lists({ NO_PROXY: "localhost:3000,mylocalhost" })[0]).toBe(
       `localhost:3000,mylocalhost,${LOOPBACK}`,
     );
+  });
+
+  // Codex reads the list between commas only: to it, addresses separated by spaces are one entry
+  // that matches nothing.
+  it.each([
+    "127.0.0.1 localhost",
+    "127.0.0.1 corp.example",
+    "LOCALHOST corp.example",
+    "corp.example localhost, 10.0.0.1 127.0.0.1",
+  ])("adds an address that is not an entry of its own between commas: %s", (list) => {
+    const both = [`${list},${LOOPBACK}`, `${list},${LOOPBACK}`];
+    expect(lists({ NO_PROXY: list })).toEqual(both);
+    expect(lists({ no_proxy: list })).toEqual(both);
   });
 
   it("changes nothing in Bastion's own environment", () => {

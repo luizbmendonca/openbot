@@ -410,30 +410,42 @@ describe.sequential("AgentService native tools in memory", () => {
       expect(memoryErrors(bastion)).toEqual([]);
     });
 
+    const SHORT = "grep -rn bastion_memory src/";
+    const LONG =
+      "grep -rn --include='*.ts' --exclude-dir=node_modules bastion_memory.search src/backend src/main";
     it.each([
-      ["without its arguments", {}],
-      ["with its arguments", { rawInput: { command: "grep -rn bastion_memory src/" } }],
-    ])("keeps in search a command whose title mentions the memory, %s", async (_case, given) => {
-      const provider = await bench.provider("gemini");
-      const bastion = await bench.start(provider);
-      await bastion.agent("chief");
-      const acp = provider.acp;
-      if (!acp) throw new Error("No ACP agent.");
-      const id = "run_shell_command-1765700000000-1";
-      const title = "grep -rn bastion_memory src/";
-      acp.onPrompt = async (context) => {
-        await context.update(toolCallStarted(id, { title, kind: "execute", ...given }));
-        await context.update(
-          toolCallChanged(id, { status: "completed", ...text("src/a.ts:12: ZEBRA") }),
-        );
-        return "end_turn";
-      };
-      await bastion.turn("chief", "Look");
-      expect(brief(searchable(await recordAfterStop(bastion)))).toEqual([
-        ["tool_call", title],
-        ["tool_result", title],
-      ]);
-    });
+      ["without its arguments", SHORT, SHORT, {}],
+      ["with its arguments", SHORT, SHORT, { rawInput: { command: SHORT } }],
+      ["over 80 characters", LONG, `${LONG.slice(0, 79)}…`, {}],
+      [
+        "on two lines",
+        "cd src\ngrep -rn bastion_memory__search .",
+        "cd src grep -rn bastion_memory__search .",
+        {},
+      ],
+    ])(
+      "keeps in search a command whose title mentions the memory, %s",
+      async (_case, title, name, given) => {
+        const provider = await bench.provider("gemini");
+        const bastion = await bench.start(provider);
+        await bastion.agent("chief");
+        const acp = provider.acp;
+        if (!acp) throw new Error("No ACP agent.");
+        const id = "run_shell_command-1765700000000-1";
+        acp.onPrompt = async (context) => {
+          await context.update(toolCallStarted(id, { title, kind: "execute", ...given }));
+          await context.update(
+            toolCallChanged(id, { status: "completed", ...text("src/a.ts:12: ZEBRA") }),
+          );
+          return "end_turn";
+        };
+        await bastion.turn("chief", "Look");
+        expect(brief(searchable(await recordAfterStop(bastion)))).toEqual([
+          ["tool_call", name],
+          ["tool_result", name],
+        ]);
+      },
+    );
 
     const restarted = async () => bench.start(await bench.provider("gemini"));
 

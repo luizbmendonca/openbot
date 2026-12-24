@@ -26,6 +26,11 @@ export interface NativeToolCallItem {
   /** The arguments as the provider gave them; null when it gave none. */
   input: unknown;
   /**
+   * The ACP agent gave no programmatic name: `name` is the title it shows, on one line and
+   * shortened, so it cannot be told by comparing the two.
+   */
+  nameIsTitle?: true;
+  /**
    * What an ACP agent says the call does (`execute`, `read`), when `name` is only its title and
    * the input does not hold the kind itself. See `isAcpTitleToolName`.
    */
@@ -968,7 +973,8 @@ export function isAcpToolCallFinished(state: AcpToolCallState): boolean {
 /**
  * An ACP tool call as a call. The name is the programmatic name when the agent gives one, else
  * the title, else the kind. The input is `rawInput`; an agent that sends none is recorded by what
- * it does say: the title, the kind and the files it touches.
+ * it does say: the title, the kind and the files it touches. A name that is only the title is
+ * marked as such, and the kind is then always told, in the input or beside it.
  */
 export function acpNativeToolCall(state: AcpToolCallState): NativeToolCallItem {
   const input = hasValue(state.rawInput)
@@ -979,8 +985,9 @@ export function acpNativeToolCall(state: AcpToolCallState): NativeToolCallItem {
         ...(state.locations?.length ? { locations: state.locations } : {}),
       };
   const call = nativeToolCall(state.toolCallId, state.name || state.title || state.kind, input);
-  const titled = !state.name && state.title && state.kind && hasValue(state.rawInput);
-  return titled ? { ...call, kind: state.kind } : call;
+  if (state.name || !state.title) return call;
+  const kind = hasValue(state.rawInput) ? state.kind : undefined;
+  return { ...call, nameIsTitle: true, ...(kind ? { kind } : {}) };
 }
 
 /**

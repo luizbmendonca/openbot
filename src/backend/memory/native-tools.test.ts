@@ -1429,6 +1429,7 @@ describe("ACP tool calls", () => {
       type: "toolCall",
       id: "run_shell_command-1765700000000-1",
       name: "ls -la",
+      nameIsTitle: true,
       input: { command: "ls -la" },
       // The name is only a title: what the call does is kept beside it.
       kind: "execute",
@@ -1437,6 +1438,12 @@ describe("ACP tool calls", () => {
       "run_shell_command",
     );
     expect(acpNativeToolCall({ ...state, name: "run_shell_command" })).not.toHaveProperty("kind");
+    // Also when the title says the same.
+    for (const title of ["ls -la", "run_shell_command"]) {
+      expect(acpNativeToolCall({ ...state, name: "run_shell_command", title })).not.toHaveProperty(
+        "nameIsTitle",
+      );
+    }
     expect(acpNativeToolCall({ toolCallId: "c", kind: "fetch" }).name).toBe("fetch");
     expect(acpNativeToolCall({ toolCallId: "c" })).toStrictEqual({
       type: "toolCall",
@@ -1459,6 +1466,7 @@ describe("ACP tool calls", () => {
       type: "toolCall",
       id: "edit-1",
       name: "Edit notes.md",
+      nameIsTitle: true,
       input: { title: "Edit notes.md", kind: "edit", locations: [{ path: "/repo/notes.md" }] },
     });
   });
