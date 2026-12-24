@@ -278,7 +278,11 @@ class NoteReading {
     const [left, right] = [this.#replaced.get(one.id), this.#replaced.get(other.id)];
     if (!left || !right || one.id === other.id) return false;
     if (holdsBit(left.all, right.index) || holdsBit(right.all, left.index)) return false;
-    return left.all.some((word, index) => (word & right.all[index]) !== 0);
+    // A plain loop: this runs for many pairs of a long history.
+    for (let index = 0; index < left.all.length; index += 1) {
+      if (left.all[index] & right.all[index]) return true;
+    }
+    return false;
   }
 
   #links(): Map<number, { index: number; all: Uint32Array }> {
@@ -476,6 +480,8 @@ interface Passage {
   words: string;
   /** `words` with `\n` in place of each space that holds a line break. */
   lines: () => string;
+  /** Where each quotation looked for in `words` begins: see placesIn(). */
+  places: Map<string, number[]>;
 }
 
 function passage(text: string): Passage {
@@ -487,6 +493,7 @@ function passage(text: string): Passage {
       lines ??= whole.replace(/\s+/g, (space) => (/[\n\r\u2028\u2029]/.test(space) ? "\n" : " "));
       return lines;
     },
+    places: new Map(),
   };
 }
 
@@ -599,59 +606,147 @@ function passagesOf(entry: QuotedEntry, questions: readonly NoteQuestionEntry[] 
   return passages;
 }
 
+/** What a character is to the words around it. The order counts: a mark is part of a word too. */
+const SIGN = 1;
+const MARK = 2;
+const LETTER = 3;
+const DIGIT = 4;
+/** By UTF-16 unit, filled as they are met: a pattern asked at every place is far too slow. */
+const unitKinds = new Uint8Array(0x10000);
+const pairKinds = new Map<number, number>();
+
+function kindOf(character: string): number {
+  if (/^\p{Nd}/u.test(character)) return DIGIT;
+  if (/^[\p{L}\p{N}]/u.test(character)) return LETTER;
+  return /^\p{M}/u.test(character) ? MARK : SIGN;
+}
+
+/** What stands at a place, by either half of a surrogate pair too. SIGN outside the text. */
+function kindAt(text: string, at: number): number {
+  const unit = text.charCodeAt(at);
+  if (Number.isNaN(unit)) return SIGN;
+  if (unit >= 0xd800 && unit <= 0xdfff) {
+    const pair = text.codePointAt(unit < 0xdc00 ? at : at - 1) ?? 0;
+    if (pair < 0x10000) return SIGN;
+    let kind = pairKinds.get(pair);
+    if (kind === undefined) {
+      kind = kindOf(String.fromCodePoint(pair));
+      pairKinds.set(pair, kind);
+    }
+    return kind;
+  }
+  unitKinds[unit] ||= kindOf(text[at]);
+  return unitKinds[unit];
+}
+
 /** Between two digits these are part of the number: `40.000`, `40,5`. */
-const NUMBER_MARK = "[.,]";
+const NUMBER_MARKS = ".,";
 /** Before exactly three digits these are too: `40 000`, `40'000`. */
-const THOUSANDS_MARK = "[ '\u2019]";
-const BEGINS = {
-  letter: /^[\p{L}\p{N}\p{M}]/u,
-  digit: /^\p{Nd}/u,
-  restOfNumber: new RegExp(
-    `^(?:${NUMBER_MARK}\\p{Nd}|${THOUSANDS_MARK}\\p{Nd}{3}(?!\\p{Nd}))`,
-    "u",
-  ),
-  threeDigits: /^\p{Nd}{3}(?!\p{Nd})/u,
-};
-const ENDS = {
-  letter: /[\p{L}\p{N}\p{M}]$/u,
-  digit: /\p{Nd}$/u,
-  numberMark: new RegExp(`\\p{Nd}${NUMBER_MARK}$`, "u"),
-  thousandsMark: new RegExp(`\\p{Nd}${THOUSANDS_MARK}$`, "u"),
-};
-/** Code units looked at beside a quotation: a mark and four digits, each of two units at most. */
+const THOUSANDS_MARKS = " '\u2019";
+
+function threeDigitsAt(words: string, at: number): boolean {
+  let next = at;
+  for (let count = 0; count < 3; count += 1) {
+    if (kindAt(words, next) !== DIGIT) return false;
+    next += (words.codePointAt(next) ?? 0) > 0xffff ? 2 : 1;
+  }
+  return kindAt(words, next) !== DIGIT;
+}
+
+/** UTF-16 units looked at beside a place, at most: a mark and four digits, each of two units. */
 const BESIDE = 9;
+
+/** Whether a place in `words` is inside a number, at one side of the mark in it. */
+function cutsNumber(words: string, at: number): boolean {
+  const afterDigit = kindAt(words, at - 1) === DIGIT;
+  if (!afterDigit && kindAt(words, at) !== DIGIT) return false;
+  const mark = afterDigit ? at : at - 1;
+  const sign = words[mark];
+  if (sign === undefined || kindAt(words, mark - 1) !== DIGIT) return false;
+  if (NUMBER_MARKS.includes(sign)) return kindAt(words, mark + 1) === DIGIT;
+  return THOUSANDS_MARKS.includes(sign) && threeDigitsAt(words, mark + 1);
+}
+
+/** The least distance at which a text can stand over itself: 2 for `a a a`, its length for `ab`. */
+function periodOf(text: string): number {
+  // For each beginning of the text, the longest shorter one that also ends it.
+  const borders = [0];
+  for (let end = 1, border = 0; end < text.length; end += 1) {
+    while (border && text[end] !== text[border]) border = borders[border - 1];
+    if (text[end] === text[border]) border += 1;
+    borders.push(border);
+  }
+  return text.length - borders[text.length - 1];
+}
+
+/** Up to where a text goes on, from a place, repeating what stands `period` units before. */
+function repeatsUpTo(text: string, from: number, period: number): number {
+  let to = from;
+  const goesOn = () => to < text.length && text.charCodeAt(to) === text.charCodeAt(to - period);
+  while (to - from < 1_000 && goesOn()) to += 1;
+  if (to - from === 1_000) {
+    // A long one: by whole blocks, which is many times faster than unit by unit.
+    const block = text.slice(to - period, to).repeat(Math.ceil(10_000 / period));
+    while (text.slice(to, to + block.length) === block) to += block.length;
+    while (goesOn()) to += 1;
+  }
+  return to;
+}
 
 /**
  * Where a normalized quotation begins in comparable words. It begins and ends where no letter or
  * digit touches a letter or digit of its own, so it is never a piece of a word or of a number:
  * `40` is not in `400`, in `40.000`, in `40,5` or in `40 000`.
+ *
+ * This runs inside a write, over entries that can be very long and hold the quotation everywhere,
+ * so a stretch that only repeats it is read once, not once for each place.
  */
 function placesOf(quote: string, words: string, most = Number.POSITIVE_INFINITY): number[] {
   const places: number[] = [];
   if (!quote) return places;
-  const cutsNumber = (left: string, right: string) =>
-    ENDS.digit.test(left)
-      ? BEGINS.restOfNumber.test(right)
-      : (ENDS.numberMark.test(left) && BEGINS.digit.test(right)) ||
-        (ENDS.thousandsMark.test(left) && BEGINS.threeDigits.test(right));
   // Letters beside a sign the quotation itself begins or ends with do not touch its words.
-  const [letterFirst, letterLast] = [BEGINS.letter.test(quote), ENDS.letter.test(quote)];
-  for (
-    let at = words.indexOf(quote);
-    at !== -1 && places.length < most;
-    at = words.indexOf(quote, at + 1)
-  ) {
+  const letterFirst = kindAt(quote, 0) !== SIGN;
+  const letterLast = kindAt(quote, quote.length - 1) !== SIGN;
+  const isWhole = (at: number) => {
     const end = at + quote.length;
-    const before = words.slice(Math.max(0, at - BESIDE), at);
-    const after = words.slice(end, end + BESIDE);
-    if (letterFirst && ENDS.letter.test(before)) continue;
+    if (letterFirst && kindAt(words, at - 1) !== SIGN) return false;
     // An accent that has no composed letter follows it, and is part of it.
-    if (letterLast && BEGINS.letter.test(after)) continue;
-    if (cutsNumber(before, words.slice(at, at + BESIDE))) continue;
-    if (cutsNumber(words.slice(Math.max(0, end - BESIDE), end), after)) continue;
-    places.push(at);
+    if (letterLast && kindAt(words, end) !== SIGN) return false;
+    return !cutsNumber(words, at) && !cutsNumber(words, end);
+  };
+  let period = 0;
+  for (let from = words.indexOf(quote); from !== -1; ) {
+    period ||= periodOf(quote);
+    // Up to where the text goes on repeating at the quotation's own period, it stands once in each.
+    const to = repeatsUpTo(words, from + quote.length, period);
+    // Those with nothing but the repetition around them are all alike.
+    let alike: boolean | null = null;
+    let at = from;
+    for (; at + quote.length <= to; at += period) {
+      const within = at - from >= BESIDE && to - at - quote.length >= BESIDE;
+      if (within && alike === null) {
+        alike = isWhole(at);
+        // None of them is a place: on to the last ones.
+        const after = to - quote.length - BESIDE;
+        if (!alike) at += Math.floor((after - at) / period) * period;
+      }
+      if (!(within ? alike : isWhole(at))) continue;
+      places.push(at);
+      if (places.length >= most) return places;
+    }
+    from = words.indexOf(quote, at - period + 1);
   }
   return places;
+}
+
+/** placesOf() in a passage: the checks of one write ask for the same quotation several times. */
+function placesIn({ words, places }: Passage, quote: string): readonly number[] {
+  let found = places.get(quote);
+  if (!found) {
+    found = placesOf(quote, words);
+    places.set(quote, found);
+  }
+  return found;
 }
 
 /** A `.` ends a sentence when white space or the end follows, or the marks that close a quotation. */
@@ -663,15 +758,10 @@ const SENTENCE_ENDS = "\n!?…。！？";
 /** Whether nothing but signs stands between a place in `lines` and the end of its sentence. */
 function endsSentence(lines: string, from: number, step: 1 | -1): boolean {
   for (let at = from; at >= 0 && at < lines.length; at += step) {
+    if (kindAt(lines, at) >= LETTER) return false;
     const sign = lines[at];
     if (SENTENCE_ENDS.includes(sign)) return true;
-    if (sign === ".") {
-      if (FULL_STOP.test(lines.slice(at, at + 8))) return true;
-      continue;
-    }
-    // Half of a surrogate pair is a letter only together with the other half.
-    const whole = step === 1 ? lines.slice(at, at + 2) : lines.slice(Math.max(0, at - 1), at + 1);
-    if ((step === 1 ? /^[\p{L}\p{N}]/u : /[\p{L}\p{N}]$/u).test(whole)) return false;
+    if (sign === "." && FULL_STOP.test(lines.slice(at, at + 8))) return true;
   }
   return true;
 }
@@ -685,11 +775,14 @@ function isFragment(
   if (lettersIn(quote) >= NOTE_FRAGMENT_CHARS) return false;
   const first = quote.search(/[\p{L}\p{N}]/u);
   const last = quote.length - (/[^\p{L}\p{N}]*$/u.exec(quote)?.[0].length ?? 0);
-  return !passagesOf(entry, questions).some(({ words, lines }) =>
-    placesOf(quote, words).some(
-      (at) => endsSentence(lines(), at + first - 1, -1) && endsSentence(lines(), at + last, 1),
-    ),
-  );
+  return !passagesOf(entry, questions).some((passage) => {
+    const places = placesIn(passage, quote);
+    if (!places.length) return false;
+    const lines = passage.lines();
+    return places.some(
+      (at) => endsSentence(lines, at + first - 1, -1) && endsSentence(lines, at + last, 1),
+    );
+  });
 }
 
 /**
@@ -728,10 +821,10 @@ export function lastPlaceOf(
   const sought = normalizeQuote(quote);
   let last = -1;
   let start = 0;
-  for (const { words } of passagesOf(entry, questions)) {
-    const place = placesOf(sought, words).at(-1);
+  for (const passage of passagesOf(entry, questions)) {
+    const place = placesIn(passage, sought).at(-1);
     if (place !== undefined) last = start + place;
-    start += words.length + 1;
+    start += passage.words.length + 1;
   }
   return last;
 }
@@ -1352,11 +1445,11 @@ function sameText(left: string, right: string): boolean {
 function overlap({ source, questions }: NoteEvidence, quote: string, other: string): boolean {
   if (!source) return false;
   if (quote.includes(other) || other.includes(quote)) return true;
-  return passagesOf(source, questions).some(({ words }) => {
-    const others = placesOf(other, words);
+  return passagesOf(source, questions).some((passage) => {
+    const others = placesIn(passage, other);
     let next = 0;
     // Both lists are in order: one pass over the two.
-    return placesOf(quote, words).some((at) => {
+    return placesIn(passage, quote).some((at) => {
       while (next < others.length && others[next] + other.length <= at) next += 1;
       return next < others.length && others[next] < at + quote.length;
     });
@@ -1381,41 +1474,56 @@ function contentOf(sources: readonly NoteSourceInput[]): string | null {
 }
 
 /**
- * Whether an entry was said after everything that ended a note: the words of each note that took
- * its place, the words that closed it, or the closing itself when it had none, and the end of its
- * dates. Words said before that are about the value as it was.
+ * Tells of each note whether an entry was said after everything that ended it: the words of each
+ * note that took its place, and the day that one was to start; the words that closed it, or the
+ * closing itself when it had none; and the end of its dates. Words said before that are about the
+ * value as it was.
  */
-function saidAfterTheEndOf(
-  note: MemoryNote,
+function endsBefore(
   source: MemoryEvent,
   notes: readonly MemoryNote[],
   { now, zone }: Pick<NoteContext, "now" | "zone">,
-): boolean {
+): (note: MemoryNote) => boolean {
   const reading = new NoteReading(notes, zone);
   // One that the same answer plans, or that the record no longer has, is known by its id only.
   const order = ({ entry, eventId }: NoteSource) =>
     entry ? compareSaid(source, entry) : source.id - eventId;
+  // The notes that took a place and that the entry does not come after, by their words or by their
+  // day. Looked for once: a long history has many past notes of one sentence.
+  const newer: { other: MemoryNote; again: string | null }[] = [];
   for (const other of notes) {
-    const ended =
-      reading.hasBegun(other, now) &&
-      (reading.replacesAtLast(other, note) ||
-        (reading.areRivals(other, note) && reading.isLater(other, note)));
-    const statement = ended ? statementOf(other) : null;
-    if (!statement) continue;
-    const said = order(statement);
-    // The words that gave the value again are not a correction of it.
-    const [again, before] = [statement.quote, statementOf(note)?.quote ?? ""].map(normalizeQuote);
-    if (said < 0 || (said === 0 && !placesOf(again, before, 1).length)) return false;
+    if (!other.replaces.length || !reading.hasBegun(other, now)) continue;
+    // Until its day the old value was still right, so words said before it are about that one. The
+    // day counts too when the change was only noted after it.
+    const start = other.validFrom === null ? null : reading.instantOf(other.validFrom, "from");
+    const statement = statementOf(other);
+    if (start !== null && start <= now && source.at < start) {
+      newer.push({ other, again: null });
+    } else if (statement) {
+      const said = order(statement);
+      if (said <= 0) newer.push({ other, again: said ? null : normalizeQuote(statement.quote) });
+    }
   }
-  if (note.closure) {
-    const words = note.sources.find(({ act, role }) => act === "close" && role === "statement");
-    const after =
-      words && (words.entry || words.quote) ? order(words) > 0 : source.at > note.closure.at;
-    if (!after) return false;
-  }
-  if (note.kind === "commitment" || note.validUntil === null) return true;
-  const end = reading.instantOf(note.validUntil, "to");
-  return end === null || end > now || source.at >= end;
+  return (note) => {
+    for (const { other, again } of newer) {
+      const ended =
+        reading.replacesAtLast(other, note) ||
+        (reading.areRivals(other, note) && reading.isLater(other, note));
+      if (!ended) continue;
+      // The words that gave the value again are not a correction of it.
+      const before = normalizeQuote(statementOf(note)?.quote ?? "");
+      if (again === null || !placesOf(again, before, 1).length) return false;
+    }
+    if (note.closure) {
+      const words = note.sources.find(({ act, role }) => act === "close" && role === "statement");
+      const after =
+        words && (words.entry || words.quote) ? order(words) > 0 : source.at > note.closure.at;
+      if (!after) return false;
+    }
+    if (note.kind === "commitment" || note.validUntil === null) return true;
+    const end = reading.instantOf(note.validUntil, "to");
+    return end === null || end > now || source.at >= end;
+  };
 }
 
 /**
@@ -1431,14 +1539,11 @@ function saidBefore(
 ): MemoryNote | null {
   const content = contentOf(sources);
   if (content === null) return null;
+  const endedBefore = endsBefore(source, notes, context);
   const found = notes.find((note) => {
     if (!isPast(statuses.get(note.id)) || statementOf(note)?.eventId === source.id) return false;
     const before = contentOf(note.sources.filter(({ act }) => act === "create"));
-    return (
-      before !== null &&
-      sameWords(content, before) &&
-      !saidAfterTheEndOf(note, source, notes, context)
-    );
+    return before !== null && sameWords(content, before) && !endedBefore(note);
   });
   return found ?? null;
 }
@@ -1784,7 +1889,10 @@ function closing(
   sources: NoteSourceInput[],
   context: NoteContext,
 ): NotePlan {
-  const write = closureOf(target.note.id, how, by, sources, context);
+  // One that the agent had closed ended then: closed later, it could have begun meanwhile, and
+  // would end what it was to replace.
+  const at = Math.min(context.now, target.note.closure?.at ?? context.now);
+  const write = { ...closureOf(target.note.id, how, by, sources, context), at };
   return {
     ok: true,
     writes: [write],

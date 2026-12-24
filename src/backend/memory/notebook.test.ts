@@ -210,7 +210,8 @@ describe("what is in force", () => {
   });
 
   it("gives what an unstarted note would have replaced to the note that replaces it", () => {
-    const said = entry("O teto agora é R$ 45 mil");
+    // Not in the words of the old note: said before the change began, those would not count after.
+    const said = entry("O limite agora é R$ 45 mil");
     const before = book([created(), created({ replaces: [1], validFrom: "2027-01-01" })]);
     const plan = planReplace(
       { noteId: 2, text: "Teto 45", quote: said.text },
@@ -878,6 +879,111 @@ describe("what a note may rest on", () => {
       expect(reason(book, early, T38)).toMatchObject({ ...gone, note: { id: 3 } });
     });
 
+    describe("said before the day of the change that took its place, once that day has come", () => {
+      const T40 = "em janeiro o teto do projeto vai a R$ 40 mil";
+      const until = `certo, até lá ${T35}, sem exceção`;
+      const january = { from: "2027-01-01" };
+      const start = local(1, 1, 0, 0, 2027);
+      function scheduled() {
+        const book = new History();
+        book.note("Teto 35", { quote: T35 }, book.say(T35));
+        book.replace(1, T40, january);
+        book.now += HOUR;
+        return { book, repeated: book.say(until) };
+      }
+
+      it("for a note, a replacement and the consolidator", () => {
+        const { book, repeated } = scheduled();
+        book.now = local(1, 5, 12, 0, 2027);
+        expect(reason(book, repeated)).toMatchObject(gone);
+        expect(book.tryReplace(2, "Teto 35", { quote: T35 }, repeated)).toMatchObject(gone);
+        const work = {
+          consolidator: { sent: new Set([repeated.id]) },
+          key: "work:r1:0",
+        };
+        const proposal = { text: "Teto de volta", quote: T35, sourceId: repeated.id };
+        for (const outcome of [
+          planNote(proposal, book.context(repeated, work)),
+          planReplace({ ...proposal, noteId: 2 }, book.context(repeated, work)),
+        ]) {
+          expect(outcome).toMatchObject({ reason: "duplicate_source", note: { id: 1 } });
+        }
+        expect(book.force(book.now)).toEqual([T40]);
+      });
+
+      it("to the instant; said from then on, it is hers", () => {
+        const { book } = scheduled();
+        book.now = start - 1;
+        const eve = book.say(`${T35}, ainda`);
+        expect(reasonOf(planNote({ text: "Teto", quote: T35 }, book.context(eve)))).toBe("ok");
+        book.now = start;
+        expect(reason(book, eve)).toMatchObject(gone);
+        const after = book.say(`mudei de ideia, ${T35}`);
+        expect(reasonOf(reason(book, after))).toBe("ok");
+        book.replace(2, "Teto 35 de novo", { quote: T35 }, after);
+        expect(book.force(start)).toEqual(["Teto 35 de novo"]);
+      });
+
+      it("of a value given meanwhile, and of the second of two changes", () => {
+        const { book } = scheduled();
+        const T38 = "por enquanto o teto do projeto é R$ 38 mil";
+        book.replace(1, "Teto 38", { quote: T38 }, book.say(T38));
+        const again = book.say(`isso, ${T38}, pode seguir`);
+        const february = "em fevereiro o teto do projeto vai a R$ 45 mil";
+        book.replace(3, february, { from: "2027-02-01" });
+        const between = book.say(`lembrando que ${T40}`);
+        book.now = local(1, 5, 0, 0, 2027);
+        expect(reason(book, again, T38)).toMatchObject({ ...gone, note: { id: 3 } });
+        book.now = local(2, 5, 0, 0, 2027);
+        expect(reason(book, between, T40)).toMatchObject({ ...gone, note: { id: 2 } });
+        expect(book.force(book.now)).toEqual([february]);
+      });
+
+      it("also when the change was noted only after its day", () => {
+        const book = new History();
+        book.note("Teto 35", { quote: T35 }, book.say(T35));
+        const change = book.say(T40);
+        const repeated = book.say(until);
+        book.now = local(1, 5, 0, 0, 2027);
+        book.replace(1, T40, january, change);
+        expect(reason(book, repeated)).toMatchObject(gone);
+      });
+
+      it("not when the change was cancelled before its day: nothing ended", () => {
+        const { book, repeated } = scheduled();
+        book.withdraw(2, "Esquece a mudança de janeiro, fica como está");
+        book.now = local(1, 5, 0, 0, 2027);
+        expect(book.force(book.now)).toEqual(["Teto 35"]);
+        expect(reasonOf(reason(book, repeated))).toBe("ok");
+      });
+    });
+
+    it("quoted at more length than the note was, or at less", () => {
+      const book = new History();
+      const long = book.say(`olha só, ${T35} e não se fala mais nisso`);
+      book.note("Teto", { quote: T35 }, book.say(T35));
+      book.note(
+        "Prazo",
+        { quote: "o prazo final da obra é sexta-feira" },
+        book.say("Lembrete: o prazo final da obra é sexta-feira"),
+      );
+      const short = book.say("o prazo final da obra", { id: long.id - 30 });
+      book.withdraw(1);
+      book.withdraw(2);
+      expect(reason(book, long, long.text)).toMatchObject(gone);
+      expect(reason(book, short, short.text)).toMatchObject({ ...gone, note: { id: 2 } });
+    });
+
+    it("but not the words that gave the value again: they are no correction of it", () => {
+      const book = new History();
+      book.note("Teto", { quote: T35 }, book.say(T35));
+      const again = book.say(`confirmado: ${T35}, e ponto final`);
+      book.replace(1, "Teto: 35", { quote: T35 }, again);
+      // The same sentence, with more of it, to word the note better.
+      const quote = `confirmado: ${T35}`;
+      expect(reasonOf(book.tryReplace(2, "Teto confirmado", { quote }, again))).toBe("ok");
+    });
+
     it("an agreement is judged by what it agreed to", () => {
       const book = new History();
       const offer = (text: string) => book.say(text, { kind: "answer", actor: "agent" });
@@ -1107,6 +1213,33 @@ describe("what a note may rest on", () => {
     const request = { noteId: 1, quote: again.text, callEventId: 7 };
     expect(reasonOf(planDone(request, book.context(again)))).toBe("no_such_note");
     expect(reasonOf(planWithdraw(request, book.context(again)))).toBe("no_such_note");
+    // It ended when the agent closed it, and stays so: closed later, one that was still to start
+    // would have begun meanwhile, and would have ended the commitment that came back.
+    expect(book.notes[0].closure).toMatchObject({ by: "person", at: NOW });
+    const rent = new History();
+    rent.note("Aluguel dia 8", { kind: "commitment", due: "2027-01-08" });
+    const ninth = { from: "2027-01-01", due: "2027-01-09" };
+    rent.replace(1, "A partir de janeiro o aluguel é dia 9", ninth);
+    rent.now += HOUR;
+    rent.apply(
+      planDone({ noteId: 2, callEventId: 7 }, context({ notes: rent.notes, now: rent.now })),
+    );
+    const closedAt = rent.now;
+    rent.now = local(1, 5, 0, 0, 2027);
+    expect(rent.force(rent.now)).toEqual(["Aluguel dia 8"]);
+    rent.withdraw(2, "Cancela aquele do dia 9, o do dia 8 continua valendo");
+    expect(rent.notes[1].closure).toMatchObject({ how: "withdrawn", by: "person", at: closedAt });
+    expect(rent.force(rent.now)).toEqual(["Aluguel dia 8"]);
+    // On a clock set back, hers is the earlier one.
+    const back = new History();
+    back.note("Me lembre de pagar o fornecedor", { kind: "commitment", due: "2026-12-31" });
+    back.now += HOUR;
+    back.apply(
+      planDone({ noteId: 1, callEventId: 7 }, context({ notes: back.notes, now: back.now })),
+    );
+    back.now = NOW;
+    back.withdraw(1, "Não precisa mais pagar o fornecedor, cancela");
+    expect(back.notes[0].closure).toMatchObject({ by: "person", at: NOW });
     // A page's commitment that a page closed is not closed over by another page.
     const other = new History();
     const offer = other.say("Entregar o relatório na sexta-feira", fact);
@@ -1299,6 +1432,119 @@ describe("the last place of a quotation", () => {
     expect(place("Prazo")).toBe(-1);
     expect(lastPlaceOf(answer, "sexta")).toBe(-1);
   });
+});
+
+/** These run inside a write, in the app's main process. The limits leave room for a busy machine. */
+describe("the rules do not hold the app", () => {
+  const Q = "o teto do projeto é R$ 35 mil";
+  function took(work: () => void): number {
+    const from = performance.now();
+    work();
+    return performance.now() - from;
+  }
+
+  it("on many past notes of one sentence", () => {
+    const pastNotes = (count: number, fields: (id: number) => Partial<NoteCreation>) => {
+      const said = Array.from({ length: count }, () => entry(Q));
+      const writes = said.map(({ id }, index) =>
+        created({
+          text: `Teto ${index}`,
+          sources: [{ role: "statement", eventId: id, quote: Q }],
+          ...fields(index + 1),
+        }),
+      );
+      return book(writes, said);
+    };
+    const chain = pastNotes(1_000, (id) => ({ replaces: id > 1 ? [id - 1] : [] }));
+    const now = NOW + DAY;
+    const withdrawn = pastNotes(1_000, (id) => ({
+      validUntil: new Date(NOW + id * DAY).toISOString().slice(0, 10),
+    })).map((note) => {
+      const { how, by } = { how: "withdrawn", by: "person" } as const;
+      return { ...note, closure: { how, by, at: NOW, turnId: null, runId: null } };
+    });
+    const source = entry(Q, { at: now });
+    const plan = (notes: MemoryNote[], noteId: number | null) => {
+      const request = { text: "Teto 35", quote: Q };
+      const at = context({ notes, evidence: { source, refersTo: null }, now });
+      return noteId === null ? planNote(request, at) : planReplace({ ...request, noteId }, at);
+    };
+    expect(took(() => expect(reasonOf(plan(chain, 1_000))).toBe("ok"))).toBeLessThan(500);
+    expect(took(() => expect(reasonOf(plan(withdrawn, null))).toBe("ok"))).toBeLessThan(500);
+  });
+
+  it("on a long entry that holds the quotation everywhere", () => {
+    const letter = entry("a".repeat(1_000_000));
+    const words = entry("palavra e outra ".repeat(62_500));
+    const [first, third] = ["palavra e outra palavra e", "outra palavra e outra palavra"];
+    const indexOf = vi.spyOn(String.prototype, "indexOf");
+    try {
+      const time = took(() => {
+        for (let length = 400; length < 408; length += 1) {
+          expect(reasonOf(noted(letter, { quote: "a".repeat(length) }))).toBe("quote_not_found");
+          expect(lastPlaceOf(letter, "a".repeat(length))).toBe(-1);
+        }
+      });
+      expect(time).toBeLessThan(500);
+      expect(lastPlaceOf(words, first)).toBe(16 * 62_498);
+      expect(lastPlaceOf(words, third)).toBe(16 * 62_497 + 10);
+      // The stretch is read once, not from each of the places again.
+      expect(indexOf.mock.calls.length).toBeLessThan(1_000);
+    } finally {
+      indexOf.mockRestore();
+    }
+  });
+
+  it("and finds in a text that repeats itself what a search of each place finds", () => {
+    let seed = 20_261_224;
+    const random = (below: number) => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return Math.floor((seed / 2_147_483_647) * below);
+    };
+    const pick = (signs: readonly string[], count: number) =>
+      Array.from({ length: count }, () => signs[random(signs.length)]).join("");
+    const naive = (quote: string, words: string) => {
+      const inWord = /[\p{L}\p{N}\p{M}]/u;
+      const cuts = (left: string, right: string) =>
+        /\p{Nd}$/u.test(left)
+          ? /^(?:[.,]\p{Nd}|[ '’]\p{Nd}{3}(?!\p{Nd}))/u.test(right)
+          : (/\p{Nd}[.,]$/u.test(left) && /^\p{Nd}/u.test(right)) ||
+            (/\p{Nd}[ '’]$/u.test(left) && /^\p{Nd}{3}(?!\p{Nd})/u.test(right));
+      const signs = [...quote];
+      for (let at = words.lastIndexOf(quote); at !== -1; at = words.lastIndexOf(quote, at - 1)) {
+        const [before, after] = [words.slice(0, at), words.slice(at + quote.length)];
+        const touches =
+          (inWord.test(signs[0]) && inWord.test([...before.slice(-2)].at(-1) ?? "")) ||
+          (inWord.test(signs.at(-1) ?? "") && inWord.test([...after.slice(0, 2)][0] ?? ""));
+        const inside =
+          cuts(before, words.slice(at)) || cuts(words.slice(0, at + quote.length), after);
+        if (!touches && !inside) return at;
+        if (at === 0) break;
+      }
+      return -1;
+    };
+    let found = 0;
+    for (let round = 0; round < 6_000; round += 1) {
+      const signs = [
+        ["a", "b", " "],
+        ["4", "0", " ", ".", "'"],
+        ["😀", "a", " ", "𝟒", "é"],
+      ][random(3)];
+      const unit = pick(signs, 1 + random(6));
+      const stretch = () => unit.repeat(1 + random(12)) + pick(signs, random(4));
+      const text = normalizeQuote(stretch() + stretch());
+      const quote = normalizeQuote(unit.repeat(1 + random(4)).slice(0, 1 + random(16)));
+      if (quote.includes("\uFFFD") || normalizeQuote(quote) !== quote) continue;
+      const place = lastPlaceOf(entry(text), quote);
+      expect(place, JSON.stringify([text, quote])).toBe(quote ? naive(quote, text) : -1);
+      if (place > 20) found += 1;
+    }
+    expect(found).toBeGreaterThan(300);
+    // One long enough to be read by blocks, broken off and taken up again.
+    const long = `${"40 a ".repeat(5_000)}40.000 ${"40 a ".repeat(5_000)}40`;
+    expect(lastPlaceOf(entry(long), "40 a 40")).toBe(long.length - 7);
+    expect(lastPlaceOf(entry(`${long}0`), "40 a 40")).toBe(long.length - 12);
+  }, 60_000);
 });
 
 describe("a request with a value of the wrong type", () => {
