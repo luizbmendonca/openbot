@@ -26,30 +26,45 @@ function lastShown({ events }: Screen, botId: string): ConversationSnapshot | un
 
 /**
  * Waits until the screen shows how the last message of an agent's queue ended, and no turn running.
- * That is the last thing told of a turn: its answer and its memory line were told before it.
+ * The turn's answer and its memory line are on the screen by then. It is not the last event of a
+ * turn: `turn-completed`, and before it `bots-changed` when there was an answer, come after it.
  */
 export async function screenAtRest(screen: Screen, botId: string): Promise<void> {
-  await waitFor(() => {
+  const now = () => {
     const last = screen.agents.listQueue(botId).deliveries.at(-1);
     const shown = lastShown(screen, botId);
     const message = shown?.messages.find(({ id }) => id === last?.id);
-    return (
-      last !== undefined &&
-      ENDED.includes(last.status) &&
-      message?.delivery?.status === last.status &&
-      shown?.activeTurnId === null
-    );
-  });
+    return { queued: last?.status, shown: message?.delivery?.status, turn: shown?.activeTurnId };
+  };
+  await waitFor(
+    () => {
+      const { queued, shown, turn } = now();
+      return queued !== undefined && ENDED.includes(queued) && shown === queued && turn === null;
+    },
+    () => {
+      const { queued, shown, turn } = now();
+      return (
+        `the screen to show how the last message of "${botId}" ended, and no turn running ` +
+        `(in the queue: ${queued ?? "no message"}; on the screen: ${shown ?? "not shown"}, ` +
+        `${turn ? `turn ${turn} running` : "no turn running"})`
+      );
+    },
+  );
 }
 
 /** Waits until the screen shows the turn that the queue says is running, and returns its id. */
 export async function runningTurn(screen: Screen, botId: string): Promise<string> {
   let running: string | null | undefined;
-  await waitFor(() => {
-    running = screen.agents
-      .listQueue(botId)
-      .deliveries.find(({ status }) => status === "running")?.turnId;
-    return Boolean(running) && lastShown(screen, botId)?.activeTurnId === running;
-  });
+  await waitFor(
+    () => {
+      running = screen.agents
+        .listQueue(botId)
+        .deliveries.find(({ status }) => status === "running")?.turnId;
+      return Boolean(running) && lastShown(screen, botId)?.activeTurnId === running;
+    },
+    () =>
+      `the screen to show the running turn of "${botId}" (in the queue: ${running ?? "none"}; ` +
+      `on the screen: ${lastShown(screen, botId)?.activeTurnId ?? "none"})`,
+  );
   return running as string;
 }

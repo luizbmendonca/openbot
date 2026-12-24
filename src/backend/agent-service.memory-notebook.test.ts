@@ -1106,6 +1106,8 @@ describe.sequential("when the bridge cannot give the notebook", () => {
         method: "mcpServer/startupStatus/updated",
         params: { threadId, name, status, error: "PRIVATE-DETAIL" },
       });
+    // Time for a repeated warning to come, if it is told through a promise.
+    const nothingMore = () => new Promise((resolve) => setTimeout(resolve, 50));
     // What is said is dealt with in the same step, up to the second the service waits before it
     // tells of the notebook alone. That second passes here at once: nothing else runs meanwhile.
     const passing = (what: (pass: (ms: number) => void) => void) => {
@@ -1123,6 +1125,7 @@ describe.sequential("when the bridge cannot give the notebook", () => {
       }
       pass(1_200);
     });
+    await nothingMore();
     expect(warnings(bastion)).toEqual([MEMORY_WARNING]);
     // Tools the session does not have are not named to it, until it has them again.
     const listAfterCompaction = async (id: string) => {
@@ -1144,6 +1147,7 @@ describe.sequential("when the bridge cannot give the notebook", () => {
       say("bastion_notebook", "failed");
       pass(1_200);
     });
+    await nothingMore();
     expect(warnings(bastion)).toHaveLength(2);
     expect(JSON.stringify(bastion.events)).not.toContain("PRIVATE-DETAIL");
   });

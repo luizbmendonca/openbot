@@ -283,15 +283,17 @@ export async function startCopilotRoutine(
   return deliveryId;
 }
 
+/** Waits until `check` holds. `what` says, when it never does, what was waited for. */
 export async function waitFor(
   check: () => boolean | undefined | Promise<boolean | undefined>,
+  what: () => string = () => "the fake App Server",
 ): Promise<void> {
   const deadline = Date.now() + 3_000;
   while (Date.now() < deadline) {
     if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  throw new Error("Timed out waiting for the fake App Server.");
+  throw new Error(`Timed out waiting for ${what()}.`);
 }
 
 export async function createFakeClaude(directory: string): Promise<string> {

@@ -106,16 +106,23 @@ async function lookUntil(provider: MemoryProvider, requests: number): Promise<vo
  * Waits until the agent's turn is over to its last write, which comes a while after the queue says
  * that it ended. Upkeep asks how long the agent has been quiet only of one that waits for it and
  * is idle, so when it asks and is told "not for long enough", nothing else of the turn is to come.
- * Call it before the five minutes pass.
+ * Call it before the five minutes pass. It says nothing of the screen: that is `screenAtRest`.
  */
 async function turnOver(botId = "chief"): Promise<void> {
   const asked = vi.spyOn(AgentMemory.prototype, "quietFor");
-  await waitFor(async () => {
-    await look();
-    return asked.mock.calls.some(
-      ([id], index) => id === botId && asked.mock.results[index]?.value === false,
+  const answers = () =>
+    asked.mock.results.flatMap(({ value }, index) =>
+      asked.mock.calls[index]?.[0] === botId ? [value] : [],
     );
-  });
+  await waitFor(
+    async () => {
+      await look();
+      return answers().includes(false);
+    },
+    () =>
+      `upkeep to find "${botId}" idle, and not quiet for long enough yet ` +
+      `(it asked ${answers().length} times)`,
+  );
   asked.mockRestore();
 }
 const prompts = async (provider: MemoryProvider) =>
@@ -1298,6 +1305,7 @@ describe("a run that fails", () => {
     await provider.work({ fails: true });
     // The turn's own last words are told by then.
     await turnOver();
+    await screenAtRest(bastion, "chief");
     const events = bastion.events.length;
     later(5);
     await lookUntil(provider, 1);
@@ -1354,6 +1362,7 @@ describe("a run that fails", () => {
     const bastion = await told(provider, { observeMemory: (event) => seen.push(event) });
     // The turn's own last words are told by then.
     await turnOver();
+    await screenAtRest(bastion, "chief");
     const events = bastion.events.length;
     await provider.work({ answer: `Not JSON: ${SAID}`, usage: USAGE });
     later(5);

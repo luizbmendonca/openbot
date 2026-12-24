@@ -826,6 +826,7 @@ describe.sequential("dropping a Claude session that is gone", () => {
     const { lost } = await earlier(provider);
     provider.claude?.missing.add(lost);
     const bastion = await bench.start(provider);
+    await bastion.agent("scout");
     const clear = BotStore.prototype.clearThreadId;
     let deleted = false;
     let before = 0;
@@ -835,6 +836,8 @@ describe.sequential("dropping a Claude session that is gone", () => {
       id,
     ) {
       const cleared = await clear.call(this, id);
+      // The failed turn is all on the screen: what comes after the deletion is not of it.
+      await screenAtRest(bastion, "chief");
       await bastion.agents.deleteBot("chief");
       deleted = true;
       before = bastion.events.length;
@@ -845,6 +848,9 @@ describe.sequential("dropping a Claude session that is gone", () => {
     });
     await bastion.agents.sendMessage({ botId: "chief", text: "Are you there?" });
     await waitFor(() => deleted && saved);
+    // The screen is told in order: once it has a later turn, it has all that was told before it.
+    await bastion.turn("scout", NEXT);
+    await screenAtRest(bastion, "scout");
     expect(
       bastion.events
         .slice(before)
