@@ -822,6 +822,14 @@ describe.sequential("each part of the head fails alone", () => {
     later();
     bastion = await start(provider);
     for (let index = 0; index < 5; index += 1) await bastion.turn("chief", `Depois ${index}`);
+    // Nor when the agent looks for something in it each time.
+    for (let index = 0; index < 3; index += 1) {
+      await bastion.turn("chief", `Procure ${index}`, {
+        calls: [{ tool: "search", arguments: { query: "palavra Mensagem" } }],
+      });
+    }
+    const answered = (await provider.answers()).slice(-3);
+    expect(answered.map(({ success }) => success)).toEqual([false, false, false]);
     expect(warnings(bastion)).toEqual([
       "Bastion could not read its memory of this conversation. The conversation continues; the agent may be missing its notes and what happened before.",
     ]);
@@ -1118,6 +1126,28 @@ describe.sequential("when the bridge cannot give the notebook", () => {
     await new Promise((resolve) => setTimeout(resolve, 1_200));
     expect(warnings(bastion)).toHaveLength(2);
     expect(JSON.stringify(bastion.events)).not.toContain("PRIVATE-DETAIL");
+  });
+
+  it("does not name a notebook that Codex did not reach, also before she is told", async () => {
+    const codex = await bench.provider("codex");
+    const threadId = await olderSession(codex, BEFORE_MEMORY);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const request = vi.spyOn(CodexAppServerClient.prototype, "request");
+    const bastion = await start(codex);
+    await bastion.turn("chief", "Siga", { calls: codex.compaction("c-1") });
+    await waitFor(async () => (await codex.sessions()).at(-1)?.notebookTools.length === 5);
+    // The next head is made in the same second.
+    (request.mock.contexts.at(-1) as CodexAppServerClient).emit("notification", {
+      method: "mcpServer/startupStatus/updated",
+      params: { threadId, name: "bastion_notebook", status: "failed" },
+    });
+    expect(warnings(bastion)).toEqual([]);
+    await bastion.turn("chief", "E agora?");
+    const sent = await lastSent(codex);
+    expect(sent).toContain("mcp__bastion_memory__search");
+    expect(sent).not.toContain("mcp__bastion_notebook__");
+    await waitFor(() => warnings(bastion).length === 1);
+    expect(warnings(bastion)).toEqual([NOTEBOOK_UNAVAILABLE_TEXT]);
   });
 
   it("says nothing when Codex reaches the notebook within the second after all", async () => {

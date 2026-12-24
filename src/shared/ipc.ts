@@ -801,7 +801,10 @@ export interface RespondToPromptInput {
 
 /** Memory upkeep: what the person set, and what it used today, in tokens, input plus output. */
 export interface MemoryUpkeepView {
-  /** False: today's use cannot be read or kept, so nothing runs; the other fields say nothing. */
+  /**
+   * False: today's use cannot be read or kept, so nothing runs. `enabled` and `dailyLimitTokens`
+   * are then still what the person set when that could be read; the use says nothing.
+   */
   usable: boolean;
   /** For all agents and threads. */
   enabled: boolean;

@@ -522,6 +522,29 @@ describe.sequential("the resume notice", () => {
     expect(await lastNotice(provider)).toBeNull();
   });
 
+  it("does not take a turn that was over for one that was cut off", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await start(provider);
+    await bastion.agent("chief");
+    // Claude dies once the turn is over, while the mailbox is about to be told so.
+    const markTerminal = MailboxStore.prototype.markTerminal;
+    let died = 0;
+    vi.spyOn(MailboxStore.prototype, "markTerminal").mockImplementationOnce(async function (
+      this: MailboxStore,
+      ...args
+    ) {
+      died += 1;
+      provider.claude?.client?.emit("exit", new Error("Claude Code exited."));
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      return markTerminal.apply(this, args);
+    });
+    await bastion.turn("chief", JOB, { calls: [act("report.txt")] });
+    expect(died).toBe(1);
+    await bastion.turn("chief", "Good afternoon");
+    expect((await lastNotice(provider)) ?? "").not.toContain("while you were working");
+    expect(await markersOf()).not.toContain("provider_stopped");
+  });
+
   it("does not take a turn of the run before for one that this run's provider cut off", async () => {
     const provider = await bench.provider("claude");
     const fake = provider.claude;

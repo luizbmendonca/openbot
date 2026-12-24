@@ -607,6 +607,20 @@ describe("AgentMemory times", () => {
     expect((await recorded("scout")).map(({ at }) => at)).toEqual([behind]);
   });
 
+  it("keeps when a message was sent when the clock was behind the record", async () => {
+    memory = memoryOver(store, { now: () => clock });
+    memory.answer("chief", "turn-1", answer({ id: "item-1" }));
+    clock = NOON - 5 * MINUTE;
+    const sentAt = NOON - 60 * MINUTE;
+    // It waited in the queue: what upkeep may read goes by this time.
+    memory.message(delivery({ id: "queued", createdAt: new Date(sentAt).toISOString() }));
+    expect((await recorded("chief")).at(-1)).toMatchObject({
+      key: "msg:queued",
+      at: NOON,
+      meta: { sentAt },
+    });
+  });
+
   it("lets the clock win over a time recorded more than a day ahead of it", async () => {
     memory = memoryOver(store, { now: () => clock });
     const DAY = 24 * 60 * MINUTE;
@@ -1891,17 +1905,31 @@ describe("AgentMemory lookups", () => {
     expect(warned).toEqual(["chief", "chief"]);
   });
 
-  it("warns of a lookup that fails after something said was written, not after its own trace", async () => {
-    memory = memoryOver({
-      ...flakyStore(),
-      registro: async (botId) => {
-        const registro = await store.registro(botId);
-        return {
-          ...withAppend(registro, (event) => registro.append(event)),
-          search: () => Promise.reject(new MemoryUnavailableError("corrupt")),
-        };
+  it("warns once of lookups that fail, whatever is written meanwhile, until one works", async () => {
+    let damaged = true;
+    const told: string[] = [];
+    memory = memoryOver(
+      {
+        ...flakyStore(),
+        registro: async (botId) => {
+          const registro = await store.registro(botId);
+          return {
+            ...withAppend(registro, (event) => registro.append(event)),
+            search: (query) =>
+              damaged
+                ? Promise.reject(new MemoryUnavailableError("corrupt"))
+                : registro.search(query),
+          };
+        },
       },
-    });
+      {
+        notebook: true,
+        onUnavailable: (botId, what) => {
+          warned.push(botId);
+          told.push(what);
+        },
+      },
+    );
     const search = (callId: string) =>
       memory.lookup("chief", lookupCall("search", { query: "x" }, { callId }));
     await search("call-1");
@@ -1912,7 +1940,21 @@ describe("AgentMemory lookups", () => {
     await memory.settled();
     await search("call-3");
     await search("call-4");
+    expect(warned).toEqual(["chief"]);
+    // The notebook is read from another part of the record: it says nothing of the search.
+    const listed = await memory.notebook("chief", {
+      ...lookupCall("list", {}, { callId: "call-5" }),
+      namespace: "bastion_notebook",
+    });
+    expect(listed.success).toBe(true);
+    await search("call-6");
+    expect(warned).toEqual(["chief"]);
+    damaged = false;
+    await search("call-7");
+    damaged = true;
+    await search("call-8");
     expect(warned).toEqual(["chief", "chief"]);
+    expect(told).toEqual(["lookup", "lookup"]);
   });
 
   it("answers within its time when the record does not", async () => {
@@ -2600,6 +2642,88 @@ describe("what goes before a message", () => {
       expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toMatch(/chief|protocolo/);
     });
 
+    it("says it once when lookups fail too, whichever of the two came first", async () => {
+      await open();
+      const registro = await store.registro("chief");
+      const search = vi.spyOn(registro, "search").mockImplementation(broken);
+      const look = (callId: string) =>
+        memory.lookup("chief", lookupCall("search", { query: "x" }, { callId }));
+      answering = (query) => (isMarkers(query) ? broken() : undefined);
+      await memory.turnHead("chief", next);
+      await look("c-1");
+      expect(told).toEqual(["head"]);
+      // The head works again, and the lookups still do not.
+      answering = () => undefined;
+      await memory.turnHead("chief", next);
+      await look("c-2");
+      await look("c-3");
+      expect(told).toEqual(["head", "lookup"]);
+      answering = (query) => (isMarkers(query) ? broken() : undefined);
+      await memory.turnHead("chief", next);
+      await look("c-4");
+      expect(told).toEqual(["head", "lookup"]);
+      // A new episode of the head, once all worked.
+      search.mockRestore();
+      answering = () => undefined;
+      await memory.turnHead("chief", next);
+      await look("c-5");
+      answering = (query) => (isMarkers(query) ? broken() : undefined);
+      await memory.turnHead("chief", next);
+      expect(told).toEqual(["head", "lookup", "head"]);
+    });
+
+    it("does not count a head as read whole when its notebook was not", async () => {
+      await open({ notebook: true });
+      const registro = await store.registro("chief");
+      const notes = vi.spyOn(registro, "notes");
+      answering = (query) => (isMarkers(query) ? broken() : undefined);
+      await memory.turnHead("chief", next);
+      expect(told).toEqual(["head"]);
+      answering = () => undefined;
+      notes.mockImplementation(broken);
+      await memory.turnHead("chief", next);
+      answering = (query) => (isMarkers(query) ? broken() : undefined);
+      await memory.turnHead("chief", next);
+      expect(told).toEqual(["head"]);
+      answering = () => undefined;
+      notes.mockRestore();
+      await memory.turnHead("chief", next);
+      answering = (query) => (isMarkers(query) ? broken() : undefined);
+      await memory.turnHead("chief", next);
+      expect(told).toEqual(["head", "head"]);
+    });
+
+    it("composes nothing for a turn that left, and does not count its head as read whole", async () => {
+      await open();
+      await longer();
+      over({ turnHeadTimeoutMs: 150 });
+      answering = (query) => (isMarkers(query) ? broken() : undefined);
+      await memory.turnHead("chief", next);
+      expect(told).toEqual(["head"]);
+      // The last read of this one ends well, once the turn is gone.
+      answering = (query) => {
+        if (!isCount(query)) return undefined;
+        return new Promise((resolve) => {
+          setTimeout(resolve, 400, { events: [], next: null });
+        });
+      };
+      let composed = 0;
+      const request = {
+        ...next,
+        get waiting() {
+          composed += 1;
+          return 0;
+        },
+      };
+      expect((await memory.turnHead("chief", request))?.notice).toContain("compacted your context");
+      const before = composed;
+      await memory.settled();
+      expect(composed).toBe(before);
+      answering = (query) => (isMarkers(query) ? broken() : undefined);
+      await memory.turnHead("chief", next);
+      expect(told).toEqual(["head"]);
+    });
+
     it("tells of a failed write by itself, before and after", async () => {
       await open();
       const registro = await store.registro("chief");
@@ -3100,6 +3224,30 @@ describe("what upkeep reads", () => {
     expect(await memory.openForWork("chief")).toBe(false);
     expect(await memory.skipUnread("chief")).toBe(false);
     expect(await exists(dirname(registroPath(root, "chief")))).toBe(false);
+  });
+
+  it("skips up to what was said after the switch, however late it is asked", async () => {
+    memory = memoryOver(store, { upkeep: true, now: () => clock });
+    const said = (id: string, sent: number) =>
+      memory.message(delivery({ id, createdAt: new Date(sent).toISOString() }));
+    said("before", NOON - MINUTE);
+    const switchedOn = { at: NOON + MINUTE, systemAt: NOON };
+    clock = NOON + 2 * MINUTE;
+    said("after", NOON + 2 * MINUTE);
+    memory.answer("chief", "turn-1", answer());
+    expect(await memory.skipUnread("chief", switchedOn)).toBe(true);
+    expect(await cursorOf()).toBe("1");
+  });
+
+  it("is quiet when its last event is more than a day ahead, as of a clock that was wrong", async () => {
+    const DAY = 24 * 60 * MINUTE;
+    memory = memoryOver(store, { now: () => clock });
+    memory.message(delivery());
+    await memory.openForWork("chief");
+    clock = NOON - DAY;
+    expect(memory.quietFor("chief", 5 * MINUTE)).toBe(false);
+    clock -= 1;
+    expect(memory.quietFor("chief", 5 * MINUTE)).toBe(true);
   });
 
   it("is quiet once nothing was recorded for a while, or waits to be", async () => {

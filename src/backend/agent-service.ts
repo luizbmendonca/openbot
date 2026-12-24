@@ -152,6 +152,7 @@ import {
   MEMORY_UNAVAILABLE_TEXT,
   MemoryUpkeep,
   type MemoryUpkeepRun,
+  type MemoryUpkeepRunOptions,
   NOTEBOOK_STANDING_INSTRUCTIONS,
   NOTEBOOK_UNAVAILABLE_TEXT,
   RESUME_NOTICE_STANDING_INSTRUCTIONS,
@@ -952,7 +953,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       onUnavailable: (botId, what) =>
         this.#emitError(
           MEMORY_UNAVAILABLE_CODE,
-          what === "head" ? MEMORY_HEAD_UNREAD_TEXT : MEMORY_UNAVAILABLE_TEXT,
+          what === "record" ? MEMORY_UNAVAILABLE_TEXT : MEMORY_HEAD_UNREAD_TEXT,
           botId,
         ),
       history: (botId, now) => this.#memoryHistory(botId, now),
@@ -2720,6 +2721,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         usable: false,
         enabled: false,
         dailyLimitTokens: MEMORY_WORK_DAILY_LIMIT,
+        ...view.settings,
         limits,
         usedTokens: 0,
         estimated: false,
@@ -2910,13 +2912,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /**
    * Test seam: runs memory upkeep for an agent now, without the five quiet minutes and without the
    * wait after a failure, until nothing is left to read or no budget is; everything else holds.
-   * Returns the runs that were sent; none when it is switched off, for one. Rejects when the agent
-   * is not idle.
+   * Returns the runs that were sent; none when it is switched off, for one: `ended` is told why.
+   * Rejects when the agent is not idle.
    */
-  async runUpkeep(
-    botId: string,
-    options: { includeSeeds?: boolean } = {},
-  ): Promise<MemoryUpkeepRun[]> {
+  async runUpkeep(botId: string, options: MemoryUpkeepRunOptions = {}): Promise<MemoryUpkeepRun[]> {
     this.#requireExistingBot(botId);
     // A turn that has just ended may still be being recorded.
     await this.#startsSettled(botId);
@@ -4611,10 +4610,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     };
   }
 
-  /** The tools a session has through the bridge, without those that Codex could not get there. */
+  /**
+   * The tools a session has through the bridge, without those that Codex could not get there: also
+   * the notebook's while the person's warning of it waits.
+   */
   #bridgedTools(threadId: string): BridgedTools | null {
     const given = this.#routedNamespaces(threadId).filter(
-      (namespace) => !this.#memoryRoutesFailed.has(routeKey(namespace, threadId)),
+      (namespace) =>
+        !this.#memoryRoutesFailed.has(routeKey(namespace, threadId)) &&
+        !(namespace === BASTION_NOTEBOOK_NAMESPACE && this.#notebookWarnings.has(threadId)),
     );
     if (!given.length) return null;
     return {

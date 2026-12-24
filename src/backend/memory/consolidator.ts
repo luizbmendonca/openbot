@@ -8,7 +8,14 @@ import { providerOfModel } from "../../shared/providers";
 import type { OneShotRequest, OneShotUsage } from "../agent-setup-drafter";
 import { isRecord } from "../protocol";
 import { CLOCK_LINE_PREFIX, formatClockLine, formatMemoryStamp } from "./clock";
-import type { MemoryEvent, MemoryEventPart } from "./events";
+import {
+  type MemoryEvent,
+  type MemoryEventHead,
+  type MemoryEventKind,
+  type MemoryEventPart,
+  type MemoryPosition,
+  messageKey,
+} from "./events";
 import {
   gatherEvidence,
   lastPlaceOf,
@@ -28,8 +35,13 @@ import {
   workNoteKey,
 } from "./notebook";
 import { noteLine, noteOneLine, whoSaid } from "./notebook-block";
-import type { Registro } from "./registro";
-import type { MemoryWorkReservation, MemoryWorkSettlement, MemoryWorkStore } from "./work-store";
+import type { MemoryRecentPage, Registro } from "./registro";
+import type {
+  MemorySwitchOn,
+  MemoryWorkReservation,
+  MemoryWorkSettlement,
+  MemoryWorkStore,
+} from "./work-store";
 
 /**
  * The consolidator: outside the conversation, a cheap model reads what was said since the last
@@ -63,6 +75,9 @@ export const MEMORY_WORK_ANSWER_CHARS = 100_000;
 /** An estimate of tokens: characters by this, plus what the provider adds of its own. */
 const CHARS_PER_TOKEN = 3;
 const OVERHEAD_TOKENS = 2_000;
+
+/** What is read of a record: everything but Bastion's own marks. */
+const READ_KINDS: readonly MemoryEventKind[] = ["message", "answer", "tool_call", "tool_result"];
 
 /** Keys of the record's `meta`. The cursor: the highest event id already dealt with. */
 export const MEMORY_WORK_CURSOR = "work.cursor";
@@ -153,6 +168,8 @@ export type MemoryWorkRegistro = Pick<
   // The notebook's checks find the question of an answer the person gave to a prompt by its key.
   | "eventId"
   | "recentEvents"
+  // The first event of a turn, to find the message it answers.
+  | "events"
   | "lastEventId"
   | "notebookProblem"
   | "notes"
@@ -177,13 +194,105 @@ export async function startWorkCursor(
 }
 
 /**
- * Puts the cursor past everything recorded so far, whatever it was: what was said while upkeep was
- * switched off is never read. Rejects as the record does.
+ * Puts the cursor past what was said before upkeep was last switched on, and no further: that is
+ * never read, and what was said since is. Without a time, as in a file written before it was kept,
+ * past everything recorded so far. Rejects as the record does.
  */
 export async function skipUnread(
-  registro: Pick<Registro, "setMeta" | "lastEventId">,
+  registro: Pick<
+    MemoryWorkRegistro,
+    "getMeta" | "setMeta" | "lastEventId" | "eventsAfter" | "events" | "recentEvents"
+  >,
+  switchedOn: MemorySwitchOn | null = null,
 ): Promise<void> {
-  await registro.setMeta(MEMORY_WORK_CURSOR, String(await registro.lastEventId()));
+  if (!switchedOn) {
+    await registro.setMeta(MEMORY_WORK_CURSOR, String(await registro.lastEventId()));
+    return;
+  }
+  const start = await startWorkCursor(registro);
+  const early = saidEarly(registro, switchedOn);
+  let through = start;
+  for (let more = true; more; ) {
+    const page = await registro.eventsAfter({ id: through, kinds: READ_KINDS, headChars: 0 });
+    let later = false;
+    for (const event of page.events) {
+      later = !(await early(event));
+      if (later) break;
+      through = event.id;
+    }
+    if (later) break;
+    through = page.through;
+    more = page.more;
+    if (more) await turnOfTheLoop();
+  }
+  if (through > start) await registro.setMeta(MEMORY_WORK_CURSOR, String(through));
+}
+
+// --- What was said while upkeep was off ----------------------------------------------------------
+
+type Told = Pick<MemoryEventHead, "id" | "key" | "at" | "kind" | "turnId" | "meta">;
+
+/** A message that came through the queue. An answer to a prompt is a message too, of its turn. */
+function isDelivered({ kind, key }: Pick<MemoryEventHead, "kind" | "key">): boolean {
+  return kind === "message" && key.startsWith(messageKey(""));
+}
+
+/**
+ * Tells whether an entry is from before upkeep was last switched on: it was recorded before, or
+ * the message its turn answers was sent before, however late that turn came. Never when upkeep was
+ * not switched on again since it exists. Rejects as the record does.
+ */
+function saidEarly(
+  registro: Pick<MemoryWorkRegistro, "events" | "recentEvents">,
+  switchedOn: MemorySwitchOn | null | undefined,
+): (entry: Told) => Promise<boolean> {
+  if (!switchedOn) return async () => false;
+  const turns = new Map<string, Promise<boolean>>();
+
+  const itself = (entry: Told): boolean => {
+    const { sentAt } = entry.meta;
+    const own = typeof sentAt === "number" ? sentAt : null;
+    if (!isDelivered(entry)) return (own ?? entry.at) < switchedOn.at;
+    // The mailbox dates a message with the system's clock. One of the same instant counts as sent
+    // before: nobody can tell, and it is the promise that weighs more.
+    return entry.at < switchedOn.at || (own !== null && own <= switchedOn.systemAt);
+  };
+
+  /** Whether the last message that came before `id` was itself sent before. */
+  const answersEarly = async (id: number): Promise<boolean> => {
+    let before: MemoryPosition | null = { at: 0, id };
+    while (before) {
+      const page: MemoryRecentPage = await registro.recentEvents({
+        kinds: ["message"],
+        headChars: 0,
+        order: "recorded",
+        before,
+      });
+      const message = page.events.find(isDelivered);
+      if (message) return itself(message);
+      before = page.next;
+    }
+    return false;
+  };
+
+  const ofTurn = async (turnId: string, id: number): Promise<boolean> => {
+    const [first] = await registro.events({ turnId, limit: 1, withoutText: true });
+    // Its message is recorded before anything of the turn, or is the first of it.
+    return answersEarly(Math.min(first?.id ?? id, id) + 1);
+  };
+
+  return async (entry) => {
+    if (itself(entry)) return true;
+    if (isDelivered(entry)) return false;
+    const { id, turnId } = entry;
+    if (turnId === null) return answersEarly(id);
+    let early = turns.get(turnId);
+    if (!early) {
+      early = ofTurn(turnId, id);
+      turns.set(turnId, early);
+    }
+    return early;
+  };
 }
 
 /** Failed tries of one stretch of the record: after `cursor`, up to `through`. */
@@ -242,6 +351,8 @@ interface Material {
   through: number;
   /** It ended because no more fits: something is left after `through`. */
   full: boolean;
+  /** Up to here there is nothing but what was said before upkeep was last switched on. */
+  early: number;
 }
 
 /** The tags around the data. A text that imitates one must not open or close it. */
@@ -274,18 +385,21 @@ async function gatherMaterial(
   upTo: number,
 ): Promise<Material> {
   const { registro, provider, timeZone, turnOver = () => true, signal } = pass;
+  const early = pass.switchedOn ? saidEarly(registro, pass.switchedOn) : null;
+  let onlyEarly = early !== null;
   const material: Material = {
     after: cursor,
     entries: [],
     lines: [],
     through: cursor,
     full: false,
+    early: cursor,
   };
   let size = 0;
   for (let more = true; more && !signal?.aborted; ) {
     const page = await registro.eventsAfter({
       id: material.through,
-      kinds: ["message", "answer", "tool_call", "tool_result"],
+      kinds: READ_KINDS,
       origins: pass.includeSeeds ? ["live", "seed"] : ["live"],
       visibility: ["search"],
       headChars: MEMORY_WORK_MESSAGE_CHARS,
@@ -295,6 +409,12 @@ async function gatherMaterial(
       if (entry.id > upTo) return { ...material, through: upTo };
       // What comes after an open turn waits with it: the cursor cannot pass one and not the other.
       if (entry.turnId !== null && !turnOver(entry.turnId)) return material;
+      if (early && (await early(entry))) {
+        material.through = entry.id;
+        if (onlyEarly) material.early = entry.id;
+        continue;
+      }
+      onlyEarly = false;
       // What a tool said under another provider never goes to this one.
       if (!isToolEntry(entry) || entry.provider === provider) {
         const line = entryLine(entry, timeZone);
@@ -317,15 +437,39 @@ async function gatherMaterial(
 
 // --- The request ---------------------------------------------------------------------------------
 
-/** The note without the words that a tool said under another provider: its own text stays. */
-function withoutForeignQuotes(note: MemoryNote, provider: string): MemoryNote {
+/**
+ * The note without the words that a tool said under another provider, nor those said before upkeep
+ * was last switched on, whose entries are `early`: its own text stays.
+ */
+function withoutForeignQuotes(
+  note: MemoryNote,
+  provider: string,
+  early: ReadonlySet<number>,
+): MemoryNote {
   const foreign = ({ entry }: MemoryNote["sources"][number]) =>
-    !entry || (isToolEntry(entry) && entry.provider !== provider);
+    !entry || early.has(entry.id) || (isToolEntry(entry) && entry.provider !== provider);
   if (!note.sources.some(foreign)) return note;
   return {
     ...note,
     sources: note.sources.map((source) => (foreign(source) ? { ...source, quote: "" } : source)),
   };
+}
+
+/** The entries that notes not closed rest on and that are from before upkeep was switched on. */
+async function earlySources(
+  notes: readonly MemoryNote[],
+  { registro, switchedOn }: MemoryWorkPass,
+): Promise<ReadonlySet<number>> {
+  const found = new Set<number>();
+  if (!switchedOn) return found;
+  const early = saidEarly(registro, switchedOn);
+  for (const { closure, sources } of notes) {
+    if (closure) continue;
+    for (const { entry } of sources) {
+      if (entry && !found.has(entry.id) && (await early(entry))) found.add(entry.id);
+    }
+  }
+  return found;
 }
 
 const KIND_ORDER: Readonly<Record<NoteKind, number>> = { decision: 0, commitment: 1, fact: 2 };
@@ -341,6 +485,7 @@ function notebookLines(
   since: number,
   { provider, timeZone }: Pick<MemoryWorkPass, "provider" | "timeZone">,
   now: number,
+  early: ReadonlySet<number>,
 ): string[] {
   const statuses = noteStatuses(notes, now, timeZone);
   // Ids only: an old value is not to be read as a current one.
@@ -364,7 +509,7 @@ function notebookLines(
         right.id - left.id,
     );
   const lines = listed.map(({ note, state }) => {
-    const shown = withoutForeignQuotes(note, provider);
+    const shown = withoutForeignQuotes(note, provider, early);
     const options = { zone: timeZone, state, quoteChars: NOTEBOOK_QUOTE_CHARS };
     const line = asData(noteLine(shown, options));
     return `- ${shown === note ? line : line.replace(/: ""(?=\)| \(to |$)/g, "")}`;
@@ -400,12 +545,13 @@ function promptOf(
   notes: readonly MemoryNote[],
   pass: MemoryWorkPass,
   now: number,
+  early: ReadonlySet<number>,
 ): string {
   const since = Math.min(...material.entries.map(({ at }) => at));
   return [
     `Now: ${formatClockLine(now, pass.timeZone).slice(CLOCK_LINE_PREFIX.length + 1)}`,
     "<notebook>",
-    ...notebookLines(notes, since, pass, now),
+    ...notebookLines(notes, since, pass, now, early),
     "</notebook>",
     "<entries>",
     ...material.lines,
@@ -438,44 +584,47 @@ interface Operation {
 /** How a JSON object begins. A brace in prose or in code seldom does. */
 const OBJECT_BEGINS = /\{\s*["}]/y;
 /** Pieces that look like an object and are not one: an answer has a few, noise has thousands. */
-const OBJECTS_TRIED = 100;
+const OBJECTS_TRIED = 25;
 
 /**
  * The first JSON object in a text that holds more than it: a fence, a sentence before or after.
- * One walk over the text, whatever is in it: no character is read as part of two objects.
+ * After a piece that is broken or never closes the search goes on inside it, so a whole object
+ * that follows, an older draft for one, is never taken in its place: what is found inside has no
+ * list of operations, and the answer is refused. Each piece may be read to the end of the text,
+ * which is why only so many are.
  */
 function objectWithin(text: string): Record<string, unknown> | null {
-  let start = -1;
+  let tried = 0;
+  for (let start = text.indexOf("{"); start !== -1; start = text.indexOf("{", start + 1)) {
+    OBJECT_BEGINS.lastIndex = start;
+    if (!OBJECT_BEGINS.test(text)) continue;
+    const end = endOfObject(text, start);
+    const value = end === -1 ? null : parsedObject(text.slice(start, end + 1));
+    tried += 1;
+    if (value || tried === OBJECTS_TRIED) return value;
+  }
+  return null;
+}
+
+/** Where the object that begins at `start` closes; -1 when it never does. */
+function endOfObject(text: string, start: number): number {
   let depth = 0;
   let inString = false;
-  let tried = 0;
-  for (let at = 0; at < text.length; at += 1) {
+  for (let at = start; at < text.length; at += 1) {
     const sign = text[at];
-    if (start === -1) {
-      OBJECT_BEGINS.lastIndex = at;
-      if (sign !== "{" || !OBJECT_BEGINS.test(text)) continue;
-      start = at;
-      depth = 1;
-    } else if (inString) {
+    if (inString) {
       if (sign === "\\") at += 1;
       else if (sign === '"') inString = false;
-      else if (sign === "\n") {
-        // No JSON string holds a line break: this was no object. The next one may be.
-        inString = false;
-        start = -1;
-      }
+      // No JSON string holds a line break: this is no object.
+      else if (sign === "\n") return -1;
     } else if (sign === '"') inString = true;
     else if (sign === "{") depth += 1;
     else if (sign === "}") {
       depth -= 1;
-      if (depth) continue;
-      const value = parsedObject(text.slice(start, at + 1));
-      tried += 1;
-      if (value || tried === OBJECTS_TRIED) return value;
-      start = -1;
+      if (!depth) return at;
     }
   }
-  return null;
+  return -1;
 }
 
 function parsedObject(text: string): Record<string, unknown> | null {
@@ -575,7 +724,8 @@ async function candidatesOf(
       // Of two quotations where one holds the other, the longer one says what came after it.
       right.end - left.end ||
       right.place - left.place ||
-      left.operation.index - right.operation.index,
+      // The same words twice: a model lists its changes in the order they were said.
+      right.operation.index - left.operation.index,
   );
 }
 
@@ -654,6 +804,11 @@ export interface MemoryWorkPass {
   stillIdle: () => boolean;
   /** Whether a turn has ended; by default all have. An open one, and what follows it, waits. */
   turnOver?: (turnId: string) => boolean;
+  /**
+   * When upkeep was last switched on; null when it never was, since it exists. What was said before
+   * is never sent, whenever it was recorded: not an entry, nor the quotation of a note.
+   */
+  switchedOn?: MemorySwitchOn | null;
   /** Test tools only: planted events are material too. */
   includeSeeds?: boolean;
   /** Test tools only: does not wait the 30 minutes after a failure. */
@@ -773,13 +928,23 @@ async function prepare(pass: MemoryWorkPass, result: MemoryWorkResult): Promise<
     if (material.entries.some(isPersonMessage)) break;
     // Nothing by the person yet. A whole request of it (a busy routine) will never have her
     // words, and must not keep what she says later from being read.
-    if (!material.full) return { ...result, code: "no_material" };
+    if (!material.full) {
+      if (material.early <= cursor) return { ...result, code: "no_material" };
+      // Only what was said while upkeep was off: passed, and not looked at again.
+      cursor = material.early;
+      await registro.setMeta(MEMORY_WORK_CURSOR, String(cursor));
+      if (!tries) return { ...result, code: "no_material" };
+      // The try that failed ended there, and there may be more after it.
+      tries = null;
+      continue;
+    }
     cursor = material.through;
     await registro.setMeta(MEMORY_WORK_CURSOR, String(cursor));
     await turnOfTheLoop();
   }
 
-  const prompt = promptOf(material, await registro.notes(), pass, now());
+  const notes = await registro.notes();
+  const prompt = promptOf(material, notes, pass, now(), await earlySources(notes, pass));
   result.requestChars = MEMORY_WORK_SYSTEM.length + prompt.length;
   result.entries = material.entries.length;
   if (signal?.aborted) return stopped();

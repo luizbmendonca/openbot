@@ -15,6 +15,7 @@ import {
 import { CLOCK_LINE_PREFIX, isTimeZone, systemTimeZone } from "./clock";
 import {
   MEMORY_WORK_RETRY_MS,
+  type MemoryWorkCode,
   type MemoryWorkGenerator,
   type MemoryWorkModel,
   type MemoryWorkRegistro,
@@ -94,7 +95,12 @@ import {
   resumeNotice,
 } from "./resume-notice";
 import { type TurnHeadBlocks, turnHeadBlock } from "./turn-head";
-import type { MemoryWorkSettings, MemoryWorkStore, MemoryWorkView } from "./work-store";
+import type {
+  MemorySwitchOn,
+  MemoryWorkSettings,
+  MemoryWorkStore,
+  MemoryWorkView,
+} from "./work-store";
 
 /**
  * What the agent service calls to keep each agent's memory record as its conversation happens:
@@ -122,8 +128,8 @@ export const MEMORY_UNAVAILABLE_CODE = "memory_unavailable";
 export const MEMORY_UNAVAILABLE_TEXT =
   "Bastion could not record this conversation in memory. The conversation continues; what is said now may not be searchable later.";
 /**
- * The text of the same event when what goes before a message could not be read from the record,
- * which is still written.
+ * The text of the same event when what goes before a message, or what a memory tool looks for,
+ * could not be read from the record, which is still written.
  */
 export const MEMORY_HEAD_UNREAD_TEXT =
   "Bastion could not read its memory of this conversation. The conversation continues; the agent may be missing its notes and what happened before.";
@@ -259,11 +265,11 @@ export interface AgentMemoryOptions {
   /** The provider an agent is on, or null when there is no such agent: nothing is recorded then. */
   providerOf: (botId: string) => string | null;
   /**
-   * Called once per failure episode of an agent. `record`: its record cannot be written, or a
-   * lookup could not read it. `head`: the record is there, and what goes before a message could not
-   * be read from it; the two kinds of episode are apart.
+   * Called once per failure episode of an agent. `record`: its record cannot be written. `head`:
+   * what goes before a message could not be read from it. `lookup`: a tool of the agent could not
+   * read it. The last two say the same to the person, so one of them is told while it lasts.
    */
-  onUnavailable: (botId: string, what: "record" | "head") => void;
+  onUnavailable: (botId: string, what: "record" | "head" | "lookup") => void;
   /**
    * The events of what Bastion already holds of an agent's conversation (see `historyEvents`),
    * read when its record is opened and the import is not over. Called with the time of the import
@@ -410,10 +416,11 @@ interface Lane {
   /** A write failed and none succeeded since: the person was already told. */
   failing: boolean;
   /**
-   * A lookup could not read the record, and since then no lookup could and nothing but the traces
-   * of lookups was written: the person was already told, and another lookup says nothing.
+   * The tools that could not read the record, memory's or the notebook's, until one of the same
+   * kind can: the person was already told, and another lookup says nothing. A record that cannot
+   * be read in one place may still take what is said, so a write that works says nothing of it.
    */
-  unreadable: boolean;
+  readonly unreadable: Set<LookupKind>;
   /** A lookup told the person and nothing was written since: a failed write says nothing. */
   told: boolean;
   /** The agent's record is being removed: nothing more of this lane is written. */
@@ -424,6 +431,8 @@ interface Lane {
    */
   after: Promise<unknown> | null;
 }
+
+type LookupKind = "memory" | "notebook";
 
 function newLane(after: Promise<unknown> | null = null): Lane {
   return {
@@ -438,7 +447,7 @@ function newLane(after: Promise<unknown> | null = null): Lane {
     swept: false,
     writing: null,
     failing: false,
-    unreadable: false,
+    unreadable: new Set(),
     told: false,
     forgotten: false,
     after,
@@ -801,6 +810,11 @@ function unavailableResult(): DynamicToolResult {
   };
 }
 
+/** When an event was sent: by its source, or at the latest when it was captured. */
+function sentBy({ at, meta }: MemoryEventInput): number {
+  return typeof meta?.sentAt === "number" ? Math.min(meta.sentAt, at) : at;
+}
+
 /** A captured event as the import counts it: recorded already, though it is still on its way. */
 function recordedLive(event: MemoryEventInput): RecordedEvent {
   return {
@@ -844,17 +858,6 @@ function wholeBlock(block: NotebookBlock | null): string | null {
   if (!block) return null;
   const [opening = "", ...lines] = block.lines;
   return turnHeadBlock(block.name, opening, lines);
-}
-
-/**
- * Whether writing an event says that the record can be read too: a call to a memory or notebook
- * tool is kept also when it was answered that the record cannot be.
- */
-function isToolTrace(event: MemoryEventInput | undefined): boolean {
-  return (
-    event?.visibility === "trace" ||
-    event?.tool?.startsWith(`${BASTION_NOTEBOOK_NAMESPACE}.`) === true
-  );
 }
 
 /** Bounded reads followed to find what a record held before this run. */
@@ -1540,7 +1543,7 @@ export class AgentMemory {
         next.opening ||= lane.opening || lane.writing !== null;
         next.swept ||= lane.swept;
         next.failing ||= lane.failing;
-        next.unreadable ||= lane.unreadable;
+        for (const kind of lane.unreadable) next.unreadable.add(kind);
         next.told ||= lane.told;
         emptyLane(lane);
         if (hasWork(next)) this.#start(botId, next);
@@ -1695,7 +1698,7 @@ export class AgentMemory {
           } else {
             await this.#withRecord(botId, lane, async () => undefined);
           }
-          if (wrote) this.#succeeded(botId, lane, isToolTrace(event));
+          if (wrote) this.#succeeded(botId, lane);
         } catch (error) {
           // What failed is lost: it is never retried, so nothing is ever written out of order. A
           // later sweep brings back the messages and answers the session still holds.
@@ -1840,7 +1843,8 @@ export class AgentMemory {
 
   /**
    * Writes one captured event. Times never go back in a record: when the clock is behind the
-   * latest event, this one takes that event's time and keeps the clock's in `meta.sentAt`. When it
+   * latest event, this one takes that event's time and keeps the clock's in `meta.sentAt`, unless
+   * it is a message that was sent before that: when it was sent is what upkeep goes by. When it
    * is far behind, the clock was wrong then and is right now: it wins, and holds from here on. A
    * provider switch does not read the clock: it is marked at the time of its conversation break.
    */
@@ -1854,7 +1858,7 @@ export class AgentMemory {
     }
     const placed =
       lane.last !== null && event.at < lane.last && event.meta?.marker !== "provider_switch"
-        ? { ...event, at: lane.last, meta: { ...event.meta, sentAt: event.at } }
+        ? { ...event, at: lane.last, meta: { ...event.meta, sentAt: sentBy(event) } }
         : event;
     const { added } = await registro.append(placed);
     if (added) this.#reached(lane, placed.at);
@@ -1866,13 +1870,12 @@ export class AgentMemory {
   }
 
   /**
-   * A write worked: a failure episode ends, and what it lost may be swept again. The `trace` of a
-   * lookup, or of a notebook tool, ends it for the writes only: each leaves one, also when it could
-   * not read the record, so the person would be told again at every call.
+   * A write worked: a failure episode ends, and what it lost may be swept again. It ends for the
+   * writes only: a record with a damaged part takes every message and fails every search, and the
+   * person would be told again at each of them.
    */
-  #succeeded(botId: string, lane: Lane, trace = false): void {
+  #succeeded(botId: string, lane: Lane): void {
     lane.told = false;
-    if (!trace) lane.unreadable = false;
     if (lane.failing) {
       lane.failing = false;
       lane.swept = false;
@@ -1924,7 +1927,8 @@ export class AgentMemory {
 
   /**
    * What goes before a message could not be read from a record that is open: the first of an episode
-   * tells the person, and only a head that was read whole ends the episode.
+   * tells the person, and only a head that was read whole ends the episode. One that comes while
+   * lookups fail too says nothing: the person has just been told the same.
    */
   #headUnread(botId: string, lane: Lane, error: unknown): void {
     if (lane.forgotten || this.#headsUnread.has(botId)) return;
@@ -1934,6 +1938,7 @@ export class AgentMemory {
       return;
     }
     this.#headsUnread.add(botId);
+    if (lane.unreadable.size) return;
     try {
       console.warn(`Memory record not read for a turn (${failureCode(error)}).`);
       this.#onUnavailable(botId, "head");
@@ -2189,6 +2194,7 @@ export class AgentMemory {
       eventsByIds: (...args) => step((registro) => registro.eventsByIds(...args)),
       eventId: (key) => step((registro) => registro.eventId(key)),
       recentEvents: (query) => step((registro) => registro.recentEvents(query)),
+      events: (filter) => step((registro) => registro.events(filter)),
       lastEventId: () => step((registro) => registro.lastEventId()),
       notebookProblem: () => step((registro) => registro.notebookProblem()),
       notes: () => step((registro) => registro.notes()),
@@ -2212,15 +2218,21 @@ export class AgentMemory {
   quietFor(botId: string, ms: number): boolean {
     const lane = this.#lanes.get(botId);
     if (!lane?.opened || lane.pending.length) return false;
-    return lane.last === null || this.#now() - lane.last >= ms;
+    if (lane.last === null) return true;
+    const since = this.#now() - lane.last;
+    // More than a day ahead, it is a clock that was wrong then and was put right: see #append.
+    return since >= ms || -since > HISTORY_FUTURE_TOLERANCE_MS;
   }
 
-  /** Upkeep never reads what the agent's record holds now. False when that could not be kept. */
-  skipUnread(botId: string): Promise<boolean> {
-    return this.#inLane(botId, async (registro) => {
-      await skipUnread(registro);
-      return true;
-    }).catch(() => false);
+  /**
+   * Upkeep never reads what the agent's record holds from before it was switched on; all it holds
+   * now when nobody knows when that was. False when that could not be kept.
+   */
+  skipUnread(botId: string, switchedOn: MemorySwitchOn | null = null): Promise<boolean> {
+    return skipUnread(this.workRecord(botId), switchedOn).then(
+      () => true,
+      () => false,
+    );
   }
 
   /** Runs `work` as a job of the agent's lane and gives what it gives, or rejects. */
@@ -2316,12 +2328,12 @@ export class AgentMemory {
   /** Takes note of how a call to the notebook went: a refusal says nothing of the record. */
   #notebookUsed(botId: string, lane: Lane | undefined, outcome: NotebookToolOutcome): void {
     if (outcome.unavailable === "record" || outcome.code === "timeout") {
-      this.#unreadable(botId, lane, outcome.code ?? "unknown");
+      this.#unreadable(botId, lane, "notebook", outcome.code ?? "unknown");
     } else if (outcome.text === NOTEBOOK_TOOL_UNAVAILABLE_TEXT) {
       // Only the notebook, or this code: the conversation is still recorded.
       console.warn(`Notebook tool failed (${outcome.code ?? "unknown"}).`);
     } else if (lane && outcome.success) {
-      lane.unreadable = false;
+      lane.unreadable.delete("notebook");
       lane.told = false;
     }
   }
@@ -2343,32 +2355,34 @@ export class AgentMemory {
   /** Takes note of how a lookup went; `outcome` is null when its answer did not come in time. */
   #lookedUp(botId: string, lane: Lane | undefined, outcome: MemoryToolOutcome | null): void {
     if (!outcome) {
-      this.#unreadable(botId, lane, "timeout");
+      this.#unreadable(botId, lane, "memory", "timeout");
     } else if (outcome.unavailable) {
-      this.#unreadable(botId, lane, outcome.code ?? "unknown");
+      this.#unreadable(botId, lane, "memory", outcome.code ?? "unknown");
     } else if (outcome.code) {
       // The tool failed, not the record: the agent was told, and the person has nothing to do.
       console.warn(`Memory lookup failed (${outcome.code}).`);
     } else if (lane && outcome.consulted) {
       // A call that was refused says nothing about the record.
-      lane.unreadable = false;
+      lane.unreadable.delete("memory");
       lane.told = false;
     }
   }
 
   /**
-   * A lookup could not read the record: the first of an episode tells the person, with the same
-   * warning as a failed write. It says nothing when a failed write already told, and for an agent
-   * that is gone.
+   * A lookup could not read the record: the first of an episode tells the person that it cannot be
+   * read. It says nothing when a failed write, or the head of a turn, already told, and for an
+   * agent that is gone.
    */
-  #unreadable(botId: string, lane: Lane | undefined, code: string): void {
-    if (!lane || lane.forgotten || lane.failing || lane.unreadable) return;
+  #unreadable(botId: string, lane: Lane | undefined, kind: LookupKind, code: string): void {
+    if (!lane || lane.forgotten || lane.failing || this.#headsUnread.has(botId)) return;
     if (this.#providerOf(botId) === null) return;
-    lane.unreadable = true;
+    const known = lane.unreadable.size > 0;
+    lane.unreadable.add(kind);
+    if (known) return;
     lane.told = true;
     try {
       console.warn(`Memory record unavailable (${code}).`);
-      this.#onUnavailable(botId, "record");
+      this.#onUnavailable(botId, "lookup");
     } catch {
       // Telling about a failure never fails a turn.
     }
@@ -2472,6 +2486,17 @@ export interface MemoryUpkeepRun extends MemoryWorkResult {
   endedAt: number;
 }
 
+/** For the test seam that runs upkeep now. */
+export interface MemoryUpkeepRunOptions {
+  /** Planted events are read too. */
+  includeSeeds?: boolean;
+  /**
+   * Told the code of the last pass before the runs are returned: `no_material`, `limit`, `off`,
+   * `notebook_unavailable`… Null when that pass was sent and did not fail, or was cut off.
+   */
+  ended?: (code: MemoryWorkCode | null) => void;
+}
+
 export interface MemoryUpkeepOptions {
   memory: Pick<AgentMemory, "workRecord" | "openForWork" | "quietFor" | "skipUnread">;
   store: MemoryWorkStore;
@@ -2499,6 +2524,18 @@ export interface MemoryUpkeepOptions {
   observe?: (run: MemoryUpkeepRun) => void;
 }
 
+interface PassUnderWay {
+  botId: string;
+  controller: AbortController;
+  /** The switch as the pass found it: see switchOf. Absent until it looked. */
+  found?: string;
+}
+
+/** The switch and when it was last turned on, to compare two views by. */
+function switchOf({ settings, ...view }: MemoryWorkView): string {
+  return JSON.stringify([settings?.enabled, view.usable ? view.switchedOn : undefined]);
+}
+
 /**
  * When upkeep runs, on whom, and how it stops. While an agent has been idle for five minutes, a
  * pass of the consolidator reads what was said since the last one and changes its notebook. One
@@ -2521,7 +2558,7 @@ export class MemoryUpkeep {
   #look: Promise<void> | null = null;
   /** The pass under way, and those asked for after it. Never rejects. */
   #passes: Promise<unknown> = Promise.resolve();
-  #current: { botId: string; controller: AbortController } | null = null;
+  #current: PassUnderWay | null = null;
   #stopped = true;
   /** How many times upkeep was switched on: a skip of an earlier time settles nothing. */
   #switchedOn = 0;
@@ -2595,8 +2632,8 @@ export class MemoryUpkeep {
 
   /**
    * Changes the person's settings; rejects as the store does, and then nothing changed. Switched
-   * off, the run under way ends. Switched on, it starts from here: what was said while it was off
-   * is never read.
+   * off or on, the run under way ends. Switched on, it starts from here: what was said while it was
+   * off is never read.
    */
   async update(change: Partial<MemoryWorkSettings>): Promise<MemoryWorkView> {
     if (change.enabled === false) this.interrupt();
@@ -2605,6 +2642,9 @@ export class MemoryUpkeep {
       change,
       change.enabled === true ? this.#options.recorded() : [],
     );
+    // A pass that looked before this change does not know from when on it may read.
+    const found = this.#current?.found;
+    if (found !== undefined && found !== switchOf(view)) this.interrupt();
     void this.#tell();
     // Not waited for: until an agent's turn comes here, it has no run.
     if (change.enabled === true) void this.#skipWhatWasOff();
@@ -2613,16 +2653,21 @@ export class MemoryUpkeep {
 
   /**
    * Test seam: runs the agent's passes now, without the five minutes and without the wait after a
-   * failure, until there is nothing more to read or no budget. Everything else holds.
+   * failure, until there is nothing more to read or no budget. Everything else holds. `ended` is
+   * told the code of the last pass: when no run is returned, it is why nothing was sent.
    */
-  async run(botId: string, { includeSeeds = false } = {}): Promise<MemoryUpkeepRun[]> {
+  async run(
+    botId: string,
+    { includeSeeds = false, ended }: MemoryUpkeepRunOptions = {},
+  ): Promise<MemoryUpkeepRun[]> {
     const runs: MemoryUpkeepRun[] = [];
     for (;;) {
       const passed = await this.#pass(botId, { now: true, includeSeeds });
       if (!passed && !runs.length) throw new Error("The agent is not idle.");
-      if (!passed?.run) return runs;
-      runs.push(passed.run);
-      if (!passed.result.more || passed.result.outcome === "stopped") return runs;
+      if (passed?.run) runs.push(passed.run);
+      if (passed?.run && passed.result.more && passed.result.outcome !== "stopped") continue;
+      if (passed) ended?.(passed.result.code);
+      return runs;
     }
   }
 
@@ -2638,7 +2683,7 @@ export class MemoryUpkeep {
   async #lookOnce(): Promise<void> {
     // A new day shows here.
     await this.#tell();
-    const view = await this.#store.read();
+    const view = await this.#store.retried();
     if (!view.usable || !view.settings.enabled) return;
     for (const botId of view.waiting) {
       if (this.#options.target(botId)) this.#waiting.add(botId);
@@ -2689,13 +2734,16 @@ export class MemoryUpkeep {
       idle(botId) &&
       (how.now || memory.quietFor(botId, MEMORY_UPKEEP_QUIET_MS));
     // From here on a message for the agent cuts this off.
-    this.#current = { botId, controller };
+    const current: PassUnderWay = { botId, controller };
+    this.#current = current;
     let result: MemoryWorkResult;
     let times = { startedAt: 0, endedAt: 0 };
     try {
       await this.#skipWhatWasOff();
-      const view = await this.#store.read();
+      const view = await this.#store.retried();
       if (view.usable && view.starting?.includes(botId)) return null;
+      const switchedOn = view.usable ? (view.switchedOn ?? null) : null;
+      current.found = switchOf(view);
       // A record that cannot be opened is for the pass to tell.
       if ((await memory.openForWork(botId)) && !stillIdle()) return null;
       // A turn that ends from here on puts it back.
@@ -2708,7 +2756,11 @@ export class MemoryUpkeep {
         generate: (request) => generate(provider, request),
         store: {
           reserve: async (run) => {
-            const reserved = await this.#store.reserve(run);
+            // Without the file nobody knows what was said while upkeep was off, also if it works
+            // again by now.
+            const reserved = view.usable
+              ? await this.#store.reserve(run)
+              : ({ ok: false, reason: "unusable" } as const);
             times = { startedAt: now(), endedAt: now() };
             void this.#tell();
             return reserved;
@@ -2724,6 +2776,7 @@ export class MemoryUpkeep {
         timeZone,
         signal,
         stillIdle,
+        switchedOn,
         includeSeeds: how.includeSeeds,
         ignoreRetryWait: how.now,
       });
@@ -2741,9 +2794,15 @@ export class MemoryUpkeep {
     else this.#held.set(botId, until);
     if (!target(botId)) await this.forget(botId);
     else {
-      // Last in the line: the others come first.
-      if (again) this.#waiting.add(botId);
-      await this.#store.setWaiting(botId, this.#waiting.has(botId));
+      // Served, it goes last in the line: the others come first. One that was not, as at the limit,
+      // stays first.
+      const last = result.runId !== null;
+      if (again) {
+        const others = [...this.#waiting].filter((id) => id !== botId);
+        this.#waiting.clear();
+        for (const id of last ? [...others, botId] : [botId, ...others]) this.#waiting.add(id);
+      }
+      await this.#store.setWaiting(botId, this.#waiting.has(botId), { last });
     }
     if (result.runId === null) return { result, run: null };
     const run = { ...result, ...times, runId: result.runId, botId, provider };
@@ -2756,12 +2815,13 @@ export class MemoryUpkeep {
   }
 
   /**
-   * Puts the cursor of every agent that is still to start past what its record holds. One whose
+   * Puts the cursor of every agent that is still to start past what was said before upkeep was
+   * switched on, and no further. One whose
    * record cannot be used stays where it is, without a run, and is tried again. Never rejects.
    */
   #skipWhatWasOff(): Promise<void> {
     const time = this.#switchedOn;
-    // Once for each time it is switched on: a second skip would pass what was said since.
+    // Once for each time it is switched on.
     if (this.#skipping?.time === time) return this.#skipping.done;
     const skipping = { time, done: this.#skipOnce(time) };
     this.#skipping = skipping;
@@ -2777,8 +2837,8 @@ export class MemoryUpkeep {
     for (const botId of view.starting ?? []) {
       if (this.#stopped) return;
       if (!this.#options.target(botId)) await this.#store.forget(botId);
-      else if (await this.#options.memory.skipUnread(botId)) {
-        // Switched off and on again meanwhile: what was said in between is to be passed too.
+      else if (await this.#options.memory.skipUnread(botId, view.switchedOn)) {
+        // Switched off and on again meanwhile: what was said until then is to be passed too.
         if (time !== this.#switchedOn) return;
         await this.#store.setStarted(botId);
       }
@@ -2789,7 +2849,9 @@ export class MemoryUpkeep {
   async #tell(): Promise<void> {
     const view = await this.#store.read();
     // Who waits is not shown.
-    const shown = view.usable ? { ...view, waiting: null, starting: undefined } : view;
+    const shown = view.usable
+      ? { ...view, waiting: null, starting: undefined, switchedOn: undefined }
+      : view;
     const now = JSON.stringify(shown);
     const before = this.#told;
     this.#told = now;

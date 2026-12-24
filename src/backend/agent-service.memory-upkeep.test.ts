@@ -8,18 +8,32 @@ import type { AgentServiceOptions, MemoryObservation } from "./agent-service";
 import { CodexAppServerClient } from "./app-server-client";
 import { BotStore } from "./bot-store";
 import { MailboxStore } from "./mailbox-store";
+import { AgentMemory } from "./memory/agent-memory";
 import { MEMORY_WORK_CURSOR } from "./memory/consolidator";
 import type { MemoryEvent } from "./memory/events";
 import { MemoryStore, type Registro } from "./memory/registro";
 import { MEMORY_WORK_FILE, MemoryWorkStore } from "./memory/work-store";
 import { waitFor } from "./testing/agent-service-fakes";
-import { attachHelpers, type Bastion, MemoryBench } from "./testing/memory-bench";
+import { attachHelpers, type Bastion, MemoryBench, runWorkflowStep } from "./testing/memory-bench";
 import { MEMORY_PROVIDERS, type MemoryProvider } from "./testing/memory-providers";
 
 /**
  * Memory upkeep in a real AgentService over the four provider fakes: after five quiet minutes a
  * note appears that nobody asked for, and whatever the person or the agent does comes first.
  */
+
+/** While it is on, the upkeep file can be read and not written. */
+const disk = vi.hoisted(() => ({ full: false }));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    rename: async (from: string, to: string) => {
+      if (disk.full && String(to).endsWith("memory-work.json")) throw new Error("ENOSPC");
+      return fs.rename(from, to);
+    },
+  };
+});
 
 const ZONE = "America/Sao_Paulo";
 /** Thursday, 14:00 in São Paulo. */
@@ -38,6 +52,7 @@ let logged: string[];
 
 beforeEach(async () => {
   now = NOW;
+  disk.full = false;
   logged = [];
   for (const level of ["log", "info", "warn", "error"] as const) {
     vi.spyOn(console, level).mockImplementation((...args) => void logged.push(args.join(" ")));
@@ -86,6 +101,8 @@ async function lookUntil(provider: MemoryProvider, requests: number): Promise<vo
     return (await provider.workRequests()).length >= requests;
   });
 }
+const prompts = async (provider: MemoryProvider) =>
+  (await provider.workRequests()).map(({ prompt }) => prompt).join("\n");
 const requested = async (provider: MemoryProvider) => (await provider.workRequests()).length;
 /** Nothing is asked of the provider, however often upkeep looks. */
 async function expectNoCall(provider: MemoryProvider, before = 0): Promise<void> {
@@ -531,6 +548,28 @@ describe("an agent that is not idle", () => {
     });
   });
 
+  it("is served after a workflow step with its setup could not start", async () => {
+    const provider = await bench.provider("codex");
+    const bastion = await told(provider, {}, attachHelpers);
+    let refused = 0;
+    const request = CodexAppServerClient.prototype.request;
+    vi.spyOn(CodexAppServerClient.prototype, "request").mockImplementation(async function (
+      this: CodexAppServerClient,
+      ...args: Parameters<typeof request>
+    ) {
+      if (args[0] === "thread/start" && refused === 0) {
+        refused += 1;
+        throw new Error("No.");
+      }
+      return request.apply(this, args);
+    } as typeof request);
+    // It waits for a step that never completes.
+    void runWorkflowStep(bastion, "chief", "Sum it up").catch(() => undefined);
+    await waitFor(() => refused === 1);
+    later(5);
+    await lookUntil(provider, 1);
+  });
+
   it("is still being set up", async () => {
     const provider = await bench.provider("codex");
     let bastion = await start(provider);
@@ -697,6 +736,21 @@ describe("a run that is cut", () => {
     expect((await quiet(bastion)).estimated).toBe(true);
   });
 
+  it("by a stop, which settles only once the cost of the run is written", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await working(provider);
+    const settle = MemoryWorkStore.prototype.settle;
+    vi.spyOn(MemoryWorkStore.prototype, "settle").mockImplementation(async function (
+      this: MemoryWorkStore,
+      ...args
+    ) {
+      await pause(150);
+      return settle.apply(this, args);
+    });
+    await bastion.agents.stop();
+    expect((await file()).runs).toMatchObject([{ outcome: "stopped" }]);
+  });
+
   it("by the deletion of its agent, of which only the cost stays", async () => {
     const provider = await bench.provider("claude");
     const bastion = await working(provider);
@@ -789,6 +843,175 @@ describe("the switch", () => {
     expect(prompt).not.toContain(SAID);
   });
 
+  it.each(MEMORY_PROVIDERS)(
+    "never sends what waited in the queue while it was off (%s)",
+    async (name) => {
+      const provider = await bench.provider(name);
+      const bastion = await told(provider);
+      await bastion.agents.updateMemoryUpkeep({ enabled: false });
+      await bastion.agents.setQueuePaused("chief", true);
+      const sent = await bastion.agents.sendMessage({ botId: "chief", text: "SECRET, queued" });
+      await provider.script({ when: "SECRET, queued", answer: "SECRET, repeated" });
+      later(60);
+      await bastion.agents.updateMemoryUpkeep({ enabled: true });
+      await waitFor(async () => (await file()).starting === undefined);
+      later(60);
+      await bastion.agents.setQueuePaused("chief", false);
+      await bastion.ended("chief", sent.deliveries[0]?.id);
+      later(6);
+      await expectNoCall(provider);
+      await bastion.turn("chief", "Agora pode anotar.");
+      later(5);
+      await lookUntil(provider, 1);
+      expect(await prompts(provider)).toContain("Agora pode anotar.");
+      expect(await prompts(provider)).not.toContain("SECRET");
+    },
+  );
+
+  it("never sends what waited behind a long turn, nor the rest of that turn", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await told(provider);
+    await bastion.agents.updateMemoryUpkeep({ enabled: false });
+    await provider.script({ when: "SECRET, long", hold: true });
+    await bastion.agents.sendMessage({ botId: "chief", text: "SECRET, long" });
+    await waitFor(() => Boolean(bastion.shown("chief")?.activeTurnId));
+    const sent = await bastion.agents.sendMessage({ botId: "chief", text: "SECRET, queued" });
+    await bastion.agents.updateMemoryUpkeep({ enabled: true });
+    await waitFor(async () => (await file()).starting === undefined);
+    await bastion.agents.interrupt("chief", String(bastion.shown("chief")?.activeTurnId));
+    await waitFor(() => bastion.shown("chief")?.activeTurnId === null);
+    await bastion.agents.setQueuePaused("chief", false);
+    await bastion.ended("chief", sent.deliveries[0]?.id);
+    await bastion.turn("chief", "Agora pode anotar.");
+    later(6);
+    await lookUntil(provider, 1);
+    expect(await prompts(provider)).toContain("Agora pode anotar.");
+    expect(await prompts(provider)).not.toContain("SECRET");
+  });
+
+  it("gives a note asked for while it was off without the words it rests on", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await told(provider);
+    await bastion.agents.updateMemoryUpkeep({ enabled: false });
+    const asked = "lembre que o SECRET é sexta";
+    await bastion.turn("chief", asked, {
+      calls: [
+        {
+          namespace: "bastion_notebook",
+          tool: "note",
+          arguments: { text: "O prazo é sexta", quote: asked },
+        },
+      ],
+    });
+    await bastion.agents.updateMemoryUpkeep({ enabled: true });
+    await bastion.turn("chief", "Oi de novo");
+    later(6);
+    await lookUntil(provider, 1);
+    expect(await prompts(provider)).toContain("O prazo é sexta");
+    expect(await prompts(provider)).not.toContain("SECRET");
+  });
+
+  it("reads what was said after it was switched on, though Bastion closed at once", async () => {
+    const provider = await bench.provider("claude");
+    let bastion = await told(provider);
+    await bastion.agents.updateMemoryUpkeep({ enabled: false });
+    await bastion.turn("chief", "SECRET");
+    // The records are not told of it in that run.
+    vi.spyOn(AgentMemory.prototype, "skipUnread").mockResolvedValueOnce(false);
+    await bastion.agents.updateMemoryUpkeep({ enabled: true });
+    await bastion.agents.stop();
+    expect((await file()).starting).toEqual(["chief"]);
+    bastion = await start(provider);
+    await bastion.turn("chief", "Dito com ele ligado.");
+    later(6);
+    await lookUntil(provider, 1);
+    expect(await prompts(provider)).toContain("Dito com ele ligado.");
+    expect(await prompts(provider)).not.toContain("SECRET");
+    expect((await file()).starting).toBeUndefined();
+  });
+
+  it("counts no agent as started by a switch that another one followed", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await told(provider);
+    const gates = [gate(), gate()];
+    let skips = 0;
+    const skip = AgentMemory.prototype.skipUnread;
+    vi.spyOn(AgentMemory.prototype, "skipUnread").mockImplementation(async function (
+      this: AgentMemory,
+      ...args
+    ) {
+      skips += 1;
+      const { opened } = gates[skips - 1] ?? { opened: undefined };
+      const skipped = await skip.apply(this, args);
+      await opened;
+      return skipped;
+    });
+    await bastion.agents.updateMemoryUpkeep({ enabled: false });
+    await bastion.agents.updateMemoryUpkeep({ enabled: true });
+    await waitFor(() => skips === 1);
+    await bastion.agents.updateMemoryUpkeep({ enabled: false });
+    await bastion.turn("chief", "SECRET");
+    later(1);
+    await bastion.agents.updateMemoryUpkeep({ enabled: true });
+    await waitFor(() => skips === 2);
+    gates[0]?.open();
+    await pause(60);
+    expect((await file()).starting).toEqual(["chief"]);
+    gates[1]?.open();
+    await waitFor(async () => (await file()).starting === undefined);
+  });
+
+  it("cuts a pass that looked while it was off, when it is switched on again", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await told(provider);
+    await pause(60);
+    later(6);
+    // Its cursor is moved later than that.
+    const { open, opened } = gate();
+    const skip = AgentMemory.prototype.skipUnread;
+    vi.spyOn(AgentMemory.prototype, "skipUnread").mockImplementation(async function (
+      this: AgentMemory,
+      ...args
+    ) {
+      await opened;
+      return skip.apply(this, args);
+    });
+    // The pass finds upkeep off, and it is on again before the pass asks for its run.
+    let between = false;
+    const workRecord = AgentMemory.prototype.workRecord;
+    const read = MemoryWorkStore.prototype.retried;
+    let views = 0;
+    vi.spyOn(MemoryWorkStore.prototype, "retried").mockImplementation(async function (
+      this: MemoryWorkStore,
+    ) {
+      views += 1;
+      // The look's view is on; the pass's own is off.
+      if (views === 2) await this.updateSettings({ enabled: false });
+      return read.call(this);
+    });
+    vi.spyOn(AgentMemory.prototype, "workRecord").mockImplementation(function (
+      this: AgentMemory,
+      botId,
+    ) {
+      const record = workRecord.call(this, botId);
+      return {
+        ...record,
+        notes: async () => {
+          if (!between) {
+            between = true;
+            await bastion.agents.updateMemoryUpkeep({ enabled: true });
+          }
+          return record.notes();
+        },
+      };
+    });
+    await look(4);
+    expect(between).toBe(true);
+    open();
+    await look(2);
+    expect(await prompts(provider)).not.toContain(SAID);
+  });
+
   it("keeps that when Bastion dies before the records were told of it", async () => {
     const provider = await bench.provider("claude");
     let bastion = await told(provider);
@@ -823,18 +1046,21 @@ describe("the switch", () => {
       });
     });
     bastion = await start(provider);
-    await bastion.turn("chief", "Ainda antes.");
+    await bastion.turn("chief", "Já ligado.");
     later(10);
     await expectNoCall(provider);
     expect((await file()).starting).toEqual(["chief"]);
     broken = false;
-    await look(2);
+    // What was said since it was switched on is read, however late the record could take it.
+    await lookUntil(provider, 1);
     expect((await file()).starting).toBeUndefined();
-    await expectNoCall(provider);
     await bastion.turn("chief", "Agora pode anotar.");
     later(5);
-    await lookUntil(provider, 1);
-    expect((await provider.workRequests())[0]?.prompt).not.toMatch(/Segredo|Ainda antes/);
+    await lookUntil(provider, 2);
+    const [first, second] = (await provider.workRequests()).map(({ prompt }) => prompt);
+    expect(first).toContain("Já ligado.");
+    expect(second).toContain("Agora pode anotar.");
+    expect(await prompts(provider)).not.toContain("Segredo");
   });
 
   it("switched on when it is on already, passes nothing", async () => {
@@ -961,6 +1187,81 @@ describe("the day's budget", () => {
     );
     expect(await fileText()).toBe("{ no");
     expect(bastion.errors()).toEqual([]);
+  });
+
+  it("says that nothing runs while the file cannot be written, with what she had set", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await told(provider);
+    await bastion.agents.updateMemoryUpkeep({ dailyLimitTokens: 200_000 });
+    await waitFor(async () => (await file()).waiting.length === 1);
+    disk.full = true;
+    later(6);
+    await expectNoCall(provider);
+    expect(await quiet(bastion)).toEqual({
+      usable: false,
+      enabled: true,
+      dailyLimitTokens: 200_000,
+      limits: [50_000, 100_000, 200_000, 500_000],
+      usedTokens: 0,
+      estimated: false,
+      agentTokens: 0,
+      agentEstimated: false,
+      limitReached: false,
+      working: null,
+    });
+    // Her change is not kept, and she is told so.
+    await expect(bastion.agents.updateMemoryUpkeep({ enabled: false })).rejects.toThrow(
+      "The memory upkeep file cannot be used.",
+    );
+    expect(await quiet(bastion)).toMatchObject({ usable: false, enabled: true });
+    const events = upkeepEvents(bastion);
+    disk.full = false;
+    // Nobody has to do anything for it to work again.
+    await lookUntil(provider, 1);
+    await waitFor(async () => (await notesOf()).length === 1);
+    expect(await quiet(bastion)).toMatchObject({ usable: true, enabled: true });
+    expect(upkeepEvents(bastion)).toBeGreaterThan(events);
+    expect(bastion.errors()).toEqual([]);
+  });
+
+  it("serves each agent in its turn, also when Bastion is opened anew each day", async () => {
+    const provider = await bench.provider("claude");
+    let bastion = await start(provider);
+    await bastion.agent("chief");
+    await bastion.agent("scout");
+    // More than one request of it.
+    for (let index = 0; index < 5; index += 1) {
+      await bastion.turn("chief", `Longa ${index} ${"palavra ".repeat(950)}`);
+    }
+    await bastion.turn("scout", "Palavra do scout.");
+    await provider.work({ usage: { inputTokens: 99_000, outputTokens: 100 } });
+    later(6);
+    await lookUntil(provider, 1);
+    await waitFor(async () => {
+      await look();
+      return (await quiet(bastion)).limitReached;
+    });
+    expect((await file()).waiting).toEqual(["scout", "chief"]);
+    await bastion.agents.stop();
+    later(DAY);
+    bastion = await start(provider);
+    await lookUntil(provider, 2);
+    const [first, second] = (await provider.workRequests()).map(({ prompt }) => prompt);
+    expect(first).toContain("Longa 0");
+    expect(second).toContain("Palavra do scout.");
+  });
+
+  it("forgets an agent that is in the file and no longer exists", async () => {
+    await new MemoryWorkStore(bench.userData, { now: () => now, timeZone: ZONE }).setWaiting(
+      "gone",
+      true,
+    );
+    const provider = await bench.provider("claude");
+    await start(provider);
+    await waitFor(async () => {
+      await look();
+      return (await file()).waiting.length === 0;
+    });
   });
 });
 
@@ -1091,6 +1392,54 @@ describe("the test seams", () => {
     const runs = await bastion.agents.runUpkeep("chief");
     expect(runs.map(({ outcome }) => outcome)).toEqual(["failed", "failed", "failed"]);
     expect(await bastion.agents.runUpkeep("chief")).toEqual([]);
+  });
+
+  it("tell why nothing was sent", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await told(provider);
+    const why = async () => {
+      const codes: unknown[] = [];
+      const runs = await bastion.agents.runUpkeep("chief", { ended: (code) => codes.push(code) });
+      return [runs.length, ...codes];
+    };
+    await bastion.agents.updateMemoryUpkeep({ dailyLimitTokens: 50_000 });
+    await provider.work({
+      answer: await adding(),
+      usage: { inputTokens: 49_000, outputTokens: 0 },
+    });
+    expect(await why()).toEqual([1, null]);
+    expect(await why()).toEqual([0, "no_material"]);
+    await bastion.turn("chief", "Mais uma coisa.");
+    expect(await why()).toEqual([0, "limit"]);
+    await bastion.agents.updateMemoryUpkeep({ enabled: false });
+    expect(await why()).toEqual([0, "off"]);
+    await writeFile(join(bench.userData, MEMORY_WORK_FILE), "{ no");
+    expect(await why()).toEqual([0, "unusable"]);
+  });
+
+  it("leave an agent waiting, without a try, when another pass moved its cursor", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await told(provider);
+    const id = await idOf(SAID);
+    const reserve = MemoryWorkStore.prototype.reserve;
+    vi.spyOn(MemoryWorkStore.prototype, "reserve").mockImplementationOnce(async function (
+      this: MemoryWorkStore,
+      ...args
+    ) {
+      const reserved = await reserve.apply(this, args);
+      await onRecord("chief", (registro) => registro.setMeta(MEMORY_WORK_CURSOR, String(id)));
+      return reserved;
+    });
+    expect(await bastion.agents.runUpkeep("chief")).toMatchObject([
+      { outcome: "stopped", code: null, more: true, inputTokens: 0, retryAt: null },
+    ]);
+    expect(await requested(provider)).toBe(0);
+    expect(await file()).toMatchObject({ waiting: ["chief"], runs: [{ outcome: "stopped" }] });
+    expect(await onRecord("chief", (registro) => registro.getMeta("work.tries"))).toBeNull();
+    // It is not left alone for half an hour either.
+    await onRecord("chief", (registro) => registro.setMeta(MEMORY_WORK_CURSOR, String(id - 1)));
+    later(5);
+    await lookUntil(provider, 1);
   });
 
   it("wait for the run of another agent that is under way", async () => {

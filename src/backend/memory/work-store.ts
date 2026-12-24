@@ -28,6 +28,16 @@ export interface MemoryWorkSettings {
   dailyLimitTokens: number;
 }
 
+/**
+ * When upkeep was last switched on, in epoch milliseconds: `at` by the clock of memory, which
+ * dates what is recorded, and `systemAt` by the system's, which dates the messages of the queue.
+ * They are one clock, unless a test gives memory another.
+ */
+export interface MemorySwitchOn {
+  at: number;
+  systemAt: number;
+}
+
 const RUN_OUTCOMES = ["running", "done", "nothing", "failed", "stopped"] as const;
 /** `done`: it changed notes. `nothing`: a valid answer that changed none. */
 export type MemoryWorkOutcome = (typeof RUN_OUTCOMES)[number];
@@ -65,10 +75,20 @@ interface MemoryWorkState {
    * so neither a crash nor a record that cannot be opened ever lets it be read. Absent when none.
    */
   starting?: string[];
+  /**
+   * What was said before this is never sent. Written in the step that switches upkeep on; absent
+   * while it was never switched off.
+   */
+  switchedOn?: MemorySwitchOn;
 }
 
-/** The file as it is now, or `usable: false` when nothing may run because of it. */
-export type MemoryWorkView = { usable: false } | ({ usable: true } & UsableView);
+/**
+ * The file as it is now, or `usable: false` when nothing may run because of it: it cannot be read,
+ * or its last write failed. `settings` are the person's, when it could be read.
+ */
+export type MemoryWorkView =
+  | { usable: false; settings?: MemoryWorkSettings }
+  | ({ usable: true } & UsableView);
 
 interface UsableView {
   settings: MemoryWorkSettings;
@@ -77,6 +97,7 @@ interface UsableView {
   waiting: string[];
   /** Agents that may not run before their cursor passes what was said while upkeep was off. */
   starting?: string[];
+  switchedOn?: MemorySwitchOn;
   usedTokens: number;
   /** Some of `usedTokens` is an estimate. */
   estimated: boolean;
@@ -109,6 +130,8 @@ interface SharedFile {
   live: Set<string>;
   /** The day on which a run did not fit. */
   limitDay: string | null;
+  /** The last write of the file failed: no run can be written down, so none can start. */
+  unwritten: boolean;
 }
 
 const sharedFiles = new Map<string, SharedFile>();
@@ -135,6 +158,7 @@ export class MemoryWorkStore {
       queue: Promise.resolve(),
       live: new Set<string>(),
       limitDay: null,
+      unwritten: false,
     };
     sharedFiles.set(this.#path, shared);
     this.#shared = shared;
@@ -154,9 +178,18 @@ export class MemoryWorkStore {
   }
 
   /**
+   * The same, after trying the file again when its last write failed: nothing else may write it
+   * while nothing runs. Never rejects.
+   */
+  async retried(): Promise<MemoryWorkView> {
+    if (this.#shared.unwritten) await this.#change(() => true).catch(() => undefined);
+    return this.read();
+  }
+
+  /**
    * Rejects with a TypeError for a value that is not a choice; then nothing changes. When it
-   * switches upkeep on, `agents`, all that have a record, go in `starting` in the same write, and
-   * nothing waits any more.
+   * switches upkeep on, the time of that and `agents`, all that have a record, in `starting`, go
+   * in the same write, and nothing waits any more.
    */
   async updateSettings(
     change: Partial<MemoryWorkSettings>,
@@ -169,8 +202,11 @@ export class MemoryWorkStore {
     if (dailyLimitTokens !== undefined && !isMemoryWorkLimit(dailyLimitTokens)) {
       throw new TypeError("Invalid memory upkeep limit.");
     }
-    return this.#change((state) => {
+    // Now, not when its turn to be written comes: what is said meanwhile is said with it on.
+    const switchedOn = { at: Math.floor(this.#now()), systemAt: Date.now() };
+    const written = await this.#change((state) => {
       if (enabled === true && !state.settings.enabled) {
+        state.switchedOn = switchedOn;
         state.starting = [...new Set([...(state.starting ?? []), ...agents])];
         state.waiting = [];
       }
@@ -179,14 +215,16 @@ export class MemoryWorkStore {
         state.settings.dailyLimitTokens = dailyLimitTokens;
         this.#shared.limitDay = null;
       }
-      return this.#view(state);
+      return state;
     });
+    // Only now: that it was written is part of what the view says.
+    return this.#view(written);
   }
 
   /**
    * Writes a run down as begun, with what it may cost as already spent: `estimate`, or what the
-   * last run on the same provider cost today when that is more. Without an `ok` nothing may be
-   * sent. Never rejects.
+   * last run on the same provider that cost something cost today when that is more. Without an `ok`
+   * nothing may be sent. Never rejects.
    */
   async reserve(run: {
     botId: string;
@@ -198,7 +236,10 @@ export class MemoryWorkStore {
     let refused: "off" | "limit" | "busy" | null = null;
     try {
       await this.#change((state) => {
-        const last = state.runs.findLast(({ provider }) => provider === run.provider);
+        const last = state.runs.findLast(
+          // One that sent nothing says nothing of what the next one costs.
+          (one) => one.provider === run.provider && tokensOf(one) > 0,
+        );
         const needed = Math.max(Math.ceil(run.estimate), last ? tokensOf(last) : 0);
         if (!state.settings.enabled) refused = "off";
         else if (state.runs.some(({ outcome }) => outcome === "running")) refused = "busy";
@@ -265,11 +306,19 @@ export class MemoryWorkStore {
     }
   }
 
-  /** Adds an agent to those with something left to read, or takes it out. Never rejects. */
-  async setWaiting(botId: string, waiting: boolean): Promise<boolean> {
+  /**
+   * Adds an agent to those with something left to read, or takes it out. One that is there keeps
+   * its place, unless it is to be `last`: it was served, and the others come first. Never rejects.
+   */
+  async setWaiting(
+    botId: string,
+    waiting: boolean,
+    { last = false }: { last?: boolean } = {},
+  ): Promise<boolean> {
     try {
       await this.#change((state) => {
-        if (state.waiting.includes(botId) === waiting) return false;
+        const moves = waiting && last && state.waiting.at(-1) !== botId;
+        if (state.waiting.includes(botId) === waiting && !moves) return false;
         state.waiting = state.waiting.filter((id) => id !== botId);
         if (waiting) state.waiting.push(botId);
         return true;
@@ -378,14 +427,17 @@ export class MemoryWorkStore {
         mode: 0o600,
       });
       await rename(temporaryPath, this.#path);
+      this.#shared.unwritten = false;
     } catch {
+      this.#shared.unwritten = true;
       await rm(temporaryPath, { force: true }).catch(() => undefined);
       throw new MemoryWorkUnusableError();
     }
   }
 
   #view(state: MemoryWorkState): MemoryWorkView {
-    const { settings, day, runs, waiting, starting } = structuredClone(state);
+    const { settings, day, runs, waiting, starting, switchedOn } = structuredClone(state);
+    if (this.#shared.unwritten) return { usable: false, settings };
     return {
       usable: true,
       settings,
@@ -393,6 +445,7 @@ export class MemoryWorkStore {
       runs,
       waiting,
       ...(starting?.length ? { starting } : {}),
+      ...(switchedOn ? { switchedOn } : {}),
       usedTokens: usedBy(runs),
       estimated: runs.some((run) => run.estimated && tokensOf(run) > 0),
       limitReached: this.#shared.limitDay === day,
@@ -426,7 +479,11 @@ function isStoredState(value: unknown): value is MemoryWorkState {
     Array.isArray(value.waiting) &&
     value.waiting.every((id) => typeof id === "string") &&
     (value.starting === undefined ||
-      (Array.isArray(value.starting) && value.starting.every((id) => typeof id === "string")))
+      (Array.isArray(value.starting) && value.starting.every((id) => typeof id === "string"))) &&
+    (value.switchedOn === undefined ||
+      (isRecord(value.switchedOn) &&
+        Number.isFinite(value.switchedOn.at) &&
+        Number.isFinite(value.switchedOn.systemAt)))
   );
 }
 

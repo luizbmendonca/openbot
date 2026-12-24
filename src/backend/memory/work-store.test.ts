@@ -173,6 +173,15 @@ describe("the day's account", () => {
     expect((await usable()).runs.find((run) => run.id === id)?.inputTokens).toBe(20_000);
   });
 
+  it("asks for that also after a run that sent nothing", async () => {
+    await store.updateSettings({ dailyLimitTokens: 50_000 });
+    await store.settle(await begun(2_000), cost(20_000));
+    await store.settle(await begun(2_000), cost(0, { outcome: "stopped" }));
+    await store.settle(await begun(2_000, { provider: "claude" }), cost(26_000));
+    expect(await store.reserve(request(2_000))).toEqual({ ok: false, reason: "limit" });
+    expect((await usable()).usedTokens).toBe(46_000);
+  });
+
   it("begins the next day with the local date, and not when the clock goes back", async () => {
     await store.settle(await begun(1), cost(100_000));
     now += HOUR / 4;
@@ -236,6 +245,58 @@ describe("switch, waiting and deleted agents", () => {
   });
 });
 
+describe("the order of who waits", () => {
+  it("changes only for one that was served and has more", async () => {
+    for (const botId of ["chief", "scout", "third"]) await store.setWaiting(botId, true);
+    await store.setWaiting("chief", true);
+    expect((await usable()).waiting).toEqual(["chief", "scout", "third"]);
+    await store.setWaiting("chief", true, { last: true });
+    expect((await usable(open())).waiting).toEqual(["scout", "third", "chief"]);
+    await store.setWaiting("scout", false, { last: true });
+    expect((await usable()).waiting).toEqual(["third", "chief"]);
+  });
+});
+
+describe("when upkeep was last switched on", () => {
+  it("is written with the switch, on both clocks, and only by turning it on", async () => {
+    now += 0.5;
+    await store.setWaiting("chief", true);
+    await store.updateSettings({ enabled: true, dailyLimitTokens: 50_000 }, ["chief"]);
+    await store.updateSettings({ enabled: false });
+    expect(await onDisk()).not.toHaveProperty("switchedOn");
+    expect(await usable()).not.toHaveProperty("switchedOn");
+    const from = Date.now();
+    const { switchedOn } = (await store.updateSettings({ enabled: true }, ["chief"])) as {
+      switchedOn?: { at: number; systemAt: number };
+    };
+    expect(switchedOn?.at).toBe(EVENING);
+    expect(switchedOn?.systemAt).toBeGreaterThanOrEqual(from);
+    expect(switchedOn?.systemAt).toBeLessThanOrEqual(Date.now());
+    expect(await onDisk()).toMatchObject({ switchedOn, starting: ["chief"] });
+    // It stays with everything that comes later, until the next time.
+    now += HOUR;
+    await store.setStarted("chief");
+    await store.updateSettings({ enabled: true });
+    await store.updateSettings({ enabled: false });
+    expect(await usable(open())).toMatchObject({ switchedOn });
+    await store.updateSettings({ enabled: true });
+    expect(await usable()).toMatchObject({ switchedOn: { at: EVENING + HOUR } });
+  });
+
+  it("is when it was asked, not when its turn to be written came", async () => {
+    await store.updateSettings({ enabled: false });
+    const written = store.updateSettings({ enabled: true });
+    now += HOUR;
+    expect(await written).toMatchObject({ switchedOn: { at: EVENING } });
+  });
+
+  it("is part of what makes a file unusable", async () => {
+    await store.updateSettings({ enabled: false });
+    await writeFile(path(), JSON.stringify({ ...(await onDisk()), switchedOn: { at: 5 } }));
+    expect(await store.read()).toEqual({ usable: false });
+  });
+});
+
 describe("who still has to start after upkeep was switched on", () => {
   it("is written with the switch, and only by turning it on", async () => {
     await store.setWaiting("chief", true);
@@ -274,6 +335,21 @@ describe("who still has to start after upkeep was switched on", () => {
     await store.updateSettings({ enabled: false });
     await writeFile(path(), JSON.stringify({ ...(await onDisk()), starting: [5] }));
     expect(await store.read()).toEqual({ usable: false });
+  });
+});
+
+describe("a file whose last write failed", () => {
+  it("is usable again with the first write that works, a change by the person among them", async () => {
+    const folder = join(root, "later");
+    await symlink(join(root, "missing", "deep"), folder);
+    const late = new MemoryWorkStore(join(folder, "data"), { now: () => now, timeZone: ZONE });
+    await expect(late.updateSettings({ enabled: false })).rejects.toThrow();
+    expect(await late.read()).toMatchObject({ usable: false, settings: { enabled: true } });
+    await mkdir(join(root, "missing", "deep"), { recursive: true });
+    expect(await late.updateSettings({ enabled: false })).toMatchObject({
+      usable: true,
+      settings: { enabled: false },
+    });
   });
 });
 
@@ -342,7 +418,13 @@ describe("a file that cannot be used", () => {
     });
     expect(await unwritable.read()).toMatchObject({ usable: true });
     expect(await unwritable.reserve(request(1))).toEqual({ ok: false, reason: "unusable" });
-    expect(await unwritable.read()).toMatchObject({ usable: true, runs: [] });
+    // Nothing can run now, and the person is told so, with what she had set.
+    const settings = { enabled: true, dailyLimitTokens: 100_000 };
+    expect(await unwritable.read()).toEqual({ usable: false, settings });
+    expect(await unwritable.retried()).toEqual({ usable: false, settings });
+    await mkdir(join(root, "nowhere", "deep"), { recursive: true });
+    expect(await unwritable.read()).toMatchObject({ usable: false });
+    expect(await unwritable.retried()).toMatchObject({ usable: true, runs: [], settings });
 
     const id = await begun(3_000);
     const text = await readFile(path(), "utf8");

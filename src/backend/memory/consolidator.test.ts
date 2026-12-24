@@ -120,6 +120,7 @@ const recordWith = (
   eventsByIds: (ids) => record.eventsByIds(ids),
   eventId: (key) => record.eventId(key),
   recentEvents: (query) => record.recentEvents(query),
+  events: (filter) => record.events(filter),
   lastEventId: () => record.lastEventId(),
   notebookProblem: () => record.notebookProblem(),
   notes: () => record.notes(),
@@ -508,6 +509,157 @@ describe("the material", () => {
     expect(await cursor()).toBe(id);
   });
 
+  describe("once upkeep was switched off and on again", () => {
+    // The mailbox's clock is not memory's: here it runs years away from it.
+    const SYSTEM = Date.UTC(2031, 0, 1);
+    const on = () => ({ at: now, systemAt: SYSTEM });
+    /** Her message as the queue gives it: it has no turn, and says when it was sent. */
+    const sent = (text: string, systemAt: number, fields: Partial<MemoryEventInput> = {}) =>
+      entry(text, { turnId: null, meta: { sentAt: systemAt }, ...fields });
+    const prompt = () => requests.at(-1)?.prompt ?? "";
+
+    it("leaves out a message sent before with its whole turn, however late it was recorded", async () => {
+      const switchedOn = on();
+      await sent("SECRET, still queued", SYSTEM - 1);
+      await answered("SECRET, repeated");
+      await page("SECRET, looked up", { turnId: "secret" });
+      await entry("SECRET, answered to a question", { key: "prompt:7:a", turnId: "secret" });
+      const id = await sent(NEW, SYSTEM + 1);
+      // Of the turn before, told late.
+      await page("SECRET, late", { turnId: "secret" });
+      const kept = await answered("Anotado, R$ 40 mil.");
+      const result = await pass(scripted(operations(add(id, NEW))), { switchedOn });
+      expect(result).toMatchObject({ outcome: "done", accepted: 1, entries: 2 });
+      expect(prompt()).toContain(NEW);
+      expect(prompt()).toContain("Anotado, R$ 40 mil.");
+      expect(prompt()).not.toContain("SECRET");
+      expect(await cursor()).toBe(kept);
+    });
+
+    it("leaves out what follows such a message also when the cursor stands between them", async () => {
+      const switchedOn = on();
+      const secret = await sent("SECRET", SYSTEM - 1);
+      // Far behind what follows it.
+      for (let index = 0; index < 120; index += 1) {
+        await entry("a", { key: `prompt:${index}:a`, turnId: "secret" });
+      }
+      await registro.setMeta(MEMORY_WORK_CURSOR, String(secret));
+      await answered("SECRET, repeated");
+      await sent(NEW, SYSTEM + 1);
+      await pass(scripted(operations()), { switchedOn });
+      expect(prompt()).toContain(NEW);
+      expect(prompt()).not.toContain("SECRET");
+    });
+
+    it("leaves out what was recorded before, and what was sent in the same instant", async () => {
+      // By its own time, whatever its message says: a record and a file that do not belong together.
+      await sent("SECRET", SYSTEM + 1);
+      await answered("SECRET, repeated");
+      // The time it was captured, when the clock was behind the record.
+      await answered("SECRET, behind the record");
+      const switchedOn = { at: now + MINUTE, systemAt: SYSTEM };
+      await entry("SECRET, placed later", {
+        kind: "answer",
+        actor: "agent",
+        at: now + 2 * MINUTE,
+        meta: { sentAt: now },
+      });
+      await sent("SECRET, same instant", SYSTEM);
+      expect(await pass(scripted(), { switchedOn })).toMatchObject({ code: "no_material" });
+      expect(requests).toEqual([]);
+      // Passed for good: it is not looked at again.
+      expect(await cursor()).toBe(await registro.lastEventId());
+    });
+
+    it("leaves out what was recorded before though no message came before it", async () => {
+      await entry("SECRET, answered to a question", { key: "prompt:7:a" });
+      const captured = now;
+      const switchedOn = { at: now + MINUTE, systemAt: SYSTEM };
+      // The clock was behind the record: it is placed later than it was captured.
+      await entry("SECRET, placed later", {
+        key: "prompt:8:a",
+        at: now + 3 * MINUTE,
+        meta: { sentAt: captured },
+      });
+      expect(await pass(scripted(), { switchedOn })).toMatchObject({ code: "no_material" });
+      expect(requests).toEqual([]);
+      await entry(NEW, { key: "prompt:9:a" });
+      await pass(scripted(operations()), { switchedOn });
+      expect(prompt()).toContain(NEW);
+      expect(prompt()).not.toContain("SECRET");
+    });
+
+    it("leaves out what is told late of a turn that is out, whatever was said since", async () => {
+      const switchedOn = on();
+      await sent("SECRET", SYSTEM - 1);
+      await page("SECRET, looked up", { turnId: "secret" });
+      await registro.setMeta(MEMORY_WORK_CURSOR, String(await sent(OLD, SYSTEM + 1)));
+      await page("SECRET, late", { turnId: "secret" });
+      await sent(NEW, SYSTEM + 2);
+      await pass(scripted(operations()), { switchedOn });
+      expect(prompt()).toContain(NEW);
+      expect(prompt()).not.toContain("SECRET");
+    });
+
+    it("reads what is after a stretch that failed before the switch", async () => {
+      await sent("SECRET", SYSTEM - 2);
+      await pass(scripted());
+      now += MINUTE;
+      const switchedOn = on();
+      await sent(NEW, SYSTEM + 1);
+      await pass(scripted(operations()), { switchedOn, ignoreRetryWait: true });
+      expect(prompt()).toContain(NEW);
+      expect(prompt()).not.toContain("SECRET");
+    });
+
+    it("skips up to what was said after it and no further", async () => {
+      await sent("SECRET", SYSTEM - 2);
+      const last = await answered("SECRET, repeated");
+      now += MINUTE;
+      const switchedOn = on();
+      await sent(NEW, SYSTEM + 1);
+      await skipUnread(registro, switchedOn);
+      expect(await cursor()).toBe(last);
+      // Nothing more to skip: the cursor does not go back either.
+      await registro.setMeta(MEMORY_WORK_CURSOR, String(last + 1));
+      await skipUnread(registro, switchedOn);
+      expect(await cursor()).toBe(last + 1);
+    });
+
+    it("gives a note without the quotation it rests on from before, and with its own text", async () => {
+      const early = await sent(OLD, SYSTEM - 1);
+      const make = async (text: string, quote: string) =>
+        runNotebookTool(
+          "note",
+          { text, quote, kind: "decision" },
+          { registro, now: () => now, timeZone: ZONE, turnId: "t0", callId: text },
+        );
+      expect((await make("The ceiling", OLD)).success).toBe(true);
+      now += MINUTE;
+      const switchedOn = on();
+      // Sent before and recorded after: still queued.
+      const queued = "A senha do cofre é azul.";
+      await sent(queued, SYSTEM - 1);
+      expect((await make("The safe", queued)).success).toBe(true);
+      const id = await sent(NEW, SYSTEM + 1);
+      expect((await make("The change", NEW)).success).toBe(true);
+      await pass(scripted(operations()), { switchedOn });
+      const notes = prompt().split("</notebook>")[0] ?? "";
+      expect(notes).toContain("The ceiling");
+      expect(notes).toContain("The safe");
+      expect(notes).not.toContain(OLD);
+      expect(notes).not.toContain(queued);
+      expect(notes).not.toContain('""');
+      expect(notes).toContain(`"${NEW}"`);
+      // Its source is still named.
+      expect(notes).toContain(`#${early}`);
+      // Without a time everything stands, as for whoever never switched upkeep off.
+      await registro.setMeta(MEMORY_WORK_CURSOR, String(id - 1));
+      await pass(scripted(operations()), { switchedOn: null });
+      expect(prompt()).toContain(`"${OLD}"`);
+    });
+  });
+
   it("needs a new message by the person, however much else was said", async () => {
     await answered("Relatório pronto.");
     await entry("rotina", { actor: "routine" });
@@ -739,6 +891,43 @@ describe("operations that are written", () => {
     expect(await inForce()).toEqual(["Não, o teto do projeto passa a ser R$ 40 mil."]);
   });
 
+  it("the later in the answer of two that rest on the same words, as changes and as notes", async () => {
+    const both = "O teto do projeto agora é R$ 40. Aliás, o teto do projeto agora é R$ 400.";
+    await noted();
+    const id = await entry(both);
+    expect(
+      await pass(
+        scripted(
+          operations(replace("n1", id, both, "Teto 40"), replace("n1", id, both, "Teto 400")),
+        ),
+      ),
+    ).toMatchObject({ accepted: 1, discarded: { note_taken: 1 } });
+    expect(await inForce()).toEqual(["Teto 400"]);
+    const other = await entry(both.replaceAll("projeto", "evento"));
+    const quote = both.replaceAll("projeto", "evento");
+    await pass(
+      scripted(operations(add(other, quote, "Evento 40"), add(other, quote, "Evento 400"))),
+    );
+    expect((await inForce()).toSorted()).toEqual(["Evento 400", "Teto 400"]);
+  });
+
+  it("the newer of two values by where the quotation ends as the notebook reads it", async () => {
+    // Typed with other spaces: counted as typed, the older one would seem to end after the newer.
+    const older = "O teto do projeto agora é R$ 40";
+    const text = `${older}. Não, melhor R$ 400.`;
+    await noted();
+    const id = await entry(text);
+    await pass(
+      scripted(
+        operations(
+          replace("n1", id, text, "newer"),
+          replace("n1", id, older.replaceAll(" ", " ".repeat(20)), "older"),
+        ),
+      ),
+    );
+    expect(await inForce()).toEqual(["newer"]);
+  });
+
   const FORTY = "O teto do projeto agora é R$ 40";
   const FOUR_HUNDRED = "O teto do projeto agora é R$ 400";
   it.each([
@@ -874,6 +1063,40 @@ describe("reading an answer", () => {
     expect(result).toMatchObject({ outcome: "done", accepted: 1 });
   });
 
+  it("takes no older draft that follows a broken object", async () => {
+    await noted();
+    const text = "O teto do projeto agora é R$ 40. Não, melhor: o teto do projeto agora é R$ 400.";
+    const id = await entry(text);
+    const before = await cursor();
+    const newer = replace("n1", id, "o teto do projeto agora é R$ 400", "Teto 400");
+    const older = replace("n1", id, "O teto do projeto agora é R$ 40", "Teto 40");
+    const broken = JSON.stringify(operations(newer)).replace("}]}", "},]}");
+    const answer = `${broken}\nMy first draft was:\n${JSON.stringify(operations(older))}`;
+    expect(await pass(scripted(answer))).toMatchObject({
+      outcome: "failed",
+      code: "answer_invalid",
+    });
+    expect(await inForce()).toEqual(["The project ceiling is R$ 35 mil"]);
+    expect(await cursor()).toBe(before);
+  });
+
+  it.each([
+    ["a draft that is cut, then begun again", '{"operations":[\n{"op":"add",\nAgain:\n', ""],
+    ["a sentence with a piece of the shape", 'I use {"operations" as asked.\n', ""],
+    ["a wrapper that is no JSON", '{"answer": ', ", }"],
+    ["24 broken pieces", '{"a"} '.repeat(24), ""],
+  ])("finds the object inside or after %s", async (_, before, after) => {
+    const id = await entry(NEW);
+    const answer = `${before}${JSON.stringify(operations(add(id, NEW)))}${after}`;
+    expect(await pass(scripted(answer))).toMatchObject({ outcome: "done", accepted: 1 });
+  });
+
+  it("gives up after 25 broken pieces", async () => {
+    const id = await entry(NEW);
+    const answer = `${'{"a"} '.repeat(25)}${JSON.stringify(operations(add(id, NEW)))}`;
+    expect(await pass(scripted(answer))).toMatchObject({ code: "answer_invalid" });
+  });
+
   it("reads the first eight of any number of valid operations", async () => {
     const id = await entry(NEW);
     const answer = JSON.stringify(operations(...Array.from({ length: 330 }, () => add(id, NEW))));
@@ -908,6 +1131,8 @@ describe("reading an answer", () => {
     ["a very long one", `{"a":"${"x".repeat(300_000)}${"}".repeat(20_000)}`],
     ["pieces that begin like objects", '{""}'.repeat(24_000)],
     ["braces and white space", "{ ".repeat(49_000)],
+    ["objects in objects that never close", '{"a":'.repeat(19_900)],
+    ["objects in objects, the innermost broken", `${'{"a":'.repeat(16_000)}x${"}".repeat(16_000)}`],
   ])("never holds the app: %s", async (_, answer) => {
     await entry(OLD);
     const from = performance.now();
@@ -1002,6 +1227,7 @@ describe("a generation that fails", () => {
       eventsByIds: registro.eventsByIds.bind(registro),
       eventId: registro.eventId.bind(registro),
       recentEvents: registro.recentEvents.bind(registro),
+      events: registro.events.bind(registro),
       lastEventId: registro.lastEventId.bind(registro),
       notebookProblem: registro.notebookProblem.bind(registro),
       notes: registro.notes.bind(registro),
@@ -1215,6 +1441,16 @@ describe("the day's account of a pass", () => {
       expect(await used()).toMatchObject({ usedTokens: result.inputTokens + 6, estimated: true });
     },
   );
+
+  it("is an estimate when one of the two numbers reported is negative", async () => {
+    await entry(OLD);
+    const generate: MemoryWorkGenerator = async ({ onUsage }) => {
+      onUsage({ inputTokens: 5_000, outputTokens: -10 });
+      return '{"operations":[]}';
+    };
+    expect(await pass(generate)).toMatchObject({ estimated: true, outputTokens: 6 });
+    expect((await used()).estimated).toBe(true);
+  });
 
   it("rounds up what is reported", async () => {
     await entry(OLD);
