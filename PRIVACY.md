@@ -27,14 +27,19 @@ agent can search it later. The record is one database file per agent or thread:
 `~/Library/Application Support/OpenBot/memory/<agent>/registro.sqlite` (on Windows,
 `%APPDATA%\OpenBot\memory\<agent>\registro.sqlite`).
 
-- It holds your messages, the agent's answers, and every tool call with its result, whole. It keeps
-  no images, only the names of attached files, and never your answer to a question the agent marked as
-  secret. Nothing else is filtered out, and the file is not encrypted.
-- **A secret that a command prints stays in the record**, and in every backup made after that. The
-  same goes for a password or key you type in a message. If that happens, change the secret.
+- It holds your messages, the agent's answers, and the agent's tool calls with their results, as the
+  agent's provider gives them to OpenBot. Some providers shorten large outputs, and then the record
+  may hold only part of them.
+- It keeps no images, only the names of attached files, and never your answer to a question the agent
+  marked as secret. No other private text is filtered out, and the file is not encrypted.
+- If a conversation began before OpenBot kept this record, what tools returned before then is not in
+  it.
+- **A secret that a command prints stays in the record**, and in backups made after that. The same
+  goes for a password or key you type in a message. If that happens, change the secret.
 - It stays on your computer. What an agent finds when it searches its own record goes to its provider,
   like the rest of its conversation.
-- A backup includes it. So do the automatic copies made before an update, unless memory is over 200 MB,
+- A backup includes it, unless that record is over 1 GB or cannot be copied; OpenBot then tells you.
+  So do the automatic copies made before an update, unless memory is over 200 MB or cannot be copied,
   and the folders a restore sets aside.
 - Deleting the agent or the thread removes its record. Copies made before that still hold it: delete
   them too if you want nothing to remain.
@@ -43,7 +48,19 @@ agent can search it later. The record is one database file per agent or thread:
 
 ## Network connections
 
-OpenBot itself does not open a listening HTTP port. Network traffic may still occur when:
+OpenBot opens local HTTP ports for the uses below. They listen only on this computer (`127.0.0.1`),
+so other computers cannot connect to them:
+
+- **Tools for agents.** Gemini and Grok agents reach OpenBot's tools through a local bridge. A Codex
+  conversation that was started without the memory tools, such as one from before OpenBot had them,
+  gets those tools through a bridge of the same kind. Each conversation has its own secret, which
+  OpenBot gives to the agent's program, and the bridge refuses any request without it.
+- **Routine webhooks.** While a routine has a webhook key, OpenBot listens for its events. It refuses
+  an event whose signature does not match that routine's key.
+- **Sign-in to a server connected directly.** OpenBot listens for your browser to come back from the
+  sign-in page, for five minutes at most, and accepts only the answer to that sign-in.
+
+Network traffic may also occur when:
 
 - the local Codex App Server connects to OpenAI;
 - the local Claude Agent SDK connects to Anthropic through Claude CLI;

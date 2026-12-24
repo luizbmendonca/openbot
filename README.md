@@ -170,13 +170,17 @@ SolidJS renderer
 - `~/OpenBot/Shared` — files intentionally shared between agents.
 - `~/OpenBot/Downloads` — embedded-browser downloads.
 - Electron `userData` (`~/Library/Application Support/OpenBot`) — bot metadata, queues, drafts,
-  routines, workflows, research, email sends, and attachment indexes. See [docs/PROFILE.md](docs/PROFILE.md).
+  routines, workflows, research, email sends, attachment indexes, and agent memory, a record of each
+  conversation. See [docs/PROFILE.md](docs/PROFILE.md).
 - `~/.codex` — login and thread history managed exclusively by Codex CLI.
 - `~/.claude` — login and session history managed exclusively by Claude CLI.
 
-OpenBot does not open an application HTTP port. Electron communicates with local CLI processes over
-stdio. The embedded browser uses a separate sandboxed Electron session and cannot access
-`window.openbot` or managed local attachments.
+Electron communicates with local CLI processes over stdio. OpenBot also opens local HTTP ports that
+listen only on this computer (`127.0.0.1`): a bridge that gives OpenBot's tools to Gemini and Grok
+agents, and the memory tools to Codex conversations started without them; the webhook of routines that
+have a key; and the browser's return from signing in to a server connected directly. The bridge
+requires a secret. See [Privacy](PRIVACY.md#network-connections). The embedded browser uses
+a separate sandboxed Electron session and cannot access `window.openbot` or managed local attachments.
 
 ## Security
 
