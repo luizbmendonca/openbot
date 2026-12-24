@@ -185,9 +185,9 @@ SolidJS renderer
 
 Electron communicates with local CLI processes over stdio. OpenBot also opens local HTTP ports that
 listen only on this computer (`127.0.0.1`): a bridge that gives OpenBot's tools to Gemini and Grok
-agents, and the memory tools to Codex conversations started without them; the webhook of routines that
-have a key; and the browser's return from signing in to a server connected directly. The bridge
-requires a secret. See [Privacy](PRIVACY.md#network-connections). The embedded browser uses
+agents, and the memory and notebook tools to Codex conversations started without them; the webhook
+of routines that have a key; and the browser's return from signing in to a server connected directly.
+The bridge requires a secret. See [Privacy](PRIVACY.md#network-connections). The embedded browser uses
 a separate sandboxed Electron session and cannot access `window.openbot` or managed local attachments.
 
 ## Security

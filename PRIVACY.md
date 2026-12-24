@@ -13,7 +13,8 @@ remote conversation store.
 - `memory/` in that same folder contains the memory record of each agent and of each standalone thread,
   with its notebook. See [Agent memory](#agent-memory).
 - `memory-work.json`, also there, contains the settings of [memory upkeep](#memory-upkeep) and what it
-  used in the day: agent ids, model names, times and counts, never a text or an agent's name.
+  used in the day: agent ids, provider and model names, times and counts, never a text or an agent's
+  name.
 - `~/.codex` is owned by Codex CLI and contains its login and thread data. OpenBot does not copy or
   manage Codex credentials.
 - `~/.claude` is owned by Claude CLI and contains its login and session data. OpenBot does not copy
@@ -62,8 +63,8 @@ Each agent and each standalone thread also has a small notebook of decisions, fa
   encryption holds for it too. A note that was replaced, was withdrawn or has expired stays in the file
   as a past one. Deleting the agent or the thread removes the notebook with the record.
 - It goes to the agent's provider as part of the agent's turns: the notes in force, as many as fit, in a
-  new session and after an interruption; between those, what changed; and commitments that are due or
-  overdue.
+  new session and after an interruption; between those, what changed; commitments that are due or
+  overdue; and any note the agent looks up, past ones included, with the exact words it rests on.
 
 ### Resume notice
 
@@ -75,12 +76,20 @@ without the notice, and so does one for which it is not ready in time; a later m
 When Codex or Claude compacts in the middle of a turn, OpenBot can also give the notice during that turn.
 
 - OpenBot builds it from the agent's record on your computer, without a model. It holds what happened,
-  your latest requests, the actions the agent already took with the start of their results, and what
-  was left open.
+  your latest requests, the newest message from another agent, a routine or research if it came after
+  them, your answer to a question the agent asked, and the actions the agent already took with the start
+  of their results. It also holds what was left open: the open steps of the agent's plan, a question you
+  have not answered, and the end of its last answer.
 - It goes to the agent's provider with the message. The conversation on screen does not show it.
 - **After a switch, the new provider gets it.** It then carries short excerpts of what the agent's tools
-  were given and returned under the earlier provider, up to 110 characters of each. The notebook goes to
+  were given and returned under the earlier provider, up to 110 characters of each. The open steps of the
+  plan and the question you have not answered can be longer, up to 400 characters. The notebook goes to
   the new provider too, with the start of the words its notes rest on.
+- **After a switch, the new provider also gets the conversation it has not seen**, with the next message:
+  your messages and those of your routines, what the agent wrote, and the messages between it and other
+  agents, with their times and the names of attached files. That is up to 60,000 characters; when there is
+  more, the newest messages go. What tools returned and what attached files hold are not in this part. The
+  same goes to a new session when the provider's session was lost.
 
 The notebook and the resume notice have no switch of their own. Deleting the agent does not take
 back what was already sent to the provider.
@@ -103,6 +112,10 @@ later go with them, as many as fit in 6,000 characters. Tool calls and results r
 provider are left out, but the text of a note made from one still goes. **OpenBot does not remove private
 text from the excerpts**: a password you typed in a message can be in them.
 
+The provider's program adds what it adds to every request, such as your own instruction file for it
+(`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) and, with GitHub Copilot, an `AGENTS.md` in
+`~/OpenBot/Shared`, where any agent can write.
+
 **To whom.** The agent's current provider, and nobody else, with this model:
 
 | Provider | Model |
@@ -113,7 +126,13 @@ text from the excerpts**: a password you typed in a message can be in them.
 | Gemini | The first listed with "flash" in its name |
 | Grok | The first listed with "fast" or "mini" in its name |
 
-When the provider does not offer such a model, OpenBot uses the agent's own, which may cost more.
+When Gemini or Grok lists no such model, OpenBot uses the agent's own, which may cost more. With Codex and
+Claude it always asks for the model above: if your account does not have it, upkeep makes no notes.
+
+**Copies the provider's program keeps.** OpenBot asks the program to keep no copy of these requests, or to
+delete it where the program offers that. A copy can stay all the same: Codex CLI 0.144.1 writes the
+requests to its log in `~/.codex`, and Gemini and Grok may keep them. Deleting the agent does not remove
+those copies.
 
 **What it costs.** Your provider counts this use like any other use of your account. **Daily limit** is one
 total for all agents and threads, counted in tokens sent and received: 100,000 a day unless you choose
@@ -125,12 +144,24 @@ notebook and the resume notice, which are part of the agent's turns.
 
 **How to turn it off.** Open an agent's **Context** tab and, under **Memory upkeep**, switch off **Keep
 notes up to date in the background**. The switch is for all your agents and threads. Turning it off also
-cuts off a request under way. Notes you ask an agent for work either way. What was said while it was off is
-not sent later, when you turn it on again; neither is what was said before OpenBot had memory upkeep. Notes
-made in the meantime are part of the notebook and go with the next request.
+cuts off a request under way. Notes you ask an agent for work either way.
 
-A backup includes `memory-work.json`, and so do the automatic copies made before an update. When you delete
-an agent or a thread, its id leaves that file; what it used that day stays in the count.
+**What was said while it was off** is not sent later, when you turn it on again; neither is what was said
+before OpenBot had memory upkeep. There are exceptions:
+
+- Notes made in the meantime are part of the notebook and go with the next request.
+- What an agent writes after you turned it on again can be sent, also when it repeats something said while
+  it was off or passes it on to another agent.
+- OpenBot goes by your computer's clock: if it was set back in between, something said while it was off can
+  be sent.
+- OpenBot keeps the switch, and when it was last turned on, in `memory-work.json`. If you remove that file,
+  upkeep is on again and what was said while it was off can be sent. The same can happen if you put an
+  older copy of the file in its place yourself.
+
+A backup includes `memory-work.json`, and so do the automatic copies made before an update. **After you
+restore a backup, check the switch**: it is as it was in the backup, and on when the backup has none.
+
+When you delete an agent or a thread, its id leaves that file; what it used that day stays in the count.
 
 ## Network connections
 
@@ -138,9 +169,9 @@ OpenBot opens local HTTP ports for the uses below. They listen only on this comp
 so other computers cannot connect to them:
 
 - **Tools for agents.** Gemini and Grok agents reach OpenBot's tools through a local bridge. A Codex
-  conversation that was started without the memory tools, such as one from before OpenBot had them,
-  gets those tools through a bridge of the same kind. Each conversation has its own secret, which
-  OpenBot gives to the agent's program, and the bridge refuses any request without it.
+  conversation that was started without the memory or notebook tools, such as one from before OpenBot
+  had them, gets the missing ones through a bridge of the same kind. Each conversation has its own
+  secret, which OpenBot gives to the agent's program, and the bridge refuses any request without it.
 - **Routine webhooks.** While a routine has a webhook key, OpenBot listens for its events. It refuses
   an event whose signature does not match that routine's key.
 - **Sign-in to a server connected directly.** OpenBot listens for your browser to come back from the

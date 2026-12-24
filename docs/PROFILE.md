@@ -27,9 +27,9 @@ uses `OpenBot Dev` instead.
 | `openbot-setup-v2.json` | First-launch setup: the preferred provider. |
 | `openbot-browser-state-v1.json` | Embedded browser tabs. |
 | `attachment-drafts/` | Files attached to a message you have not sent yet. |
-| `memory/` | Agent memory: one folder per agent, and per standalone thread, with `registro.sqlite`, a database with the searchable record of that agent's or thread's whole conversation, tool calls and results included. While Bastion runs, SQLite keeps `registro.sqlite-wal` and `registro.sqlite-shm` beside it, and the latest writes are only there. |
+| `memory/` | Agent memory: one folder per agent, and per standalone thread, with `registro.sqlite`, a database with the searchable record of that agent's or thread's whole conversation, tool calls and results included, and its notebook. While Bastion runs, SQLite keeps `registro.sqlite-wal` and `registro.sqlite-shm` beside it, and the latest writes are only there. |
 | `memory.json` | The format version of the `memory/` folder. |
-| `memory-work.json` | Memory upkeep, the notes Bastion adds while an agent is idle: whether it is on, its daily limit, and today's runs with the tokens each used. It holds agent ids and numbers, no text and no names. |
+| `memory-work.json` | Memory upkeep, the notes Bastion adds while an agent is idle: whether it is on, its daily limit, and today's runs with the tokens each used. It also holds agent ids, the agents waiting for their turn, provider and model names, times, and when upkeep was last switched on: no text and no agent's name. |
 | `profile.json` | Which Bastion version last wrote this profile, each file's version and, after a restore, where it came from. |
 | `research.v1.bak.json` | A copy of `research.json` in its first format, written once when Bastion migrated it. Kept, never read. |
 | `restore-pending.json` | A restore you confirmed that runs (or resumes, or rolls back) at the next launch. Present only until it finishes. |
@@ -146,9 +146,11 @@ in their place.
   the app data folder first, or restore with the newer version.
 
 **Memory upkeep.** `memory-work.json` is backed up and restored like the other files. A backup
-without it restores as well: upkeep then starts with its default settings and nothing used today. If
-Bastion cannot read the file, it leaves it as it is and does no upkeep; to start again, quit Bastion
-and move the file away. A version from before this file refuses a backup that holds it.
+without it restores as well: upkeep then starts with its default settings, which means on, and nothing
+used today. If Bastion cannot read the file, it leaves it as it is and does no upkeep; to start again,
+quit Bastion and move the file away. Upkeep is then on, also if you had switched it off, and what was
+said while it was off can be sent to the agent's provider. A version from before this file refuses a
+backup that holds it.
 
 When you no longer need the `before-restore` folders, delete them yourself.
 
@@ -194,9 +196,11 @@ touched. Use **Back up data…** to keep a copy of a larger memory.
 
 ## Agent memory in the diagnostics file
 
-The diagnostics export holds four numbers about memory and nothing it says: `agents` (how many
-records there are, counting agents and standalone threads), `events`, `bytes` and `unreadable`
-(records that could not be read). A record with nothing in it yet is not unreadable.
+The diagnostics export holds six numbers about memory and nothing it says: `agents` (how many
+records there are, counting agents and standalone threads), `events`, `notes` (all notes, past ones
+included), `bytes`, `unreadable` (records that could not be read) and `upkeepRunsToday` (today's runs
+of memory upkeep; empty when `memory-work.json` cannot be read or written). A record with nothing in it
+yet is not unreadable.
 
 ## "Bastion can't open this profile"
 
