@@ -43,6 +43,13 @@ export interface ScriptedCall {
   arguments: unknown;
   /** `bastion_memory` when absent. */
   namespace?: string;
+  /** The call is not made once a text given in the middle of the turn holds this. */
+  unless?: string;
+}
+
+/** The turn goes on once it was given this many texts since it began (`midTurnTexts`). */
+export interface ScriptedWait {
+  steered: number;
 }
 
 /**
@@ -67,7 +74,7 @@ export interface ScriptedTurn {
   /** The turn whose text holds this is played by this script; the last script given wins. */
   when: string;
   /** What happens in the turn, in order: Bastion's tools are called, the provider's are told of. */
-  calls?: Array<ScriptedCall | ScriptedTelling>;
+  calls?: Array<ScriptedCall | ScriptedTelling | ScriptedWait>;
   answer?: string;
   /** The turn makes its calls and stays running until it is interrupted. */
   hold?: boolean;
@@ -128,6 +135,11 @@ export interface MemoryProvider {
   script(turn: ScriptedTurn): Promise<void>;
   /** The text of every turn as Bastion composed it, in order. */
   turnTexts(): Promise<string[]>;
+  /**
+   * The texts Bastion gave in the middle of a turn, in order: what it steered Codex with, taken or
+   * not, and what it answered Claude after a compaction. None on the other providers.
+   */
+  midTurnTexts(): Promise<string[]>;
   /** What each scripted call was answered, in order. */
   answers(): Promise<ToolAnswer[]>;
   sessions(): Promise<OpenedSession[]>;
@@ -158,7 +170,9 @@ function stepFor(scripts: ScriptedTurn[], text: string): ScriptedTurn {
 const bridged = (call: ScriptedCall) =>
   `${call.namespace ?? BASTION_MEMORY_NAMESPACE}__${call.tool}`;
 
-const isTelling = (step: ScriptedCall | ScriptedTelling): step is ScriptedTelling => "told" in step;
+type ScriptedStep = NonNullable<ScriptedTurn["calls"]>[number];
+const isTelling = (step: ScriptedStep): step is ScriptedTelling => "told" in step;
+const isWait = (step: ScriptedStep): step is ScriptedWait => "steered" in step;
 
 /** The tools of one of the namespaces of a thread/start or thread/resume request. */
 function namespaceTools(params: unknown, name: string): string[] {
@@ -265,7 +279,7 @@ async function codex(root: string): Promise<MemoryProvider> {
         ...script,
         answer: script.answer ?? DEFAULT_ANSWER,
         calls: script.calls?.map((call) =>
-          isTelling(call) ? call : { namespace: BASTION_MEMORY_NAMESPACE, ...call },
+          isTelling(call) || isWait(call) ? call : { namespace: BASTION_MEMORY_NAMESPACE, ...call },
         ),
       }));
       // Whole or not at all: another agent's turn may read the script at this moment.
@@ -277,6 +291,10 @@ async function codex(root: string): Promise<MemoryProvider> {
         .filter((message) => message.method === "turn/start")
         .map((message) => turnText(message.params))
         .filter((text) => !isWorkTurn(text)),
+    midTurnTexts: async () =>
+      (await protocolMessages(logPath))
+        .filter((message) => message.method === "turn/steer")
+        .map((message) => turnText(message.params)),
     work: async (script) => {
       const { usage } = script;
       const told = usage && { ...usage, totalTokens: usage.inputTokens + usage.outputTokens };
@@ -366,8 +384,27 @@ function claude(root: string): MemoryProvider {
     ];
     const turn = { id: turnId, threadId, status: "inProgress", items };
     fake.readTurns.push(turn);
+    const given: string[] = [];
     for (const [index, call] of (step.calls ?? []).entries()) {
+      if (
+        isWait(call) ||
+        ("unless" in call && given.some((text) => text.includes(call.unless ?? "")))
+      ) {
+        continue;
+      }
       if (isTelling(call)) {
+        const { type, trigger } = call.told as { type?: string; trigger?: string };
+        if (type === "contextCompaction" && trigger === "auto") {
+          // As the adapter: before its boundary is told, and the turn waits for the answer. The
+          // adapter tells that the turn started before anything of it.
+          if (given.length === 0) {
+            const started = { threadId, turn: { id: turnId, status: "inProgress" } };
+            client?.emit("notification", { method: "turn/started", params: started });
+          }
+          const text = (await client?.afterCompaction?.(String(threadId))) ?? null;
+          fake.afterCompactions.push(text);
+          if (text) given.push(text);
+        }
         const params = { threadId, turnId, item: call.told };
         client?.emit("notification", { method: "item/completed", params });
         continue;
@@ -465,6 +502,7 @@ function claude(root: string): MemoryProvider {
       fake.requests
         .filter((request) => request.method === "turn/start")
         .map((request) => turnText(request.params)),
+    midTurnTexts: async () => fake.afterCompactions.filter((text) => text !== null),
     answers: async () => answers,
     sessions: async () => fake.requests.filter(opensSession).map(openedSession),
     work: async (script) => {
@@ -523,6 +561,7 @@ function copilot(root: string): MemoryProvider {
         const play = async (prompt: string) => {
           const step = stepFor(scripts, prompt);
           for (const [index, call] of (step.calls ?? []).entries()) {
+            if (isWait(call)) continue;
             if (isTelling(call)) {
               session.emit(call.told as ReturnType<typeof copilotEvent>);
               continue;
@@ -602,6 +641,7 @@ function copilot(root: string): MemoryProvider {
       scripts.push(turn);
     },
     turnTexts: async () => sent,
+    midTurnTexts: async () => [],
     answers: async () => answers,
     sessions: async () => opened,
     work: async (script) => {
@@ -655,6 +695,7 @@ function gemini(root: string): MemoryProvider {
     }
     const step = stepFor(scripts, text);
     for (const call of step.calls ?? []) {
+      if (isWait(call)) continue;
       if (isTelling(call)) {
         await context.update(call.told as Parameters<typeof context.update>[0]);
         continue;
@@ -705,6 +746,7 @@ function gemini(root: string): MemoryProvider {
       scripts.push(turn);
     },
     turnTexts: async () => sent,
+    midTurnTexts: async () => [],
     answers: async () => answers,
     sessions: async () => opened,
     work: async (script) => {

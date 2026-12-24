@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatClockLine } from "./clock";
 import {
+  composeMidTurnHead,
   composeTurnHead,
   cutEnd,
   cutStart,
@@ -36,6 +37,29 @@ describe("composeTurnHead", () => {
   it("leaves a text that starts with a slash untouched", () => {
     expect(composeTurnHead("/compact", NOW, ZONE, { notice })).toBe("/compact");
     expect(composeTurnHead(" /compact", NOW, ZONE)).not.toBe(" /compact");
+  });
+});
+
+describe("composeMidTurnHead", () => {
+  it("is the same head with nothing after it", () => {
+    expect(composeMidTurnHead(NOW, ZONE, { commitments, notebook, notice })).toBe(
+      [CLOCK, notice, notebook, commitments].join("\n\n"),
+    );
+    expect(composeMidTurnHead(NOW, ZONE, { notice: null, notebook, commitments: null })).toBe(
+      [CLOCK, notebook].join("\n\n"),
+    );
+  });
+
+  it("is nothing without a block: the clock alone is no reason to speak in a turn", () => {
+    expect(composeMidTurnHead(NOW, ZONE, null)).toBeNull();
+    expect(
+      composeMidTurnHead(NOW, ZONE, { notice: null, notebook: null, commitments: null }),
+    ).toBeNull();
+  });
+
+  it("is taken off whole, wherever a message is read back", () => {
+    const text = composeMidTurnHead(NOW, ZONE, { notice, notebook, commitments });
+    expect(stripTurnHead(text as string)).toBe("");
   });
 });
 

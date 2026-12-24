@@ -182,7 +182,7 @@ import {
   NOTEBOOK_TOOL_UNAVAILABLE_TEXT,
 } from "./memory/notebook-tools";
 import type { MemoryEventFilter } from "./memory/registro";
-import { composeTurnHead, isCommandText } from "./memory/turn-head";
+import { composeMidTurnHead, composeTurnHead, isCommandText } from "./memory/turn-head";
 import {
   MEMORY_WORK_DAILY_LIMIT,
   MEMORY_WORK_DAILY_LIMITS,
@@ -594,7 +594,7 @@ export interface MemoryUpkeepObservation extends MemoryUpkeepRun {
 export interface MemoryHeadObservation {
   kind: "head";
   botId: string;
-  /** The delivery the turn carries; null when there is none. */
+  /** The delivery the turn carries; null when there is none, as for a probe. */
   deliveryId: string | null;
   /** Given in the middle of a turn, not at its head. */
   midTurn: boolean;
@@ -635,6 +635,15 @@ type OneShotClient = AgentClient & {
 function answersOnce(client: AgentClient): client is OneShotClient {
   return "generateOnce" in client;
 }
+
+/** A client that asks for what its agent is to know when its context was compacted in a turn. */
+type CompactionAskingClient = AgentClient & Pick<ClaudeAgentClient, "afterCompaction">;
+
+/**
+ * How many times Codex is steered in one turn: one that compacts again and again has a context too
+ * small for the text, and more of it would not help.
+ */
+const MID_TURN_STEERS = 3;
 
 /** The states of a message that is still to be answered. */
 const WAITING_DELIVERIES: ReadonlySet<string> = new Set(["queued", "starting", "running"]);
@@ -797,6 +806,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #memoryRouteIds = new Set<string>();
   /** The clock of memory, in epoch milliseconds. Not the retry cooldown's: see `#now`. */
   readonly #clock: () => number;
+  /** Whether that clock was given, as a test does, and may tell another time than the system's. */
+  readonly #clockGiven: boolean;
   /** The IANA time zone memory reads and shows dates in. */
   readonly #timeZone: string;
   readonly #browser: BrowserHost;
@@ -889,6 +900,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #autoRetryTimers = new Map<AgentProvider, NodeJS.Timeout>();
   /** Agents whose latest queue snapshot showed the person a switch offer. */
   readonly #visibleSwitchOffers = new Set<string>();
+  /** By agent: how many times its latest steered turn was steered after a compaction. */
+  readonly #midTurnSteers = new Map<string, { turnId: string; times: number }>();
   /** Test seams: all unset in Bastion itself. See AgentServiceOptions. */
   readonly #observe: ((traffic: ProviderTraffic) => void) | null;
   readonly #extraTools: ExtraTools | null;
@@ -928,6 +941,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#notebook = this.#memorySearch && options.memory?.notebook !== false;
     this.#observeMemory = options.observeMemory ?? null;
     this.#clock = memoryClock(options.clock);
+    this.#clockGiven = options.clock !== undefined;
     this.#timeZone = isTimeZone(options.timeZone) ? options.timeZone : systemTimeZone();
     const upkeep = this.#notebook && options.memory?.consolidator !== false;
     this.#memory = new AgentMemory(new MemoryStore(store.userDataPath), {
@@ -1337,7 +1351,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         });
         // The agent's memory marks the switch at the time of its note.
         const noted = bot.conversationBreaks?.at(-1);
-        if (noted) this.#memory.providerSwitched(bot.id, noted);
+        // By the clock of memory, as every other mark, when that is not the system's.
+        if (noted) {
+          this.#memory.providerSwitched(
+            bot.id,
+            noted,
+            this.#clockGiven ? this.#clock() : undefined,
+          );
+        }
       }
       this.#resetConversation(bot.id, bot.threadId);
     }
@@ -1673,6 +1694,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     await this.#memory.forget(botId, { evenLate: true });
     await this.#upkeep.forget(botId);
     this.#snapshots.delete(botId);
+    this.#midTurnSteers.delete(botId);
     this.#lastConversationSignatures.delete(botId);
     this.#drainingBots.delete(botId);
     this.#scheduledDrains.delete(botId);
@@ -2797,6 +2819,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
                   probe: true,
                 })
               : null,
+            { botId, deliveryId: null },
           ),
         };
       },
@@ -3158,6 +3181,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       client = runtime.createClient(cli, this.#requestTimeoutMs, report);
       if (this.#observe) this.#observeClient(client, this.#observe);
       this.#bindClient(client);
+      if (provider === "claude") {
+        (client as CompactionAskingClient).afterCompaction = (threadId) =>
+          this.#afterClaudeCompaction(threadId);
+      }
       client.start();
       await client.request("initialize", {
         clientInfo: { name: "openbot", title: APP_NAME, version: "0.1.0" },
@@ -4600,25 +4627,99 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #withTurnHead(
     text: string,
     head: TurnHead | null,
-    turn?: { botId: string; deliveryId: string },
+    turn?: { botId: string; deliveryId: string | null },
   ): string {
     if (!this.#memorySearch || isCommandText(text)) return text;
-    if (turn && this.#observeMemory) {
-      const { notice = null, notebook = null, commitments = null } = head ?? {};
-      try {
-        this.#observeMemory({
-          kind: "head",
-          ...turn,
-          midTurn: false,
-          notice,
-          notebook,
-          commitments,
-        });
-      } catch {
-        // A test that watches never changes what it watches.
-      }
-    }
+    if (turn) this.#observeHead(turn, head, false);
     return composeTurnHead(text, this.#clock(), this.#timeZone, head);
+  }
+
+  #observeHead(
+    turn: { botId: string; deliveryId: string | null },
+    head: TurnHead | null,
+    midTurn: boolean,
+  ): void {
+    if (!this.#observeMemory) return;
+    const { notice = null, notebook = null, commitments = null } = head ?? {};
+    try {
+      this.#observeMemory({ kind: "head", ...turn, midTurn, notice, notebook, commitments });
+    } catch {
+      // A test that watches never changes what it watches.
+    }
+  }
+
+  // --- Right after a compaction, in the same turn --------------------------------------------------
+  // Beside what the next turn is told: nothing here is settled, and nothing that fails, is late or
+  // is refused is told to anybody, since the next turn says all of it.
+
+  /**
+   * What an agent is given in the middle of this turn, whose provider has just compacted its
+   * context: null when there is nothing, or when the turn ended meanwhile. `given` tells the test
+   * seam that the agent got it. Takes no longer than the head of a turn. Never rejects.
+   */
+  async #midTurnHead(
+    botId: string,
+    threadId: string,
+    turnId: string,
+    compactionId: string | null,
+  ): Promise<{ text: string; given: () => void } | null> {
+    const running = () => this.#snapshots.get(botId)?.activeTurnId === turnId;
+    try {
+      if (!this.#turnHeads || !running()) return null;
+      const deliveryId = this.#mailbox.findDeliveryByTurn(turnId)?.delivery.id ?? null;
+      const head = await this.#memory.turnHead(botId, {
+        ...this.#turnHeadRequest(botId, threadId, deliveryId),
+        // It says how the turn before this one ended: here that is no news.
+        lastTurn: null,
+        midTurn: { turnId, compactionId },
+      });
+      const text = composeMidTurnHead(this.#clock(), this.#timeZone, head);
+      if (text === null || this.#stopping || !running()) return null;
+      return { text, given: () => this.#observeHead({ botId, deliveryId }, head, true) };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Claude asks for it between the compaction and its next request: see `afterCompaction`. */
+  async #afterClaudeCompaction(threadId: string): Promise<string | null> {
+    const botId = this.#threadToBot.get(threadId);
+    const turnId = botId && this.#snapshots.get(botId)?.activeTurnId;
+    if (!botId || !turnId) return null;
+    const head = await this.#midTurnHead(botId, threadId, turnId, null);
+    head?.given();
+    return head?.text ?? null;
+  }
+
+  /**
+   * Codex takes it as a message to the turn that is running. A compaction that Bastion asked for
+   * has a turn of its own, which is never the agent's active one, and is not answered.
+   */
+  async #steerAfterCompaction(
+    botId: string,
+    threadId: string,
+    turnId: string,
+    compactionId: string | null,
+  ): Promise<void> {
+    try {
+      const bot = this.#store.find(botId);
+      const client = bot && providerForBot(bot) === "codex" ? this.#clientForBot(bot) : null;
+      if (!client) return;
+      const head = await this.#midTurnHead(botId, threadId, turnId, compactionId);
+      if (!head) return;
+      const steered = this.#midTurnSteers.get(botId);
+      const times = steered?.turnId === turnId ? steered.times : 0;
+      if (times >= MID_TURN_STEERS) return;
+      this.#midTurnSteers.set(botId, { turnId, times: times + 1 });
+      await client.request("turn/steer", {
+        threadId,
+        expectedTurnId: turnId,
+        input: [{ type: "text", text: head.text }],
+      });
+      head.given();
+    } catch {
+      // The turn ended meanwhile, or this Codex cannot be steered.
+    }
   }
 
   /** Reads one provider's models; the others' entries stay as they were last read. */
@@ -5207,6 +5308,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
               inferred: item.inferred === true,
             });
             this.#markContextCompacted(threadId);
+            void this.#steerAfterCompaction(botId, threadId, turnId, itemId);
           }
           return;
         }

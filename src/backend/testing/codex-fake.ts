@@ -12,7 +12,8 @@ import { join } from "node:path";
  * text makes its `calls` one after the other, each once the one before was answered, then answers
  * and ends the turn, unless `hold` keeps it running or `exits` ends the process there; a
  * `{ told: { method, item } }` among the calls is only notified, also with `params` of its own
- * (`turn/plan/updated`). With a script, thread/read also returns what each turn was sent, and the turns
+ * (`turn/plan/updated`). A `{ steered: n }` waits until Bastion steered the turn n times, and a call with
+ * `unless` is not made once a text the turn was steered with holds that. With a script, thread/read also returns what each turn was sent, and the turns
  * outlive the process, as they do in a real Codex. It also numbers the messages of a thread by
  * their place in it (`item-1`, `item-2`), as a real one does: a reading never gives back the ids
  * that were notified live.
@@ -30,6 +31,9 @@ import { join } from "node:path";
  * A one-shot whose instructions start with BASTION_MEMORY_WORK is answered as the file
  * `<script>.work` says, `{ answer, usage, fails, hold }` (`<log>.work` without a script), and
  * with no operations when there is none; with `hold`, once the file no longer says it.
+ *
+ * It takes turn/steer as a real one does: only for the turn that is running, whose messages the text
+ * joins, live and in a later thread/read. OPENBOT_FAKE_STEER="refused" makes it refuse every one.
  *
  * OPENBOT_FAKE_OWN_MCP_SERVER names a server of the person's own Codex settings that is a program: as
  * a real one does, it refuses to resume a thread with an address for a server of that name.
@@ -213,9 +217,19 @@ const scriptedCallAnswered = (turnId, index, answer, result) => {
   nextScriptedCall(turnId, index + 1);
 };
 const nextScriptedCall = (turnId, index) => {
-  const { threadId, step } = scriptedTurns.get(turnId) || {};
+  const { threadId, step, steers } = scriptedTurns.get(turnId) || {};
   if (!step) return;
   const call = (step.calls || [])[index];
+  if (call && call.steered) {
+    if (turns.get(turnId)?.status !== "inProgress") return;
+    if (steers.length < call.steered) setTimeout(() => nextScriptedCall(turnId, index), 5);
+    else nextScriptedCall(turnId, index + 1);
+    return;
+  }
+  if (call && call.unless && steers.some((text) => text.includes(call.unless))) {
+    nextScriptedCall(turnId, index + 1);
+    return;
+  }
   if (call && call.told) {
     if (call.told.method === "item/completed") keepMcpToolCall(turnId, call.told.item);
     write({ method: call.told.method, params: { threadId, turnId, item: call.told.item, ...call.told.params } });
@@ -248,7 +262,7 @@ const startScriptedTurn = (turnId, params) => {
   saveTurns();
   const steps = JSON.parse(fs.readFileSync(scriptPath, "utf8"));
   const step = steps.filter((candidate) => text.includes(candidate.when)).at(-1) || { answer: "Ok." };
-  scriptedTurns.set(turnId, { threadId: params.threadId, step, results: [] });
+  scriptedTurns.set(turnId, { threadId: params.threadId, step, results: [], steers: [] });
   setTimeout(() => nextScriptedCall(turnId, 0), 5);
 };
 const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
@@ -493,6 +507,21 @@ process.stdin.on("data", (chunk) => {
         }
         write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
         write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status: "completed" } } });
+      }
+      if (message.method === "turn/steer") {
+        const { threadId, expectedTurnId: turnId, input } = message.params;
+        const turn = turns.get(turnId);
+        if (process.env.OPENBOT_FAKE_STEER === "refused" || turn?.threadId !== threadId || turn.status !== "inProgress") {
+          write({ id: message.id, error: { code: -32600, message: "no active turn to steer" } });
+        } else {
+          const item = { type: "userMessage", id: "steer-" + turnId + "-" + turn.items.length, clientId: null, content: input };
+          turn.items.push(item);
+          if (scriptPath) saveTurns();
+          write({ id: message.id, result: { turnId } });
+          write({ method: "item/started", params: { threadId, turnId, item } });
+          write({ method: "item/completed", params: { threadId, turnId, item } });
+          scriptedTurns.get(turnId)?.steers.push(input.map((part) => part.text || "").join("\\n"));
+        }
       }
       if (message.method === "turn/interrupt") {
         write({ id: message.id, result: {} });

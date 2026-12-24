@@ -1,4 +1,4 @@
-import { stripClockLine, withClockLine } from "./clock";
+import { formatClockLine, stripClockLine, withClockLine } from "./clock";
 
 /**
  * Everything Bastion puts before a message, in one place: the order, the delimiters, and the
@@ -20,6 +20,8 @@ import { stripClockLine, withClockLine } from "./clock";
  *   [end of Bastion commitments]
  *
  *   <the transcript of a provider switch, then the message>
+ *
+ * The same head, with nothing after it, is what an agent is given in the middle of a turn.
  */
 
 /** The name each block carries in its first and last line. */
@@ -71,10 +73,27 @@ export function composeTurnHead(
   blocks: Partial<TurnHeadBlocks> | null = null,
 ): string {
   if (isCommandText(text)) return text;
-  const present = [blocks?.notice, blocks?.notebook, blocks?.commitments].filter(
-    (block): block is string => Boolean(block),
+  return withClockLine([...presentBlocks(blocks), text].join("\n\n"), instant, zone);
+}
+
+/**
+ * What an agent is given in the middle of a turn, after its provider compacted: the same head with
+ * no message after it. Null when there is no block: the time alone is not worth an interruption.
+ */
+export function composeMidTurnHead(
+  instant: number,
+  zone: string,
+  blocks: Partial<TurnHeadBlocks> | null,
+): string | null {
+  const present = presentBlocks(blocks);
+  return present.length ? [formatClockLine(instant, zone), ...present].join("\n\n") : null;
+}
+
+/** The blocks there are, in their order. */
+function presentBlocks(blocks: Partial<TurnHeadBlocks> | null): string[] {
+  return [blocks?.notice, blocks?.notebook, blocks?.commitments].filter((block): block is string =>
+    Boolean(block),
   );
-  return withClockLine([...present, text].join("\n\n"), instant, zone);
 }
 
 /** A line break and the blank line after it, or the end of the text. */

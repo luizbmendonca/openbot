@@ -351,6 +351,16 @@ export interface TurnHeadRequest {
   bridged?: BridgedTools | null;
   /** For a turn that is thrown away: nothing is recorded, and there is nothing to settle. */
   probe?: boolean;
+  /**
+   * For a turn that is running, and whose provider has just compacted the context. It is told of
+   * the compactions of this turn alone: its head told of what came before. Nothing is settled, so
+   * the next turn is told as if this one had not been, and a failure is told to nobody.
+   */
+  midTurn?: {
+    turnId: string;
+    /** The id its provider gave the compaction; null while it has not told of it yet. */
+    compactionId: string | null;
+  };
 }
 
 /** What a turn was told, to be settled once it is known that the turn received it. */
@@ -737,6 +747,17 @@ function compactionEvent(compaction: MemoryCompaction, stamp: EventStamp): Memor
     },
     stamp,
   );
+}
+
+/** A marker the record does not hold, as a reading of the record would give it: the newest. */
+function unrecorded(marker: MemoryEventInput): MemoryEventPart {
+  return {
+    ...normalizeMemoryEvent(marker),
+    id: Number.MAX_SAFE_INTEGER,
+    length: marker.text.length,
+    head: "",
+    tail: "",
+  };
 }
 
 /** A step of the plan an agent keeps, as Codex and the ACP adapter tell it. */
@@ -1279,10 +1300,10 @@ export class AgentMemory {
    * with the parts that are ready: null when none is. What was pending then waits. Never rejects.
    *
    * Give the receipt back with `headSent` when the turn is sent: only a turn that received the
-   * notice and the notes settles them.
+   * notice and the notes settles them. In the middle of a turn there is no receipt.
    */
   async turnHead(botId: string, request: TurnHeadRequest): Promise<TurnHead | null> {
-    if (!request.probe) this.turnComing(botId);
+    if (!request.probe && !request.midTurn) this.turnComing(botId);
     let late = false;
     const head: TurnHead = { notice: null, notebook: null, commitments: null, receipt: null };
     const read = new Promise<boolean>((resolve) => {
@@ -1296,7 +1317,7 @@ export class AgentMemory {
           resolve(composed === true);
         } catch (error) {
           // The record could not be opened: nothing is written either.
-          this.#unwritten(id, lane, error);
+          if (!request.midTurn) this.#unwritten(id, lane, error);
           resolve(false);
         }
       });
@@ -1361,9 +1382,16 @@ export class AgentMemory {
     });
   }
 
-  /** The agent moved to another provider: `change` is the conversation break as it was stored. */
-  providerSwitched(botId: string, change: ConversationBreak): void {
-    this.#record(botId, (stamp) => providerSwitchEvent(change, stamp));
+  /**
+   * The agent moved to another provider: `change` is the conversation break as it was stored. The
+   * mark takes its time, which is the system's, unless the service has another clock: `at` is then
+   * the time by that one.
+   */
+  providerSwitched(botId: string, change: ConversationBreak, at?: number): void {
+    this.#record(botId, (stamp) => {
+      const event = providerSwitchEvent(change, stamp);
+      return at === undefined ? event : { ...event, at };
+    });
   }
 
   /**
@@ -2003,12 +2031,14 @@ export class AgentMemory {
     head: TurnHead,
     stop: () => boolean,
   ): Promise<void> {
+    const { midTurn } = request;
     let markers: MemoryEventPart[] | null = null;
-    // Until a part of it cannot be read, the restart of this run included.
-    let whole = this.#runs.get(botId)?.unread !== true;
+    // Until a part of it cannot be read, the restart of this run included. What is told in the
+    // middle of a turn neither begins nor ends an episode of heads that cannot be read.
+    let whole = !midTurn && this.#runs.get(botId)?.unread !== true;
     const unread = (error: unknown) => {
       whole = false;
-      this.#headUnread(botId, lane, error);
+      if (!midTurn) this.#headUnread(botId, lane, error);
     };
     try {
       const told = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
@@ -2023,6 +2053,7 @@ export class AgentMemory {
       if (error instanceof ResumeReadStopped) return;
       unread(error);
     }
+    if (midTurn) markers = this.#compactionsOf(botId, midTurn, markers ?? []);
     if (stop()) return;
     // Interruptions that could not be read may be there: the notes then go whole.
     const interrupted = markers === null || markers.length > 0;
@@ -2030,7 +2061,9 @@ export class AgentMemory {
     let known: NotebookKnown | null | undefined;
     if (this.#notebook) {
       try {
-        const told = parseNotebookKnown(await registro.getMeta(NOTEBOOK_KNOWN_META_KEY));
+        // A running turn was told what its receipt says, which is settled when it ends.
+        const given = midTurn ? this.#receipts.get(botId)?.receipt.known : undefined;
+        const told = given ?? parseNotebookKnown(await registro.getMeta(NOTEBOOK_KNOWN_META_KEY));
         const notes = await registro.notes();
         if (stop()) return;
         const session = request.session ?? "";
@@ -2056,17 +2089,17 @@ export class AgentMemory {
         ) {
           known = blocks.known;
         }
-        this.#notebooksUnread.delete(botId);
+        if (!midTurn) this.#notebooksUnread.delete(botId);
       } catch (error) {
         if (isClosed(error)) throw error;
         // Whatever says that the notebook works: the turn goes without it.
         if (interrupted) known = null;
         whole = false;
-        this.#notebookUnread(botId, error);
+        if (!midTurn) this.#notebookUnread(botId, error);
       }
     }
     const settles = (noticeTo: number | null) => {
-      if (request.probe || (noticeTo === null && !known)) return;
+      if (request.probe || midTurn || (noticeTo === null && !known)) return;
       head.receipt = { noticeTo, ...(known === undefined ? {} : { known }) };
     };
     const interruptions = markers?.length ? Math.max(...markers.map((marker) => marker.id)) : null;
@@ -2085,6 +2118,7 @@ export class AgentMemory {
           waiting: request.waiting,
           notebookChanges,
           toolNames,
+          midTurn: midTurn !== undefined,
         });
         settles(interruptions);
       };
@@ -2116,14 +2150,25 @@ export class AgentMemory {
     const firstSaid = this.#firstSaid.get(botId) ?? null;
     const run = { at: this.#now(), runId: this.#runId, firstSaid, over: false };
     const marker = await this.#restartMarker(registro, botId, run);
-    if (!marker) return null;
-    return {
-      ...normalizeMemoryEvent(marker),
-      id: Number.MAX_SAFE_INTEGER,
-      length: marker.text.length,
-      head: "",
-      tail: "",
-    };
+    return marker && unrecorded(marker);
+  }
+
+  /**
+   * The compactions of a running turn, newest first, among the interruptions the record holds. The
+   * one that has just happened is added when its provider has not told of it yet (Claude asks
+   * before it does), or when it could not be recorded.
+   */
+  #compactionsOf(
+    botId: string,
+    { turnId, compactionId }: NonNullable<TurnHeadRequest["midTurn"]>,
+    markers: MemoryEventPart[],
+  ): MemoryEventPart[] {
+    const stamp = { at: this.#now(), provider: this.#providerOf(botId) ?? "" };
+    const latest = compactionEvent({ turnId, itemId: compactionId }, stamp);
+    const ofTurn = markerKey("compaction", `${turnId}:`);
+    const recorded = markers.filter(({ key }) => key.startsWith(ofTurn));
+    const there = compactionId !== null && recorded.some(({ key }) => key === latest.key);
+    return there ? recorded : [unrecorded(latest), ...recorded];
   }
 
   // --- Upkeep ------------------------------------------------------------------------------------

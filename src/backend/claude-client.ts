@@ -6,7 +6,9 @@ import {
   type CanUseTool,
   createSdkMcpServer,
   getSessionMessages,
+  type HookCallback,
   type McpSdkServerConfigWithInstance,
+  type Options,
   type PermissionResult,
   type Query,
   query,
@@ -145,6 +147,13 @@ interface ActiveTurn {
 /** How Claude Code marks its notice for a tool that a stop cut short or kept from running. */
 const STOPPED_TOOL_KINDS = new Set(["user-rejected", "interrupted"]);
 
+/** How long Claude Code waits for what the agent is given after a compaction in a turn. */
+const AFTER_COMPACTION_MS = 1_000;
+/** A hook's text longer than this goes to a file, and the model sees the start of it. */
+const HOOK_TEXT_CHARS = 10_000;
+/** The clock line and the three blocks have fewer than 12,500 characters together. */
+const HOOK_TEXT_PARTS = 2;
+
 /** Between text blocks and assistant messages of one turn, so they never run together. */
 const TEXT_SEPARATOR = "\n\n";
 
@@ -168,6 +177,8 @@ interface ThreadRuntime {
    * then fails only this thread (it can be resumed again), not the whole client.
    */
   restarted?: boolean;
+  /** The latest compaction, when Claude Code began it by itself, and what its hooks answer. */
+  compaction?: { parts?: Promise<string[]> };
 }
 
 /** A one-shot, tool-less generation that leaves no session behind. */
@@ -204,6 +215,11 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   readonly #toolProfiles = new Map<string, ClaudeToolProfile>();
   /** Kept the same way: a thread started as a one-off session stays one when it is resumed. */
   readonly #ephemeralThreads = new Set<string>();
+  /**
+   * Asked for what a person's agent is given right after Claude Code compacted its context by
+   * itself, before it goes on: null when there is nothing. The service sets it.
+   */
+  afterCompaction?: (threadId: string) => Promise<string | null>;
   #running = false;
 
   constructor(cli: ClaudeCliInfo, createQuery: QueryFactory = query) {
@@ -483,6 +499,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         additionalDirectories: config.additionalDirectories,
         canUseTool,
         mcpServers,
+        ...(isPersonAgent(config) ? { hooks: this.#compactionHooks(threadId) } : {}),
         env: { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: "openbot/0.1.0" },
       },
     });
@@ -501,6 +518,59 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     runtime.consume = this.#consume(runtime);
     this.#threads.set(threadId, runtime);
     return runtime;
+  }
+
+  /**
+   * Claude Code runs these beside the person's own hooks. A compaction it does by itself comes in
+   * the middle of a turn: `PreCompact` tells it from a `/compact`, and what `SessionStart` returns
+   * is in the next request to the model. Its boundary message comes only after them.
+   *
+   * It shows the model a hook's text up to a length, and of a longer one only the start. So the
+   * text goes in as many hooks as the longest needs, which it puts together again with line breaks,
+   * in the order they answer.
+   */
+  #compactionHooks(threadId: string): Options["hooks"] {
+    const before: HookCallback = async (input) => {
+      const runtime = this.#threads.get(threadId);
+      // One of a sub-agent is not the agent's.
+      if (runtime && input.hook_event_name === "PreCompact" && !input.agent_id) {
+        runtime.compaction = input.trigger === "auto" ? {} : undefined;
+      }
+      return {};
+    };
+    const after = (part: number): HookCallback => {
+      return async (input) => {
+        const runtime = this.#threads.get(threadId);
+        if (input.hook_event_name !== "SessionStart" || input.source !== "compact") return {};
+        if (!runtime?.compaction || !runtime.activeTurn || input.agent_id) return {};
+        runtime.compaction.parts ??= this.#compactionParts(threadId);
+        const text = (await runtime.compaction.parts)[part];
+        return text
+          ? { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } }
+          : {};
+      };
+    };
+    return {
+      PreCompact: [{ hooks: [before] }],
+      SessionStart: [{ hooks: Array.from({ length: HOOK_TEXT_PARTS }, (_, part) => after(part)) }],
+    };
+  }
+
+  /** What `afterCompaction` gives in time, for the hooks. Never rejects. */
+  async #compactionParts(threadId: string): Promise<string[]> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const late = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), AFTER_COMPACTION_MS);
+      });
+      const text = await Promise.race([this.afterCompaction?.(threadId) ?? null, late]);
+      return text ? hookTexts(text) : [];
+    } catch {
+      // The turn goes on without it, and the next one is told.
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   #closeRuntime(runtime: ThreadRuntime): void {
@@ -1311,6 +1381,19 @@ function readThreadConfig(
   };
   if (isPersonAgent(config)) config.dynamicNamespaces = readDynamicNamespaces(params);
   return config;
+}
+
+/** A text for the hooks after a compaction: cut at line breaks, which Claude Code puts back. */
+function hookTexts(text: string): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > HOOK_TEXT_CHARS) {
+    const at = rest.lastIndexOf("\n", HOOK_TEXT_CHARS);
+    if (at <= 0) break;
+    parts.push(rest.slice(0, at));
+    rest = rest.slice(at + 1);
+  }
+  return [...parts, rest];
 }
 
 /**

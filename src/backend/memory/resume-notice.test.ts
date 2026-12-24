@@ -108,6 +108,15 @@ describe("what happened", () => {
       "- Codex compacted your context at 2026-12-24 14:05: what came before is summarized or gone. (2 times)",
     ]);
   });
+
+  it("ends with the turn that goes on, when it is given in the middle of it", () => {
+    const markers = [marker("compaction"), marker("compaction")];
+    expect(happened(notice({ markers, midTurn: true }))).toEqual([
+      "- Codex compacted your context at 2026-12-24 14:05: what came before is summarized or gone. (2 times)",
+      "- This happened in the middle of your current turn: go on with it.",
+    ]);
+    expect(notice({ markers })).not.toContain("current turn");
+  });
 });
 
 describe("a bare continuation", () => {

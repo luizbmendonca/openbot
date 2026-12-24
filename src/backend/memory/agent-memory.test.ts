@@ -519,6 +519,20 @@ describe("AgentMemory capture", () => {
     expect(found.hits).toEqual([]);
   });
 
+  it("marks a provider switch by the clock of the service when it gives its time", async () => {
+    const change: ConversationBreak = {
+      at: new Date(NOON + 30_000).toISOString(),
+      fromModel: "gpt-5.6-luna",
+      toModel: "claude-opus-5",
+      carriedDeliveryIds: [],
+    };
+    memory.providerSwitched("chief", change, NOON - 60 * MINUTE);
+    expect(await recorded("chief")).toMatchObject([
+      // Its key stays the one of its break, by which an import knows it.
+      { key: `mk:provider_switch:${change.at}`, at: NOON - 60 * MINUTE },
+    ]);
+  });
+
   it("writes nothing twice: the first event of a key stands", async () => {
     memory.message(delivery());
     memory.answer("chief", "turn-1", answer());
@@ -2902,6 +2916,145 @@ describe("the notebook", () => {
     expect(head).toMatchObject({ notice: null });
     expect(head?.notebook).toMatch(/^\[Bastion notebook\] /);
     expect((await told("d-3"))?.notebook).toBeNull();
+  });
+});
+
+describe("what goes in the middle of a turn", () => {
+  const WORDS = "lembre que o teto é R$ 35 mil";
+  const next: TurnHeadRequest = { lastTurn: null, waiting: 0, session: "thread-1" };
+  const inTurn = (compactionId: string | null = null): TurnHeadRequest => ({
+    ...next,
+    midTurn: { turnId: "turn-2", compactionId },
+  });
+  const metas = async () => {
+    const registro = await store.registro("chief");
+    return [
+      await registro.getMeta(RESUME_NOTICE_META_KEY),
+      await registro.getMeta(NOTEBOOK_KNOWN_META_KEY),
+    ];
+  };
+  const noted = (callId: string, text: string) =>
+    memory.notebook(
+      "chief",
+      call({
+        callId,
+        namespace: "bastion_notebook",
+        tool: "note",
+        arguments: { text, quote: WORDS },
+      }),
+    );
+
+  beforeEach(() => {
+    memory = memoryOver(store, { notebook: true });
+  });
+
+  it("settles nothing, and leaves what the turn was told at its head as it was", async () => {
+    memory.message(delivery({ text: WORDS }));
+    memory.compacted("chief", { turnId: "turn-1", itemId: "c-0" });
+    const head = await memory.turnHead("chief", next);
+    memory.headSent("chief", "d-2", head?.receipt ?? null);
+    memory.compacted("chief", { turnId: "turn-2", itemId: "c-1" });
+    const before = await metas();
+    const given = await memory.turnHead("chief", inTurn("c-1"));
+    expect(given?.notice).toContain("in the middle of your current turn");
+    expect(given?.notebook).toMatch(/^\[Bastion notebook\] /);
+    expect(given?.receipt).toBeNull();
+    await memory.settled();
+    expect(await metas()).toEqual(before);
+
+    // The turn received its head, which told of the first compaction. The second is still to tell.
+    memory.headSettled("chief", "d-2", "turn-2", "completed");
+    await memory.settled();
+    expect(await metas()).toEqual([
+      String(head?.receipt?.noticeTo),
+      expect.stringContaining("thread-1"),
+    ]);
+    const after = await memory.turnHead("chief", next);
+    expect(after?.notice).toContain("Codex compacted your context");
+    expect(after?.notice).not.toContain("(2 times)");
+    expect(after?.notice).not.toContain("current turn");
+    expect(after?.notebook).toMatch(/^\[Bastion notebook\] /);
+  });
+
+  it("tells of this turn's compactions alone, and counts each once, on record or not", async () => {
+    memory.runStarted("run-2");
+    memory.message(delivery({ text: WORDS }));
+    memory.compacted("chief", { turnId: "turn-1", itemId: "c-0" });
+    // A turn whose id begins like this one's is another turn.
+    memory.compacted("chief", { turnId: "turn-22", itemId: "c-0" });
+    const times = async (compactionId: string | null) =>
+      /gone\.(?: \((\d) times\))?\n/.exec(
+        (await memory.turnHead("chief", inTurn(compactionId)))?.notice ?? "",
+      )?.[1] ?? "1";
+    // Claude asks before it tells of the compaction; Codex told of it before.
+    expect(await times(null)).toBe("1");
+    expect(await times("c-1")).toBe("1");
+    memory.compacted("chief", { turnId: "turn-2", itemId: "c-1" });
+    expect(await times("c-1")).toBe("1");
+    expect(await times(null)).toBe("2");
+    expect(await times("c-2")).toBe("2");
+    // The one it was asked for is not put on record by it.
+    const marked = (await recorded("chief")).filter((event) => event.meta.marker === "compaction");
+    expect(marked).toHaveLength(3);
+  });
+
+  it("counts what changed in the notebook from what the running turn was told", async () => {
+    memory.message(delivery({ text: WORDS }));
+    const first = await memory.turnHead("chief", next);
+    memory.headSent("chief", "d-1", first?.receipt ?? null);
+    memory.headSettled("chief", "d-1", "turn-1", "completed");
+    await noted("call-1", "O teto é R$ 35 mil");
+    const head = await memory.turnHead("chief", next);
+    memory.headSent("chief", "d-2", head?.receipt ?? null);
+    await noted("call-2", "O teto vale para dezembro");
+    const given = await memory.turnHead("chief", inTurn());
+    expect(given?.notice).toContain("since your last notice: n2 added.");
+    expect(given?.notebook).toMatch(/n2 decision[\s\S]*n1 decision/);
+  });
+
+  it("is silent when the record cannot be read, and ends no episode of others", async () => {
+    let broken = true;
+    memory = memoryOver(
+      {
+        registro: async (botId) => {
+          if (broken) throw new MemoryUnavailableError("io");
+          return store.registro(botId);
+        },
+        delete: (botId) => store.delete(botId),
+        close: async () => undefined,
+      },
+      { notebook: true },
+    );
+    expect(await memory.turnHead("chief", inTurn())).toBeNull();
+    await memory.settled();
+    expect(warned).toEqual([]);
+    expect(console.warn).not.toHaveBeenCalled();
+    broken = false;
+
+    // A record whose parts cannot be read, one by one.
+    memory = memoryOver(
+      {
+        registro: async (botId) => ({
+          ...withAppend(await store.registro(botId), async () => {
+            throw new Error("PRIVATE-WORD");
+          }),
+          getMeta: () => Promise.reject(new Error("PRIVATE-WORD")),
+          notes: () => Promise.reject(new Error("PRIVATE-WORD")),
+          recentEvents: () => Promise.reject(new Error("PRIVATE-WORD")),
+        }),
+        delete: (botId) => store.delete(botId),
+        close: async () => undefined,
+      },
+      { notebook: true },
+    );
+    const given = await memory.turnHead("chief", inTurn());
+    expect(given?.notebook ?? null).toBeNull();
+    expect(given?.receipt ?? null).toBeNull();
+    expect(warned).toEqual([]);
+    expect(console.warn).not.toHaveBeenCalled();
+    // The next head that fails is the first the log and the person hear of.
+    await memory.turnHead("chief", next);
+    expect(console.warn).toHaveBeenCalled();
   });
 });
 

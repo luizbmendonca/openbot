@@ -211,14 +211,12 @@ describe.sequential("the resume notice", () => {
       const bastion = await start(from, both(from, target));
       await bastion.agent("chief");
       await bastion.turn("chief", "Good morning");
-      // The switch is marked at the time of its note on screen, which is the real one.
+      // The switch is marked by the clock the service was given, as everything else on record.
       const fromLabel = name === "claude" ? "Codex" : "Claude";
       await bastion.agents.updateBot({ botId: "chief", model: target.model });
       await bastion.turn("chief", "Good afternoon", {}, target);
-      expect(await lastNotice(target)).toMatch(
-        new RegExp(
-          `- The conversation moved from ${fromLabel} to ${label} at [\\d-]+ [\\d:]+\\.\n`,
-        ),
+      expect(await lastNotice(target)).toContain(
+        `- The conversation moved from ${fromLabel} to ${label} at 2026-12-24 14:00.\n`,
       );
       await bastion.turn("chief", "Good evening", {}, target);
       expect(await lastNotice(target)).toBeNull();
@@ -522,6 +520,38 @@ describe.sequential("the resume notice", () => {
     expect(notice).toContain(' -> done: "report.txt: ok"');
     await bastion.turn("chief", "Good evening");
     expect(await lastNotice(provider)).toBeNull();
+  });
+
+  it("does not take a turn of the run before for one that this run's provider cut off", async () => {
+    const provider = await bench.provider("claude");
+    const fake = provider.claude;
+    if (!fake) throw new Error("There is no fake Claude.");
+    const first = await start(provider);
+    await first.agent("chief");
+    await provider.script({ when: JOB, calls: [act("report.txt")], hold: true });
+    await first.agents.sendMessage({ botId: "chief", text: JOB });
+    await waitFor(() => first.agents.listQueue("chief").deliveries[0]?.status === "running");
+    await waitFor(() => effects.length === 1);
+    // It is running when Bastion closes, and Claude dies while the next run reads how it ended.
+    let release: () => void = () => undefined;
+    fake.readGate = new Promise((resolve) => {
+      release = resolve;
+    });
+    await first.agents.stop();
+    later();
+    const reads = fake.reads;
+    const starting = start(provider);
+    await waitFor(() => fake.reads > reads);
+    fake.client?.emit("exit", new Error("Claude Code exited."));
+    fake.readGate = null;
+    release();
+    const bastion = await starting;
+    await waitFor(() => bastion.agents.listQueue("chief").deliveries[0]?.status === "interrupted");
+    await bastion.turn("chief", "Good afternoon");
+    const notice = await lastNotice(provider);
+    expect(notice).toContain("- Bastion was closed and opened again.");
+    expect(notice).not.toContain("while you were working");
+    expect(await markersOf()).not.toContain("provider_stopped");
   });
 
   it.each(MEMORY_PROVIDERS)(
@@ -1034,11 +1064,13 @@ describe.sequential("the resume notice", () => {
   it("goes with a probe as with the next turn, and a probe settles and marks nothing", async () => {
     const provider = await bench.provider("codex");
     let probes: ReturnType<Bastion["agents"]["attachProbes"]> | null = null;
+    const seen: MemoryObservation[] = [];
     let bastion = await start(provider);
     await bastion.agent("chief");
     await bastion.turn("chief", "Good morning");
     await bastion.agents.stop();
-    bastion = await bench.start(provider, options(), ({ agents }) => {
+    const observeMemory = (event: MemoryObservation) => void seen.push(event);
+    bastion = await bench.start(provider, options({ observeMemory }), ({ agents }) => {
       probes = agents.attachProbes();
     });
     const before = steady(await bastion.agents.memoryEvents("chief"));
@@ -1047,6 +1079,18 @@ describe.sequential("the resume notice", () => {
       "What did I say?",
     );
     expect(await lastNotice(provider)).toContain('"Good morning"');
+    // The test port is told of it too, as the head of no delivery.
+    expect(seen).toEqual([
+      {
+        kind: "head",
+        botId: "chief",
+        deliveryId: null,
+        midTurn: false,
+        notice: await lastNotice(provider),
+        notebook: null,
+        commitments: null,
+      },
+    ]);
     expect(await lastSent(provider)).toMatch(/What did I say\?$/);
     expect(steady(await bastion.agents.memoryEvents("chief"))).toEqual(before);
     await bastion.turn("chief", "Good afternoon");

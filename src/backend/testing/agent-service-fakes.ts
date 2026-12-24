@@ -47,6 +47,8 @@ export function fakeClaudeRuntime(root: string) {
     readGate: null as Promise<void> | null,
     /** The thread/read requests received. */
     reads: 0,
+    /** What each compaction that Claude did by itself was answered, in order. */
+    afterCompactions: [] as Array<string | null>,
     /** Every request received, with its params. */
     requests: [] as Array<{ method: string; params: unknown }>,
     /** When set, answers each one-shot generation; otherwise it answers with no operations. */
@@ -63,6 +65,8 @@ export function fakeClaudeRuntime(root: string) {
       const client = Object.assign(new EventEmitter(), {
         provider: "claude" as const,
         running: false,
+        /** The service sets it; the adapter asks it after Claude compacted by itself in a turn. */
+        afterCompaction: undefined as ((threadId: string) => Promise<string | null>) | undefined,
         start() {
           client.running = true;
         },
@@ -157,6 +161,7 @@ export type FakeOneShot = OneShotRequest & { cwd: string };
 
 interface AgentClientLike {
   running: boolean;
+  afterCompaction?: ((threadId: string) => Promise<string | null>) | undefined;
 }
 
 export function fakeCopilot(

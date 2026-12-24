@@ -4,6 +4,8 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
+  HookCallback,
+  HookInput,
   McpSdkServerConfigWithInstance,
   Options,
   Query,
@@ -1882,6 +1884,164 @@ describe("ClaudeAgentClient dynamic namespaces", () => {
     await harness.client.request("thread/start", agentThread(harness.root, AGENT_TOOLS));
     expect(diagnostics).toEqual([]);
     await harness.client.stop();
+  });
+});
+
+describe("ClaudeAgentClient after a compaction in a turn", () => {
+  const TURN = "11111111-1111-4111-8111-111111111111";
+
+  /** An agent's session, and its hooks as Claude Code runs them. */
+  async function agentSession(threadParams: Record<string, unknown> = {}) {
+    const harness = await createMultiQueryHarness({
+      dynamicTools: AGENT_NAMESPACES,
+      ...threadParams,
+    });
+    const { client, threadId, queries } = harness;
+    const hooks = (queries[0]?.options as Options | undefined)?.hooks;
+    const run = (event: "PreCompact" | "SessionStart", input: Record<string, unknown>) =>
+      Promise.all(
+        (hooks?.[event] ?? [])
+          .flatMap((matcher) => matcher.hooks)
+          .map((hook: HookCallback) =>
+            hook(
+              { hook_event_name: event, session_id: threadId, ...input } as HookInput,
+              undefined,
+              {
+                signal: new AbortController().signal,
+              },
+            ),
+          ),
+      );
+    const asked: string[] = [];
+    client.afterCompaction = async (id) => {
+      asked.push(id);
+      return "What the agent is given.";
+    };
+    return { ...harness, hooks, run, asked };
+  }
+  /** What Claude Code puts before the model of what the hooks answered. */
+  const added = (answers: unknown[]) =>
+    answers
+      .map(
+        (answer) =>
+          (answer as { hookSpecificOutput?: { additionalContext?: string } }).hookSpecificOutput
+            ?.additionalContext,
+      )
+      .filter((text) => text !== undefined);
+  const NOTHING = [{}, {}];
+
+  it("gives the agent what the service has, once, before it goes on", async () => {
+    const { client, threadId, run, asked } = await agentSession();
+    await startTurn(client, threadId, TURN);
+    expect(await run("PreCompact", { trigger: "auto" })).toEqual([{}]);
+    expect(await run("SessionStart", { source: "compact" })).toEqual([
+      {
+        hookSpecificOutput: {
+          hookEventName: "SessionStart",
+          additionalContext: "What the agent is given.",
+        },
+      },
+      {},
+    ]);
+    expect(asked).toEqual([threadId]);
+    // Each compaction of the turn is asked for anew.
+    await run("PreCompact", { trigger: "auto" });
+    expect(added(await run("SessionStart", { source: "compact" }))).toHaveLength(1);
+    expect(asked).toHaveLength(2);
+    await client.stop();
+  });
+
+  it("gives a text longer than one hook may in two, which put together are that text", async () => {
+    const { client, threadId, run } = await agentSession();
+    await startTurn(client, threadId, TURN);
+    const line = `- ${"x".repeat(97)}`;
+    for (const length of [100, 101, 124]) {
+      const text = Array.from({ length }, () => line).join("\n");
+      client.afterCompaction = async () => text;
+      await run("PreCompact", { trigger: "auto" });
+      const parts = added(await run("SessionStart", { source: "compact" }));
+      expect(parts).toHaveLength(length === 100 ? 1 : 2);
+      for (const part of parts) expect(part?.length).toBeLessThanOrEqual(10_000);
+      expect(parts.join("\n")).toBe(text);
+    }
+    await client.stop();
+  });
+
+  it("gives nothing when a session starts or resumes, is compacted by hand, or has no turn", async () => {
+    const { client, threadId, run, asked } = await agentSession();
+    // Claude Code may compact before a turn of Bastion's is there.
+    await run("PreCompact", { trigger: "auto" });
+    expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    await startTurn(client, threadId, TURN);
+    await run("PreCompact", { trigger: "auto" });
+    for (const source of ["startup", "resume", "clear"]) {
+      expect(await run("SessionStart", { source })).toEqual(NOTHING);
+    }
+    await run("PreCompact", { trigger: "manual" });
+    expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    // Those of a sub-agent are not the agent's.
+    await run("PreCompact", { trigger: "auto", agent_id: "sub-1" });
+    expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    await run("PreCompact", { trigger: "auto" });
+    expect(await run("SessionStart", { source: "compact", agent_id: "sub-1" })).toEqual(NOTHING);
+    expect(asked).toEqual([]);
+    await client.stop();
+  });
+
+  it("goes on without it when there is nothing, or it cannot be had", async () => {
+    const { client, threadId, run } = await agentSession();
+    await startTurn(client, threadId, TURN);
+    const answers: Array<ClaudeAgentClient["afterCompaction"]> = [
+      undefined,
+      async () => null,
+      async () => {
+        throw new Error("PRIVATE-WORD");
+      },
+      () => {
+        throw new Error("PRIVATE-WORD");
+      },
+    ];
+    for (const answer of answers) {
+      client.afterCompaction = answer;
+      await run("PreCompact", { trigger: "auto" });
+      expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    }
+    await client.stop();
+  });
+
+  it("does not hold Claude for longer than a second", async () => {
+    const { client, threadId, run } = await agentSession();
+    await startTurn(client, threadId, TURN);
+    client.afterCompaction = () => new Promise(() => undefined);
+    await run("PreCompact", { trigger: "auto" });
+    vi.useFakeTimers();
+    try {
+      let answers: unknown;
+      void run("SessionStart", { source: "compact" }).then((given) => {
+        answers = given;
+      });
+      await vi.advanceTimersByTimeAsync(990);
+      expect(answers).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(answers).toEqual(NOTHING);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    await client.stop();
+  });
+
+  it("is only for a person's agents", async () => {
+    expect((await agentSession()).hooks).toBeDefined();
+    for (const other of [
+      { ephemeral: true },
+      { toolProfile: "research-child" },
+      { toolProfile: "workflow-step" },
+    ]) {
+      const { client, hooks } = await agentSession(other);
+      expect(hooks).toBeUndefined();
+      await client.stop();
+    }
   });
 });
 
