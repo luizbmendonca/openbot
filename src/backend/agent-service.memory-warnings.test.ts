@@ -1,9 +1,9 @@
 // @vitest-environment node
 
-import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registroPath } from "./memory";
 import { MEMORY_UNAVAILABLE_CODE, MEMORY_UNAVAILABLE_TEXT } from "./memory/agent-memory";
+import { breakSearchIndex } from "./testing/damaged-record";
 import { type Bastion, MemoryBench } from "./testing/memory-bench";
 import type { ScriptedCall } from "./testing/memory-providers";
 
@@ -57,10 +57,7 @@ describe("a record whose search index is damaged", () => {
     await before.turn("chief", "Qual era o protocolo?");
     await before.agents.stop();
 
-    const file = new DatabaseSync(registroPath(bench.userData, "chief"));
-    const damaged = file.prepare("UPDATE events_fts_data SET block = ? WHERE id = 10");
-    expect(damaged.run(Buffer.alloc(64, 0xff)).changes).toBe(1);
-    file.close();
+    breakSearchIndex(registroPath(bench.userData, "chief"));
 
     const bastion = await start();
     for (let index = 0; index < 5; index += 1) {

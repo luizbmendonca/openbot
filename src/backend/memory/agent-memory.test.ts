@@ -2,7 +2,6 @@
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AgentPromptQuestion,
@@ -11,6 +10,7 @@ import type {
   QueueDelivery,
 } from "../../shared/ipc";
 import type { DynamicToolCallParams, DynamicToolResult } from "../protocol";
+import { breakSearchIndex } from "../testing/damaged-record";
 import {
   AgentMemory,
   type AgentMemoryOptions,
@@ -222,17 +222,6 @@ function flakyStore(): AgentMemoryStore & { failing: boolean; opened: number } {
     close: () => store.close(),
   };
   return flaky;
-}
-
-/** Damages the search index of a closed record, and nothing else of it. */
-function breakSearchIndex(botId: string): void {
-  const database = new DatabaseSync(registroPath(root, botId));
-  try {
-    const damaged = database.prepare("UPDATE events_fts_data SET block = ? WHERE id = 10");
-    expect(damaged.run(Buffer.alloc(64, 0xff)).changes).toBe(1);
-  } finally {
-    database.close();
-  }
 }
 
 describe("AgentMemory capture", () => {
@@ -1909,7 +1898,7 @@ describe("AgentMemory lookups", () => {
     memory = memoryOver(store, { onUnavailable });
     for (const id of ["m-1", "m-2"]) memory.message(delivery({ id }));
     await memory.close();
-    breakSearchIndex("chief");
+    breakSearchIndex(registroPath(root, "chief"));
 
     const lookup = (tool: string, args: object, callId: string) =>
       memory.lookup("chief", lookupCall(tool, args, { callId }));
