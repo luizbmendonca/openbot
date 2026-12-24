@@ -5350,9 +5350,18 @@ describe.sequential("AgentService history across providers", () => {
   it("sends the whole transcript to a replaced session also after a restart", async () => {
     const claude = fakeClaudeRuntime();
     const first = await codexAndClaude(claude);
+    const events: AgentEvent[] = [];
+    first.agents.on("event", (event) => events.push(event));
     await first.agents.updateBot({ botId: "chief", model: "claude-opus-5" });
     const onClaude = await first.agents.sendMessage({ botId: "chief", text: "Said on Claude" });
     await waitFor(() => claude.turns.length === 1);
+    // Bastion goes on recording the start of the turn after the provider took it, and clears the
+    // fresh mark there: the session is lost below only once that is over.
+    await waitFor(() =>
+      events.some(
+        (event) => event.type === "conversation" && event.snapshot.activeTurnId === "claude-turn-1",
+      ),
+    );
     await answerOnClaude(first.agents, claude, onClaude.deliveries[0]?.id, "Claude answer");
     // The session was found lost, and Bastion stopped before the new one got a message.
     await first.store.clearThreadId("chief");
