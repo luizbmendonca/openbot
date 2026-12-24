@@ -2641,6 +2641,36 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     }
   });
 
+  it("gives an observer nothing after another sub-agent began and ended", async () => {
+    // Only the hook tells of the observer. The other ends while the observer compacts, or before,
+    // and then the observer's compaction is a long one: with nobody at work it would count as over.
+    for (const ended of ["meanwhile", "before"]) {
+      const { client, hooked, begins, ends, pre, start, own, tells, compacts, asked } =
+        await sessionWithSubs();
+      const at = clock();
+      try {
+        await hooked("observer-1", "watcher");
+        await hooked("sub-1");
+        await begins("sub-1");
+        if (ended === "before") await ends("sub-1");
+        // While nobody else compacts, the agent has its text.
+        expect(await own()).toBe(1);
+        asked.length = 0;
+        await pre();
+        if (ended === "before") at(31);
+        else await ends("sub-1");
+        await compacts();
+        for (let i = 0; i < 2; i += 1) expect(await start()).toBe(0);
+        await tells(null, { compact_result: "success" });
+        expect(asked).toEqual([]);
+        expect(await own()).toBe(1);
+      } finally {
+        vi.restoreAllMocks();
+      }
+      await client.stop();
+    }
+  });
+
   it("gives it nothing either when it begins, and compacts, while the agent compacts", async () => {
     // The agent's hook came before all of it, or comes after what the stream says.
     for (const first of ["hook", "stream"]) {

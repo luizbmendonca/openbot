@@ -575,8 +575,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
    * the others the agent's own is told by the stream alone, which says that the session is
    * compacting (see `ownCompaction`), never for a sub-agent.
    *
-   * `SubagentStart` tells of each sub-agent before its first request, also of an "observer" that
-   * calls no tool, which is in no message of the stream.
+   * `SubagentStart` tells of a sub-agent before its first request, also of an "observer" that calls
+   * no tool, which is in no message of the stream. Neither tells of a person's own hook of type
+   * "agent", a context of its own that compacts too: inside a background sub-agent it is covered
+   * while that one is at work. A background shell or a monitor has no context, and no hook comes.
    *
    * It shows the model a hook's text up to a length, and of a longer one only the start. So the
    * text goes in as many hooks as the longest needs, which it puts together again with line breaks,
@@ -591,7 +593,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       return {};
     };
     const begins: HookCallback = async (input) => {
-      // The agents of a workflow count as the workflow's one task, which alone the stream ends.
+      // The agents of a workflow count as the workflow's one task, which alone the stream ends. The
+      // name alone decides it: a person's agent that is called so is left out too.
       if (input.hook_event_name === "SubagentStart" && input.agent_type !== "workflow-subagent") {
         this.#threads.get(threadId)?.subAgents.add(input.agent_id);
       }
