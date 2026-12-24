@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isMissingSession, isSessionGoneOnRead } from "./agent-service";
+import { isGoneOnResume, isMissingSession, isSessionGoneOnRead } from "./agent-service";
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
 import { BotStore } from "./bot-store";
 import { MailboxStore } from "./mailbox-store";
@@ -134,6 +134,17 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const REQUIRED_MCP =
   "error resuming thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: need: handshaking with MCP server failed: JSON-RPC error: -32001: Session not found";
 
+/** What Codex 0.144, 0.177 and 0.180 say of a session whose file is empty, or lost its first line. */
+const metadataUnread = (id: string, what: string) =>
+  `failed to read thread: thread-store internal error: failed to read session metadata /home/x/.codex/sessions/2026/12/24/rollout-2026-12-24T14-00-00-${id}.jsonl: rollout at /home/x/.codex/sessions/2026/12/24/rollout-2026-12-24T14-00-00-${id}.jsonl ${what}`;
+const emptyFile = (id: string) => metadataUnread(id, "is empty");
+const damagedFile = (id: string) => metadataUnread(id, "does not start with session metadata");
+/** What Copilot 1.0.112 says of a session whose files were removed while it ran. */
+const COPILOT_REMOVED_WHILE_OPEN =
+  "Request session.resume failed with message: session resume failed: Session file is corrupted or incompatible";
+const archived = (id: string) =>
+  `session ${id} is archived. Run \`codex unarchive ${id}\` to unarchive it first.`;
+
 describe("what each provider says of a session it no longer has", () => {
   const ID = "01a2a641-4543-7000";
   const OTHER = "01a2a641-4543-7000-9";
@@ -185,6 +196,38 @@ describe("what each provider says of a session it no longer has", () => {
       expect(isMissingSession(provider, new Error(says), ID)).toBe(false);
     }
   });
+
+  it.each([
+    ["codex", emptyFile(ID)],
+    ["codex", `invalid paginated history lineage for ${ID}: missing source rollout`],
+    ["copilot", COPILOT_REMOVED_WHILE_OPEN],
+  ] as const)("%s, only as the answer to a resume: %s", (provider, says) => {
+    expect(isGoneOnResume(provider, new Error(says), ID)).toBe(true);
+    expect(isMissingSession(provider, new Error(says), ID)).toBe(false);
+    if (says.includes(ID)) {
+      const other = says.replaceAll(ID, OTHER);
+      expect(isGoneOnResume(provider, new Error(other), ID)).toBe(false);
+    }
+    for (const other of ["codex", "claude", "copilot", "gemini", "grok"] as const) {
+      if (other !== provider) expect(isGoneOnResume(other, new Error(says), ID)).toBe(false);
+    }
+  });
+
+  it.each([
+    REQUIRED_MCP,
+    `session ${ID} is archived. Run \`codex unarchive ${ID}\` to unarchive it first.`,
+    // By itself it is also said of a healthy session that something else has just unarchived.
+    `no archived rollout found for thread id ${ID}`,
+    damagedFile(ID),
+    `failed to read thread: thread-store internal error: failed to read session metadata /home/x/rollout-${ID}.jsonl: Is a directory (os error 21)`,
+    "Request session.resume failed with message: session resume failed: Session file is corrupted (line 1: expected value at line 1 column 1)",
+    `Request session.resume failed with message: MCP server "need": ${COPILOT_REMOVED_WHILE_OPEN}`,
+    `${COPILOT_REMOVED_WHILE_OPEN} on MCP server`,
+  ])("a resume keeps the session on every provider: %s", (says) => {
+    for (const provider of ["codex", "claude", "copilot", "gemini", "grok"] as const) {
+      expect(isGoneOnResume(provider, new Error(says), ID)).toBe(false);
+    }
+  });
 });
 
 describe.sequential("a session that its provider refuses to resume", () => {
@@ -212,6 +255,8 @@ describe.sequential("a session that its provider refuses to resume", () => {
   it.each([
     (id: string) => `thread not loaded: ${id}`,
     (id: string) => `invalid paginated history lineage for ${id}: missing source rollout`,
+    (id: string) =>
+      `thread ${id} is not materialized yet; includeTurns is unavailable before first user message`,
   ])("is read on codex without a card, and replaces nothing (%s)", async (says) => {
     const provider = await bench.provider("codex");
     const { lost } = await earlier(provider);
@@ -231,6 +276,200 @@ describe.sequential("a session that its provider refuses to resume", () => {
     expect(threadOf(bastion)).not.toBe(lost);
     expectTranscript((await provider.turnTexts()).at(-1), NEXT);
   });
+
+  it.each([
+    ["whose file is empty", emptyFile],
+    [
+      "whose file was removed while Codex ran",
+      (id: string) => `invalid paginated history lineage for ${id}: missing source rollout`,
+    ],
+  ])("is replaced on codex when it is one %s", async (_, says) => {
+    const provider = await bench.provider("codex");
+    const { lost } = await earlier(provider);
+    refuse(provider, lost, says(lost));
+    const bastion = await bench.start(provider);
+    await bastion.turn("chief", NEXT);
+    expect(threadOf(bastion)).not.toBe(lost);
+    expectTranscript((await provider.turnTexts()).at(-1), NEXT);
+    await bastion.agents.stop();
+    expect((await markers()).at(-1)).toMatchObject({
+      marker: "session_replaced",
+      previousThreadId: lost,
+    });
+  });
+
+  it("is replaced on copilot when its files were removed while Copilot ran", async () => {
+    const provider = await bench.provider("copilot");
+    const { lost } = await earlier(provider);
+    refuse(provider, lost, COPILOT_REMOVED_WHILE_OPEN);
+    const bastion = await bench.start(provider);
+    await bastion.turn("chief", NEXT);
+    expect(threadOf(bastion)).not.toBe(lost);
+    expectTranscript((await provider.turnTexts()).at(-1), NEXT);
+  });
+
+  /** An archived session: what Codex answers to each of its resumes and to its unarchiving. */
+  async function archivedSession(resumes: string[], unarchive: string) {
+    const provider = await bench.provider("codex");
+    const { lost } = await earlier(provider);
+    const asked: string[] = [];
+    answerCodex((method, { threadId }) => {
+      if (threadId !== lost) return undefined;
+      if (method === "thread/unarchive") {
+        asked.push(method);
+        return refused(unarchive.replaceAll("<id>", lost));
+      }
+      if (method !== "thread/resume") return undefined;
+      asked.push(method);
+      const says = resumes.shift();
+      return says === undefined ? undefined : refused(says.replaceAll("<id>", lost));
+    });
+    return { provider, lost, asked, bastion: await bench.start(provider) };
+  }
+  const NOT_ARCHIVED = "no archived rollout found for thread id <id>";
+
+  it("is replaced on codex when it was archived and its archived file is gone", async () => {
+    const says = archived("<id>");
+    const { provider, lost, asked, bastion } = await archivedSession([says, says], NOT_ARCHIVED);
+    await bastion.turn("chief", NEXT);
+    expect(asked).toEqual(["thread/resume", "thread/unarchive", "thread/resume"]);
+    expect(threadOf(bastion)).not.toBe(lost);
+    expectTranscript((await provider.turnTexts()).at(-1), NEXT);
+    expect(bastion.errors()).toEqual([]);
+  });
+
+  it("is kept on codex when something else has just unarchived it", async () => {
+    const { provider, lost, asked, bastion } = await archivedSession(
+      [archived("<id>")],
+      NOT_ARCHIVED,
+    );
+    await bastion.turn("chief", NEXT);
+    expect(asked).toEqual(["thread/resume", "thread/unarchive", "thread/resume"]);
+    expect(threadOf(bastion)).toBe(lost);
+    expect((await provider.turnTexts()).filter((text) => text.endsWith(NEXT))).toHaveLength(1);
+  });
+
+  it.each([
+    [[archived("<id>")], "disk full", 2],
+    [[archived("<id>")], "no archived rollout found for thread id another", 2],
+    [[archived("<id>"), "overloaded"], NOT_ARCHIVED, 3],
+    [[archived("<id>"), "MCP server need: the project is archived"], NOT_ARCHIVED, 3],
+  ])("is kept on codex when it is archived and %j, %s", async (resumes, unarchive, requests) => {
+    const { lost, asked, bastion } = await archivedSession([...resumes], unarchive);
+    await failedMessage(bastion, "Not now");
+    expect(asked).toHaveLength(requests);
+    expect(threadOf(bastion)).toBe(lost);
+    await bastion.turn("chief", NEXT);
+    expect(threadOf(bastion)).toBe(lost);
+  });
+
+  it("is replaced for the next message when it was archived and removed while it was open", async () => {
+    const provider = await bench.provider("codex");
+    const bastion = await bench.start(provider);
+    await bastion.agent("chief");
+    await bastion.turn("chief", FIRST, { answer: ANSWER });
+    const lost = threadOf(bastion);
+    answerCodex((method, { threadId }) => {
+      if (threadId !== lost) return undefined;
+      return refused(
+        method === "thread/unarchive" ? NOT_ARCHIVED.replace("<id>", lost) : archived(lost),
+      );
+    });
+    await failedMessage(bastion, "Refused");
+    await bastion.turn("chief", NEXT);
+    expect(threadOf(bastion)).not.toBe(lost);
+    expectTranscript((await provider.turnTexts()).at(-1), NEXT);
+  });
+
+  /** Codex lost the session, and is held at `during` until `open`. */
+  async function losing(
+    lost: string,
+    during: string,
+  ): Promise<{ reached: () => Promise<void>; open: () => void }> {
+    let reached = false;
+    let open = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const pass = async (at: string) => {
+      if (at !== during || reached) return;
+      reached = true;
+      await gate;
+    };
+    const ask = CodexAppServerClient.prototype.request;
+    vi.spyOn(CodexAppServerClient.prototype, "request").mockImplementation(async function (
+      this: CodexAppServerClient,
+      ...args
+    ) {
+      await pass(args[0]);
+      const { threadId } = (args[1] ?? {}) as { threadId?: string };
+      if (args[0] === "thread/resume" && threadId === lost) return refused(missing.codex(lost));
+      return ask.apply(this, args) as never;
+    });
+    const clear = BotStore.prototype.clearThreadId;
+    vi.spyOn(BotStore.prototype, "clearThreadId").mockImplementation(async function (
+      this: BotStore,
+      id,
+    ) {
+      const cleared = await clear.call(this, id);
+      await pass("clearThreadId");
+      return cleared;
+    });
+    return { reached: () => waitFor(() => reached), open };
+  }
+
+  it.each(["thread/resume", "clearThreadId", "thread/start"])(
+    "is never filed under a provider where the agent has none, when it moves there during %s",
+    async (during) => {
+      const codex = await bench.provider("codex");
+      const claude = await bench.provider("claude");
+      const { lost } = await earlier(codex);
+      const { reached, open } = await losing(lost, during);
+      const bastion = await bench.start(codex, { ...claude.options, ...TRANSCRIPT_ONLY });
+      const sent = await bastion.agents.sendMessage({ botId: "chief", text: NEXT });
+      await reached();
+      await bastion.agents.updateBot({ botId: "chief", model: claude.model });
+      open();
+      await bastion.ended("chief", sent.deliveries[0]?.id);
+      // A session of its own there, not the one Codex lost or has just opened.
+      expect(threadOf(bastion)).toMatch(/^claude-thread/);
+      const told = await claude.turnTexts();
+      expect(told).toHaveLength(1);
+      expectTranscript(told[0], NEXT);
+      expect((await codex.turnTexts()).filter((text) => text.endsWith(NEXT))).toEqual([]);
+      expect(bastion.errors()).toEqual([]);
+    },
+  );
+
+  it.each(["thread/resume", "clearThreadId", "thread/start"])(
+    "ends quietly when its thread is deleted during %s",
+    async (during) => {
+      const rejected: unknown[] = [];
+      const note = (reason: unknown) => rejected.push(reason);
+      process.on("unhandledRejection", note);
+      try {
+        const codex = await bench.provider("codex");
+        const { botId, lost } = await earlier(codex, "thread");
+        const { reached, open } = await losing(lost, during);
+        const bastion = await bench.start(codex);
+        await bastion.agents.sendMessage({ botId, text: NEXT });
+        await reached();
+        const deleted = bastion.agents.deleteThread(botId);
+        await waitFor(() => !bastion.store.find(botId));
+        open();
+        await deleted;
+        const told = bastion.events.length;
+        await pause(150);
+        expect(rejected).toEqual([]);
+        expect(bastion.store.find(botId)).toBeUndefined();
+        expect(bastion.events.slice(told)).toEqual([]);
+        expect((await codex.turnTexts()).filter((text) => text.endsWith(NEXT))).toEqual([]);
+        expect(bastion.errors()).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", note);
+      }
+    },
+  );
 
   it("is told as replaced also when the new one could not be opened at once", async () => {
     const provider = await bench.provider("codex");

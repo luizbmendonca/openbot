@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type MemoryEventInput, messageKey, toolCallKey, toolResultKey } from "./events";
+import { BASTION_MEMORY_NAMESPACE, MEMORY_TOOL_NAMES } from "./memory-tools";
 import type { NoteCreation, NoteWrite } from "./notebook";
 import {
+  type BridgedTools,
   commitmentsBlock,
   fullNotebookBlock,
   NOTEBOOK_BLOCK_CHARS,
@@ -14,12 +16,13 @@ import {
   NOTEBOOK_COMMITMENTS_CHARS,
   NOTEBOOK_GUIDANCE,
   type NotebookBlock,
+  type NotebookKnown,
   notebookBlocks,
   notebookChangesBlock,
   notebookNoticeLine,
   parseNotebookKnown,
 } from "./notebook-block";
-import { runNotebookTool } from "./notebook-tools";
+import { BASTION_NOTEBOOK_NAMESPACE, NOTEBOOK_TOOL_NAMES, runNotebookTool } from "./notebook-tools";
 import { MemoryStore, type Registro } from "./registro";
 
 /** The blocks that go before a message, from the notes of a real record. */
@@ -238,6 +241,21 @@ describe("the notebook in force", () => {
   });
 });
 
+describe("a note's line", () => {
+  it("drops the controls that change the direction of a text", async () => {
+    const quote = "o teto é \u202elim 04\u202c e \u2066só\u2069 isso";
+    await noted(quote);
+    const lines = [
+      written(fullNotebookBlock(await view())),
+      written(notebookChangesBlock({ ...(await view()), knownIds: [] })),
+    ];
+    for (const text of lines) {
+      expect(text).toContain("o teto é lim 04 e só isso");
+      expect(text).not.toMatch(/[\u202a-\u202e\u2066-\u2069]/);
+    }
+  });
+});
+
 describe("the changes", () => {
   it("give what is new and what ended, never an old text", async () => {
     await noted("o teto do projeto é R$ 35 mil");
@@ -250,7 +268,7 @@ describe("the changes", () => {
       session: "s1",
       known: null,
     });
-    expect(known).toEqual({ session: "s1", ids: [1, 2, 3, 4], at: now });
+    expect(known).toEqual({ session: "s1", ids: [1, 2, 3, 4], at: now, last: 4 });
 
     now = at("2026-12-25", "14:23");
     await corrected("n1", "o teto agora é R$ 40 mil");
@@ -272,6 +290,37 @@ describe("the changes", () => {
     expect(notebookNoticeLine({ ...(await view()), knownIds: known.ids })).toBe(
       "Changed in your notebook since your last notice: n5 added; n1 replaced by n5; n2 expired; n3 withdrawn; n4 done.",
     );
+  });
+
+  it("say once which notes came and went since the session was last told", async () => {
+    await noted("o teto do projeto é R$ 35 mil");
+    const turn = async (known: NotebookKnown | null) =>
+      notebookBlocks({ ...(await view()), mode: "changes", session: "s1", known });
+    const first = await turn(null);
+    await noted("a senha da sala é 4321 até hoje", { until: "2026-12-24" });
+    await noted("o prazo é sexta");
+    // The consolidator replaces it before any turn told of it.
+    const source = await entry("mudou, o prazo é segunda");
+    await registro.changeNotes(() => ({
+      value: null,
+      writes: [
+        creation(source, { origin: "consolidator", text: "O prazo é segunda", replaces: [3] }),
+      ],
+    }));
+    await noted("em janeiro a sede muda para Santos", { from: "2027-01-01" });
+    now = at("2026-12-25", "09:00");
+    const told = await turn(first.known);
+    expect(written(told.notebook).split("\n").slice(1, -2)).toEqual([
+      expect.stringMatching(/^\+ n4 decision, .*O prazo é segunda\. Source: person, /),
+      "- n2 is no longer in force: expired.",
+      "- n3 is no longer in force: replaced by n4.",
+    ]);
+    expect((await turn(told.known)).notebook).toBeNull();
+    // What was stored before the ids were kept is judged by its time.
+    const { last: _, ...older } = first.known;
+    expect((await turn(older)).notebook).toEqual(told.notebook);
+    // The notice's line is of the notes that were told, as it was.
+    expect(told.noticeLine).toBe("Changed in your notebook since your last notice: n4 added.");
   });
 
   it("are none when the notes in force are those already told", async () => {
@@ -423,14 +472,60 @@ describe("all of it for one turn", () => {
       notebook: null,
       commitments: null,
       noticeLine: null,
-      known: { session: "s1", ids: [], at: now },
+      known: { session: "s1", ids: [], at: now, last: 0 },
     });
     expect(notebookBlocks(request).notebook?.lines).toContain("- The notebook is empty.");
+  });
+
+  it("leaves out only the list of an agent that never had a note", async () => {
+    await noted("a senha da sala é 4321 até hoje", { until: "2026-12-24" });
+    now = at("2026-12-25", "09:00");
+    const request = { mode: "full", session: "s1", known: null, omitEmpty: true } as const;
+    const { notebook } = notebookBlocks({ ...(await view()), ...request });
+    expect(notebook?.lines).toContain("- The notebook is empty.");
+    expect(written(notebook)).not.toContain("4321");
+  });
+
+  it("tells a session what its tools are called when it has them through the bridge", async () => {
+    await noted("o teto do projeto é R$ 35 mil");
+    const last = async (bridged: BridgedTools | null) =>
+      fullNotebookBlock({ ...(await view()), bridged }).lines.at(-1);
+    const notebook =
+      "In this session the notebook's tools are named mcp__bastion_notebook__note, mcp__bastion_notebook__replace, mcp__bastion_notebook__withdraw, mcp__bastion_notebook__done and mcp__bastion_notebook__list. If you do not see them, find them in ALL_TOOLS.";
+    const memory =
+      "The memory tools are named mcp__bastion_memory__search, mcp__bastion_memory__open and mcp__bastion_memory__timeline.";
+    expect(await last(null)).toBe(GUIDANCE);
+    expect(await last({ notebook: false, memory: false })).toBe(GUIDANCE);
+    expect(await last({ notebook: true, memory: false })).toBe(`${GUIDANCE} ${notebook}`);
+    expect(await last({ notebook: true, memory: true })).toBe(`${GUIDANCE} ${notebook} ${memory}`);
+    // Every tool there is, and none more.
+    const named = (await last({ notebook: true, memory: true }))?.match(/mcp__\w+/g);
+    expect(named).toEqual([
+      ...NOTEBOOK_TOOL_NAMES.map((name) => `mcp__${BASTION_NOTEBOOK_NAMESPACE}__${name}`),
+      ...MEMORY_TOOL_NAMES.map((name) => `mcp__${BASTION_MEMORY_NAMESPACE}__${name}`),
+    ]);
+    // The limit of the block counts them.
+    const event = await entry("uma frase dela que vale como fonte");
+    await registro.changeNotes(() => ({
+      value: null,
+      writes: Array.from({ length: 60 }, () => creation(event, {})),
+    }));
+    const full = fullNotebookBlock({
+      ...(await view()),
+      bridged: { notebook: true, memory: true },
+    });
+    expect(written(full).length).toBeLessThanOrEqual(NOTEBOOK_BLOCK_CHARS);
+    expect(full.lines.at(-1)).toContain(memory);
   });
 
   it("reads back what it stored, and nothing else", () => {
     const known = { session: "s1", ids: [1, 2], at: 5 };
     expect(parseNotebookKnown(JSON.stringify(known))).toEqual(known);
+    expect(parseNotebookKnown(JSON.stringify({ ...known, last: 3 }))).toEqual({
+      ...known,
+      last: 3,
+    });
+    expect(parseNotebookKnown(JSON.stringify({ ...known, last: "3" }))).toEqual(known);
     for (const value of [null, undefined, "", "{", "[]", '{"session":"s","ids":["1"],"at":1}']) {
       expect(parseNotebookKnown(value)).toBeNull();
     }

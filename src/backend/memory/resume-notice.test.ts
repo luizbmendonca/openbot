@@ -413,6 +413,21 @@ describe("the actions that are not listed", () => {
   });
 });
 
+describe("earlier actions that were not counted to the end", () => {
+  const none = { count: 0, unknown: 0, more: true };
+  const line = "- Earlier actions may not be listed here: bastion_memory.timeline shows them.";
+
+  it("are not given a number when none was found", () => {
+    expect(actions(notice({ earlier: none }))).toEqual([line]);
+    const [listed, ...rest] = actions(notice({ earlier: none, tools: did("act", "a", "ok") }));
+    expect(listed).toContain(" act a -> done");
+    expect(rest).toEqual([line]);
+    expect(actions(notice({ earlier: { count: 3, unknown: 0, more: true } }))).toEqual([
+      "- More than 3 more actions are not listed here: bastion_memory.timeline shows them.",
+    ]);
+  });
+});
+
 describe("what was left", () => {
   it("says only facts, in order", () => {
     const plan = JSON.stringify({
@@ -638,10 +653,52 @@ describe("reading the record", () => {
     ]);
     const { facts, text } = await told();
     expect(facts.earlier).toEqual({ count: 4, unknown: 2, more: false });
+    // Whole and true before the count: what it says of the earlier actions needs no number.
+    let ready: typeof facts | null = null;
+    await readResumeFacts(registro, facts.markers, null, Date.now, undefined, (early) => {
+      ready = early;
+    });
+    expect(ready).toEqual({ ...facts, earlier: { count: 0, unknown: 0, more: true } });
     expect(actions(text)).toEqual([
       "- 4 more actions are not listed here, 2 with an unknown result: bastion_memory.timeline shows them.",
     ]);
   });
+
+  it("gives the last event of each bounded walk once, and what came after one, not later", async () => {
+    // One message at every place around where a read of 5,000 events ends, the clock far ahead for
+    // the first half of them.
+    const places = [1, 2, 4_999, 5_000, 5_001, 5_002, 9_999, 10_000, 10_001, 10_002];
+    const at = (id: number) => AT + (id < 6_000 ? 10 * DAY : 0) + id;
+    await registro.appendMany(
+      Array.from({ length: 10_002 }, (_, index) => index + 1).map((id) =>
+        places.includes(id)
+          ? asked(`m${id}`, at(id))
+          : entry("tool_call", "x", { tool: "shell", at: at(id) }),
+      ),
+    );
+    for (const before of [null, 5_002, 10_001]) {
+      for (const after of [null, 1, 5_000, 5_001, 9_999]) {
+        const got: number[] = [];
+        let next = before === null ? null : { id: before, at: 0 };
+        do {
+          const page = await registro.recentEvents({
+            kinds: ["message"],
+            limit: 100,
+            headChars: 0,
+            before: next,
+            after: after === null ? null : { id: after, at: at(after) },
+            order: "recorded",
+          });
+          got.push(...page.events.map(({ id }) => id));
+          next = page.next;
+        } while (next);
+        const wanted = places.filter(
+          (id) => (before === null || id < before) && (after === null || id > after),
+        );
+        expect(got, `${before} ${after}`).toEqual(wanted.reverse());
+      }
+    }
+  }, 30_000);
 });
 
 describe("a read that is not awaited any more", () => {
@@ -683,6 +740,36 @@ describe("a read that is not awaited any more", () => {
     expect(requests(notice(facts))).toEqual([
       "- none found in the recent record: bastion_memory.search looks further back.",
     ]);
+  });
+
+  it("spends a part of its second on each search, and says what it did not look through", async () => {
+    // Each page takes 100 ms, as one of a large record on a cold disk.
+    const reader = endless();
+    const now = () => reader.reads * 100;
+    const asked: number[] = [];
+    const read = reader.recentEvents as ResumeNoticeReader["recentEvents"];
+    reader.recentEvents = (async (query: Parameters<typeof read>[0]) => {
+      if (query?.actors?.join() === "person") asked.push(now());
+      return read(query);
+    }) as typeof reader.recentEvents;
+    let readyAt = 0;
+    const facts = await readResumeFacts(reader, [], null, now, undefined, () => {
+      readyAt = now();
+    });
+    expect(asked).toEqual([0, 100, 200, 300, 400]);
+    expect(readyAt).toBeLessThanOrEqual(800);
+    expect(facts).toMatchObject({ olderUnread: true, earlier: { count: 0, more: true } });
+  });
+
+  it("lists the requests that were found in time", async () => {
+    const reader = endless();
+    const read = reader.recentEvents;
+    reader.recentEvents = async () => ({
+      ...(await read()),
+      events: reader.reads === 2 ? ([said("The job")] as never) : [],
+    });
+    const facts = await readResumeFacts(reader, [], null, () => reader.reads * 100);
+    expect(requests(notice(facts))).toEqual([expect.stringMatching(/ \(#\d+\): "The job"$/)]);
   });
 
   it("ends with its own error before the next page, wherever it is, and reads nothing more", async () => {

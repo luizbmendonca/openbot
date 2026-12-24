@@ -35,7 +35,7 @@ import { BASTION_NOTEBOOK_NAMESPACE, NOTEBOOK_TOOL_NAMES } from "./notebook-tool
  */
 
 /** The providers whose adapters recognise every one of Bastion's own tools by its exact name. */
-const NAMING_PROVIDERS = new Set(["codex", "claude", "copilot"]);
+export const NAMING_PROVIDERS: ReadonlySet<string> = new Set(["codex", "claude", "copilot"]);
 
 /** How long an ACP call or result waits for a Bastion call it may be a copy of. */
 export const NATIVE_TOOL_GRACE_MS = 1_000;

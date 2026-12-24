@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { access, readFile, rm } from "node:fs/promises";
+import { access, open, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +15,7 @@ import type { AgentServiceOptions, MemoryObservation } from "./agent-service";
 import { CodexAppServerClient } from "./app-server-client";
 import { registroPath } from "./memory";
 import {
+  MEMORY_HEAD_UNREAD_TEXT,
   MEMORY_UNAVAILABLE_CODE,
   NOTEBOOK_KNOWN_META_KEY,
   NOTEBOOK_STANDING_INSTRUCTIONS,
@@ -468,6 +469,22 @@ describe.sequential("the notebook", () => {
     expect(blocks(await lastSent(provider))).toEqual(["clock"]);
   });
 
+  it("tells of a note that came and went before any turn was told of it, once", async () => {
+    const provider = await bench.provider("codex");
+    const bastion = await start(provider);
+    await bastion.agent("chief");
+    await bastion.turn("chief", REMEMBER, {
+      calls: [note("O teto do projeto é R$ 35 mil", REMEMBER, { until: "2026-12-24" })],
+    });
+    later(DAY);
+    await bastion.turn("chief", "Qual o teto?");
+    expect(block(await lastSent(provider), "notebook changes")).toContain(
+      "\n- n1 is no longer in force: expired.\n",
+    );
+    await bastion.turn("chief", "Obrigada");
+    expect(blocks(await lastSent(provider))).toEqual(["clock"]);
+  });
+
   it("tells of a note that expired with nobody speaking, and of one whose day came", async () => {
     const provider = await bench.provider("claude");
     const bastion = await start(provider);
@@ -780,6 +797,37 @@ describe.sequential("each part of the head fails alone", () => {
     expect(blocks(await lastSent(provider))[1]).toBe("resume notice");
   });
 
+  it("tells her once that a damaged record is not read, though each message is written", async () => {
+    const provider = await bench.provider("claude");
+    let bastion = await start(provider);
+    await bastion.agent("chief");
+    for (let index = 0; index < 60; index += 1) {
+      await bastion.turn("chief", `Mensagem ${index} ${"palavra ".repeat(150)}`);
+    }
+    await bastion.agents.stop();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const path = registroPath(bench.userData, "chief");
+    const db = new DatabaseSync(path);
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const size = Number(db.prepare("PRAGMA page_size").get()?.page_size);
+    const leaves = db
+      .prepare(
+        "SELECT pageno FROM dbstat WHERE name = 'events' AND pagetype = 'leaf' ORDER BY pageno",
+      )
+      .all();
+    db.close();
+    const file = await open(path, "r+");
+    await file.write(Buffer.alloc(size, 0xff), 0, size, (Number(leaves.at(-6)?.pageno) - 1) * size);
+    await file.close();
+    later();
+    bastion = await start(provider);
+    for (let index = 0; index < 5; index += 1) await bastion.turn("chief", `Depois ${index}`);
+    expect(warnings(bastion)).toEqual([
+      "Bastion could not read its memory of this conversation. The conversation continues; the agent may be missing its notes and what happened before.",
+    ]);
+    expect(warnings(bastion)).toEqual([MEMORY_HEAD_UNREAD_TEXT]);
+  }, 30_000);
+
   it("never holds a turn for a notebook that hangs", async () => {
     const provider = await bench.provider("claude");
     let bastion = await start(provider);
@@ -859,6 +907,35 @@ describe.sequential("a Codex session older than the notebook", () => {
     },
   );
 
+  it.each([
+    ["the notebook's", PHASE_01, {}, "notebook", ["bastion_notebook"]],
+    ["both servers'", BEFORE_MEMORY, {}, "notebook", ["bastion_notebook", "bastion_memory"]],
+    [
+      "the memory tools'",
+      BEFORE_MEMORY,
+      { memory: { notebook: false } },
+      "resume notice",
+      ["bastion_memory"],
+    ],
+  ] as const)(
+    "is told %s names as the bridge gives them, where it is told of the tools",
+    async (_, before, more, where, servers) => {
+      const codex = await bench.provider("codex");
+      await olderSession(codex, before);
+      const bastion = await start(codex, more);
+      await bastion.turn("chief", "Bom dia");
+      const text = await lastSent(codex);
+      const names = servers.flatMap((server) =>
+        (server === "bastion_memory" ? SEARCH_TOOLS : TOOLS).map(
+          (tool) => `mcp__${server}__${tool}`,
+        ),
+      );
+      expect(text.match(/mcp__\w+/g)).toEqual(names);
+      expect(block(text, where)?.match(/mcp__\w+/g)).toEqual(names);
+      expect(text.split("find them in ALL_TOOLS.")).toHaveLength(2);
+    },
+  );
+
   it("has its own and no bridge when it was started with it, new and at every resume", async () => {
     const codex = await bench.provider("codex");
     const register = vi.spyOn(LoopbackMcpBridge.prototype, "register");
@@ -876,6 +953,7 @@ describe.sequential("a Codex session older than the notebook", () => {
     expect(listed?.text).toContain("n1 decision");
     expect(none?.text).toBe("unsupported call: mcp__bastion_notebooknote");
     expect(await givenServers()).toEqual([{}]);
+    expect((await codex.turnTexts()).join()).not.toMatch(/mcp__|ALL_TOOLS/);
     expect(register).not.toHaveBeenCalled();
   });
 
@@ -994,6 +1072,7 @@ describe.sequential("when the bridge cannot give the notebook", () => {
       "Bastion could not give this agent its notebook right now. The conversation continues; the agent may not be able to note what you ask it to remember.",
     );
     expect(JSON.stringify([warned.mock.calls, bastion.events])).not.toContain("PRIVATE-DETAIL");
+    expect(await lastSent(codex)).not.toContain("mcp__");
   });
 
   it.each([
@@ -1022,7 +1101,16 @@ describe.sequential("when the bridge cannot give the notebook", () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 1_200));
     expect(warnings(bastion)).toEqual([MEMORY_WARNING]);
+    // Tools the session does not have are not named to it, until it has them again.
+    const listAfterCompaction = async (id: string) => {
+      await bastion.turn("chief", `Antes ${id}`, { calls: codex.compaction(id) });
+      await bastion.turn("chief", `Depois ${id}`);
+      return block(await lastSent(codex), "notebook");
+    };
+    expect(await listAfterCompaction("c-1")).toContain("- The notebook is empty.");
+    expect(await lastSent(codex)).not.toContain("mcp__");
     for (const name of order) say(name, "ready");
+    expect(await listAfterCompaction("c-2")).toContain("mcp__bastion_memory__timeline");
     say("bastion_notebook", "failed");
     await waitFor(() => warnings(bastion).length === 2);
     expect(warnings(bastion)[1]).toBe(NOTEBOOK_UNAVAILABLE_TEXT);
@@ -1030,6 +1118,24 @@ describe.sequential("when the bridge cannot give the notebook", () => {
     await new Promise((resolve) => setTimeout(resolve, 1_200));
     expect(warnings(bastion)).toHaveLength(2);
     expect(JSON.stringify(bastion.events)).not.toContain("PRIVATE-DETAIL");
+  });
+
+  it("says nothing when Codex reaches the notebook within the second after all", async () => {
+    const codex = await bench.provider("codex");
+    const threadId = await olderSession(codex, BEFORE_MEMORY);
+    const request = vi.spyOn(CodexAppServerClient.prototype, "request");
+    const bastion = await start(codex);
+    await bastion.turn("chief", "Siga");
+    await waitFor(async () => (await codex.sessions()).at(-1)?.notebookTools.length === 5);
+    for (const status of ["failed", "ready"]) {
+      (request.mock.contexts.at(-1) as CodexAppServerClient).emit("notification", {
+        method: "mcpServer/startupStatus/updated",
+        params: { threadId, name: "bastion_notebook", status },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(warnings(bastion)).toEqual([]);
   });
 
   it("resumes once without any server when Codex refuses the setting", async () => {
@@ -1046,6 +1152,8 @@ describe.sequential("when the bridge cannot give the notebook", () => {
       [],
     ]);
     expect(warnings(bastion)).toEqual([NOTEBOOK_UNAVAILABLE_TEXT]);
+    // Nothing is named that the session does not have.
+    expect(await lastSent(codex)).not.toContain("mcp__");
   });
 });
 

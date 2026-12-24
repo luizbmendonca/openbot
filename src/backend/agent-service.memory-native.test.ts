@@ -540,10 +540,10 @@ describe.sequential("AgentService native tools in memory", () => {
         ({ kind }) => kind === "tool_call",
       );
       expect(calls.map(({ callId, meta }) => [callId, meta]).sort()).toEqual([
-        ["m-1", { native: true, kind: "edit" }],
-        ["m-2", { native: true, kind: "edit" }],
+        ["m-1", { native: true, kind: "edit", input: "arguments" }],
+        ["m-2", { native: true, kind: "edit", input: "arguments" }],
         ["m-3", { native: true, kind: "read", input: "description" }],
-        ["m-4", { native: true }],
+        ["m-4", { native: true, input: "arguments" }],
       ]);
     });
 

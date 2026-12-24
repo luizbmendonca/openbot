@@ -60,9 +60,11 @@ import {
   type MemoryToolOutcome,
   runMemoryTool,
 } from "./memory-tools";
-import { type CapturedNativeTool, NativeToolCapture } from "./native-capture";
+import { type CapturedNativeTool, NAMING_PROVIDERS, NativeToolCapture } from "./native-capture";
 import { nativeToolInputText, nativeToolItems } from "./native-tools";
 import {
+  type BridgedTools,
+  bridgedToolNames,
   NOTEBOOK_GUIDANCE,
   type NotebookBlock,
   type NotebookKnown,
@@ -86,6 +88,7 @@ import {
 import {
   type LastTurn,
   pendingMarkers,
+  type ResumeFacts,
   ResumeReadStopped,
   readResumeFacts,
   resumeNotice,
@@ -113,11 +116,17 @@ import type { MemoryWorkSettings, MemoryWorkStore, MemoryWorkView } from "./work
  * agent is idle.
  */
 
-/** The code of the error event that says an agent's memory record cannot be written. */
+/** The code of the error event that says an agent's memory record cannot be written, or read. */
 export const MEMORY_UNAVAILABLE_CODE = "memory_unavailable";
 /** Its text: always the same, with nothing of the conversation or of the failure in it. */
 export const MEMORY_UNAVAILABLE_TEXT =
   "Bastion could not record this conversation in memory. The conversation continues; what is said now may not be searchable later.";
+/**
+ * The text of the same event when what goes before a message could not be read from the record,
+ * which is still written.
+ */
+export const MEMORY_HEAD_UNREAD_TEXT =
+  "Bastion could not read its memory of this conversation. The conversation continues; the agent may be missing its notes and what happened before.";
 /**
  * The text of the same event when only the memory tools cannot be given to the agent's session:
  * the conversation is still recorded.
@@ -249,8 +258,12 @@ export interface AgentMemoryStore {
 export interface AgentMemoryOptions {
   /** The provider an agent is on, or null when there is no such agent: nothing is recorded then. */
   providerOf: (botId: string) => string | null;
-  /** Called once per failure episode of an agent, at its first write that fails. */
-  onUnavailable: (botId: string) => void;
+  /**
+   * Called once per failure episode of an agent. `record`: its record cannot be written, or a
+   * lookup could not read it. `head`: the record is there, and what goes before a message could not
+   * be read from it; the two kinds of episode are apart.
+   */
+  onUnavailable: (botId: string, what: "record" | "head") => void;
   /**
    * The events of what Bastion already holds of an agent's conversation (see `historyEvents`),
    * read when its record is opened and the import is not over. Called with the time of the import
@@ -334,6 +347,8 @@ export interface TurnHeadRequest {
   waiting: number;
   /** The provider's thread the turn goes to; null when it has none yet. */
   session: string | null;
+  /** Which of Bastion's tools that session has through the bridge; absent when it has none so. */
+  bridged?: BridgedTools | null;
   /** For a turn that is thrown away: nothing is recorded, and there is nothing to settle. */
   probe?: boolean;
 }
@@ -442,6 +457,8 @@ interface RunStart {
   firstSaid: string | null;
   /** The record was asked and, when it held a conversation, marked. */
   over: boolean;
+  /** The record could not say whether it held one: the head of the turn then lacks that. */
+  unread?: boolean;
 }
 
 function hasWork(lane: Lane): boolean {
@@ -572,8 +589,13 @@ function nativeToolEvent({
       meta: {
         native: true,
         ...(kind ? { kind } : {}),
-        // What the notice reads a kind from is then the adapter's words, not an argument's.
-        ...(described ? { input: "description" } : {}),
+        // For an ACP agent, whose words the recorded input is: the notice reads a kind from the
+        // adapter's, never from the tool's own arguments.
+        ...(described
+          ? { input: "description" }
+          : NAMING_PROVIDERS.has(stamp.provider)
+            ? {}
+            : { input: "arguments" }),
       },
     };
   }
@@ -827,7 +849,7 @@ function waitOf(value: unknown, fallback: number): number {
 export class AgentMemory {
   readonly #store: AgentMemoryStore;
   readonly #providerOf: (botId: string) => string | null;
-  readonly #onUnavailable: (botId: string) => void;
+  readonly #onUnavailable: AgentMemoryOptions["onUnavailable"];
   readonly #onLookupsRead: ((botId: string) => void) | null;
   readonly #history: ((botId: string, now: number) => MemoryEventInput[]) | null;
   readonly #now: () => number;
@@ -857,6 +879,12 @@ export class AgentMemory {
   readonly #receipts = new Map<string, { deliveryId: string; receipt: TurnHeadReceipt }>();
   /** The agents whose notebook could not be read for their latest turn: the log says it once. */
   readonly #notebooksUnread = new Set<string>();
+  /**
+   * The agents whose record could not be read for the head of a turn, since the last head that was
+   * read whole: the person was told. Apart from the state of failed writes, which a turn's own
+   * messages end each time they are written.
+   */
+  readonly #headsUnread = new Set<string>();
   /** What upkeep reads and writes each agent's record through. */
   readonly #workRecords = new Map<string, MemoryWorkRegistro>();
   /** Per agent, what gives up the steps of upkeep that wait for its record. */
@@ -1267,7 +1295,8 @@ export class AgentMemory {
           });
           resolve(composed === true);
         } catch (error) {
-          this.#unread(id, lane, error);
+          // The record could not be opened: nothing is written either.
+          this.#unwritten(id, lane, error);
           resolve(false);
         }
       });
@@ -1308,13 +1337,15 @@ export class AgentMemory {
       try {
         await this.#withRecord(id, lane, async (registro) => {
           if (status !== "completed") {
-            const [produced] = await registro.events({
-              turnId,
-              kinds: ["answer", "tool_call"],
-              limit: 1,
-              withoutText: true,
-            });
-            if (!produced) return;
+            const produced = await registro
+              .events({ turnId, kinds: ["answer", "tool_call"], limit: 1, withoutText: true })
+              .catch((error) => {
+                if (isClosed(error)) throw error;
+                // Nothing is lost: the next turn is told again.
+                console.warn(`Turn head not settled (${failureCode(error)}).`);
+                return [];
+              });
+            if (!produced.length) return;
           }
           // First: were the notice settled alone, the notes that came with it would seem known.
           if (known !== undefined) {
@@ -1325,7 +1356,7 @@ export class AgentMemory {
           if (noticeTo > told) await registro.setMeta(RESUME_NOTICE_META_KEY, String(noticeTo));
         });
       } catch (error) {
-        this.#unread(id, lane, error);
+        this.#unwritten(id, lane, error);
       }
     });
   }
@@ -1442,6 +1473,7 @@ export class AgentMemory {
       this.#firstSaid.delete(botId);
       this.#receipts.delete(botId);
       this.#notebooksUnread.delete(botId);
+      this.#headsUnread.delete(botId);
       this.#plans.delete(botId);
       this.#workRecords.delete(botId);
       for (const giveUp of this.#workSteps.get(botId) ?? []) giveUp();
@@ -1832,7 +1864,7 @@ export class AgentMemory {
     if (lane.told) return;
     try {
       console.warn(`Memory record unavailable (${failureCode(error)}).`);
-      this.#onUnavailable(botId);
+      this.#onUnavailable(botId, "record");
     } catch {
       // Telling about a failure never fails a turn.
     }
@@ -1855,11 +1887,31 @@ export class AgentMemory {
     }
   }
 
-  /** What a turn needs of the record could not be read or kept. */
-  #unread(botId: string, lane: Lane, error: unknown): void {
+  /** The record could not be opened for a turn, or what a turn was told could not be kept there. */
+  #unwritten(botId: string, lane: Lane, error: unknown): void {
     if (error instanceof MemoryUnavailableError) this.#failed(botId, lane, error);
     // Not the record's fault: the person has nothing to do about it.
     else console.warn(`Resume notice not written (${failureCode(error)}).`);
+  }
+
+  /**
+   * What goes before a message could not be read from a record that is open: the first of an episode
+   * tells the person, and only a head that was read whole ends the episode.
+   */
+  #headUnread(botId: string, lane: Lane, error: unknown): void {
+    if (lane.forgotten || this.#headsUnread.has(botId)) return;
+    if (!(error instanceof MemoryUnavailableError)) {
+      // Not the record's fault: the person has nothing to do about it.
+      console.warn(`Resume notice not written (${failureCode(error)}).`);
+      return;
+    }
+    this.#headsUnread.add(botId);
+    try {
+      console.warn(`Memory record not read for a turn (${failureCode(error)}).`);
+      this.#onUnavailable(botId, "head");
+    } catch {
+      // Telling about a failure never fails a turn.
+    }
   }
 
   /** Marks the restart an agent's first turn of this run follows, if it follows one. */
@@ -1867,7 +1919,17 @@ export class AgentMemory {
     lane.restart = null;
     try {
       const marked = await this.#withRecord(botId, lane, async (registro) => {
-        const marker = await this.#restartMarker(registro, botId, run);
+        let marker: MemoryEventInput | null;
+        try {
+          marker = await this.#restartMarker(registro, botId, run);
+          run.unread = false;
+        } catch (error) {
+          if (isClosed(error)) throw error;
+          // The next turn of the agent asks again.
+          run.unread = true;
+          this.#headUnread(botId, lane, error);
+          return false;
+        }
         if (marker) await this.#append(registro, lane, marker);
         return true;
       });
@@ -1911,6 +1973,8 @@ export class AgentMemory {
         kinds: ["message", "answer", "tool_call", "tool_result"],
         limit: 100,
         headChars: 0,
+        // By the order of recording: a clock that ran ahead and was put right names no later time.
+        order: "recorded",
         before,
       });
       lastAt = read.events.find((event) => first === null || event.id < first)?.at ?? null;
@@ -1940,6 +2004,12 @@ export class AgentMemory {
     stop: () => boolean,
   ): Promise<void> {
     let markers: MemoryEventPart[] | null = null;
+    // Until a part of it cannot be read, the restart of this run included.
+    let whole = this.#runs.get(botId)?.unread !== true;
+    const unread = (error: unknown) => {
+      whole = false;
+      this.#headUnread(botId, lane, error);
+    };
     try {
       const told = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
       markers = await pendingMarkers(registro, told, stop);
@@ -1951,7 +2021,7 @@ export class AgentMemory {
       if (isClosed(error)) throw error;
       // The turn left while the record was being read: that is not a record that cannot be read.
       if (error instanceof ResumeReadStopped) return;
-      this.#unread(botId, lane, error);
+      unread(error);
     }
     if (stop()) return;
     // Interruptions that could not be read may be there: the notes then go whole.
@@ -1972,12 +2042,18 @@ export class AgentMemory {
           session,
           known: told,
           claude: this.#providerOf(botId) === "claude",
+          bridged: request.bridged,
           omitEmpty: !interrupted && told === null,
         });
         head.notebook = wholeBlock(blocks.notebook);
         head.commitments = wholeBlock(blocks.commitments);
         notebookChanges = blocks.noticeLine;
-        if (told?.session !== session || !sameIds(told.ids, blocks.known.ids)) {
+        // Also when only notes that came and went since are told: they are told once.
+        if (
+          told?.session !== session ||
+          blocks.notebook !== null ||
+          !sameIds(told.ids, blocks.known.ids)
+        ) {
           known = blocks.known;
         }
         this.#notebooksUnread.delete(botId);
@@ -1985,6 +2061,7 @@ export class AgentMemory {
         if (isClosed(error)) throw error;
         // Whatever says that the notebook works: the turn goes without it.
         if (interrupted) known = null;
+        whole = false;
         this.#notebookUnread(botId, error);
       }
     }
@@ -1995,23 +2072,32 @@ export class AgentMemory {
     const interruptions = markers?.length ? Math.max(...markers.map((marker) => marker.id)) : null;
     // Without a notice, an interruption is told by the whole list of notes.
     settles(this.#notice || head.notebook === null ? null : interruptions);
-    if (!this.#notice || !markers?.length) return;
-    try {
-      const facts = await readResumeFacts(registro, markers, request.lastTurn, undefined, stop);
-      if (stop()) return;
-      head.notice = resumeNotice({
-        ...facts,
-        timeZone: this.#timeZone,
-        lastTurn: request.lastTurn,
-        waiting: request.waiting,
-        notebookChanges,
-      });
-      settles(interruptions);
-    } catch (error) {
-      if (isClosed(error)) throw error;
-      if (error instanceof ResumeReadStopped) return;
-      this.#unread(botId, lane, error);
+    if (this.#notice && markers?.length) {
+      // The whole list of notes names the tools; without it, only the notice can.
+      const memory = request.bridged?.memory === true && head.notebook === null;
+      const toolNames = bridgedToolNames({ notebook: false, memory });
+      const write = (facts: ResumeFacts) => {
+        if (stop()) return;
+        head.notice = resumeNotice({
+          ...facts,
+          timeZone: this.#timeZone,
+          lastTurn: request.lastTurn,
+          waiting: request.waiting,
+          notebookChanges,
+          toolNames,
+        });
+        settles(interruptions);
+      };
+      try {
+        // Written as soon as only the count of older actions is missing, then again with it.
+        write(await readResumeFacts(registro, markers, request.lastTurn, undefined, stop, write));
+      } catch (error) {
+        if (isClosed(error)) throw error;
+        if (error instanceof ResumeReadStopped) return;
+        unread(error);
+      }
     }
+    if (whole && !stop()) this.#headsUnread.delete(botId);
   }
 
   /** The notebook alone cannot be read: nothing the person can do about, so only the log says it. */
@@ -2237,7 +2323,7 @@ export class AgentMemory {
     lane.told = true;
     try {
       console.warn(`Memory record unavailable (${code}).`);
-      this.#onUnavailable(botId);
+      this.#onUnavailable(botId, "record");
     } catch {
       // Telling about a failure never fails a turn.
     }

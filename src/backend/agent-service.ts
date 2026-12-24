@@ -145,6 +145,7 @@ import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import { MemoryStore } from "./memory";
 import {
   AgentMemory,
+  MEMORY_HEAD_UNREAD_TEXT,
   MEMORY_SEARCH_UNAVAILABLE_TEXT,
   MEMORY_STANDING_INSTRUCTIONS,
   MEMORY_UNAVAILABLE_CODE,
@@ -173,6 +174,7 @@ import {
   isMemoryToolCall,
   MEMORY_TOOL_UNAVAILABLE_TEXT,
 } from "./memory/memory-tools";
+import type { BridgedTools } from "./memory/notebook-block";
 import {
   BASTION_NOTEBOOK_DYNAMIC_TOOLS,
   BASTION_NOTEBOOK_NAMESPACE,
@@ -933,8 +935,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         const bot = this.#store.find(botId);
         return bot ? providerForBot(bot) : null;
       },
-      onUnavailable: (botId) =>
-        this.#emitError(MEMORY_UNAVAILABLE_CODE, MEMORY_UNAVAILABLE_TEXT, botId),
+      onUnavailable: (botId, what) =>
+        this.#emitError(
+          MEMORY_UNAVAILABLE_CODE,
+          what === "head" ? MEMORY_HEAD_UNREAD_TEXT : MEMORY_UNAVAILABLE_TEXT,
+          botId,
+        ),
       history: (botId, now) => this.#memoryHistory(botId, now),
       now: this.#clock,
       timeZone: this.#timeZone,
@@ -3815,8 +3821,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
   }
 
+  /**
+   * Opens the agent's session on this client. A refusal that only here means that the session is
+   * gone becomes a `SessionGoneError`, which `isMissingSession` knows wherever it arrives.
+   */
   async #resumeThread(bot: BotSummary, client: AgentClient): Promise<void> {
     if (!bot.threadId) return;
+    const { threadId } = bot;
     const memoryServers = await this.#memoryServers(bot, client);
     const withoutServers = {
       threadId: bot.threadId,
@@ -3850,13 +3861,30 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }
     };
 
+    const unarchive = async (): Promise<unknown> => {
+      try {
+        await client.request("thread/unarchive", { threadId });
+      } catch (error) {
+        if (!isArchiveGoneError(error, threadId)) throw error;
+        // Its archived file is not there: it was deleted, or something else has just unarchived a
+        // healthy session. Only a second resume tells the two apart.
+        return resume().catch((again) => {
+          const archived =
+            isArchivedThreadError(again) && again.message.startsWith(`session ${threadId} is `);
+          throw archived ? new SessionGoneError(error) : again;
+        });
+      }
+      return resume();
+    };
+
     let answer: unknown;
     try {
-      answer = await resume();
+      answer = await resume().catch((error) => {
+        if (client.provider !== "codex" || !isArchivedThreadError(error)) throw error;
+        return unarchive();
+      });
     } catch (error) {
-      if (client.provider !== "codex" || !isArchivedThreadError(error)) throw error;
-      await client.request("thread/unarchive", { threadId: bot.threadId });
-      answer = await resume();
+      throw isGoneOnResume(client.provider, error, threadId) ? new SessionGoneError(error) : error;
     }
     this.#loadedThreads.add(bot.threadId);
     // An ACP agent that lost the session goes on in a new one under the same thread id. The marker
@@ -4472,6 +4500,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         "failed",
         error instanceof Error ? error.message : String(error),
       );
+      // The thread was deleted while its session was being opened: nothing is told of it any more.
+      if (!ended && !this.#store.find(delivery.recipientBotId)) return;
       this.#emitQueue(delivery.recipientBotId);
       // Already ended by Stop or delete: that was its one result.
       if (!ended) return;
@@ -4550,6 +4580,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         : null,
       waiting: others.filter((delivery) => delivery.status === "queued").length,
       session,
+      bridged: session === null ? null : this.#bridgedTools(session),
+    };
+  }
+
+  /** The tools a session has through the bridge, without those that Codex could not get there. */
+  #bridgedTools(threadId: string): BridgedTools | null {
+    const given = this.#routedNamespaces(threadId).filter(
+      (namespace) => !this.#memoryRoutesFailed.has(routeKey(namespace, threadId)),
+    );
+    if (!given.length) return null;
+    return {
+      notebook: given.includes(BASTION_NOTEBOOK_NAMESPACE),
+      memory: given.includes(BASTION_MEMORY_NAMESPACE),
     };
   }
 
@@ -4791,10 +4834,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     error: string | null = null,
   ): Promise<boolean> {
     const before = this.#mailbox.getDelivery(deliveryId)?.delivery;
+    // Its thread was deleted meanwhile, and with it all it had: nothing is left to end.
+    if (!before) return false;
     await this.#mailbox.markTerminal(deliveryId, terminal, error);
     this.#awaitingRecovery.delete(deliveryId);
     this.#startedDeliveries.delete(deliveryId);
-    const ended = before?.status === "starting" || before?.status === "running";
+    const ended = before.status === "starting" || before.status === "running";
     // However it ended, what was said may be worth a note once the agent is idle.
     if (ended && this.#store.find(before.recipientBotId)) {
       this.#upkeep.turnEnded(before.recipientBotId);
@@ -5569,7 +5614,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         .list()
         .find((candidate) => candidate.id === context.delivery.recipientBotId);
       if (!bot || providerForBot(bot) !== provider) continue;
-      this.#awaitingRecovery.add(context.delivery.id);
+      const { id, turnId } = context.delivery;
+      // The runtime took the message, and died before its turn was active here: while the start was
+      // still being recorded. Those that are active follow below.
+      if (
+        turnId &&
+        this.#startedDeliveries.has(id) &&
+        !this.#awaitingRecovery.has(id) &&
+        !this.#finishedTurns.has(turnId) &&
+        this.#snapshots.get(bot.id)?.activeTurnId !== turnId
+      ) {
+        this.#rememberCutOff(bot.id, turnId);
+      }
+      this.#awaitingRecovery.add(id);
       affectedBots.add(bot.id);
     }
     for (const snapshot of this.#snapshots.values()) {
@@ -5579,12 +5636,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (!bot || providerForBot(bot) !== provider) continue;
       snapshot.activeTurnId = null;
       this.#productiveTurns.delete(turnId);
-      this.#memory.nativeToolsEnded(snapshot.botId, turnId);
-      this.#memory.providerStopped(snapshot.botId, turnId);
-      const cutOff = this.#mailbox.findDeliveryByTurn(turnId);
-      if (cutOff) {
-        this.#memory.headSettled(snapshot.botId, cutOff.delivery.id, turnId, "interrupted");
-      }
+      this.#rememberCutOff(snapshot.botId, turnId);
       for (const message of snapshot.messages) {
         if (this.#itemTurns.get(message.id) !== turnId || message.status !== "streaming") continue;
         message.status = normalizeCompletionStatus("interrupted");
@@ -5602,6 +5654,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
     // Emits each agent's queue and conversation.
     for (const botId of affectedBots) this.#emitQueue(botId);
+  }
+
+  /** Memory is told that the provider died in the middle of this turn, once all of it is captured. */
+  #rememberCutOff(botId: string, turnId: string): void {
+    this.#memory.nativeToolsEnded(botId, turnId);
+    this.#memory.providerStopped(botId, turnId);
+    const cutOff = this.#mailbox.findDeliveryByTurn(turnId);
+    if (cutOff) this.#memory.headSettled(botId, cutOff.delivery.id, turnId, "interrupted");
   }
 
   #clearCompactionRuntime(): void {
@@ -6007,7 +6067,7 @@ function isNonActionableCodexWarning(message: string): boolean {
   return message.startsWith("Skill descriptions were shortened to fit");
 }
 
-function isArchivedThreadError(error: unknown): boolean {
+function isArchivedThreadError(error: unknown): error is AppServerError {
   return error instanceof AppServerError && /\bis archived\b/i.test(error.message);
 }
 
@@ -6144,6 +6204,48 @@ class StartOvertakenError extends Error {
   }
 }
 
+/** The provider was asked to open a session and does not have it any more. */
+class SessionGoneError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "SessionGoneError";
+  }
+}
+
+/** Codex has no archived file of this session. By itself it does not say that the session is gone. */
+function isArchiveGoneError(error: unknown, threadId: string): boolean {
+  return (
+    error instanceof Error &&
+    error.message === `no archived rollout found for thread id ${threadId}`
+  );
+}
+
+/**
+ * Whether a refused `thread/resume` says, with words that elsewhere may mean something else, that
+ * nothing of the session is left. A session that is damaged but may hold something is kept.
+ */
+export function isGoneOnResume(provider: AgentProvider, error: unknown, threadId: string): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  if (provider === "copilot") {
+    // What the runtime says when all it finds is the end that it wrote itself, after the session's
+    // files were removed under it.
+    return (
+      message ===
+      "Request session.resume failed with message: session resume failed: Session file is corrupted or incompatible"
+    );
+  }
+  if (provider !== "codex") return false;
+  return (
+    // The file is there and holds nothing, as after a power cut.
+    message.endsWith(`${threadId}.jsonl is empty`) ||
+    // The file was removed while Codex ran.
+    message === lineageGone(threadId)
+  );
+}
+
+const lineageGone = (threadId: string) =>
+  `invalid paginated history lineage for ${threadId}: missing source rollout`;
+
 /**
  * Whether a provider's answer says that it no longer has the session `threadId`, so that a new one
  * must take its place. What is lost that way does not come back, so each provider has its own
@@ -6156,6 +6258,7 @@ export function isMissingSession(
   error: unknown,
   threadId: string,
 ): boolean {
+  if (error instanceof SessionGoneError) return true;
   const message = error instanceof Error ? error.message : String(error);
   const id = `${threadId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`;
   const says = (pattern: string, flags = ""): boolean => new RegExp(pattern, flags).test(message);
@@ -6196,10 +6299,12 @@ export function isSessionGoneOnRead(
   if (isMissingSession(provider, error, threadId)) return true;
   const message = error instanceof Error ? error.message : String(error);
   if (provider === "codex") {
-    // Codex 0.144 and 0.180, for a thread whose rollout file is gone.
+    // For a thread whose rollout file is gone: Codex 0.144 and 0.180, the last two while it has the
+    // thread loaded.
     return [
       `thread not loaded: ${threadId}`,
-      `invalid paginated history lineage for ${threadId}: missing source rollout`,
+      lineageGone(threadId),
+      `thread ${threadId} is not materialized yet; includeTurns is unavailable before first user message`,
     ].includes(message);
   }
   if (provider === "claude" || provider === "copilot") return false;

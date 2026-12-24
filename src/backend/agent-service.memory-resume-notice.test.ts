@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentServiceOptions, ExtraTools, MemoryObservation } from "./agent-service";
 import { CodexAppServerClient } from "./app-server-client";
+import { MailboxStore } from "./mailbox-store";
 import type { MemoryEvent } from "./memory";
 import {
   MEMORY_STANDING_INSTRUCTIONS,
@@ -500,6 +501,44 @@ describe.sequential("the resume notice", () => {
       visibility: "timeline",
     });
   });
+
+  it("comes also when the provider died while the start of its turn was being recorded", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await start(provider);
+    await bastion.agent("chief");
+    // The mailbox is slow to say that the turn runs, as on a slow disk.
+    const markRunning = MailboxStore.prototype.markRunning;
+    vi.spyOn(MailboxStore.prototype, "markRunning").mockImplementationOnce(async function (
+      this: MailboxStore,
+      ...args
+    ) {
+      await markRunning.apply(this, args);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    await said(bastion, JOB, "interrupted", { calls: [act("report.txt")], exits: true });
+    await bastion.turn("chief", "Good afternoon");
+    const notice = await lastNotice(provider);
+    expect(notice).toContain("- Claude stopped at 2026-12-24 14:00 while you were working.\n");
+    expect(notice).toContain(' -> done: "report.txt: ok"');
+    await bastion.turn("chief", "Good evening");
+    expect(await lastNotice(provider)).toBeNull();
+  });
+
+  it.each(MEMORY_PROVIDERS)(
+    "is settled by a turn that did something before the provider died (%s)",
+    async (name) => {
+      const provider = await bench.provider(name);
+      const bastion = await start(provider);
+      await bastion.agent("chief");
+      await bastion.turn("chief", "Good morning", { calls: provider.compaction("c-1") });
+      await said(bastion, JOB, "interrupted", { calls: [act("report.txt")], exits: true });
+      expect(await lastNotice(provider)).toContain("compacted your context");
+      await bastion.turn("chief", "Good afternoon");
+      const notice = await lastNotice(provider);
+      expect(notice).toContain(" while you were working.\n");
+      expect(notice).not.toContain("compacted your context");
+    },
+  );
 
   it("tells several interruptions in one notice, each of two only in its own, and keeps older actions", async () => {
     const provider = await bench.provider("claude");
