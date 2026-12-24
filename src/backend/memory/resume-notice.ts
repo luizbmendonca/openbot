@@ -262,6 +262,11 @@ export interface ResumeFacts {
    */
   earlier: { count: number; unknown: number; more: boolean };
   lastAnswer: MemoryEventPart | null;
+  /**
+   * The search for the tools or for the last answer stopped early: a plan, a question or an answer
+   * may be there and not here.
+   */
+  leftUnread: boolean;
   /** The whole text of the last plan of the window. */
   plan: string | null;
   /** The whole text of the last question of the last turn, when it has no answer. */
@@ -437,7 +442,7 @@ export async function readResumeFacts(
   const question = await unansweredQuestion(reader, calls, lastTurn);
 
   let lastAnswer = null as MemoryEventPart | null;
-  await walkBack(
+  const answerUnread = await walkBack(
     reader,
     { kinds: ["answer"], limit: 1, headChars: 0, tailChars: HEAD_CHARS },
     ANSWER_PAGES,
@@ -461,6 +466,8 @@ export async function readResumeFacts(
     tools,
     earlier: { count: 0, unknown: 0, more: from !== null },
     lastAnswer,
+    // The tools are looked for no further back than the requests were.
+    leftUnread: untold !== null || olderUnread || (lastAnswer === null && answerUnread !== null),
     plan: plan ? (whole.get(plan.id) ?? null) : null,
     question: question ? (whole.get(question.id) ?? null) : null,
   };
@@ -816,6 +823,11 @@ function leftLines(input: ResumeNoticeInput, measure: Measure): string[] {
   if (said && lastAnswer && measure.answer > 0) {
     const end = cutStart(said, measure.answer, isCut(lastAnswer, HEAD_CHARS));
     lines.push(`- Your last answer ended with: "${end}"`);
+  }
+  if (input.leftUnread) {
+    lines.push(
+      "- What was left may not all be listed here: bastion_memory.timeline shows the last turns.",
+    );
   }
   return lines;
 }

@@ -86,17 +86,33 @@ export interface NotebookKnown {
    * tell that whatever the clock did. Absent in what was stored before: `at` then tells.
    */
   last?: number;
+  /**
+   * The notes that were still to start then. No list told of them, though `last` may be past them:
+   * the session saw them made, so their end is told too. Absent when there was none.
+   */
+  later?: number[];
 }
+
+/** When a session was last told of its notes: see `changesSince`. */
+type NotebookTold = Partial<Pick<NotebookKnown, "at" | "last" | "later">>;
+
+const isIds = (value: unknown): value is number[] =>
+  Array.isArray(value) && value.every((id) => Number.isSafeInteger(id));
 
 /** `resume.known` as it was stored; null when it is absent or cannot be read. */
 export function parseNotebookKnown(value: string | null | undefined): NotebookKnown | null {
   try {
     const known: unknown = JSON.parse(value ?? "null");
     if (!isRecord(known)) return null;
-    const { session, ids, at, last } = known;
-    if (typeof session !== "string" || !Array.isArray(ids) || typeof at !== "number") return null;
-    if (!ids.every((id) => Number.isSafeInteger(id))) return null;
-    return { session, ids, at, ...(Number.isSafeInteger(last) ? { last: Number(last) } : {}) };
+    const { session, ids, at, last, later } = known;
+    if (typeof session !== "string" || !isIds(ids) || typeof at !== "number") return null;
+    return {
+      session,
+      ids,
+      at,
+      ...(Number.isSafeInteger(last) ? { last: Number(last) } : {}),
+      ...(isIds(later) ? { later } : {}),
+    };
   } catch {
     return null;
   }
@@ -333,25 +349,26 @@ interface NotebookChanges {
 /**
  * What is different from the notes in force that were told before. With `told`, a note that was
  * written since then and has already ended counts as well: no list told of it, but the session saw
- * it made. One that is still to start has not ended.
+ * it made. One that is still to start has not ended; it counts once it does, whenever it was made.
  */
 function changesSince(
   { notes, now, zone }: NotebookView,
   knownIds: readonly number[],
-  told: Partial<Pick<NotebookKnown, "at" | "last">> = {},
+  told: NotebookTold = {},
 ): NotebookChanges {
   const statuses = noteStatuses(notes, now, zone);
   const known = new Set(knownIds);
   const inForce = (id: number) => statuses.get(id)?.state === "in_force";
-  const missed = notes.filter(
-    ({ id, knownAt }) =>
-      (told.last === undefined
-        ? knownAt >= (told.at ?? Number.POSITIVE_INFINITY)
-        : id > told.last) && statuses.get(id)?.state !== "later",
+  const toStart = (id: number) => statuses.get(id)?.state === "later";
+  const written = notes.filter(({ id, knownAt }) =>
+    told.last === undefined ? knownAt >= (told.at ?? Number.POSITIVE_INFINITY) : id > told.last,
+  );
+  const missed = [...written.map(({ id }) => id), ...(told.later ?? [])].filter(
+    (id) => !toStart(id),
   );
   return {
     added: notes.filter(({ id }) => inForce(id) && !known.has(id)),
-    ended: [...new Set([...known, ...missed.map(({ id }) => id)])]
+    ended: [...new Set([...known, ...missed])]
       .filter((id) => !inForce(id))
       .sort((left, right) => left - right)
       .map((id) => ({
@@ -365,8 +382,8 @@ function changesSince(
 export interface NotebookChangesOptions extends NotebookView {
   /** The ids of the notes in force the session was last told of. */
   knownIds: readonly number[];
-  /** When that was, by the clock and by the ids of the notes: see `changesSince`. */
-  told?: Partial<Pick<NotebookKnown, "at" | "last">>;
+  /** When that was, by the clock and by the ids of the notes, and which were still to start. */
+  told?: NotebookTold;
 }
 
 /** `[Bastion notebook changes]`, or null when the notes in force are those already told. */
@@ -510,7 +527,9 @@ export function notebookBlocks(request: NotebookBlocksRequest): NotebookBlocks {
   const { now, zone } = settled(request.now, request.zone);
   const view = { notes, now, zone };
   const statuses = noteStatuses(notes, now, zone);
-  const ids = notes.flatMap(({ id }) => (statuses.get(id)?.state === "in_force" ? [id] : []));
+  const idsIn = (state: NoteStatus["state"]) =>
+    notes.flatMap(({ id }) => (statuses.get(id)?.state === state ? [id] : []));
+  const later = idsIn("later");
   const changes = request.mode === "changes" && known !== null;
   return {
     notebook: changes
@@ -522,9 +541,10 @@ export function notebookBlocks(request: NotebookBlocksRequest): NotebookBlocks {
     noticeLine: notebookNoticeLine({ ...view, knownIds: known?.ids ?? null }),
     known: {
       session: request.session,
-      ids,
+      ids: idsIn("in_force"),
       at: now,
       last: notes.reduce((highest, { id }) => Math.max(highest, id), 0),
+      ...(later.length ? { later } : {}),
     },
   };
 }

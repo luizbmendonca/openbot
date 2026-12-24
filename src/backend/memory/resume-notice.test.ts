@@ -62,6 +62,7 @@ function notice(more: Partial<ResumeNoticeInput> = {}): string {
     olderUnread: false,
     earlier: { count: 0, unknown: 0, more: false },
     lastAnswer: null,
+    leftUnread: false,
     plan: null,
     question: null,
     timeZone: "America/Sao_Paulo",
@@ -70,6 +71,9 @@ function notice(more: Partial<ResumeNoticeInput> = {}): string {
     ...more,
   });
 }
+const NOT_ALL_LEFT =
+  "- What was left may not all be listed here: bastion_memory.timeline shows the last turns.";
+const NOTHING_LEFT = "- The record does not show anything left open.";
 const COMPLETED = { turnId: "t1", ended: "completed" as const };
 /** The lines between two headings of the notice. */
 const part = (text: string, from: string, to: string) => {
@@ -476,6 +480,17 @@ describe("what was left", () => {
     expect(left(notice({ plan: '{"plan":[{"step":"a","status":"completed"}]}' }))).toEqual(nothing);
   });
 
+  it("never says that nothing is open when the search stopped early", () => {
+    expect(left(notice({ leftUnread: true }))).toEqual([NOT_ALL_LEFT]);
+    const lastAnswer = event("answer", "All sent.");
+    const lines = left(notice({ leftUnread: true, lastTurn: COMPLETED, lastAnswer }));
+    expect(lines).toEqual([
+      "- Your last turn ended normally.",
+      '- Your last answer ended with: "All sent."',
+      NOT_ALL_LEFT,
+    ]);
+  });
+
   it("has a place for what changed in the notebook, right before the closing sentence", () => {
     const lines = notice({ notebookChanges: "Changed in your notebook: n7 added." }).split("\n");
     expect(lines.at(-3)).toBe("Changed in your notebook: n7 added.");
@@ -511,6 +526,11 @@ describe("the size", () => {
     const [newest, older] = requests(text).map((line) => line.length);
     expect(newest).toBeGreaterThan(780);
     expect(older).toBeLessThan(300);
+    // The line that says it may not be all counts too.
+    const unsure = notice({ ...full, leftUnread: true, notebookChanges: "n".repeat(300) });
+    expect(unsure.length).toBeLessThanOrEqual(RESUME_NOTICE_CHARS);
+    expect(unsure.length).toBeGreaterThan(RESUME_NOTICE_CHARS - 300);
+    expect(unsure).toContain(`\n${NOT_ALL_LEFT}\n`);
     const short = notice({ ...full, plan: null, question: null, messages: messages.slice(0, 1) });
     expect(actions(short).join("\n").length).toBeLessThanOrEqual(2_400);
   });
@@ -768,6 +788,54 @@ describe("a read that is not awaited any more", () => {
     expect(asked).toEqual([0, 100, 200, 300, 400]);
     expect(readyAt).toBeLessThanOrEqual(800);
     expect(facts).toMatchObject({ olderUnread: true, earlier: { count: 0, more: true } });
+  });
+
+  it.each<[string, { requests?: number; tools?: number; answers?: number }, string[]]>([
+    ["everything was looked through", {}, [NOTHING_LEFT]],
+    ["the tools were not", { tools: 100 }, [NOT_ALL_LEFT]],
+    ["the last answer was not", { answers: 100 }, [NOT_ALL_LEFT]],
+    ["the tools end where the requests do", { requests: 100 }, [NOT_ALL_LEFT]],
+  ])("says what may be left out when %s", async (_, pages, lines) => {
+    // Pages with nothing in them, as many as each search has; each one takes 100 ms.
+    const reader = endless();
+    const read = reader.recentEvents;
+    const seen = { requests: 0, tools: 0, answers: 0 };
+    reader.recentEvents = (async (query: { kinds?: string[]; actors?: string[] }) => {
+      const { next } = await read();
+      const search = query.kinds?.includes("answer")
+        ? "answers"
+        : query.kinds?.includes("tool_call")
+          ? "tools"
+          : query.actors?.join() === "person"
+            ? "requests"
+            : null;
+      if (!search) return { events: [], next: null };
+      seen[search] += 1;
+      return { events: [], next: seen[search] < (pages[search] ?? 1) ? next : null };
+    }) as unknown as typeof reader.recentEvents;
+    const ready: string[] = [];
+    const facts = await readResumeFacts(
+      reader,
+      [],
+      null,
+      () => reader.reads * 100,
+      undefined,
+      (early) => ready.push(notice(early)),
+    );
+    for (const text of [...ready, notice(facts)]) expect(left(text)).toEqual(lines);
+  });
+
+  it("does not doubt an answer it found because older ones are there", async () => {
+    const reader = endless();
+    const read = reader.recentEvents;
+    reader.recentEvents = (async (query: { kinds?: string[] }) => {
+      const { next } = await read();
+      return query.kinds?.includes("answer")
+        ? { events: [event("answer", "All sent.")], next }
+        : { events: [], next: null };
+    }) as unknown as typeof reader.recentEvents;
+    const facts = await readResumeFacts(reader, [], null);
+    expect(left(notice(facts))).toEqual(['- Your last answer ended with: "All sent."']);
   });
 
   it("lists the requests that were found in time", async () => {

@@ -323,6 +323,87 @@ describe("the changes", () => {
     expect(told.noticeLine).toBe("Changed in your notebook since your last notice: n4 added.");
   });
 
+  describe("of a note still to start that another note was told after", () => {
+    const turn = async (known: NotebookKnown | null) =>
+      notebookBlocks({ ...(await view()), mode: "changes", session: "s1", known });
+    /** What a later turn reads back, and only that. */
+    const stored = (known: NotebookKnown) => parseNotebookKnown(JSON.stringify(known));
+    const changed = (blocks: { notebook: NotebookBlock | null }) =>
+      blocks.notebook?.lines.filter((line) => /^[+-] /.test(line)) ?? null;
+
+    /** n1 starts on the 26th; n2 is in force and was told, so n1 is below the last id told. */
+    async function scheduled(args: object = {}) {
+      const first = await turn(null);
+      await noted("a partir de sexta a senha da sala é 4321", { from: "2026-12-26", ...args });
+      await noted("o teto do projeto é R$ 35 mil");
+      const next = await turn(stored(first.known));
+      expect(changed(next)).toEqual([expect.stringMatching(/^\+ n2 decision, /)]);
+      expect(next.known).toEqual({ session: "s1", ids: [2], at: now, last: 2, later: [1] });
+      return next.known;
+    }
+
+    it.each<[string, object, () => Promise<unknown>, string[]]>([
+      [
+        "expires between two turns",
+        { until: "2026-12-26" },
+        async () => {
+          now = at("2026-12-27", "09:00");
+        },
+        ["- n1 is no longer in force: expired."],
+      ],
+      [
+        "is withdrawn before its day",
+        {},
+        async () => {
+          await entry("esquece a senha da sala");
+          await tool("withdraw", { note: "n1", quote: "esquece a senha da sala" });
+        },
+        ["- n1 is no longer in force: withdrawn."],
+      ],
+      [
+        "is replaced by the consolidator before its day",
+        {},
+        async () => {
+          const source = await entry("mudou, a senha da sala vai ser 9999");
+          await registro.changeNotes(() => ({
+            value: null,
+            writes: [creation(source, { origin: "consolidator", text: "9999", replaces: [1] })],
+          }));
+        },
+        [
+          expect.stringMatching(/^\+ n3 decision, .*: 9999\. /),
+          "- n1 is no longer in force: replaced by n3.",
+        ],
+      ],
+    ])("tell its end once when it %s", async (_, args, end, lines) => {
+      const known = await scheduled(args);
+      await end();
+      const told = await turn(stored(known));
+      expect(changed(told)).toEqual(lines);
+      expect(told.known).not.toHaveProperty("later");
+      expect((await turn(stored(told.known))).notebook).toBeNull();
+      now = at("2027-01-10", "09:00");
+      expect((await turn(stored(told.known))).notebook).toBeNull();
+      // A value stored before those ids were kept is read as it was: nothing tells of n1.
+      const { later: _later, ...older } = known;
+      expect(changed(await turn(stored(older)))?.join() ?? "").not.toContain("n1 is");
+    });
+
+    it("tell nothing while it waits, its start on its day, and its end after that", async () => {
+      const known = await scheduled({ until: "2026-12-26" });
+      now = at("2026-12-25", "23:59");
+      expect((await turn(stored(known))).notebook).toBeNull();
+      now = at("2026-12-26", "09:00");
+      const started = await turn(stored(known));
+      expect(changed(started)).toEqual([expect.stringMatching(/^\+ n1 decision, /)]);
+      expect(started.known).toEqual({ session: "s1", ids: [1, 2], at: now, last: 2 });
+      now = at("2026-12-27", "09:00");
+      const ended = await turn(stored(started.known));
+      expect(changed(ended)).toEqual(["- n1 is no longer in force: expired."]);
+      expect((await turn(stored(ended.known))).notebook).toBeNull();
+    });
+  });
+
   it("are none when the notes in force are those already told", async () => {
     await noted("o teto do projeto é R$ 35 mil");
     const same = { ...(await view()), knownIds: [1] };
@@ -526,6 +607,11 @@ describe("all of it for one turn", () => {
       last: 3,
     });
     expect(parseNotebookKnown(JSON.stringify({ ...known, last: "3" }))).toEqual(known);
+    const later = { ...known, last: 3, later: [3] };
+    expect(parseNotebookKnown(JSON.stringify(later))).toEqual(later);
+    for (const unread of ["3", [3, "4"], null]) {
+      expect(parseNotebookKnown(JSON.stringify({ ...known, later: unread }))).toEqual(known);
+    }
     for (const value of [null, undefined, "", "{", "[]", '{"session":"s","ids":["1"],"at":1}']) {
       expect(parseNotebookKnown(value)).toBeNull();
     }

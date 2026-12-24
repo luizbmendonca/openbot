@@ -28,6 +28,8 @@ export function MemoryUpkeep(props: {
   let visit = 0;
   let lastRead = 0;
   let lastSave = 0;
+  /** The newest save whose answer was taken: one before it can only tell an older state. */
+  let lastKept = 0;
   let reading = false;
 
   createEffect(
@@ -72,7 +74,10 @@ export function MemoryUpkeep(props: {
     try {
       const view = await window.openbot.agent.updateMemoryUpkeep(input);
       if (thisVisit !== visit) return;
-      setAnswer({ botId: id, view });
+      if (thisSave > lastKept) {
+        lastKept = thisSave;
+        setAnswer({ botId: id, view });
+      }
     } catch (cause) {
       if (thisVisit !== visit) return;
       refused = true;

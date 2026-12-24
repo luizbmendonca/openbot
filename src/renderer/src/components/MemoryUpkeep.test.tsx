@@ -238,6 +238,20 @@ describe("MemoryUpkeep", () => {
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   });
 
+  it("forgets the error of a change when another agent is opened", async () => {
+    const { setBotId } = show();
+    await screen.findByText(totalLine);
+    updateMemoryUpkeep.mockRejectedValueOnce(new Error("Disk full."));
+    await fireEvent.click(upkeepSwitch());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Disk full.");
+    setBotId("sales");
+    await settle();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    setBotId("chief");
+    await settle();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("says when today's use could not be asked for, and forgets it at the next answer", async () => {
     getMemoryUpkeep.mockRejectedValueOnce(new Error(""));
     const { changed } = show();
@@ -301,6 +315,41 @@ describe("MemoryUpkeep", () => {
       [{ enabled: false, botId: "chief" }],
       [{ enabled: true, botId: "chief" }],
     ]);
+  });
+
+  it("keeps the newest change's answer when an older one arrives after it", async () => {
+    show();
+    await screen.findByText(totalLine);
+    const first = held<MemoryUpkeepView>();
+    const second = held<MemoryUpkeepView>();
+    updateMemoryUpkeep.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await fireEvent.click(upkeepSwitch());
+    await fireEvent.change(limit(), { target: { value: "200000" } });
+    second.resolve({ ...VIEW, enabled: false, dailyLimitTokens: 200_000 });
+    const shown = ["Used today: 23,400 of 200,000 tokens", agentLine, "Off."];
+    await waitFor(() => expect(today()).toEqual(shown));
+    first.resolve({ ...VIEW, enabled: false });
+    await settle();
+    expect(today()).toEqual(shown);
+    expect(limit()).toHaveValue("200000");
+  });
+
+  it("keeps the answer to a change when the one after it is refused", async () => {
+    show();
+    await screen.findByText(totalLine);
+    const first = held<MemoryUpkeepView>();
+    const second = held<MemoryUpkeepView>();
+    updateMemoryUpkeep.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    // Asking again gives no answer: only the first change's tells the state in force.
+    getMemoryUpkeep.mockReturnValue(held<MemoryUpkeepView>().promise);
+    await fireEvent.click(upkeepSwitch());
+    await fireEvent.change(limit(), { target: { value: "200000" } });
+    first.resolve({ ...VIEW, enabled: false });
+    second.reject(new Error("Disk full."));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Disk full.");
+    expect(today()).toEqual([totalLine, agentLine, "Off."]);
+    expect(upkeepSwitch()).not.toBeChecked();
+    expect(limit()).toHaveValue("100000");
   });
 
   it("shows only the latest reading when answers arrive out of order", async () => {
