@@ -19,7 +19,9 @@
 //   child reads D and submits one finding. A parent whose instructions carry a thread prompt
 //   (<thread_prompt>) answers in bullet points.
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
-// OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received.
+// OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received. With
+// OPENBOT_E2E_CODEX_STATE (scripts/memory-e2e.ts only) sessions and turns are played by
+// scripts/e2e/fake-codex-memory.cjs instead.
 const fs = require("node:fs");
 
 if (process.argv.includes("--version")) {
@@ -483,8 +485,17 @@ const MODELS = [
   },
 ];
 
+const memoryPart = process.env.OPENBOT_E2E_CODEX_STATE
+  ? require("./fake-codex-memory.cjs")({
+      statePath: process.env.OPENBOT_E2E_CODEX_STATE,
+      write,
+      nextId,
+    })
+  : null;
+
 function handle(message) {
   log(message);
+  if (memoryPart?.(message)) return;
   const { method, id, params = {} } = message;
   if (!method) {
     // A response to one of our requests.
