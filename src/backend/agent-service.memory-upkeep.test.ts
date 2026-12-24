@@ -13,7 +13,7 @@ import { MEMORY_WORK_CURSOR } from "./memory/consolidator";
 import type { MemoryEvent } from "./memory/events";
 import { MemoryStore, type Registro } from "./memory/registro";
 import { MEMORY_WORK_FILE, MemoryWorkStore } from "./memory/work-store";
-import { waitFor } from "./testing/agent-service-fakes";
+import { protocolMessages, waitFor } from "./testing/agent-service-fakes";
 import { attachHelpers, type Bastion, MemoryBench, runWorkflowStep } from "./testing/memory-bench";
 import { MEMORY_PROVIDERS, type MemoryProvider } from "./testing/memory-providers";
 import { runningTurn, screenAtRest } from "./testing/screen";
@@ -310,6 +310,28 @@ describe.each(MEMORY_PROVIDERS)("on %s", (name) => {
     expect(prompt).toContain("Qual é o prazo?");
     await waitFor(async () => (await notesOf()).length === 1);
   });
+});
+
+it("on Codex, runs without the account's apps and Codex's own memory, by every name of them", async () => {
+  const provider = await bench.provider("codex");
+  await working(provider);
+
+  const starts = (await protocolMessages(process.env.OPENBOT_FAKE_CODEX_LOG as string))
+    .filter(({ method }) => method === "thread/start")
+    .map(
+      ({ params }) => params as { developerInstructions: string; config?: Record<string, unknown> },
+    );
+  const isUpkeep = (start: (typeof starts)[number]) =>
+    start.developerInstructions.startsWith("BASTION_MEMORY_WORK");
+  const names = ["apps", "connectors", "memories", "memory_tool"].map((name) => `features.${name}`);
+  // An older name that is true in the person's own file wins over the newer one set to false.
+  expect(starts.filter(isUpkeep).map(({ config }) => config)).toEqual([
+    expect.objectContaining(Object.fromEntries(names.map((name) => [name, false]))),
+  ]);
+  // The agent's own session has what the person's settings say: Bastion names none of them there.
+  const own = starts.filter((start) => !isUpkeep(start));
+  expect(own).toHaveLength(1);
+  expect(names.filter((name) => name in (own[0]?.config ?? {}))).toEqual([]);
 });
 
 describe("an agent that is not idle", () => {

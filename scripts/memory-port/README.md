@@ -145,7 +145,28 @@ whatever is signed in on the computer, such as `gh` or `git`, and read any file.
 
 For Codex this was seen with the real programs. For the others it is read in Bastion's code and in what the
 provider's own interface says, not seen in a run. The requests of memory upkeep are given none of these
-tools; with Gemini and Grok, Bastion refuses them leave to use one.
+tools; with Gemini and Grok, Bastion refuses them leave to use one. With `apps` or `memories` turned on in
+`--config`, the agent on Codex has them and upkeep does not.
+
+One exception, seen with Codex 0.177.4 and 0.180.0: an MCP server in your `config.toml` whose name has
+anything but letters, digits, `-` and `_`, such as `corp.tools`. Bastion does not turn that one off for
+upkeep, which then has its tools. Give it another name before the run. 0.144.1 does not start such a server.
+
+**Look before the first run with a real provider.** The trace does not list what your own settings
+bring. To see it:
+
+- Claude: `claude mcp list` and `claude plugin list`, in a folder that is not a project. The first one
+  also connects to the servers it lists. Hooks are in `~/.claude/settings.json`, your instructions in
+  `~/.claude/CLAUDE.md`.
+- Copilot: its settings folder, `~/.copilot`. The GitHub server is in no file: it comes with Copilot.
+- Gemini: `~/.gemini/config/mcp_config.json` has the MCP servers. Your rules are in `~/.gemini/GEMINI.md`
+  and in the rest of that folder.
+- Grok: `grok inspect` tells what Grok finds in a folder, the MCP servers from your Claude and Cursor
+  files included.
+
+**Then make a short run, and read its `end.tokens` before you start a long one.** It says what the run
+spent, upkeep included. On Claude, Copilot, Gemini and Grok the calls themselves are not in it: see
+"The trace".
 
 **Codex.** To run with one of the two on, say so in `--config`. The value given there is the one used:
 
@@ -176,6 +197,12 @@ turns neither off, and the record does not show them: turn them off in your `con
 providers keep theirs: `end.threadsLeft` counts them. With a real Claude, Claude Code keeps each session
 under `~/.claude/projects`, in a folder named after the path of the run's temporary folder, and the port
 does not remove it. The whole conversation is in it: delete the folder yourself when you are done.
+
+With Codex, no session file of the run is left, but that is not "nothing is left". Codex also keeps
+databases of its own in `~/.codex`, and parts of the script's text were still in them after the port had
+deleted the sessions: in `state_5.sqlite` and `thread_history_1.sqlite` with 0.177.4 and 0.180.0, in
+`state_5.sqlite` and `logs_2.sqlite` with 0.144.1, or in the `-wal` file beside each. The port does not
+touch them.
 
 ## Arms
 
@@ -381,6 +408,20 @@ starts there fails once, the planted entries of that request are given up after 
 A stretch that was given up before the seeded `idle` came does not count against it: the `idle` reads the
 planted entries there, with three tries of its own.
 
+**Plant a short message of the person at least every 20,000 characters.** A request holds about 24,000
+characters, and is only sent when something the person said is in it. A full one without that is passed,
+and no later `idle` sends it. Seen with one message of hers, 40 tool results of about 2,100 characters and
+another message: results 12 to 33 were never sent. The trace gives one hint: the `entries` of all the
+records together are fewer than what was planted and said, unless something was read twice. The message must
+be short, because a long one may not fit in the request it should save.
+
+Not all of a planted entry is always sent:
+
+- A message is cut at 8,000 characters, and any other entry at 2,000. A fact after the cut is not sent,
+  though the entry counts in `entries`.
+- What a tool returned while the agent was on one provider is not sent to another. So tool results planted
+  before a `switch` to another provider are left out after it.
+
 An `idle` that finds the agent still busy, for example with a message sent after a turn that timed out,
 sends nothing. Its record has the outcome `none`, and `reason` is Bastion's own: `The agent is not idle.`
 For any other `idle` that sent nothing, `code` says why: see "The trace". But a seeded `idle` on a record
@@ -392,6 +433,9 @@ cost of the last one on that provider that day. An `idle` that could send nothin
 one record with the outcome `none` and the code `limit`. One that met the limit after it had sent something
 does not: it has the records of what it sent, and the last of them says `"more": true` and
 `budget.limitReached` `true`.
+
+`dailyLimitTokens` is for one day of the scenario's clock, and for one run of the port. A script that
+crosses twenty days can spend twenty budgets in an hour, and every run starts with a new one.
 
 **`switch`** moves the agent to another provider or model.
 

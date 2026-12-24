@@ -344,6 +344,9 @@ describe("CodexSetupDrafter", () => {
       config: expect.objectContaining({
         "features.plugins": false,
         "features.apps": false,
+        "features.connectors": false,
+        "features.memories": false,
+        "features.memory_tool": false,
         "features.shell_tool": false,
         "mcp_servers.github.enabled": false,
       }),

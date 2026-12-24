@@ -1536,6 +1536,21 @@ describe("what a run has of the person's own account on Codex", () => {
     });
   });
 
+  it.each([true, false])("goes by the newer name when both are given: %s", async (newer) => {
+    const { passed, told } = await started({
+      codex: {
+        features: { apps: newer, connectors: !newer, memories: newer, memory_tool: !newer },
+      },
+    });
+
+    expect(told).toEqual(newer ? ON : OFF);
+    expect(passed).toEqual({
+      ...(newer ? ON : OFF),
+      "features.connectors": newer,
+      "features.memory_tool": newer,
+    });
+  });
+
   it("keeps the other settings beside them", async () => {
     const { passed, told } = await started({
       codex: { model_context_window: 60000, features: { goals: false, apps: true }, note: "x" },

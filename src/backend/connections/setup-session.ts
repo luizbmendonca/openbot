@@ -289,12 +289,21 @@ export const SETUP_INSTRUCTIONS = [
 // transport in `mcp_servers.<name>`". features.plugins=false drops every plugin's MCP servers
 // and features.apps=false drops codex_apps. Verified against Codex 0.144.1 and 0.171.0 with a
 // local plugin MCP server; unknown feature keys only log a warning.
+//
+// Codex still reads older names of two features, and one that is true (in the person's own
+// config.toml, or in a setting Codex was started with) wins over the newer name set to false:
+// `connectors` for apps and `memory_tool` for memories. So both names are given. Codex's own
+// memory is off because its summary of the person's other work would go into every request of the
+// thread. The older names and the memory: seen with Codex 0.144.1, 0.177.4 and 0.180.0.
 export const SETUP_CONFIG_OVERRIDES: Readonly<Record<string, boolean>> = {
   "features.shell_tool": false,
   "features.unified_exec": false,
   "features.multi_agent": false,
   "orchestrator.skills.enabled": false,
   "features.apps": false,
+  "features.connectors": false,
+  "features.memories": false,
+  "features.memory_tool": false,
   "features.plugins": false,
   "features.computer_use": false,
   "features.browser_use": false,
