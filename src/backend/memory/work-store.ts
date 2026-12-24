@@ -1,0 +1,405 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import type { AgentProviderId } from "../../shared/ipc";
+import { isAgentProviderId } from "../../shared/providers";
+import { isRecord } from "../protocol";
+import { localTime } from "./clock";
+
+/**
+ * What the memory work done outside the conversation may spend and has spent today, for the whole
+ * app: userData/memory-work.json. It holds ids, counts and times, never a text or a name.
+ *
+ * What a run may cost is written as spent before its call, and replaced by what it did cost after
+ * it, so a crash in between never loses a cost. When the file cannot be read or written, or is
+ * from a newer version, nothing runs and the file is left as it is.
+ */
+
+/** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
+export const MEMORY_WORK_STATE_VERSION = 1;
+export const MEMORY_WORK_FILE = "memory-work.json";
+
+/** Tokens a day for all agents together, input (cached included) plus output. */
+export const MEMORY_WORK_DAILY_LIMIT = 100_000;
+export const MEMORY_WORK_DAILY_LIMITS = [50_000, 100_000, 200_000, 500_000] as const;
+
+export interface MemoryWorkSettings {
+  enabled: boolean;
+  dailyLimitTokens: number;
+}
+
+const RUN_OUTCOMES = ["running", "done", "nothing", "failed", "stopped"] as const;
+/** `done`: it changed notes. `nothing`: a valid answer that changed none. */
+export type MemoryWorkOutcome = (typeof RUN_OUTCOMES)[number];
+
+export interface MemoryWorkRun {
+  id: string;
+  /** Null once the agent was deleted: its cost still counts today. */
+  botId: string | null;
+  provider: AgentProviderId;
+  model: string;
+  /** Epoch milliseconds. */
+  startedAt: number;
+  /** Null while it runs, and for a run that a crash cut. */
+  endedAt: number | null;
+  /** While it runs, what was set aside for it. */
+  inputTokens: number;
+  outputTokens: number;
+  estimated: boolean;
+  accepted: number;
+  discarded: number;
+  outcome: MemoryWorkOutcome;
+}
+
+interface MemoryWorkState {
+  version: typeof MEMORY_WORK_STATE_VERSION;
+  settings: MemoryWorkSettings;
+  /** The local day `runs` belong to: `YYYY-MM-DD`. */
+  day: string;
+  runs: MemoryWorkRun[];
+  /** Agents with something left to read when the app closes. */
+  waiting: string[];
+}
+
+/** The file as it is now, or `usable: false` when nothing may run because of it. */
+export type MemoryWorkView = { usable: false } | ({ usable: true } & UsableView);
+
+interface UsableView {
+  settings: MemoryWorkSettings;
+  day: string;
+  runs: MemoryWorkRun[];
+  waiting: string[];
+  usedTokens: number;
+  /** Some of `usedTokens` is an estimate. */
+  estimated: boolean;
+  /** The last run asked for did not fit in what is left of today. Not kept across a restart. */
+  limitReached: boolean;
+}
+
+export type MemoryWorkReservation =
+  | { ok: true; id: string }
+  /** `off`: switched off. `limit`: does not fit today. `busy`: another run is under way. */
+  | { ok: false; reason: "off" | "limit" | "busy" | "unusable" };
+
+export interface MemoryWorkSettlement {
+  outcome: Exclude<MemoryWorkOutcome, "running">;
+  inputTokens: number;
+  outputTokens: number;
+  estimated: boolean;
+  accepted: number;
+  discarded: number;
+}
+
+export function isMemoryWorkLimit(value: unknown): value is number {
+  return (MEMORY_WORK_DAILY_LIMITS as readonly unknown[]).includes(value);
+}
+
+/** What every store of this process on one file shares: their changes run one after another. */
+interface SharedFile {
+  queue: Promise<unknown>;
+  /** Runs under way in this process. Any other `running` row was cut by a crash. */
+  live: Set<string>;
+  /** The day on which a run did not fit. */
+  limitDay: string | null;
+}
+
+const sharedFiles = new Map<string, SharedFile>();
+
+/** No detail: a path or a content must never reach a log. */
+export class MemoryWorkUnusableError extends Error {
+  constructor() {
+    super("The memory upkeep file cannot be used.");
+    this.name = "MemoryWorkUnusableError";
+  }
+}
+
+export class MemoryWorkStore {
+  readonly #path: string;
+  readonly #now: () => number;
+  readonly #timeZone: string;
+  readonly #shared: SharedFile;
+
+  constructor(userDataPath: string, clock: { now: () => number; timeZone: string }) {
+    this.#path = resolve(join(userDataPath, MEMORY_WORK_FILE));
+    this.#now = clock.now;
+    this.#timeZone = clock.timeZone;
+    const shared = sharedFiles.get(this.#path) ?? {
+      queue: Promise.resolve(),
+      live: new Set<string>(),
+      limitDay: null,
+    };
+    sharedFiles.set(this.#path, shared);
+    this.#shared = shared;
+  }
+
+  get path(): string {
+    return this.#path;
+  }
+
+  /** Never rejects, and never writes. */
+  async read(): Promise<MemoryWorkView> {
+    try {
+      return await this.#alone(async () => this.#view(await this.#load()));
+    } catch {
+      return { usable: false };
+    }
+  }
+
+  /** Rejects with a TypeError for a value that is not a choice; then nothing changes. */
+  async updateSettings(change: Partial<MemoryWorkSettings>): Promise<MemoryWorkView> {
+    const { enabled, dailyLimitTokens } = change;
+    if (enabled !== undefined && typeof enabled !== "boolean") {
+      throw new TypeError("Invalid memory upkeep switch.");
+    }
+    if (dailyLimitTokens !== undefined && !isMemoryWorkLimit(dailyLimitTokens)) {
+      throw new TypeError("Invalid memory upkeep limit.");
+    }
+    return this.#change((state) => {
+      if (enabled !== undefined) state.settings.enabled = enabled;
+      if (dailyLimitTokens !== undefined && dailyLimitTokens !== state.settings.dailyLimitTokens) {
+        state.settings.dailyLimitTokens = dailyLimitTokens;
+        this.#shared.limitDay = null;
+      }
+      return this.#view(state);
+    });
+  }
+
+  /**
+   * Writes a run down as begun, with what it may cost as already spent: `estimate`, or what the
+   * last run on the same provider cost today when that is more. Without an `ok` nothing may be
+   * sent. Never rejects.
+   */
+  async reserve(run: {
+    botId: string;
+    provider: AgentProviderId;
+    model: string;
+    estimate: number;
+  }): Promise<MemoryWorkReservation> {
+    const id = randomUUID();
+    let refused: "off" | "limit" | "busy" | null = null;
+    try {
+      await this.#change((state) => {
+        const last = state.runs.findLast(({ provider }) => provider === run.provider);
+        const needed = Math.max(Math.ceil(run.estimate), last ? tokensOf(last) : 0);
+        if (!state.settings.enabled) refused = "off";
+        else if (state.runs.some(({ outcome }) => outcome === "running")) refused = "busy";
+        else if (!(needed <= state.settings.dailyLimitTokens - usedBy(state.runs))) {
+          refused = "limit";
+          this.#shared.limitDay = state.day;
+        }
+        if (refused) return false;
+        state.runs.push({
+          id,
+          botId: run.botId,
+          provider: run.provider,
+          model: run.model,
+          startedAt: this.#now(),
+          endedAt: null,
+          inputTokens: needed,
+          outputTokens: 0,
+          estimated: true,
+          accepted: 0,
+          discarded: 0,
+          outcome: "running",
+        });
+        // Before the write: a reader in between must not take the row for one cut by a crash.
+        this.#shared.live.add(id);
+        return true;
+      });
+    } catch {
+      this.#shared.live.delete(id);
+      return { ok: false, reason: "unusable" };
+    }
+    if (refused) return { ok: false, reason: refused };
+    this.#shared.limitDay = null;
+    return { ok: true, id };
+  }
+
+  /**
+   * Replaces what was set aside for a run by what it cost. Never rejects; false when it could not
+   * be written: what was set aside then stays as spent.
+   */
+  async settle(id: string, result: MemoryWorkSettlement): Promise<boolean> {
+    try {
+      return await this.#change((state) => {
+        const run = state.runs.find((candidate) => candidate.id === id);
+        if (!run) return false;
+        Object.assign(run, {
+          outcome: result.outcome,
+          inputTokens: Math.ceil(result.inputTokens),
+          outputTokens: Math.ceil(result.outputTokens),
+          estimated: result.estimated,
+          accepted: result.accepted,
+          discarded: result.discarded,
+          endedAt: this.#now(),
+        });
+        return true;
+      });
+    } catch {
+      return false;
+    } finally {
+      this.#shared.live.delete(id);
+    }
+  }
+
+  /** Adds an agent to those with something left to read, or takes it out. Never rejects. */
+  async setWaiting(botId: string, waiting: boolean): Promise<boolean> {
+    try {
+      await this.#change((state) => {
+        if (state.waiting.includes(botId) === waiting) return false;
+        state.waiting = state.waiting.filter((id) => id !== botId);
+        if (waiting) state.waiting.push(botId);
+        return true;
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** A deleted agent: today's cost stays, without saying whose it was. Never rejects. */
+  async forget(botId: string): Promise<boolean> {
+    try {
+      await this.#change((state) => {
+        const known =
+          state.waiting.includes(botId) || state.runs.some((run) => run.botId === botId);
+        state.waiting = state.waiting.filter((id) => id !== botId);
+        for (const run of state.runs) if (run.botId === botId) run.botId = null;
+        return known;
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Runs one piece of work at a time over the file, across the stores of this process. */
+  #alone<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.#shared.queue.then(work);
+    this.#shared.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Changes the file as it is on disk now: no store keeps a copy that could be older. A change
+   * that returns false writes nothing.
+   */
+  #change<T>(change: (state: MemoryWorkState) => T): Promise<T> {
+    return this.#alone(async () => {
+      const state = await this.#load();
+      const result = change(state);
+      if (result !== false) await this.#write(state);
+      return result;
+    });
+  }
+
+  async #load(): Promise<MemoryWorkState> {
+    const today = localTime(this.#now(), this.#timeZone).date;
+    let text: string;
+    try {
+      text = await readFile(this.#path, "utf8");
+    } catch (error) {
+      if (!isRecord(error) || error.code !== "ENOENT") throw new MemoryWorkUnusableError();
+      return {
+        version: MEMORY_WORK_STATE_VERSION,
+        settings: { enabled: true, dailyLimitTokens: MEMORY_WORK_DAILY_LIMIT },
+        day: today,
+        runs: [],
+        waiting: [],
+      };
+    }
+    let state: unknown;
+    try {
+      state = JSON.parse(text);
+    } catch {
+      throw new MemoryWorkUnusableError();
+    }
+    if (!isStoredState(state)) throw new MemoryWorkUnusableError();
+    const { live } = this.#shared;
+    // Only a later date opens a new day: a clock set back gives no new budget. A run under way
+    // goes on into the new day with its cost.
+    if (today > state.day) {
+      state.day = today;
+      state.runs = state.runs.filter(({ id }) => live.has(id));
+    }
+    for (const run of state.runs) {
+      if (run.outcome === "running" && !live.has(run.id)) run.outcome = "stopped";
+    }
+    return state;
+  }
+
+  async #write(state: MemoryWorkState): Promise<void> {
+    const temporaryPath = `${this.#path}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
+      await writeFile(temporaryPath, `${JSON.stringify(state, null, 2)}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      await rename(temporaryPath, this.#path);
+    } catch {
+      await rm(temporaryPath, { force: true }).catch(() => undefined);
+      throw new MemoryWorkUnusableError();
+    }
+  }
+
+  #view(state: MemoryWorkState): MemoryWorkView {
+    const { settings, day, runs, waiting } = structuredClone(state);
+    return {
+      usable: true,
+      settings,
+      day,
+      runs,
+      waiting,
+      usedTokens: usedBy(runs),
+      estimated: runs.some((run) => run.estimated && tokensOf(run) > 0),
+      limitReached: this.#shared.limitDay === day,
+    };
+  }
+}
+
+function tokensOf(run: Pick<MemoryWorkRun, "inputTokens" | "outputTokens">): number {
+  return run.inputTokens + run.outputTokens;
+}
+
+function usedBy(runs: readonly MemoryWorkRun[]): number {
+  return runs.reduce((sum, run) => sum + tokensOf(run), 0);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isStoredState(value: unknown): value is MemoryWorkState {
+  return (
+    isRecord(value) &&
+    value.version === MEMORY_WORK_STATE_VERSION &&
+    isRecord(value.settings) &&
+    typeof value.settings.enabled === "boolean" &&
+    isCount(value.settings.dailyLimitTokens) &&
+    typeof value.day === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value.day) &&
+    Array.isArray(value.runs) &&
+    value.runs.every(isStoredRun) &&
+    Array.isArray(value.waiting) &&
+    value.waiting.every((id) => typeof id === "string")
+  );
+}
+
+function isStoredRun(value: unknown): value is MemoryWorkRun {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    (value.botId === null || typeof value.botId === "string") &&
+    isAgentProviderId(value.provider) &&
+    typeof value.model === "string" &&
+    typeof value.startedAt === "number" &&
+    (value.endedAt === null || typeof value.endedAt === "number") &&
+    isCount(value.inputTokens) &&
+    isCount(value.outputTokens) &&
+    typeof value.estimated === "boolean" &&
+    isCount(value.accepted) &&
+    isCount(value.discarded) &&
+    (RUN_OUTCOMES as readonly unknown[]).includes(value.outcome)
+  );
+}

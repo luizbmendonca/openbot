@@ -32,6 +32,11 @@ import {
   snapshotRegistro,
   toolResultKey,
 } from "../backend/memory";
+import {
+  MEMORY_WORK_FILE,
+  MEMORY_WORK_STATE_VERSION,
+  MemoryWorkStore,
+} from "../backend/memory/work-store";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
 import { ROUTINE_STATE_VERSION } from "../backend/routine-store";
 import {
@@ -1563,6 +1568,73 @@ describe("agent memory in a backup", () => {
     expect(outcome.kind).toBe("restored");
     expect(await snapshotFolders(paths.userData)).toEqual([]);
     await expect(lstat(join(staged.asideUserDataDir, basename(stale)))).rejects.toThrow();
+  });
+});
+
+describe("memory upkeep in a backup", () => {
+  const clock = { now: () => NOW.getTime(), timeZone: "UTC" };
+
+  it("brings back its settings and what was used", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    const upkeep = new MemoryWorkStore(paths.userData, clock);
+    await upkeep.updateSettings({ dailyLimitTokens: 50_000 });
+    const run = await upkeep.reserve({
+      botId: "chief",
+      provider: "codex",
+      model: "gpt-5.6-luna",
+      estimate: 5_000,
+    });
+    if (!run.ok) throw new Error(run.reason);
+    await upkeep.settle(run.id, {
+      outcome: "done",
+      inputTokens: 1_200,
+      outputTokens: 34,
+      estimated: false,
+      accepted: 1,
+      discarded: 0,
+    });
+    const zipPath = await backup(paths);
+    const { names: archived, manifest } = await archiveOf(zipPath);
+    expect(archived).toContain(`userData/${MEMORY_WORK_FILE}`);
+    expect(manifest.stores[MEMORY_WORK_FILE]).toBe(MEMORY_WORK_STATE_VERSION);
+
+    await upkeep.updateSettings({ enabled: false, dailyLimitTokens: 500_000 });
+    await writeRestorePending(paths.userData, await stage(paths, zipPath), LATER);
+    const outcome = await applyPendingRestore({
+      userDataDir: paths.userData,
+      workspaceRoot: paths.workspace,
+      appVersion: "0.1.12",
+      now: LATER,
+    });
+    expect(outcome.kind).toBe("restored");
+    expect(await new MemoryWorkStore(paths.userData, clock).read()).toMatchObject({
+      usable: true,
+      settings: { enabled: true, dailyLimitTokens: 50_000 },
+      usedTokens: 1_234,
+    });
+  });
+
+  it("starts with its default settings after a backup from before it", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    const zipPath = await backup(paths);
+    const upkeep = new MemoryWorkStore(paths.userData, clock);
+    await upkeep.updateSettings({ enabled: false });
+    await writeRestorePending(paths.userData, await stage(paths, zipPath), LATER);
+    const outcome = await applyPendingRestore({
+      userDataDir: paths.userData,
+      workspaceRoot: paths.workspace,
+      appVersion: "0.1.12",
+      now: LATER,
+    });
+    expect(outcome.kind).toBe("restored");
+    expect(await names(paths.userData)).not.toContain(MEMORY_WORK_FILE);
+    expect(await new MemoryWorkStore(paths.userData, clock).read()).toMatchObject({
+      usable: true,
+      settings: { enabled: true, dailyLimitTokens: 100_000 },
+      usedTokens: 0,
+    });
   });
 });
 

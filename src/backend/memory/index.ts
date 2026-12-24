@@ -7,6 +7,7 @@
  * `./notebook` are pure and can be imported on their own.
  */
 export * from "./clock";
+export * from "./consolidator";
 export * from "./events";
 export * from "./history-import";
 export * from "./notebook";
@@ -60,3 +61,4 @@ export {
   type Registro,
   registroPath,
 } from "./registro";
+export * from "./work-store";

@@ -21,6 +21,7 @@ import {
   registroPath,
   snapshotRegistro,
 } from "../backend/memory";
+import { MEMORY_WORK_FILE, MEMORY_WORK_STATE_VERSION } from "../backend/memory/work-store";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
 import { RESEARCH_STATE_VERSION } from "../backend/research-store";
 import { ROUTINE_STATE_VERSION } from "../backend/routine-store";
@@ -99,6 +100,7 @@ describe("PROFILE_STORES", () => {
       "mailbox.json": MAILBOX_STATE_VERSION,
       "conversation-log.json": CONVERSATION_LOG_STATE_VERSION,
       "memory.json": MEMORY_STATE_VERSION,
+      "memory-work.json": MEMORY_WORK_STATE_VERSION,
       "routines.json": ROUTINE_STATE_VERSION,
       "workflows.json": WORKFLOW_STATE_VERSION,
       "research.json": RESEARCH_STATE_VERSION,
@@ -109,6 +111,26 @@ describe("PROFILE_STORES", () => {
       "openbot-browser-state-v1.json": BROWSER_STATE_VERSION,
     });
     expect(new Set(PROFILE_STORES.map((store) => store.label)).size).toBe(PROFILE_STORES.length);
+  });
+
+  it("lists what memory work may spend, and refuses a newer one without touching it", async () => {
+    expect(PROFILE_STORES).toContainEqual({
+      file: "memory-work.json",
+      label: "Memory upkeep",
+      supportedVersion: MEMORY_WORK_STATE_VERSION,
+    });
+    const root = await temporaryRoot();
+    const newer = `{"version":${MEMORY_WORK_STATE_VERSION + 1}}\n`;
+    await writeFile(join(root, MEMORY_WORK_FILE), newer);
+    expect((await inspectProfile(root)).newerStores).toEqual([
+      {
+        file: MEMORY_WORK_FILE,
+        label: "Memory upkeep",
+        foundVersion: MEMORY_WORK_STATE_VERSION + 1,
+        supportedVersion: MEMORY_WORK_STATE_VERSION,
+      },
+    ]);
+    expect(await readFile(join(root, MEMORY_WORK_FILE), "utf8")).toBe(newer);
   });
 
   it("lists agent memory: its version file as a store, its folder as a profile folder", () => {

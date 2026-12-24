@@ -15,6 +15,7 @@ import {
   type RegistroFile,
   snapshotRegistro,
 } from "../backend/memory/profile";
+import { MEMORY_WORK_FILE, MEMORY_WORK_STATE_VERSION } from "../backend/memory/work-store";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
 import { RESEARCH_STATE_VERSION } from "../backend/research-store";
 import { ROUTINE_STATE_VERSION } from "../backend/routine-store";
@@ -68,6 +69,7 @@ export const PROFILE_STORES: readonly ProfileStore[] = [
   // Speaks for the memory folder: its databases cannot be read as JSON, so this file carries
   // their version.
   { file: MEMORY_STATE_FILE, label: "Agent memory", supportedVersion: MEMORY_STATE_VERSION },
+  { file: MEMORY_WORK_FILE, label: "Memory upkeep", supportedVersion: MEMORY_WORK_STATE_VERSION },
   { file: "routines.json", label: "Routines", supportedVersion: ROUTINE_STATE_VERSION },
   { file: "workflows.json", label: "Workflows", supportedVersion: WORKFLOW_STATE_VERSION },
   { file: "research.json", label: "Research", supportedVersion: RESEARCH_STATE_VERSION },
