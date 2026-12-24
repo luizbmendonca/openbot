@@ -40,6 +40,16 @@ alavancas, e todas já existem na `main`:
 Ficam fora do alcance o conteúdo da janela, o que a compactação do provedor decide guardar e o
 cache.
 
+`[EVIDENCED]` na fase 01, com os programas do Codex 0.144.1 e 0.180.0, um modelo de mentira e sem
+conta: no Codex a lista de ferramentas próprias é fixada no início da sessão, e `dynamicTools` na
+retomada é ignorado. Uma sessão que começou antes de uma ferramenta existir só a recebe por um
+servidor MCP local informado em `config.mcp_servers` a cada retomada. É assim que a memória chega
+às conversas antigas do Codex, sem trocar de sessão, e esse caminho também rodou com o Codex
+0.177.4 e conta real no Mac do owner. Instruções permanentes alteradas chegam a uma sessão do
+Codex que já existe só depois da próxima compactação dela. Claude, Copilot e ACP recebem
+ferramentas e instruções a cada retomada. A fase 02 conta com instruções permanentes para o
+caderno e precisa levar isso em conta.
+
 ## Direções por capacidade
 
 ### Registro
@@ -60,6 +70,12 @@ cache.
   disco e indexar uma parte).
 - **Falha e degradação:** se o registro não puder ser gravado, o turno segue como hoje e o Bastion
   avisa. A memória nunca impede uma resposta.
+- `[EVIDENCED]` **Construído na fase 01:** `node:sqlite` com FTS5, um arquivo por agente em
+  `memory/<agente>/registro.sqlite` no perfil. A tela continua lendo o registro de conversa que já
+  existia. Um resultado gigante é guardado inteiro e indexado por palavra até 200 mil caracteres; o
+  resto se abre pelo identificador. A conversa antiga é importada na primeira abertura e completada
+  com o que a sessão do provedor ainda devolve; resultados de ferramenta anteriores à atualização
+  não são trazidos (ponto aberto no Product Change).
 
 ### Busca pelo agente
 
@@ -80,6 +96,8 @@ cache.
 - **Direção recomendada:** a data e a hora locais, com o fuso, vão junto de cada turno, no texto
   oculto e não nas instruções permanentes. Assim as instruções ficam estáveis e o cache do provedor
   é preservado. A partir da fase 02, o mesmo lugar lista os compromissos anotados que vencem.
+- `[EVIDENCED]` **Construído na fase 01:** a linha vai em todo turno, menos em mensagem que começa
+  com `/`, para os comandos do provedor continuarem funcionando.
 
 ### Aviso de retomada
 
@@ -194,6 +212,12 @@ um braço, um provedor e o destino do rastro, dirige o serviço de agentes sem p
 grava o rastro de cada chamada. Os sete braços de comparação são ligados por configuração. A porta
 não é recurso do produto e não aparece para a pessoa. Os eventos do roteiro e os campos do rastro
 estão em [studies/plano-de-teste.md](studies/plano-de-teste.md).
+
+`[EVIDENCED]` Entregue na fase 01: `bun run memory:port`, com o guia em
+`scripts/memory-port/README.md` e os braços `busca`, `nativo`, `contexto-cheio` e `oraculo`. Os
+outros três entram com as fases 02 e 03. Sondas, compactação pedida, contexto cheio e contagem de
+tokens só existem no Codex. O roteiro do owner no app compilado roda com
+`bun run test:memory-e2e`, sem conta.
 
 ## Implicações para a progressão
 

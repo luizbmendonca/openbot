@@ -43,6 +43,11 @@ Esta evolução realiza e amplia a
 - `[EVIDENCED]` O Bastion já oferece ferramentas próprias ao agente nas quatro famílias de
   provedor (Codex, Claude, Copilot e ACP) e já faz geração avulsa, sem ferramentas, no provedor do
   agente. A criação guiada usa essa geração.
+- `[EVIDENCED]` Uma sessão do Codex guarda a lista de ferramentas com que começou e ignora
+  ferramentas dadas na retomada. Conferido na fase 01 com os programas do Codex 0.144.1 e 0.180.0 e
+  um modelo de mentira. Por isso as ferramentas de memória chegam a uma conversa antiga do Codex
+  por uma ponte local, informada a cada retomada, sem trocar de sessão. Claude, Copilot e ACP
+  recebem as ferramentas a cada retomada.
 - Continuam como estão: a sessão e a compactação de cada provedor, a transcrição literal na troca,
   a aba Context como o lugar do que a pessoa escreve, as filas, a pesquisa delegada, as rotinas, os
   workflows, as conexões MCP e o controle de ação. O produto continua sem chave de API, sem
@@ -208,6 +213,12 @@ O detalhe de cada número, com as ressalvas de leitura, está em
   [SkillEvolBench](https://arxiv.org/html/2605.24117v1), recuperar experiências compactadas por um
   programa fixo fez 37,6% nas tarefas reservadas, contra 34,7% sem memória e 32,2% com skills
   escritas por especialistas.
+- `[EVIDENCED]` Um modelo real procura sozinho. Em 23/12/2026, no Mac do owner (Codex 0.177.4,
+  `gpt-5.6-luna` em esforço baixo), um agente cuja sessão começou sem as ferramentas de memória
+  buscou por conta própria pela ponte, antes e depois de uma compactação, e acertou os quatro
+  fatos pedidos. No roteiro de exemplo, o código lido de uma ferramenta sobreviveu à compactação
+  do Codex e foi respondido sem busca, com a memória ligada ou desligada, como no G04. É uma
+  amostra de vinte chamadas: a campanha 1 é que mede.
 - `[OPEN]` O ganho das experiências é modesto e foi medido em tarefas de programação. Se ele se
   repete em trabalho de escritório em português é o que o teste das lembranças mede.
 - Alternativa descartada: **trazer o piloto**. O extrator é feito de regras moldadas a um roteiro de
@@ -225,6 +236,16 @@ O detalhe de cada número, com as ressalvas de leitura, está em
 ## Capacidades e consequências
 
 - O registro cresce sem limite no disco da pessoa. Ele é local e a pessoa pode apagar.
+- `[EVIDENCED]` (fase 01) O backup deixa de fora o registro de um agente que passe de 1 GB e
+  avisa, e é recusado se o total passar de 3,5 GB. A cópia automática antes de uma atualização
+  deixa a memória de fora acima de 200 MB. Apagar um agente apaga o registro dele, mas não as
+  cópias em backups antigos.
+- (fase 01) O que uma ferramenta devolve é guardado como o provedor entrega ao Bastion.
+  `[EVIDENCED]` No Claude, uma saída grande chega cortada perto de 30 mil caracteres (medido).
+  `[INFERRED]` No Copilot o corte fica perto de 20 KB, e nos agentes ACP pode chegar só a linha
+  exibida (lido no código e nos tipos, sem conta para medir).
+- `[EVIDENCED]` (fase 01) O resultado de ferramenta é guardado inteiro e sem cifra. Uma senha que
+  um comando imprime fica no registro e nos backups feitos depois.
 - O que as ferramentas devolvem pode ser sensível, como e-mails e documentos. Tudo fica no
   computador. Um trecho só sai dele quando o agente o usa numa conversa com o provedor, como já
   acontece hoje com o que ele lê. A exportação de diagnóstico continua sem dados privados.
@@ -244,6 +265,8 @@ O detalhe de cada número, com as ressalvas de leitura, está em
   [regras](#regras-que-não-mudam).
 - `[ASSUMED]` A unidade de memória é a conversa de um agente. Um agente não lê a memória de outro
   até a fase 06, e lá só o que a pessoa promover.
+- `[ASSUMED]` (fase 01) Uma thread solta também é uma unidade de memória: tem registro e busca só
+  da própria conversa. O brief da fase falava de agentes. O owner pode reverter.
 - `[ASSUMED]` Os tamanhos são pontos de partida: caderno perto de 1,5 mil tokens, lembrança perto
   de 1,5 mil tokens e no máximo três lembranças da mesma família por consulta.
 - `[ASSUMED]` O consolidador vem ligado, com um limite diário conservador que a pessoa pode mudar.
@@ -255,6 +278,10 @@ O detalhe de cada número, com as ressalvas de leitura, está em
 - `[OPEN]` Se a busca de texto acha paráfrase. Se não achar, embeddings voltam à mesa.
 - `[OPEN]` Se o investigador auxiliar da fase 05 é necessário. Só entra se perguntas históricas
   difíceis falharem no teste.
+- `[OPEN]` (fase 01) Se o Bastion recupera o que as ferramentas devolveram antes da atualização.
+  A conversa antiga é levada para o registro; os resultados antigos de ferramenta não, embora as
+  sessões que os provedores ainda guardam tenham parte deles. Recuperar pede mais uma fatia.
+  Decisão do owner pendente.
 - `[OPEN]` Quando a PR entra na `main`. O owner autorizou o ramo e a PR em rascunho, não o merge.
 
 ## Decisão do owner
