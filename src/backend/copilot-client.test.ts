@@ -26,6 +26,7 @@ import {
   copilotModelCall as modelCall,
   copilotToolComplete as toolComplete,
   copilotToolStart as toolStart,
+  copilotTruncation as truncation,
 } from "./testing/copilot-sdk-fake";
 
 /** The protocol version the bundled SDK speaks; the fake runtime below reports it. */
@@ -1493,6 +1494,69 @@ describe("CopilotAgentClient compaction", () => {
     ]);
   });
 
+  it("reports older messages it dropped without a summary like a compaction", async () => {
+    const { client, notifications, threadId, session } = await startedThread();
+    await send(client, threadId, "turn-1");
+    session().emit(compaction({ success: false, compactionAttemptId: "attempt-1" }));
+    const during = truncation();
+    session().emit(during);
+    session().emit(event("session.idle", {}));
+    const after = truncation({
+      preTruncationTokensInMessages: "many",
+      postTruncationTokensInMessages: undefined,
+    });
+    session().emit(after);
+    expect(compactions(notifications)).toEqual([
+      {
+        threadId,
+        turnId: "turn-1",
+        item: {
+          type: "contextCompaction",
+          id: during.id,
+          usedTokens: 164_303,
+          postTokens: 87_881,
+          trigger: "auto",
+        },
+      },
+      {
+        threadId,
+        turnId: `between:${after.id}`,
+        item: { type: "contextCompaction", id: after.id, trigger: "auto" },
+      },
+    ]);
+  });
+
+  it("reports a compaction and the truncation that belongs to it once", async () => {
+    const { client, notifications, threadId, session } = await startedThread();
+    await send(client, threadId, "turn-1");
+    const done = compaction({ compactionAttemptId: "attempt-1" });
+    session().emit(done);
+    session().emit(truncation({ compactionAttemptId: "attempt-1" }));
+    // Also when the truncation is told first.
+    session().emit(truncation({ compactionAttemptId: "attempt-2" }));
+    expect(compactions(notifications).map(({ item }) => item.id)).toEqual([done.id]);
+
+    // An attempt that failed gives no item of its own.
+    session().emit(compaction({ success: false, compactionAttemptId: "attempt-3" }));
+    const cut = truncation({ compactionAttemptId: "attempt-3" });
+    session().emit(cut);
+    expect(compactions(notifications).map(({ item }) => item.id)).toEqual([done.id, cut.id]);
+  });
+
+  it("reports no truncation that removed nothing, of a sub-agent or after the client stopped", async () => {
+    const { client, notifications, threadId, session } = await startedThread();
+    await send(client, threadId, "turn-1");
+    for (const removed of [0, -1, "7", undefined, Number.NaN]) {
+      session().emit(truncation({ messagesRemovedDuringTruncation: removed }));
+    }
+    session().emit({ ...truncation(), data: undefined } as never);
+    session().emit(truncation({}, "sub-agent-1"));
+    const open = session();
+    await client.stop();
+    open.emit(truncation());
+    expect(compactions(notifications)).toEqual([]);
+  });
+
   it("reports none for a child, a step, a one-off session or a session opened to be read", async () => {
     const { client, sdk, notifications } = await createHarness();
     for (const params of [
@@ -1504,7 +1568,10 @@ describe("CopilotAgentClient compaction", () => {
     }
     await client.request("thread/read", { threadId: "an-old-thread", includeTurns: true });
     expect(sdk.sessions).toHaveLength(4);
-    for (const session of sdk.sessions) session.emit(compaction());
+    for (const session of sdk.sessions) {
+      session.emit(compaction());
+      session.emit(truncation());
+    }
     const answer = client.generateOnce({
       model: "copilot:auto",
       system: "s",
@@ -1513,6 +1580,7 @@ describe("CopilotAgentClient compaction", () => {
     });
     await waitFor(() => sdk.sessions[4]?.sent.length === 1);
     sdk.sessions[4]?.emit(compaction());
+    sdk.sessions[4]?.emit(truncation());
     sdk.sessions[4]?.emit(event("session.idle", {}));
     await answer;
     expect(compactions(notifications)).toEqual([]);

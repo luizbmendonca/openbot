@@ -245,6 +245,31 @@ export function copilotCompaction(
   );
 }
 
+/**
+ * Copilot dropped the oldest messages (`session.truncation`), as runtime 1.0.34 sends it after its
+ * own summary failed.
+ */
+export function copilotTruncation(
+  data: Record<string, unknown> = {},
+  agentId?: string,
+): SessionEvent {
+  return copilotEvent(
+    "session.truncation",
+    {
+      tokenLimit: 128_000,
+      preTruncationTokensInMessages: 164_303,
+      preTruncationMessagesLength: 11,
+      postTruncationTokensInMessages: 87_881,
+      postTruncationMessagesLength: 4,
+      tokensRemovedDuringTruncation: 76_422,
+      messagesRemovedDuringTruncation: 7,
+      performedBy: "BasicTruncator",
+      ...data,
+    },
+    agentId,
+  );
+}
+
 /** What one model call used (`assistant.usage`); cached input is part of `inputTokens`. */
 export function copilotModelCall(inputTokens: unknown, outputTokens: unknown): SessionEvent {
   return copilotEvent("assistant.usage", {

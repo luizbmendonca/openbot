@@ -192,7 +192,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   readonly #cli: ClaudeCliInfo;
   readonly #createQuery: QueryFactory;
   readonly #threads = new Map<string, ThreadRuntime>();
-  /** Threads whose restarted runtime failed; the next turn resumes them with this config. */
+  /**
+   * Threads whose restarted runtime failed, or whose session Claude Code does not have; the next
+   * turn resumes them with this config.
+   */
   readonly #failedThreads = new Map<string, ThreadConfig>();
   readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
   /** Kept across stop/start, so a resumed thread keeps the profile it started with. */
@@ -397,6 +400,14 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         }
         if (message.type === "result") {
           reportOneShotUsage(request.onUsage, resultUsage(message));
+          // Claude Code can still answer after the abort: nobody waits for that answer any more.
+          if (abortController.signal.aborted) throw new Error("Claude generation was stopped.");
+          // A request the API refused ends as a "success" whose text is the error's.
+          if (message.subtype === "success" && message.is_error) {
+            throw new Error(
+              message.result || texts.join(TEXT_SEPARATOR) || "Claude could not answer.",
+            );
+          }
           if (message.subtype !== "success") {
             throw new Error(
               "errors" in message && message.errors.length
@@ -540,7 +551,17 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     for (;;) {
       const runtime = await this.#readyThread(threadId);
       if (runtime.activeTurn) throw new Error("The Claude thread already has an active turn.");
-      await this.#applyTurnSettings(runtime, params);
+      try {
+        await this.#applyTurnSettings(runtime, params);
+      } catch (error) {
+        // The session turned out to be lost meanwhile: its next runtime starts with these settings
+        // and the turn fails there, as that of any lost session does.
+        const lost = runtime.closing ? this.#failedThreads.get(threadId) : undefined;
+        if (!lost) throw error;
+        lost.model = getString(params, "model") ?? lost.model;
+        lost.effort = getString(params, "effort") ?? lost.effort;
+        continue;
+      }
       // The runtime may have been replaced while the settings were applied: never push into a
       // closed input, use the runtime that now owns the session instead.
       if (runtime.closing || runtime.restarting || this.#threads.get(threadId) !== runtime) {
@@ -601,6 +622,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       else this.#fail(error);
     } catch (error) {
       if (!this.#running || runtime.closing) return;
+      if (isMissingSession(error)) {
+        this.#loseThread(runtime, error);
+        return;
+      }
       const activeTurn = runtime.activeTurn;
       if (activeTurn) this.#completeTurn(runtime, "failed", error);
       const failure = error instanceof Error ? error : new Error(String(error));
@@ -626,6 +651,22 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       this.#threads.delete(runtime.id);
       this.#failedThreads.set(runtime.id, runtime.config);
     }
+  }
+
+  /**
+   * Claude Code does not have the session this runtime was to resume: it says so before any model
+   * call, then its process ends. Only this thread fails, and the person is told once: by the turn
+   * that needed the session. With no turn running nothing is said yet; the next one resumes the
+   * session again and fails the same way.
+   */
+  #loseThread(runtime: ThreadRuntime, error: unknown): void {
+    this.#closeRuntime(runtime);
+    // Before the turn's end is told: a resume or a turn that answers it gets a new runtime.
+    if (this.#threads.get(runtime.id) === runtime) {
+      this.#threads.delete(runtime.id);
+      this.#failedThreads.set(runtime.id, runtime.config);
+    }
+    this.#completeTurn(runtime, "failed", error);
   }
 
   #fail(error: Error): void {
@@ -708,7 +749,12 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         ? "completed"
         : "failed";
     if (status === "completed") runtime.restarted = false;
-    this.#completeTurn(runtime, status, "errors" in message ? message.errors.join("\n") : null);
+    const error = "errors" in message ? message.errors.join("\n") : null;
+    if (status === "failed" && !runtime.closing && isMissingSession(error)) {
+      this.#loseThread(runtime, error);
+      return;
+    }
+    this.#completeTurn(runtime, status, error);
   }
 
   /**
@@ -1362,6 +1408,11 @@ function readInputText(params: unknown): string {
     .filter((item) => item.type === "text" && typeof item.text === "string")
     .map((item) => item.text as string)
     .join("\n");
+}
+
+/** Claude Code was asked to resume a session it does not have: how it says so, alone or quoted. */
+function isMissingSession(error: unknown): boolean {
+  return /\bNo conversation found with session ID\b/i.test(String(error));
 }
 
 /** The tokens of a one-shot's result; Claude counts what the cache held apart from the input. */

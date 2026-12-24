@@ -1040,6 +1040,24 @@ describe("AcpAgentClient", () => {
     ]);
   });
 
+  it("says that a replaced session gets what was said so far, in these words", async () => {
+    const first = await harness();
+    const threadId = await startThread(first);
+    await first.client.stop();
+    const h = await harness();
+    await h.client.request("thread/resume", { threadId, ...startParams() });
+    expect(h.notifications.filter((n) => n.method === "warning")).toEqual([
+      {
+        method: "warning",
+        params: {
+          threadId,
+          message:
+            "Gemini no longer had this conversation; it continues in a new session, which gets what was said so far from Bastion.",
+        },
+      },
+    ]);
+  });
+
   it("keeps its ledgers private and removes a deleted thread's", async () => {
     const h = await harness();
     const threadId = await startThread(h);
@@ -2110,6 +2128,29 @@ describe("AcpAgentClient context use", () => {
       await turnWith(h, await startThread(h), uses(...readings));
       expect(falls(h), readings.join()).toEqual(expected);
     }
+  });
+
+  it("takes a reading of 0 for none", async () => {
+    const cases: Array<[number[], number[][]]> = [
+      [[50_000, 0], []],
+      [[50_000, 0, 50_000, 0, 50_000], []],
+      // The next real reading shows the fall, with its own number.
+      [[50_000, 0, 20_000], [[50_000, 20_000]]],
+      [[0, 50_000, 9_000], [[50_000, 9_000]]],
+    ];
+    for (const [readings, expected] of cases) {
+      const h = await harness();
+      await turnWith(h, await startThread(h), uses(...readings));
+      expect(falls(h), readings.join()).toEqual(expected);
+    }
+    // Whatever window it names, it is no reading of it.
+    const h = await harness();
+    await turnWith(h, await startThread(h), [
+      contextUse(50_000),
+      contextUse(0, 0),
+      contextUse(9_000),
+    ]);
+    expect(falls(h)).toEqual([[50_000, 9_000]]);
   });
 
   it("starts again when the context window's size or the model changes", async () => {

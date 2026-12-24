@@ -754,7 +754,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     } catch (error) {
       if (!isMissingSession(error, this.#profile, config.cwd)) throw error;
       // Its first turn failed before anything was saved, or its files were removed: the thread
-      // continues in a new session, without the earlier history (`#reportReplacement` says so).
+      // continues in a new session, which has none of the earlier history: AgentService sends what
+      // was said so far with its next message (`#reportReplacement` tells it and the person).
       await this.#startSession(config, threadId);
     }
   }
@@ -775,7 +776,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       method: "warning",
       params: {
         threadId,
-        message: `${this.#profile.label} no longer had this conversation; it continues in a new session without the earlier history.`,
+        message: `${this.#profile.label} no longer had this conversation; it continues in a new session, which gets what was said so far from Bastion.`,
       },
     });
     return { sessionId, previousSessionId };
@@ -1243,7 +1244,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     if (!isPersonAgent(runtime.config)) return;
     const used = tokenCount(update.used);
     const size = tokenCount(update.size);
-    if (used === undefined || size === undefined) return;
+    // A session in use is never empty: 0 is a counter that was reset or is not known yet.
+    if (!used || size === undefined) return;
     const known = runtime.context;
     if (!known || known.size !== size) {
       runtime.context = { highest: used, size };

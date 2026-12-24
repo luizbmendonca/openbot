@@ -171,6 +171,8 @@ interface ThreadRuntime {
   activeTurn: ActiveTurn | null;
   /** The names Bastion's tools have in the session; a call to one is not Copilot's own tool. */
   ownTools: Set<string>;
+  /** The last compaction attempt that failed, so it reported nothing. */
+  failedCompactionId?: string;
 }
 
 interface PendingServerRequest {
@@ -800,8 +802,27 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         this.#emitUsageChanged();
         return;
       case "session.compaction_complete":
-        if (event.data?.success === true) this.#emitCompaction(runtime, event);
+        if (event.data?.success === true) {
+          this.#emitCompaction(runtime, event.id, {
+            usedTokens: event.data.preCompactionTokens,
+            postTokens: event.data.postCompactionTokens,
+            trigger: compactionTrigger(event.data.trigger),
+          });
+        } else runtime.failedCompactionId = event.data?.compactionAttemptId;
         return;
+      case "session.truncation": {
+        // What Copilot does when its own summary failed: it drops the oldest messages.
+        if (!((tokenCount(event.data?.messagesRemovedDuringTruncation) ?? 0) > 0)) return;
+        // Part of a compaction, which reports itself unless it failed.
+        const attempt = event.data.compactionAttemptId;
+        if (attempt && attempt !== runtime.failedCompactionId) return;
+        this.#emitCompaction(runtime, event.id, {
+          usedTokens: event.data.preTruncationTokensInMessages,
+          postTokens: event.data.postTruncationTokensInMessages,
+          trigger: "auto",
+        });
+        return;
+      }
       case "tool.execution_start": {
         const turn = this.#nativeToolTurn(runtime);
         // What a sub-agent or a program calls is an internal of the tool that runs it.
@@ -834,19 +855,20 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
   }
 
   /**
-   * Copilot compacted the context of a person's agent: reported in the shape Codex uses, so that
-   * the agent's memory marks it. It compacts in the background, so this can come after the turn
-   * in which it began. The event's summary and paths stay here.
+   * Copilot compacted the context of a person's agent, or cut its oldest messages: reported in
+   * the shape Codex uses, so that the agent's memory marks it. It compacts in the background, so
+   * this can come after the turn in which it began. The event's summary and paths stay here.
    */
   #emitCompaction(
     runtime: ThreadRuntime,
-    event: Extract<SessionEvent, { type: "session.compaction_complete" }>,
+    eventId: string,
+    told: { usedTokens: unknown; postTokens: unknown; trigger: "auto" | "manual" | null },
   ): void {
     if (!isPersonAgent(runtime.config)) return;
-    const id = event.id || randomUUID();
-    const usedTokens = tokenCount(event.data.preCompactionTokens);
-    const postTokens = tokenCount(event.data.postCompactionTokens);
-    const trigger = compactionTrigger(event.data.trigger);
+    const id = eventId || randomUUID();
+    const usedTokens = tokenCount(told.usedTokens);
+    const postTokens = tokenCount(told.postTokens);
+    const { trigger } = told;
     this.emit("notification", {
       method: "item/completed",
       params: {

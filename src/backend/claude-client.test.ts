@@ -12,7 +12,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ClaudeAgentClient, RESEARCH_CHILD_DISALLOWED_TOOLS } from "./claude-client";
 import { OPENBOT_RESEARCH_TOOL, RESEARCH_CHILD_DYNAMIC_TOOLS } from "./research-bridge";
 
@@ -462,6 +462,153 @@ describe("ClaudeAgentClient replacing a runtime", () => {
     await client.stop();
   });
 
+  /** How Claude Code 2.1.357 ends a query that resumes a session it does not have. */
+  const lostText = (threadId: string) => `No conversation found with session ID: ${threadId}`;
+  const lostResult = (threadId: string) =>
+    ({
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      errors: [lostText(threadId)],
+    }) as unknown as SDKMessage;
+  function lose(query: RecordedQuery | undefined, threadId: string): void {
+    query?.output.push(lostResult(threadId));
+    query?.output.fail(new Error(`Claude Code returned an error result: ${lostText(threadId)}`));
+  }
+  const LOST = "77777777-7777-4777-8777-777777777777";
+  const turnA = "0f7ec6f9-7a39-4e8a-9a3c-2f6d6f1f0b11";
+  const turnB = "6a1d0c43-5b8e-4f4e-9d0a-3c2b1a0f9e88";
+  const turnC = "8c0b1d52-0f1e-4c55-8a53-1f6a9ad0c7f3";
+  type Told = Array<{ method: string; params: unknown }>;
+  const ofThread = (told: Told, threadId: string, method: string) =>
+    told
+      .filter((event) => event.method === method)
+      .map((event) => event.params as Record<string, unknown>)
+      .filter((params) => params.threadId === threadId);
+
+  it("fails only the thread whose session is lost, with one error, while another works", async () => {
+    const { client, queries, threadId, notifications, exits } = await createMultiQueryHarness();
+    await startTurn(client, threadId, turnA);
+    // Twice: the id is resumed again after its loss, and fails again.
+    for (const [index, turnId] of [turnB, turnC].entries()) {
+      notifications.length = 0;
+      await client.request("thread/resume", resumeParams(LOST, "Be concise."));
+      const query = queries[index + 1];
+      expect(query?.options).toMatchObject({ resume: LOST });
+      await startTurn(client, LOST, turnId);
+      lose(query, LOST);
+      await waitFor(() => ofThread(notifications, LOST, "turn/completed").length > 0);
+      await settled();
+      expect(ofThread(notifications, LOST, "turn/completed")).toEqual([
+        { threadId: LOST, turn: { id: turnId, status: "failed" } },
+      ]);
+      expect(ofThread(notifications, LOST, "error")).toEqual([
+        { threadId: LOST, turnId, message: lostText(LOST) },
+      ]);
+      expect(query?.closed).toBe(true);
+    }
+    expect(exits).toEqual([]);
+    expect(client.running).toBe(true);
+
+    // The other thread's turn goes on, and a new thread starts.
+    expect(queries[0]?.closed).toBe(false);
+    queries[0]?.output.push(resultMessage(threadId, turnA, "Done."));
+    await waitFor(() => ofThread(notifications, threadId, "turn/completed").length === 1);
+    expect(ofThread(notifications, threadId, "turn/completed")).toEqual([
+      { threadId, turn: { id: turnA, status: "completed" } },
+    ]);
+    expect(ofThread(notifications, threadId, "error")).toEqual([]);
+    await expect(
+      client.request("thread/start", { cwd: root, developerInstructions: "x" }),
+    ).resolves.toMatchObject({ thread: { id: expect.any(String) } });
+    expect(queries).toHaveLength(4);
+    await client.stop();
+  });
+
+  it.each(["Be concise.", "New prompt."])(
+    "gives a new query to a resume (%s) that answers the loss before the old process ended",
+    async (prompt) => {
+      const { client, queries, notifications, exits } = await createMultiQueryHarness();
+      await client.request("thread/resume", resumeParams(LOST, "Be concise."));
+      await startTurn(client, LOST, turnA);
+      let next: Promise<unknown> | null = null;
+      client.on("notification", ({ method }) => {
+        if (method !== "turn/completed" || next) return;
+        next = client
+          .request("thread/resume", resumeParams(LOST, prompt))
+          .then(() => startTurn(client, LOST, turnB));
+      });
+      // Claude Code tells the loss some 10 ms before its process ends.
+      queries[1]?.output.push(lostResult(LOST));
+      await waitFor(() => next !== null);
+      await next;
+      expect(queries).toHaveLength(3);
+      expect(queries[2]?.options).toMatchObject({
+        resume: LOST,
+        systemPrompt: { append: prompt },
+      });
+      expect(ofThread(notifications, LOST, "error")).toHaveLength(1);
+      expect(exits).toEqual([]);
+      await client.stop();
+    },
+  );
+
+  it("tells a loss that shows with no turn running in the next turn, once", async () => {
+    const { client, queries, notifications, exits } = await createMultiQueryHarness();
+    await client.request("thread/resume", resumeParams(LOST, "Be concise."));
+    lose(queries[1], LOST);
+    await waitFor(() => queries[1]?.closed === true);
+    await settled();
+    expect(notifications).toEqual([]);
+
+    await startTurn(client, LOST, turnA);
+    expect(queries).toHaveLength(3);
+    lose(queries[2], LOST);
+    await waitFor(() => ofThread(notifications, LOST, "turn/completed").length > 0);
+    await settled();
+    expect(ofThread(notifications, LOST, "error")).toEqual([
+      { threadId: LOST, turnId: turnA, message: lostText(LOST) },
+    ]);
+    expect(exits).toEqual([]);
+    await client.stop();
+  });
+
+  it("tells a loss that shows while a turn sets its model in that turn", async () => {
+    const { client, queries, notifications, exits } = await createMultiQueryHarness();
+    await client.request("thread/resume", resumeParams(LOST, "Be concise."));
+    // The CLI is gone before it takes the setting, each time it is asked.
+    const setModel = vi.fn(async () => {
+      lose(queries[1], LOST);
+      await waitFor(() => queries[1]?.closed === true);
+      throw new Error("Query closed before response received");
+    });
+    Object.assign(queries[1]?.generator as Query, { setModel });
+    await client.request("turn/start", {
+      threadId: LOST,
+      model: "claude-opus-5",
+      clientUserMessageId: turnA,
+      input: [{ type: "text", text: "Hello" }],
+    });
+    expect(setModel).toHaveBeenCalledTimes(1);
+    expect(queries).toHaveLength(3);
+    expect(queries[2]?.options).toMatchObject({ resume: LOST, model: "claude-opus-5" });
+    lose(queries[2], LOST);
+    await waitFor(() => ofThread(notifications, LOST, "turn/completed").length > 0);
+    expect(ofThread(notifications, LOST, "error")).toHaveLength(1);
+    expect(exits).toEqual([]);
+    await client.stop();
+  });
+
+  it("still stops the client when a resumed first runtime fails in another way", async () => {
+    const { client, queries, notifications, exits } = await createMultiQueryHarness();
+    await client.request("thread/resume", resumeParams(LOST, "Be concise."));
+    await startTurn(client, LOST, turnA);
+    queries[1]?.output.fail(new Error("Claude process crashed"));
+    await waitFor(() => exits.length === 1);
+    expect(client.running).toBe(false);
+    expect(ofThread(notifications, LOST, "error")).toHaveLength(1);
+  });
+
   it("still stops the client when an original runtime's stream fails", async () => {
     const { client, queries, exits } = await createMultiQueryHarness();
     queries[0]?.output.fail(new Error("Claude process crashed"));
@@ -564,6 +711,67 @@ describe("ClaudeAgentClient generateOnce", () => {
     queries[2]?.output.close();
     await expect(aborted).rejects.toThrow("stopped");
     await client.stop();
+  });
+});
+
+describe("ClaudeAgentClient one-shot that is no answer", () => {
+  async function generate(
+    result: Record<string, unknown>,
+    before: (abort: AbortController, query: RecordedQuery) => void = () => undefined,
+  ) {
+    const { client, queries, exits } = await createMultiQueryHarness();
+    const abort = new AbortController();
+    const used: unknown[] = [];
+    const answer = client.generateOnce({
+      model: "claude-haiku-4-5",
+      system: "s",
+      prompt: "p",
+      cwd: "/",
+      signal: abort.signal,
+      onUsage: (usage) => used.push(usage),
+    });
+    await waitFor(() => queries.length === 2);
+    const query = queries[1] as RecordedQuery;
+    before(abort, query);
+    query.output.push({
+      ...resultMessage("s", "t1", "Answer."),
+      usage: { input_tokens: 100, output_tokens: 5 },
+      ...result,
+    } as unknown as SDKMessage);
+    const outcome = await answer.catch((error: Error) => error);
+    expect(query.closed).toBe(true);
+    expect(exits).toEqual([]);
+    await client.stop();
+    return { outcome, used };
+  }
+
+  it("rejects a result that is an error, with the provider's text", async () => {
+    const { outcome, used } = await generate({ is_error: true, result: "API Error: 400 bad" });
+    expect(outcome).toBeInstanceOf(Error);
+    expect(outcome).toMatchObject({ message: "API Error: 400 bad" });
+    expect(used).toEqual([{ inputTokens: 100, outputTokens: 5 }]);
+    // Without a text of its own, that of the message before it, or a plain one.
+    expect(
+      (
+        await generate({ is_error: true, result: "" }, (_abort, { output }) =>
+          output.push(assistantMessage("s", "m1", "API Error: 500")),
+        )
+      ).outcome,
+    ).toMatchObject({ message: "API Error: 500" });
+    expect((await generate({ is_error: true, result: "" })).outcome).toMatchObject({
+      message: "Claude could not answer.",
+    });
+    expect((await generate({ is_error: false })).outcome).toBe("Answer.");
+  });
+
+  it("rejects an answer that comes after the abort, and still tells its use", async () => {
+    const { outcome, used } = await generate({}, (abort, { output }) => {
+      abort.abort();
+      output.push(assistantMessage("s", "m1", "Answer."));
+    });
+    expect(outcome).toBeInstanceOf(Error);
+    expect(outcome).toMatchObject({ message: "Claude generation was stopped." });
+    expect(used).toEqual([{ inputTokens: 100, outputTokens: 5 }]);
   });
 });
 
@@ -2279,6 +2487,7 @@ interface RecordedQuery {
   options: Record<string, unknown>;
   prompt: unknown;
   output: TestQueue<SDKMessage>;
+  generator: Query;
   closed: boolean;
 }
 
@@ -2296,13 +2505,14 @@ async function createMultiQueryHarness(threadParams: Record<string, unknown> = {
     { executable: "/bin/true", version: "2.1.231" },
     (params) => {
       const output = new TestQueue<SDKMessage>();
+      const generator = output[Symbol.asyncIterator]() as Query;
       const recorded: RecordedQuery = {
         options: (params.options ?? {}) as Record<string, unknown>,
         prompt: params.prompt,
         output,
+        generator,
         closed: false,
       };
-      const generator = output[Symbol.asyncIterator]() as Query;
       Object.assign(generator, {
         [Symbol.asyncIterator]: () => generator,
         interrupt: async () => undefined,
@@ -2630,6 +2840,9 @@ class TestQueue<T> implements AsyncIterable<T> {
     };
   }
 }
+
+/** What the client still had to say of what already happened has been said. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 async function waitFor(check: () => boolean): Promise<void> {
   const deadline = Date.now() + 1_000;
