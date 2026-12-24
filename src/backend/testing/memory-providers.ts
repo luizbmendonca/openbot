@@ -384,6 +384,12 @@ function claude(root: string): MemoryProvider {
     ];
     const turn = { id: turnId, threadId, status: "inProgress", items };
     fake.readTurns.push(turn);
+    // As the adapter (claude-client.ts, #pushTurn): before anything else of the turn, also of one
+    // whose session turns out to be gone.
+    client?.emit("notification", {
+      method: "turn/started",
+      params: { threadId, turn: { id: turnId, status: "inProgress" } },
+    });
     const given: string[] = [];
     for (const [index, call] of (step.calls ?? []).entries()) {
       if (
@@ -395,12 +401,7 @@ function claude(root: string): MemoryProvider {
       if (isTelling(call)) {
         const { type, trigger } = call.told as { type?: string; trigger?: string };
         if (type === "contextCompaction" && trigger === "auto") {
-          // As the adapter: before its boundary is told, and the turn waits for the answer. The
-          // adapter tells that the turn started before anything of it.
-          if (given.length === 0) {
-            const started = { threadId, turn: { id: turnId, status: "inProgress" } };
-            client?.emit("notification", { method: "turn/started", params: started });
-          }
+          // As the adapter: before its boundary is told, and the turn waits for the answer.
           const answer = (await client?.afterCompaction?.(String(threadId))) ?? null;
           answer?.given();
           const text = answer?.text ?? null;

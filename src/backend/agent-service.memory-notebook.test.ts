@@ -1106,11 +1106,23 @@ describe.sequential("when the bridge cannot give the notebook", () => {
         method: "mcpServer/startupStatus/updated",
         params: { threadId, name, status, error: "PRIVATE-DETAIL" },
       });
-    for (const name of order) {
-      say(name, "failed");
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    // What is said is dealt with in the same step, up to the second the service waits before it
+    // tells of the notebook alone. That second passes here at once: nothing else runs meanwhile.
+    const passing = (what: (pass: (ms: number) => void) => void) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        what((ms) => void vi.advanceTimersByTime(ms));
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    passing((pass) => {
+      for (const name of order) {
+        say(name, "failed");
+        pass(100);
+      }
+      pass(1_200);
+    });
     expect(warnings(bastion)).toEqual([MEMORY_WARNING]);
     // Tools the session does not have are not named to it, until it has them again.
     const listAfterCompaction = async (id: string) => {
@@ -1122,11 +1134,16 @@ describe.sequential("when the bridge cannot give the notebook", () => {
     expect(await lastSent(codex)).not.toContain("mcp__");
     for (const name of order) say(name, "ready");
     expect(await listAfterCompaction("c-2")).toContain("mcp__bastion_memory__timeline");
-    say("bastion_notebook", "failed");
+    passing((pass) => {
+      say("bastion_notebook", "failed");
+      pass(1_200);
+    });
     await waitFor(() => warnings(bastion).length === 2);
     expect(warnings(bastion)[1]).toBe(NOTEBOOK_UNAVAILABLE_TEXT);
-    say("bastion_notebook", "failed");
-    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    passing((pass) => {
+      say("bastion_notebook", "failed");
+      pass(1_200);
+    });
     expect(warnings(bastion)).toHaveLength(2);
     expect(JSON.stringify(bastion.events)).not.toContain("PRIVATE-DETAIL");
   });

@@ -857,9 +857,10 @@ describe.sequential("AgentService", () => {
   });
 
   it("merges a late thread read with a newer active stream", async () => {
-    process.env.OPENBOT_FAKE_THREAD_READ_DELAY = "80";
     const { store, mailbox } = stores();
     service = memoryOffService(store, mailbox, fakeBrowser());
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
     await service.initialize();
     await service.sendMessage({ botId: "chief", text: "First turn" });
     await waitFor(() => service?.listQueue("chief").deliveries[0]?.status === "running");
@@ -872,16 +873,44 @@ describe.sequential("AgentService", () => {
     const readsBefore = (await protocolMessages()).filter(
       (message) => message.method === "thread/read",
     ).length;
-    const refresh = service.readConversation("chief");
-    await waitFor(
-      async () =>
-        (await protocolMessages()).filter((message) => message.method === "thread/read").length >
-        readsBefore,
-    );
-    await service.sendMessage({ botId: "chief", text: "New live turn" });
-    await waitFor(() => service?.listQueue("chief").deliveries[1]?.status === "running");
-
-    const snapshot = await refresh;
+    // The read is late: Codex answers it, and the answer comes only once the new turn streams.
+    let deliver: () => void = () => undefined;
+    const streaming = new Promise<void>((resolve) => {
+      deliver = resolve;
+    });
+    const request = CodexAppServerClient.prototype.request;
+    const late = vi
+      .spyOn(CodexAppServerClient.prototype, "request")
+      .mockImplementation(async function (this: CodexAppServerClient, ...args) {
+        const response = await request.apply(this, args);
+        if (args[0] === "thread/read") await streaming;
+        return response;
+      });
+    let snapshot: ConversationSnapshot;
+    try {
+      const refresh = service.readConversation("chief");
+      await waitFor(
+        async () =>
+          (await protocolMessages()).filter((message) => message.method === "thread/read").length >
+          readsBefore,
+      );
+      await service.sendMessage({ botId: "chief", text: "New live turn" });
+      await waitFor(() => service?.listQueue("chief").deliveries[1]?.status === "running");
+      const turnId = service.listQueue("chief").deliveries[1]?.turnId;
+      await waitFor(() =>
+        events.some(
+          (event) =>
+            event.type === "conversation" &&
+            event.snapshot.activeTurnId === turnId &&
+            event.snapshot.messages.some(({ status }) => status === "streaming"),
+        ),
+      );
+      deliver();
+      snapshot = await refresh;
+    } finally {
+      deliver();
+      late.mockRestore();
+    }
     expect(snapshot.activeTurnId).toBe(service.listQueue("chief").deliveries[1]?.turnId);
     expect(snapshot.messages).toEqual(
       expect.arrayContaining([expect.objectContaining({ text: "Streaming", status: "streaming" })]),
@@ -5162,6 +5191,8 @@ describe.sequential("AgentService history across providers", () => {
       name: "Bash",
       input: { command: "cat TOOL OUTPUT NEVER SENT" },
     });
+    // Written once the queue has the turn's start on disk, which may be after its end is told.
+    await waitFor(() => chiefOf(agents)?.providerSeenUntil?.claude !== undefined);
     expect(chiefOf(agents)?.providerSeenUntil?.claude).toEqual(expect.any(String));
 
     // The next message on Claude goes alone.

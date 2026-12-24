@@ -19,7 +19,6 @@ import {
   conversationLogText,
   lateMemoryNamespace,
   MEMORY_PROVIDERS,
-  type MemoryProvider,
   type ScriptedCall,
 } from "./testing/memory-providers";
 import { runningTurn, screenAtRest } from "./testing/screen";
@@ -63,23 +62,6 @@ const lastAnswer = async (bastion: Bastion) => (await bastion.provider.answers()
 async function blockRecord(botId: string): Promise<void> {
   await mkdir(join(bench.userData, "memory"), { recursive: true });
   await writeFile(join(bench.userData, "memory", botId), "not a folder");
-}
-
-/**
- * Claude's adapter tells that a turn started before anything of it. The fake does not: Bastion then
- * shows the turn as running only once its start is on disk, and on a slow one that comes after the
- * turn's first call.
- */
-function turnsToldFirst(claude: NonNullable<MemoryProvider["claude"]>): void {
-  const play = claude.onTurn;
-  claude.onTurn = async (turnId, params) => {
-    const { threadId } = params as { threadId: string };
-    claude.client?.emit("notification", {
-      method: "turn/started",
-      params: { threadId, turn: { id: turnId, status: "inProgress" } },
-    });
-    await play?.(turnId, params);
-  };
 }
 
 describe.sequential("AgentService memory tools", () => {
@@ -187,7 +169,6 @@ describe.sequential("AgentService memory tools", () => {
 
     it("shows one line per turn while it runs, and shows it again after a re-read and a restart", async () => {
       const provider = await bench.provider(name);
-      if (provider.claude) turnsToldFirst(provider.claude);
       // The real clock, which dates the messages too: a line sorts among them by its time.
       const bastion = await bench.start(provider, { timeZone: ZONE });
       await bastion.agent("chief");

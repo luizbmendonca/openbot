@@ -102,6 +102,22 @@ async function lookUntil(provider: MemoryProvider, requests: number): Promise<vo
     return (await provider.workRequests()).length >= requests;
   });
 }
+/**
+ * Waits until the agent's turn is over to its last write, which comes a while after the queue says
+ * that it ended. Upkeep asks how long the agent has been quiet only of one that waits for it and
+ * is idle, so when it asks and is told "not for long enough", nothing else of the turn is to come.
+ * Call it before the five minutes pass.
+ */
+async function turnOver(botId = "chief"): Promise<void> {
+  const asked = vi.spyOn(AgentMemory.prototype, "quietFor");
+  await waitFor(async () => {
+    await look();
+    return asked.mock.calls.some(
+      ([id], index) => id === botId && asked.mock.results[index]?.value === false,
+    );
+  });
+  asked.mockRestore();
+}
 const prompts = async (provider: MemoryProvider) =>
   (await provider.workRequests()).map(({ prompt }) => prompt).join("\n");
 const requested = async (provider: MemoryProvider) => (await provider.workRequests()).length;
@@ -965,7 +981,7 @@ describe("the switch", () => {
   it("cuts a pass that looked while it was off, when it is switched on again", async () => {
     const provider = await bench.provider("claude");
     const bastion = await told(provider);
-    await pause(60);
+    await turnOver();
     later(6);
     // Its cursor is moved later than that.
     const { open, opened } = gate();
@@ -1048,6 +1064,11 @@ describe("the switch", () => {
     });
     bastion = await start(provider);
     await bastion.turn("chief", "Já ligado.");
+    // The file is told by the first look that finds the agent idle.
+    await waitFor(async () => {
+      await look();
+      return (await file()).starting?.length === 1;
+    });
     later(10);
     await expectNoCall(provider);
     expect((await file()).starting).toEqual(["chief"]);
@@ -1177,7 +1198,8 @@ describe("the day's budget", () => {
   it("says so when its file cannot be used, and nothing runs", async () => {
     const provider = await bench.provider("claude");
     const bastion = await told(provider);
-    await pause();
+    // Nothing of the turn writes the file any more: it would put it back.
+    await turnOver();
     await writeFile(join(bench.userData, MEMORY_WORK_FILE), "{ no");
     later(10);
     await expectNoCall(provider);
@@ -1195,6 +1217,7 @@ describe("the day's budget", () => {
     const bastion = await told(provider);
     await bastion.agents.updateMemoryUpkeep({ dailyLimitTokens: 200_000 });
     await waitFor(async () => (await file()).waiting.length === 1);
+    await turnOver();
     disk.full = true;
     later(6);
     await expectNoCall(provider);
@@ -1235,6 +1258,8 @@ describe("the day's budget", () => {
       await bastion.turn("chief", `Longa ${index} ${"palavra ".repeat(950)}`);
     }
     await bastion.turn("scout", "Palavra do scout.");
+    // It waits in the line behind the other.
+    await turnOver("scout");
     await provider.work({ usage: { inputTokens: 99_000, outputTokens: 100 } });
     later(6);
     await lookUntil(provider, 1);
@@ -1271,8 +1296,8 @@ describe("a run that fails", () => {
     const provider = await bench.provider("claude");
     const bastion = await told(provider);
     await provider.work({ fails: true });
-    // The turn's own last words are told by now.
-    await pause(200);
+    // The turn's own last words are told by then.
+    await turnOver();
     const events = bastion.events.length;
     later(5);
     await lookUntil(provider, 1);
@@ -1327,8 +1352,8 @@ describe("a run that fails", () => {
     const provider = await bench.provider("claude");
     const seen: MemoryObservation[] = [];
     const bastion = await told(provider, { observeMemory: (event) => seen.push(event) });
-    // The turn's own last words are told by now.
-    await pause(200);
+    // The turn's own last words are told by then.
+    await turnOver();
     const events = bastion.events.length;
     await provider.work({ answer: `Not JSON: ${SAID}`, usage: USAGE });
     later(5);

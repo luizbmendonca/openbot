@@ -786,11 +786,10 @@ describe.sequential("dropping a Claude session that is gone", () => {
     if (!provider.claude) throw new Error("No fake Claude.");
     const bastion = await bench.start(provider);
     const botIds = Array.from({ length: 12 }, (_, index) => `agent-${index}`);
-    for (const botId of botIds) {
-      await bastion.agent(botId);
-      await bastion.turn(botId, FIRST, { answer: ANSWER });
-      provider.claude.missing.add(threadOf(bastion, botId));
-    }
+    for (const botId of botIds) await bastion.agent(botId);
+    // Side by side: one after the other, a slow disk is waited for twelve times.
+    await Promise.all(botIds.map((botId) => bastion.turn(botId, FIRST, { answer: ANSWER })));
+    for (const botId of botIds) provider.claude.missing.add(threadOf(bastion, botId));
     const before = provider.claude.client?.listenerCount("exit");
     for (const botId of botIds) await failedMessage(bastion, "Are you there?", botId);
     await waitFor(() => botIds.every((botId) => bastion.store.find(botId)?.threadId === null));
