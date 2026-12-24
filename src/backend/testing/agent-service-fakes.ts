@@ -6,6 +6,7 @@ import type { AgentService, AgentServiceOptions } from "../agent-service";
 import type { OneShotRequest } from "../agent-setup-drafter";
 import { BotStore } from "../bot-store";
 import type { BrowserHost } from "../browser-host";
+import type { ClaudeAgentClient } from "../claude-client";
 import { CopilotAgentClient } from "../copilot-client";
 import { GEMINI_ACP_PROFILE } from "../gemini-agent";
 import { MailboxStore } from "../mailbox-store";
@@ -66,7 +67,7 @@ export function fakeClaudeRuntime(root: string) {
         provider: "claude" as const,
         running: false,
         /** The service sets it; the adapter asks it after Claude compacted by itself in a turn. */
-        afterCompaction: undefined as ((threadId: string) => Promise<string | null>) | undefined,
+        afterCompaction: undefined as ClaudeAgentClient["afterCompaction"] | undefined,
         start() {
           client.running = true;
         },
@@ -161,7 +162,7 @@ export type FakeOneShot = OneShotRequest & { cwd: string };
 
 interface AgentClientLike {
   running: boolean;
-  afterCompaction?: ((threadId: string) => Promise<string | null>) | undefined;
+  afterCompaction?: ClaudeAgentClient["afterCompaction"] | undefined;
 }
 
 export function fakeCopilot(

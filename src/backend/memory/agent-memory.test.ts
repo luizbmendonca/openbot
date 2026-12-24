@@ -25,6 +25,7 @@ import {
   MEMORY_UNAVAILABLE_TEXT,
   NOTEBOOK_KNOWN_META_KEY,
   RESUME_NOTICE_META_KEY,
+  TURN_HEAD_TIMEOUT_MS,
   type TurnHeadRequest,
 } from "./agent-memory";
 import { systemTimeZone } from "./clock";
@@ -3098,6 +3099,35 @@ describe("what goes in the middle of a turn", () => {
     expect(after?.notice).not.toContain("(2 times)");
     expect(after?.notice).not.toContain("current turn");
     expect(after?.notebook).toMatch(/^\[Bastion notebook\] /);
+  });
+
+  it("gives what is ready before a second is over, sooner than at the head of a turn", async () => {
+    memory.message(delivery({ text: WORDS }));
+    memory.compacted("chief", { turnId: "turn-2", itemId: "c-1" });
+    await memory.settled();
+    const registro = await store.registro("chief");
+    // The notes are read at once; the messages, which the notice needs, only once this is over.
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const recentEvents = registro.recentEvents.bind(registro);
+    vi.spyOn(registro, "recentEvents").mockImplementation(async (query) => {
+      if (query?.kinds?.includes("message")) await released;
+      return recentEvents(query);
+    });
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const given = await memory.turnHead("chief", inTurn("c-1"));
+    expect(given?.notebook).toMatch(/^\[Bastion notebook\] /);
+    expect(given?.notice).toBeNull();
+    const waits = () => timers.mock.calls.map(([, ms]) => ms);
+    expect(waits()).toContain(900);
+    expect(waits()).not.toContain(TURN_HEAD_TIMEOUT_MS);
+    // The head of a turn may still take its whole second.
+    timers.mockClear();
+    release();
+    await memory.turnHead("chief", next);
+    expect(waits()).toContain(TURN_HEAD_TIMEOUT_MS);
   });
 
   it("tells of this turn's compactions alone, and counts each once, on record or not", async () => {

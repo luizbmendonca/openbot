@@ -153,6 +153,8 @@ const AFTER_COMPACTION_MS = 1_000;
 const HOOK_TEXT_CHARS = 10_000;
 /** The clock line and the three blocks have fewer than 12,500 characters together. */
 const HOOK_TEXT_PARTS = 2;
+/** A compaction that has not ended after this long failed, and Claude Code told of it to nobody. */
+const COMPACTION_LOST_MS = 30 * 60_000;
 
 /** Between text blocks and assistant messages of one turn, so they never run together. */
 const TEXT_SEPARATOR = "\n\n";
@@ -177,8 +179,36 @@ interface ThreadRuntime {
    * then fails only this thread (it can be resumed again), not the whole client.
    */
   restarted?: boolean;
-  /** The latest compaction, when Claude Code began it by itself, and what its hooks answer. */
-  compaction?: { parts?: Promise<string[]> };
+  /** Compactions that began and did not end yet, the agent's or a sub-agent's: see `beginCompaction`. */
+  begun: BegunCompaction[];
+  /** The agent's own compaction, while Claude Code tells that it is compacting. */
+  compaction?: OwnCompaction;
+}
+
+/** A compaction as its `PreCompact` told of it, which does not tell whose it is. */
+interface BegunCompaction {
+  at: number;
+  /** Claude Code began it by itself. */
+  auto: boolean;
+}
+
+interface OwnCompaction {
+  /** Claude Code began it by itself; absent until its `PreCompact` came. */
+  auto?: boolean;
+  /** A sub-agent was compacting meanwhile: the hooks cannot tell which of the two they are for. */
+  shared: boolean;
+  /** A `SessionStart` came since it began: it, or the sub-agent's, is done. */
+  ended: boolean;
+  /** What its hooks answer, and those that did. */
+  parts?: Promise<string[]>;
+  answered: Set<number>;
+}
+
+/** What an agent is given after a compaction in its turn. */
+export interface AfterCompaction {
+  text: string;
+  /** To be called when it was given to Claude Code in time. */
+  given: () => void;
 }
 
 /** A one-shot, tool-less generation that leaves no session behind. */
@@ -219,7 +249,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
    * Asked for what a person's agent is given right after Claude Code compacted its context by
    * itself, before it goes on: null when there is nothing. The service sets it.
    */
-  afterCompaction?: (threadId: string) => Promise<string | null>;
+  afterCompaction?: (threadId: string) => Promise<AfterCompaction | null>;
   #running = false;
 
   constructor(cli: ClaudeCliInfo, createQuery: QueryFactory = query) {
@@ -510,6 +540,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       input,
       query: claudeQuery,
       activeTurn: null,
+      begun: [],
       consume: Promise.resolve(),
     };
     // Never leave two queries for one session: whatever the map still holds is closed first.
@@ -525,6 +556,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
    * the middle of a turn: `PreCompact` tells it from a `/compact`, and what `SessionStart` returns
    * is in the next request to the model. Its boundary message comes only after them.
    *
+   * They run for a sub-agent's compaction too, and only a new Claude Code says so (`agent_id`). On
+   * the others the agent's own is told by the stream alone, which says that the session is
+   * compacting (see `ownCompaction`), never for a sub-agent.
+   *
    * It shows the model a hook's text up to a length, and of a longer one only the start. So the
    * text goes in as many hooks as the longest needs, which it puts together again with line breaks,
    * in the order they answer.
@@ -532,9 +567,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   #compactionHooks(threadId: string): Options["hooks"] {
     const before: HookCallback = async (input) => {
       const runtime = this.#threads.get(threadId);
-      // One of a sub-agent is not the agent's.
       if (runtime && input.hook_event_name === "PreCompact" && !input.agent_id) {
-        runtime.compaction = input.trigger === "auto" ? {} : undefined;
+        beginCompaction(runtime, input.trigger === "auto");
       }
       return {};
     };
@@ -542,9 +576,17 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       return async (input) => {
         const runtime = this.#threads.get(threadId);
         if (input.hook_event_name !== "SessionStart" || input.source !== "compact") return {};
-        if (!runtime?.compaction || !runtime.activeTurn || input.agent_id) return {};
-        runtime.compaction.parts ??= this.#compactionParts(threadId);
-        const text = (await runtime.compaction.parts)[part];
+        if (!runtime || input.agent_id) return {};
+        const own = runtime.compaction;
+        // It ends one of those that began, whichever; the other parts run for the same one.
+        if (part === 0) {
+          runtime.begun.shift();
+          if (own) own.ended = true;
+        }
+        if (!own?.auto || own.shared || own.answered.has(part) || !runtime.activeTurn) return {};
+        own.answered.add(part);
+        own.parts ??= this.#compactionParts(threadId);
+        const text = (await own.parts)[part];
         return text
           ? { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } }
           : {};
@@ -563,8 +605,11 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       const late = new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), AFTER_COMPACTION_MS);
       });
-      const text = await Promise.race([this.afterCompaction?.(threadId) ?? null, late]);
-      return text ? hookTexts(text) : [];
+      const answer = await Promise.race([this.afterCompaction?.(threadId) ?? null, late]);
+      if (!answer) return [];
+      const parts = hookTexts(answer.text);
+      answer.given();
+      return parts;
     } catch {
       // The turn goes on without it, and the next one is told.
       return [];
@@ -819,6 +864,11 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
 
     if (message.type === "system") {
       if (message.subtype === "compact_boundary") this.#emitCompaction(runtime, message);
+      if (message.subtype === "status") {
+        if (message.status === "compacting") ownCompaction(runtime);
+        // The same message with no status also tells of a new permission mode.
+        else if (message.status === null && !message.permissionMode) endOwnCompaction(runtime);
+      }
       return;
     }
 
@@ -1000,6 +1050,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       params: { threadId: runtime.id, turn: { id: turn.id, status } },
     });
     runtime.activeTurn = null;
+    // One that was cut off with the turn may end without a word.
+    endOwnCompaction(runtime);
   }
 
   async #readThread(threadId: string): Promise<ThreadResponse> {
@@ -1381,6 +1433,38 @@ function readThreadConfig(
   };
   if (isPersonAgent(config)) config.dynamicNamespaces = readDynamicNamespaces(params);
   return config;
+}
+
+/**
+ * `PreCompact` came, for the agent or for a sub-agent that may work beside it. The agent's own is
+ * told by the stream too, usually after this hook, though Claude Code says it first.
+ */
+function beginCompaction(runtime: ThreadRuntime, auto: boolean): void {
+  const at = Date.now();
+  runtime.begun = runtime.begun.filter((begun) => at - begun.at < COMPACTION_LOST_MS);
+  runtime.begun.push({ at, auto });
+  const own = runtime.compaction;
+  if (!own) return;
+  if (own.auto === undefined) own.auto = auto;
+  else own.shared = true;
+}
+
+/** The stream says that the session is compacting: the agent itself. It may say so again. */
+function ownCompaction(runtime: ThreadRuntime): void {
+  runtime.compaction = {
+    auto: runtime.begun.at(-1)?.auto,
+    shared: runtime.begun.length > 1,
+    ended: false,
+    answered: new Set(),
+  };
+}
+
+/** The agent's own compaction is over, done or failed. */
+function endOwnCompaction(runtime: ThreadRuntime): void {
+  const own = runtime.compaction;
+  // Without a `SessionStart` it failed, and nothing else will say that it ended.
+  if (own?.auto !== undefined && !own.ended) runtime.begun.pop();
+  runtime.compaction = undefined;
 }
 
 /** A text for the hooks after a compaction: cut at line breaks, which Claude Code puts back. */

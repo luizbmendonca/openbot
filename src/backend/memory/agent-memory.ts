@@ -182,6 +182,11 @@ export const NOTEBOOK_UNAVAILABLE_TEXT =
  * one.
  */
 export const TURN_HEAD_TIMEOUT_MS = 1_000;
+/**
+ * The same for what an agent is given in the middle of a turn. Claude Code is held for a second at
+ * most: the parts that are ready must be with it before that.
+ */
+export const MID_TURN_HEAD_TIMEOUT_MS = 900;
 
 /** How often upkeep looks for an agent that has something to read and is idle. */
 export const MEMORY_UPKEEP_LOOK_MS = 30_000;
@@ -299,7 +304,10 @@ export interface AgentMemoryOptions {
    * said before is ever read by it. See `MemoryUpkeep`.
    */
   upkeep?: boolean;
-  /** The longest `turnHead` waits; TURN_HEAD_TIMEOUT_MS when absent. */
+  /**
+   * The longest `turnHead` waits; TURN_HEAD_TIMEOUT_MS when absent. In the middle of a turn never
+   * longer than MID_TURN_HEAD_TIMEOUT_MS.
+   */
   turnHeadTimeoutMs?: number;
   /** The longest `lookupsReady` waits; MEMORY_LOOKUPS_READ_WAIT_MS when absent. */
   lookupsReadWaitMs?: number;
@@ -1325,7 +1333,8 @@ export class AgentMemory {
         }
       });
     });
-    const composed = await this.#inTime(read, this.#turnHeadTimeoutMs);
+    const longest = request.midTurn ? MID_TURN_HEAD_TIMEOUT_MS : Number.POSITIVE_INFINITY;
+    const composed = await this.#inTime(read, Math.min(this.#turnHeadTimeoutMs, longest));
     late = true;
     const ready = composed || head.notice || head.notebook || head.commitments || head.receipt;
     // A copy: a part that comes later changes nothing of a turn that left.

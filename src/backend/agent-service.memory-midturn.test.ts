@@ -1,9 +1,22 @@
 // @vitest-environment node
 
-import { rm } from "node:fs/promises";
+import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type {
+  HookCallback,
+  HookInput,
+  Options,
+  Query,
+  SDKMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentServiceOptions, ExtraTools, MemoryObservation } from "./agent-service";
+import type {
+  AgentServiceOptions,
+  ExtraTools,
+  MemoryObservation,
+  ProviderTraffic,
+} from "./agent-service";
+import { ClaudeAgentClient } from "./claude-client";
 import {
   AgentMemory,
   NOTEBOOK_KNOWN_META_KEY,
@@ -102,6 +115,7 @@ const compacts = (provider: MemoryProvider, id = "c-1", texts = 1): ScriptedTurn
   { steered: texts },
 ];
 
+const isCompaction = (event: { meta: { marker?: unknown } }) => event.meta.marker === "compaction";
 const lastSent = async (provider: MemoryProvider) => (await provider.turnTexts()).at(-1) ?? "";
 async function meta(key: string): Promise<string | null> {
   const store = new MemoryStore(bench.userData);
@@ -144,6 +158,107 @@ function heldInTheMiddle() {
       await released;
     }
     return head;
+  });
+  return state;
+}
+
+/**
+ * The adapter Bastion uses, over a Claude Code that this test plays: its stream, and the hooks it
+ * runs around a compaction, as 2.1.228 and 2.1.308 were seen to.
+ */
+async function realAdapter() {
+  const executable = join(bench.root, "claude-played");
+  await writeFile(
+    executable,
+    `#!/bin/sh\nprintf '%s' '{"loggedIn":true,"email":"c@example.com","subscriptionType":"max"}'\n`,
+  );
+  await chmod(executable, 0o755);
+  let hooks: Options["hooks"];
+  let next: ((result: IteratorResult<SDKMessage, void>) => void) | null = null;
+  const createQuery = (params: { options?: Options }) => {
+    hooks = params.options?.hooks;
+    const query = {
+      [Symbol.asyncIterator]: () => query,
+      next: () =>
+        new Promise((resolve) => {
+          next = resolve;
+        }),
+      interrupt: async () => undefined,
+      setModel: async () => undefined,
+      setMaxThinkingTokens: async () => undefined,
+      close: () => next?.({ done: true, value: undefined }),
+    };
+    return query as unknown as Query;
+  };
+  const run = async (event: "PreCompact" | "SessionStart", input: Record<string, unknown>) => {
+    const answers = await Promise.all(
+      (hooks?.[event] ?? [])
+        .flatMap((matcher) => matcher.hooks)
+        .map((hook: HookCallback) =>
+          hook({ hook_event_name: event, ...input } as HookInput, undefined, {
+            signal: new AbortController().signal,
+          }),
+        ),
+    );
+    return answers
+      .map(
+        (answer) =>
+          (answer as { hookSpecificOutput?: { additionalContext?: string } }).hookSpecificOutput
+            ?.additionalContext,
+      )
+      .filter((text) => text !== undefined)
+      .join("\n");
+  };
+  const status = async (value: "compacting" | null) => {
+    next?.({
+      done: false,
+      value: { type: "system", subtype: "status", status: value } as SDKMessage,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  const options: AgentServiceOptions = {
+    providers: {
+      claude: {
+        resolveCli: async () => ({ executable, version: "2.1.308" }),
+        createClient: (cli) => new ClaudeAgentClient(cli, createQuery),
+      },
+    },
+  };
+  return {
+    options,
+    /** What the model is given after the agent compacted, or a sub-agent of it. */
+    compacts: async (whose: "agent" | "sub-agent" = "agent") => {
+      await run("PreCompact", { trigger: "auto" });
+      if (whose === "agent") await status("compacting");
+      const text = await run("SessionStart", { source: "compact" });
+      if (whose === "agent") await status(null);
+      return text;
+    },
+  };
+}
+
+/** The conversation is read back for the notice only after this long; the notes come at once. */
+function slowNotice(ms: number) {
+  const state = { slow: false, delayed: 0 };
+  const { registro } = MemoryStore.prototype;
+  const wrapped = new WeakSet<object>();
+  vi.spyOn(MemoryStore.prototype, "registro").mockImplementation(async function (
+    this: MemoryStore,
+    id,
+  ) {
+    const record = await registro.call(this, id);
+    if (!wrapped.has(record)) {
+      wrapped.add(record);
+      const recentEvents = record.recentEvents.bind(record);
+      record.recentEvents = async (query) => {
+        if (state.slow && query?.kinds?.includes("message")) {
+          state.delayed += 1;
+          await new Promise((resolve) => setTimeout(resolve, ms));
+        }
+        return recentEvents(query);
+      };
+    }
+    return record;
   });
   return state;
 }
@@ -368,8 +483,8 @@ When the person asks you to remember something, or changes or cancels something 
       hangs = true;
       const asked = Date.now();
       if (name === "claude") {
-        const text = await provider.claude?.client?.afterCompaction?.("claude-thread-1");
-        expect(text).toBeNull();
+        const given = await provider.claude?.client?.afterCompaction?.("claude-thread-1");
+        expect(given).toBeNull();
         expect(Date.now() - asked).toBeLessThan(TURN_HEAD_TIMEOUT_MS + 400);
       } else {
         // Codex waits for nothing: the turn ends whatever becomes of the text.
@@ -573,7 +688,57 @@ When the person asks you to remember something, or changes or cancels something 
         expect((await provider.midTurnTexts())[0]).toContain(names);
       },
     );
+
+    it("steers no other provider", async () => {
+      for (const name of ["claude", "copilot", "gemini"] as const) {
+        const provider = await bench.provider(name);
+        const traffic: ProviderTraffic[] = [];
+        const bastion = await start(provider, { observe: (event) => void traffic.push(event) });
+        const botId = await bastion.agent(`on-${name}`);
+        await bastion.turn(botId, "Good morning");
+        await provider.script({
+          when: JOB,
+          hold: true,
+          calls: [...provider.compaction("c-1"), { tool: "search", arguments: { query: "x" } }],
+        });
+        await bastion.agents.sendMessage({ botId, text: JOB });
+        await waitFor(async () => (await bastion.agents.memoryEvents(botId)).some(isCompaction));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const sent = traffic.flatMap((event) => (event.kind === "sent" ? [event.method] : []));
+        expect(sent).toContain("turn/start");
+        expect(sent).not.toContain("turn/steer");
+        await bastion.agents.stop();
+      }
+    });
   });
+
+  it.each(["codex", "claude"] as const)(
+    "gives nothing while the app stops, on %s",
+    async (name) => {
+      const provider = await bench.provider(name);
+      const seen: MemoryObservation[] = [];
+      const traffic: ProviderTraffic[] = [];
+      const bastion = await start(provider, {
+        observeMemory: (event) => void seen.push(event),
+        observe: (event) => void traffic.push(event),
+      });
+      await bastion.agent("chief");
+      const held = heldInTheMiddle();
+      await running(bastion, JOB, { calls: provider.compaction("c-1") });
+      await waitFor(() => held.asked === 1);
+      // Released in the same breath: the provider is still there, and its turn still runs.
+      const stopping = bastion.agents.stop();
+      held.release();
+      await stopping;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await provider.midTurnTexts()).toEqual([]);
+      expect(traffic.some((event) => event.kind === "sent" && event.method === "turn/steer")).toBe(
+        false,
+      );
+      expect(seen.filter((event) => event.kind === "head" && event.midTurn)).toEqual([]);
+      expect(bastion.errors()).toEqual([]);
+    },
+  );
 
   describe("on claude", () => {
     it("has nothing for a session without a turn, or that is no agent's", async () => {
@@ -585,8 +750,56 @@ When the person asks you to remember something, or changes or cancels something 
       expect(await ask?.("claude-thread-1")).toBeNull();
       expect(await ask?.("claude-thread-99")).toBeNull();
       await running(bastion, JOB);
-      expect(await ask?.("claude-thread-1")).toContain(MIDDLE);
+      expect((await ask?.("claude-thread-1"))?.text).toContain(MIDDLE);
       expect(await ask?.("claude-thread-99")).toBeNull();
+    });
+
+    it("gives the notes that are ready when the notice is late, through the adapter", async () => {
+      const { options, compacts } = await realAdapter();
+      const seen: MemoryObservation[] = [];
+      const record = slowNotice(1_500);
+      const bastion = await start(await bench.provider("claude"), {
+        ...options,
+        observeMemory: (event) => void seen.push(event),
+      });
+      await bastion.agent("chief");
+      await bastion.agents.sendMessage({ botId: "chief", text: JOB });
+      await waitFor(async () => bastion.shown("chief")?.activeTurnId != null);
+      seen.length = 0;
+      record.slow = true;
+      const asked = Date.now();
+      const late = await compacts();
+      expect(record.delayed).toBeGreaterThan(0);
+      expect(Date.now() - asked).toBeLessThan(TURN_HEAD_TIMEOUT_MS + 400);
+      expect(late).toMatch(/\[Bastion notebook\] [\s\S]*\[end of Bastion notebook\]$/);
+      expect(late).not.toContain("[Bastion resume notice]");
+      expect(seen).toMatchObject([{ midTurn: true, notice: null, commitments: null }]);
+      record.slow = false;
+      // A sub-agent's is not the agent's, and the test port is told of none.
+      expect(await compacts("sub-agent")).toBe("");
+      expect(seen).toHaveLength(1);
+      expect(await compacts()).toContain(MIDDLE);
+      expect(seen).toHaveLength(2);
+    });
+
+    it("does not tell the test port of a text that came too late for Claude", async () => {
+      const { options, compacts } = await realAdapter();
+      const seen: MemoryObservation[] = [];
+      const bastion = await start(await bench.provider("claude"), {
+        ...options,
+        observeMemory: (event) => void seen.push(event),
+      });
+      await bastion.agent("chief");
+      await bastion.agents.sendMessage({ botId: "chief", text: JOB });
+      await waitFor(async () => bastion.shown("chief")?.activeTurnId != null);
+      const held = heldInTheMiddle();
+      expect(await compacts()).toBe("");
+      expect(held.asked).toBe(1);
+      held.release();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(seen.filter((event) => event.kind === "head" && event.midTurn)).toEqual([]);
+      expect(await compacts()).toContain(MIDDLE);
+      expect(seen.filter((event) => event.kind === "head" && event.midTurn)).toHaveLength(1);
     });
   });
 });

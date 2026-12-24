@@ -401,7 +401,9 @@ function claude(root: string): MemoryProvider {
             const started = { threadId, turn: { id: turnId, status: "inProgress" } };
             client?.emit("notification", { method: "turn/started", params: started });
           }
-          const text = (await client?.afterCompaction?.(String(threadId))) ?? null;
+          const answer = (await client?.afterCompaction?.(String(threadId))) ?? null;
+          answer?.given();
+          const text = answer?.text ?? null;
           fake.afterCompactions.push(text);
           if (text) given.push(text);
         }

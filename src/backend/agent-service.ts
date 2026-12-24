@@ -83,7 +83,7 @@ import { AppServerError, CodexAppServerClient } from "./app-server-client";
 import { answersKey, type BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
 import { BROWSER_DYNAMIC_TOOLS, OPENBOT_BROWSER_NAMESPACE } from "./browser-tools";
-import { ClaudeAgentClient } from "./claude-client";
+import { type AfterCompaction, ClaudeAgentClient } from "./claude-client";
 import {
   type AcpCliInfo,
   type ClaudeCliInfo,
@@ -4659,14 +4659,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /**
    * What an agent is given in the middle of this turn, whose provider has just compacted its
    * context: null when there is nothing, or when the turn ended meanwhile. `given` tells the test
-   * seam that the agent got it. Takes no longer than the head of a turn. Never rejects.
+   * seam that the agent got it. Takes less than the head of a turn. Never rejects.
    */
   async #midTurnHead(
     botId: string,
     threadId: string,
     turnId: string,
     compactionId: string | null,
-  ): Promise<{ text: string; given: () => void } | null> {
+  ): Promise<AfterCompaction | null> {
     const running = () => this.#snapshots.get(botId)?.activeTurnId === turnId;
     try {
       if (!this.#turnHeads || !running()) return null;
@@ -4686,13 +4686,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   /** Claude asks for it between the compaction and its next request: see `afterCompaction`. */
-  async #afterClaudeCompaction(threadId: string): Promise<string | null> {
+  async #afterClaudeCompaction(threadId: string): Promise<AfterCompaction | null> {
     const botId = this.#threadToBot.get(threadId);
     const turnId = botId && this.#snapshots.get(botId)?.activeTurnId;
     if (!botId || !turnId) return null;
-    const head = await this.#midTurnHead(botId, threadId, turnId, null);
-    head?.given();
-    return head?.text ?? null;
+    return this.#midTurnHead(botId, threadId, turnId, null);
   }
 
   /**

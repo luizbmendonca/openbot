@@ -1912,12 +1912,24 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
             ),
           ),
       );
+    /** The stream says what the session does, which it never does for a sub-agent. */
+    const tells = async (status: "compacting" | null, more: Record<string, unknown> = {}) => {
+      queries[0]?.output.push({ type: "system", subtype: "status", status, ...more } as never);
+      await settled();
+    };
+    /** The agent's own compaction begins, as Claude Code 2.1.228 to 2.1.357 tell it. */
+    const compacts = async (trigger: "auto" | "manual" = "auto") => {
+      const answers = await run("PreCompact", { trigger });
+      await tells("compacting");
+      return answers;
+    };
     const asked: string[] = [];
+    const given: string[] = [];
     client.afterCompaction = async (id) => {
       asked.push(id);
-      return "What the agent is given.";
+      return { text: "What the agent is given.", given: () => void given.push(id) };
     };
-    return { ...harness, hooks, run, asked };
+    return { ...harness, hooks, run, tells, compacts, asked, given };
   }
   /** What Claude Code puts before the model of what the hooks answered. */
   const added = (answers: unknown[]) =>
@@ -1931,9 +1943,9 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
   const NOTHING = [{}, {}];
 
   it("gives the agent what the service has, once, before it goes on", async () => {
-    const { client, threadId, run, asked } = await agentSession();
+    const { client, threadId, run, tells, compacts, asked, given } = await agentSession();
     await startTurn(client, threadId, TURN);
-    expect(await run("PreCompact", { trigger: "auto" })).toEqual([{}]);
+    expect(await compacts()).toEqual([{}]);
     expect(await run("SessionStart", { source: "compact" })).toEqual([
       {
         hookSpecificOutput: {
@@ -1945,51 +1957,154 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     ]);
     expect(asked).toEqual([threadId]);
     // Each compaction of the turn is asked for anew.
-    await run("PreCompact", { trigger: "auto" });
+    for (const times of [2, 3]) {
+      await tells(null, { compact_result: "success" });
+      await compacts();
+      expect(added(await run("SessionStart", { source: "compact" }))).toHaveLength(1);
+      expect(asked).toHaveLength(times);
+    }
+    expect(given).toEqual(asked);
+    await client.stop();
+  });
+
+  it("gives a sub-agent nothing, though its hooks do not tell that they are a sub-agent's", async () => {
+    // Claude Code 2.1.228 and 2.1.308: the same hooks and session as the agent's, no `agent_id`.
+    const { client, threadId, run, tells, compacts, asked } = await agentSession();
+    await startTurn(client, threadId, TURN);
+    const sub = async () => {
+      await run("PreCompact", { trigger: "auto" });
+      expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    };
+    await sub();
+    expect(asked).toEqual([]);
+    // The agent's own has its text all the same, and what comes after it is a sub-agent's again,
+    // also before the stream says that the agent's is over.
+    await compacts();
     expect(added(await run("SessionStart", { source: "compact" }))).toHaveLength(1);
-    expect(asked).toHaveLength(2);
+    expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    await sub();
+    await tells(null);
+    await sub();
+    expect(asked).toHaveLength(1);
+    await client.stop();
+  });
+
+  it("gives nobody anything while a sub-agent compacts beside the agent", async () => {
+    const { client, threadId, run, tells, compacts, asked } = await agentSession();
+    await startTurn(client, threadId, TURN);
+    // Whichever began first, neither of the two that end can be told from the other.
+    await run("PreCompact", { trigger: "auto" });
+    await compacts();
+    expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    await tells(null);
+    await compacts();
+    await run("PreCompact", { trigger: "auto" });
+    expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    await tells(null);
+    // The sub-agent's still goes on while the agent compacts again.
+    await compacts();
+    expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    await tells(null);
+    expect(asked).toEqual([]);
+    // With both over, the agent's next one is its own again.
+    await compacts();
+    expect(added(await run("SessionStart", { source: "compact" }))).toHaveLength(1);
+    await client.stop();
+  });
+
+  it("still knows the agent's own after one that failed", async () => {
+    const { client, threadId, queries, run, tells, compacts } = await agentSession();
+    await startTurn(client, threadId, TURN);
+    const own = async () => {
+      await compacts();
+      const texts = added(await run("SessionStart", { source: "compact" }));
+      await tells(null);
+      return texts.length;
+    };
+    // The agent's: the stream says that it is over, and no `SessionStart` came.
+    await compacts();
+    await tells(null, { compact_result: "failed" });
+    expect(await own()).toBe(1);
+    // One that was cut off with the turn, after which the stream may say nothing.
+    await compacts();
+    queries[0]?.output.push(resultMessage(threadId, TURN, "Done"));
+    await settled();
+    await startTurn(client, threadId, "22222222-2222-4222-8222-222222222222");
+    expect(await own()).toBe(1);
+    // A sub-agent's: nothing says that it is over, so it counts for as long as one can take.
+    await run("PreCompact", { trigger: "auto" });
+    expect(await own()).toBe(0);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60_000);
+    expect(await own()).toBe(1);
+    vi.restoreAllMocks();
+    await client.stop();
+  });
+
+  it("knows the agent's own whichever comes first, the hook or the stream", async () => {
+    const { client, threadId, run, tells, asked } = await agentSession();
+    await startTurn(client, threadId, TURN);
+    await tells("compacting");
+    await run("PreCompact", { trigger: "auto" });
+    // It may be said again, and a change of the permission mode is not its end.
+    await tells("compacting");
+    await tells(null, { permissionMode: "default" });
+    expect(added(await run("SessionStart", { source: "compact" }))).toHaveLength(1);
+    await tells(null);
+    await tells("compacting");
+    await run("PreCompact", { trigger: "manual" });
+    expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    expect(asked).toHaveLength(1);
     await client.stop();
   });
 
   it("gives a text longer than one hook may in two, which put together are that text", async () => {
-    const { client, threadId, run } = await agentSession();
+    const { client, threadId, run, tells, compacts } = await agentSession();
     await startTurn(client, threadId, TURN);
     const line = `- ${"x".repeat(97)}`;
     for (const length of [100, 101, 124]) {
       const text = Array.from({ length }, () => line).join("\n");
-      client.afterCompaction = async () => text;
-      await run("PreCompact", { trigger: "auto" });
+      client.afterCompaction = async () => ({ text, given: () => undefined });
+      await compacts();
       const parts = added(await run("SessionStart", { source: "compact" }));
       expect(parts).toHaveLength(length === 100 ? 1 : 2);
       for (const part of parts) expect(part?.length).toBeLessThanOrEqual(10_000);
       expect(parts.join("\n")).toBe(text);
+      await tells(null);
     }
     await client.stop();
   });
 
   it("gives nothing when a session starts or resumes, is compacted by hand, or has no turn", async () => {
-    const { client, threadId, run, asked } = await agentSession();
+    const { client, threadId, run, tells, compacts, asked } = await agentSession();
     // Claude Code may compact before a turn of Bastion's is there.
-    await run("PreCompact", { trigger: "auto" });
+    await compacts();
     expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    await tells(null);
     await startTurn(client, threadId, TURN);
-    await run("PreCompact", { trigger: "auto" });
+    await compacts();
     for (const source of ["startup", "resume", "clear"]) {
       expect(await run("SessionStart", { source })).toEqual(NOTHING);
     }
-    await run("PreCompact", { trigger: "manual" });
+    await tells(null);
+    await compacts("manual");
     expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+    await tells(null);
     // Those of a sub-agent are not the agent's.
     await run("PreCompact", { trigger: "auto", agent_id: "sub-1" });
     expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
-    await run("PreCompact", { trigger: "auto" });
+    await compacts();
     expect(await run("SessionStart", { source: "compact", agent_id: "sub-1" })).toEqual(NOTHING);
     expect(asked).toEqual([]);
+    // Nor do they count among those that may be the agent's.
+    await run("PreCompact", { trigger: "auto", agent_id: "sub-1" });
+    expect(added(await run("SessionStart", { source: "compact" }))).toHaveLength(1);
     await client.stop();
   });
 
   it("goes on without it when there is nothing, or it cannot be had", async () => {
-    const { client, threadId, run } = await agentSession();
+    const { client, threadId, run, tells, compacts } = await agentSession();
     await startTurn(client, threadId, TURN);
     const answers: Array<ClaudeAgentClient["afterCompaction"]> = [
       undefined,
@@ -2003,17 +2118,23 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     ];
     for (const answer of answers) {
       client.afterCompaction = answer;
-      await run("PreCompact", { trigger: "auto" });
+      await compacts();
       expect(await run("SessionStart", { source: "compact" })).toEqual(NOTHING);
+      await tells(null);
     }
     await client.stop();
   });
 
   it("does not hold Claude for longer than a second", async () => {
-    const { client, threadId, run } = await agentSession();
+    const { client, threadId, run, compacts } = await agentSession();
     await startTurn(client, threadId, TURN);
-    client.afterCompaction = () => new Promise(() => undefined);
-    await run("PreCompact", { trigger: "auto" });
+    const given = vi.fn();
+    let answer: (text: { text: string; given: () => void }) => void = () => undefined;
+    client.afterCompaction = () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      });
+    await compacts();
     vi.useFakeTimers();
     try {
       let answers: unknown;
@@ -2025,6 +2146,10 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
       await vi.advanceTimersByTimeAsync(20);
       expect(answers).toEqual(NOTHING);
       expect(vi.getTimerCount()).toBe(0);
+      // What comes later was not given, and is not told to have been.
+      answer({ text: "Late.", given });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(given).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
