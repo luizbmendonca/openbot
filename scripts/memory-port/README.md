@@ -145,14 +145,20 @@ whatever is signed in on the computer, such as `gh` or `git`, and read any file.
 
 For Codex this was seen with the real programs. For the others it is read in Bastion's code and in what the
 provider's own interface says, not seen in a run. The requests of memory upkeep are given none of these
-tools; with Gemini and Grok, Bastion refuses them leave to use one. With `apps` or `memories` turned on in
-`--config`, the agent on Codex has them and upkeep does not.
+tools, but for the exceptions below; with Gemini and Grok, Bastion refuses them leave to use one. With `apps`
+or `memories` turned on in `--config`, the agent on Codex has them and upkeep does not. Bastion also turns
+Codex's web search and image generation off for upkeep.
 
 One exception, seen with Codex 0.177.4 and 0.180.0: an MCP server in your `config.toml` whose name has
 anything but letters, digits, `-` and `_`, such as `corp.tools`. Bastion does not turn that one off for
 upkeep, which then has its tools. Give it another name before the run. 0.144.1 does not start such a server.
 The same happens with every MCP server in your `config.toml`, on 0.144.1 too, when Codex does not tell
 Bastion which servers it has.
+
+Another exception, seen with Codex 0.144.1 only: an agent role in your `config.toml` (`[agents.<name>]`)
+whose own file names an MCP server or turns on `apps`, `memories`, web search or image generation. Upkeep's
+model can start a sub-agent in that role, which then has them. This was seen without the port's own settings
+for Codex, as in the app.
 
 **Look before the first run with a real provider.** The trace does not list what your own settings
 bring. To see it:
@@ -416,6 +422,10 @@ and no later `idle` sends it. Seen with one message of hers, 40 tool results of 
 another message: results 12 to 33 were never sent. The trace gives one hint: the `entries` of all the
 records together are fewer than what was planted and said, unless something was read twice. The message must
 be short, because a long one may not fit in the request it should save.
+
+Count about 60 characters more for each entry, because its number, time and tool name take room too. With
+very short entries that matters: with tool results of 100 characters and a message every 20,000 characters
+of text, 161 of 1,006 entries were never sent. With results of 200 characters or more, none was lost.
 
 Not all of a planted entry is always sent:
 

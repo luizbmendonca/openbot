@@ -146,7 +146,7 @@ The provider's program adds what it adds to every request, such as your own inst
 (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) and, with GitHub Copilot and perhaps Gemini and Grok, an
 `AGENTS.md` in `~/OpenBot/Shared`, where any agent can write.
 
-**To whom.** The agent's current provider, and nobody else, with this model:
+**To whom.** OpenBot sends the excerpts to the agent's current provider, and to nobody else, for this model:
 
 | Provider | Model |
 | --- | --- |
@@ -162,26 +162,49 @@ excerpts are still sent, up to three times, before OpenBot leaves them out.
 
 **What the model can reach.** OpenBot sends the excerpts to the provider only, but the request runs in the
 provider's program on your computer, with your own settings for it. With Codex, OpenBot turns off your
-apps, your plugins and your MCP servers for the request. In two cases an MCP server of yours stays on:
+apps, your plugins, your MCP servers, Codex's own memory, web search and image generation for the request,
+and gives the model no command tool. Codex still offers the model a few tools of its own, such as keeping a
+plan or starting a sub-agent. None of these can read your files or run a command, and by default a
+sub-agent has no command tool, no apps and no MCP server either. But we know of three cases in which
+something of yours stays in reach:
 
-- **Its name has anything but letters, digits, `-` and `_`**, such as `corp.tools`. OpenBot does not turn
-  that one off. Codex CLI 0.144.1 does not start such a server; 0.177.4 and 0.180.0 do.
+- **An MCP server has a name with anything but letters, digits, `-` and `_`**, such as `corp.tools`. OpenBot
+  does not turn that one off. Codex CLI 0.144.1 does not start such a server; 0.177.4 and 0.180.0 do.
 - **Codex does not tell OpenBot which servers you have**, because it answers with an error or not within
   ten seconds. OpenBot then sends the request all the same, with none of the servers in your Codex settings
   turned off.
+- **You have Codex CLI 0.144.1 and an agent role** (`[agents.<name>]` in your Codex settings) **whose own
+  file names an MCP server or turns on apps, memories, web search or image generation.** The model can start
+  a sub-agent in that role, and the sub-agent then has them: that server, the apps of your account, Codex's
+  own memory, whose summary goes to the provider with the sub-agent's requests, and web search, of the open
+  web too when the file says so. With 0.177.4 and 0.180.0, a sub-agent in such a role had none of them.
 
-The model can then call a tool of that server, and **what it sends there can include words of the
-excerpts**. OpenBot gives the model no command tool and tells Codex never to ask you for approval. Codex
-still lets the model use a tool that the server marks as read-only. It refuses one that needs your
-approval, unless your Codex settings approve that tool beforehand: then the model can use it too, also to
-change something. To avoid this, give the server a plain name. OpenBot does not tell you when the second
-case happens; only turning upkeep off rules it out.
+The model or its sub-agent can then call a tool of that server or app, or search the web, and **what it
+sends there can include words of the excerpts**. OpenBot tells Codex never to ask you for approval. Codex
+still lets them use a tool that is marked as read-only. It refuses one that needs your approval, unless your
+Codex settings or the role's file approve that server's tools beforehand: then they can use it too, also to
+change something.
 
-A program you set as `notify` in your Codex settings also runs when such a request ends, as it does
-after a turn of the agent, and Codex hands it the excerpts. With Claude, the model gets no tools, but the
-hooks in your own Claude settings run, and one that receives your messages (`UserPromptSubmit`) gets the
-excerpts. With Gemini and Grok, OpenBot does not turn your own tools off: it refuses each one the program
-asks leave for, but does not stop one that the program runs without asking.
+To avoid the first case, give the server a plain name. To avoid the third, take these out of the role's
+file. OpenBot does not tell you when one of these cases happens, and only turning upkeep off rules out the
+second.
+
+With Claude, the model gets no tools. With GitHub Copilot, OpenBot asks for a session with no tools, no MCP
+servers and no sub-agents, and refuses whatever the program asks leave for. With Gemini and Grok, OpenBot
+does not turn your own tools off: it refuses each one the program asks leave for, but does not stop one that
+the program runs without asking.
+
+**What your own hooks and telemetry get.** With Codex and Claude, what you set up there yourself
+works for these requests too, and can get the excerpts:
+
+- **With Codex:** a program you set as `notify`, and a hook that you trusted and that receives your messages
+  (`UserPromptSubmit`), get the excerpts. A `Stop` hook gets the model's answer. They get the agent's turns
+  in the same way.
+- **With Claude:** the hooks in your own Claude settings run. One that receives your messages
+  (`UserPromptSubmit`) gets the excerpts; `Stop` and `MessageDisplay` hooks get the model's answer.
+- **Telemetry that includes your prompts**, if you turned it on (`log_user_prompt` under `[otel]` in Codex,
+  `OTEL_LOG_USER_PROMPTS` with Claude): the program sends the excerpts to the address you set there, which
+  need not be the provider's.
 
 **Copies the provider's program keeps.** OpenBot asks the program to keep no copy of these requests, or to
 delete it where the program offers that. A copy can stay all the same: Codex CLI 0.144.1 writes the
@@ -193,8 +216,9 @@ total for all agents and threads, counted in tokens sent and received: 100,000 a
 50,000, 200,000 or 500,000. OpenBot starts a request only when what it expects to use fits in what is left
 of the day. One request can use more than expected, so a day can end over the limit. The count is an
 estimate, which can be too low, when the provider does not report its use: always with Gemini and Grok, and
-with the others when a request is cut off. The screen then says "about". The limit does not cover the
-notebook and the resume notice, which are part of the agent's turns.
+with the others when a request is cut off. The screen then says "about". With Codex, what a sub-agent uses
+is not counted at all, and the screen does not say so. The limit does not cover the notebook and the resume
+notice, which are part of the agent's turns.
 
 **How to turn it off.** Open an agent's **Context** tab and, under **Memory upkeep**, switch off **Keep
 notes up to date in the background**. The switch is for all your agents and threads. Turning it off also

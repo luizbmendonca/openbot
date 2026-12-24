@@ -157,6 +157,9 @@ If nothing of it should remain, remove these yourself:
   `workflows.json` and `workflows/`; `publication.json`; and `routines.json`. **Each of these holds what
   belongs to all your agents**: you also lose the others' research, every workflow and every routine, and
   Gmail has to be connected again.
+  **Never delete `publication.json` without `routines.json`**: Bastion would no longer know which results it
+  has emailed, and once Gmail is connected again, it emails you again the past results of your other agents'
+  routines that email their result, and their texts are back in the file.
 - What other agents have of it goes only when you delete those agents too.
 
 ## Restore
