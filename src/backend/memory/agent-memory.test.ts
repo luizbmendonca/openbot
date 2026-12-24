@@ -1113,13 +1113,140 @@ describe("AgentMemory deletion and shutdown", () => {
     await expect(memory.forget("chief")).resolves.toBe(false);
     await memory.close();
     expect(Date.now() - started).toBeLessThan(2_000);
-    expect(vi.mocked(console.warn).mock.calls).toEqual([["Memory record not removed (timeout)."]]);
+    // The stop says how much it left, and nothing of what or of whom.
+    expect(vi.mocked(console.warn).mock.calls).toEqual([
+      ["Memory record not removed (timeout)."],
+      ["Memory records not closed (timeout). Events not written: 2."],
+    ]);
 
-    // The agent was not deleted: what is said to it next is recorded, and nothing removes it.
+    // The agent was not deleted: what waited and what is said to it next is recorded, and nothing
+    // removes it.
     memory.message(delivery({ id: "after" }));
     stuck.release();
-    expect((await recorded("chief")).map(({ key }) => key)).toEqual(["msg:after"]);
+    expect((await recorded("chief")).map(({ key }) => key)).toEqual([
+      "msg:delivery-1",
+      "msg:after",
+    ]);
     expect((await recorded("scout")).map(({ key }) => key)).toEqual(["msg:delivery-9"]);
+  });
+
+  it("keeps and writes, in order, what waited for a record whose removal is refused", async () => {
+    let refuse: () => void = () => undefined;
+    const refused = new Promise<void>((_resolve, reject) => {
+      refuse = () => reject(new MemoryUnavailableError("io"));
+    });
+    memory = memoryOver({
+      registro: (botId) => store.registro(botId),
+      delete: () => refused,
+      close: () => store.close(),
+    });
+    memory.message(delivery({ id: "one" }));
+    await memory.settled();
+    memory.message(delivery({ id: "two" }));
+    // The first is on its way when the removal begins, the second still waits.
+    await opening();
+    memory.message(delivery({ id: "three" }));
+    memory.sweep("chief", () => [
+      {
+        event: {
+          key: "msg:swept",
+          at: NOON,
+          kind: "message",
+          actor: "person",
+          visibility: "search",
+          origin: "sweep",
+          text: "Só na sessão.",
+        },
+        original: NOON,
+        places: true,
+        turns: [],
+        fromSession: null,
+      },
+    ]);
+    const forgetting = memory.forget("chief");
+    memory.message(delivery({ id: "four" }));
+    await opening();
+    refuse();
+    await expect(forgetting).resolves.toBe(false);
+    memory.message(delivery({ id: "five" }));
+
+    const events = (await recorded("chief")).sort((a, b) => a.id - b.id);
+    expect(events.map(({ key }) => key).filter((key) => key !== "msg:swept")).toEqual([
+      "msg:one",
+      "msg:two",
+      "msg:three",
+      "msg:four",
+      "msg:five",
+    ]);
+    expect(events.filter(({ key }) => key === "msg:swept")).toHaveLength(1);
+    expect(warned).toEqual([]);
+  });
+
+  it("keeps the event that was being written when a removal began that is refused", async () => {
+    const stuck = stuckStore();
+    memory = memoryOver({
+      ...stuck,
+      delete: () => Promise.reject(new MemoryUnavailableError("io")),
+    });
+    memory.message(delivery({ id: "one" }));
+    await opening();
+    const forgetting = memory.forget("chief");
+    stuck.release();
+    await expect(forgetting).resolves.toBe(false);
+    expect((await recorded("chief")).map(({ key }) => key)).toEqual(["msg:one"]);
+  });
+
+  it("does not warn of a lookup that was waiting when its agent's record was removed", async () => {
+    const stuck = stuckStore();
+    memory = memoryOver(stuck, { lookupTimeoutMs: 20 });
+    const looking = memory.lookup("chief", lookupCall("search", { query: "x" }));
+    await opening();
+    const forgetting = memory.forget("chief");
+    expect((await looking).success).toBe(false);
+    stuck.release();
+    await expect(forgetting).resolves.toBe(true);
+    expect(warned).toEqual([]);
+  });
+
+  it("writes what is captured during a removal to the record that comes after it", async () => {
+    memory.message(delivery({ id: "old" }));
+    await memory.settled();
+    memory.message(delivery({ id: "waiting" }));
+    const forgetting = memory.forget("chief");
+    memory.message(delivery({ id: "new" }));
+    await expect(forgetting).resolves.toBe(true);
+    expect((await recorded("chief")).map(({ id, key }) => [id, key])).toEqual([[1, "msg:new"]]);
+  });
+
+  it("writes nothing more for an agent that is gone when its record cannot be removed", async () => {
+    memory = memoryOver({
+      registro: (botId) => store.registro(botId),
+      delete: () => Promise.reject(new MemoryUnavailableError("io")),
+      close: () => store.close(),
+    });
+    memory.message(delivery({ id: "one" }));
+    await memory.settled();
+    memory.message(delivery({ id: "two" }));
+    await expect(memory.forget("chief", { evenLate: true })).resolves.toBe(false);
+    expect((await recorded("chief")).map(({ key }) => key)).toEqual(["msg:one"]);
+  });
+
+  it("never lets a late removal take what is said under the same id afterwards", async () => {
+    const stuck = stuckStore();
+    memory = memoryOver(stuck, { settleWaitMs: 20 });
+    memory.message(delivery({ id: "old" }));
+    await opening();
+    await expect(memory.forget("chief", { evenLate: true })).resolves.toBe(false);
+    await expect(memory.forget("chief")).resolves.toBe(false);
+    memory.message(delivery({ id: "new" }));
+    stuck.release();
+    expect((await recorded("chief")).map(({ key }) => key)).toEqual(["msg:new"]);
+  });
+
+  it("says nothing of a stop that wrote everything", async () => {
+    memory.message(delivery());
+    await memory.close();
+    expect(console.warn).not.toHaveBeenCalled();
   });
 
   it("removes a stuck record as soon as it can when its agent is gone for good", async () => {
@@ -1619,6 +1746,66 @@ describe("AgentMemory lookups", () => {
     expect(warned).toEqual(["chief", "chief"]);
   });
 
+  it("warns of a failed write after a lookup timed out and writing worked again", async () => {
+    const flaky = flakyStore();
+    let give: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      give = resolve;
+    });
+    memory = memoryOver(
+      {
+        ...flaky,
+        registro: async (botId) => {
+          await gate;
+          return flaky.registro(botId);
+        },
+      },
+      { lookupTimeoutMs: 20 },
+    );
+    const search = (callId: string) =>
+      memory.lookup("chief", lookupCall("search", { query: "x" }, { callId }));
+    await search("call-1");
+    expect(warned).toEqual(["chief"]);
+    // The record answers: the traces of the lookup are written, and that alone ends the episode
+    // for the writes.
+    give();
+    await memory.settled();
+    flaky.failing = true;
+    memory.message(delivery({ id: "lost-1" }));
+    memory.message(delivery({ id: "lost-2" }));
+    await memory.settled();
+    expect(warned).toEqual(["chief", "chief"]);
+
+    flaky.failing = false;
+    memory.message(delivery({ id: "kept" }));
+    expect((await recorded("chief")).at(-1)?.key).toBe("msg:kept");
+    expect(warned).toEqual(["chief", "chief"]);
+  });
+
+  it("warns of a lookup that fails after something said was written, not after its own trace", async () => {
+    memory = memoryOver({
+      ...flakyStore(),
+      registro: async (botId) => {
+        const registro = await store.registro(botId);
+        return {
+          ...withAppend(registro, (event) => registro.append(event)),
+          search: () => Promise.reject(new MemoryUnavailableError("corrupt")),
+        };
+      },
+    });
+    const search = (callId: string) =>
+      memory.lookup("chief", lookupCall("search", { query: "x" }, { callId }));
+    await search("call-1");
+    await memory.settled();
+    await search("call-2");
+    expect(warned).toEqual(["chief"]);
+    memory.message(delivery());
+    await memory.settled();
+    await search("call-3");
+    await search("call-4");
+    expect(warned).toEqual(["chief", "chief"]);
+  });
+
   it("answers within its time when the record does not", async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
@@ -1854,6 +2041,18 @@ describe("the provider's own tools", () => {
       memory.turnEnded("chief", "turn-1", "completed");
       await memory.close();
       expect(await seen()).toEqual([]);
+    });
+
+    it("records what still waits when the removal of its agent's record is refused", async () => {
+      memory = memoryOver({
+        registro: (botId) => store.registro(botId),
+        delete: () => Promise.reject(new MemoryUnavailableError("io")),
+        close: () => store.close(),
+      });
+      told(native("n-1", "Working", null));
+      await expect(memory.forget("chief")).resolves.toBe(false);
+      memory.turnEnded("chief", "turn-1", "completed");
+      expect(await seen()).toEqual([["tool_call", "Working", "search"]]);
     });
 
     it("compares megabytes without holding the app", async () => {

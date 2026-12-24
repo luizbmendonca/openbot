@@ -240,10 +240,55 @@ interface Lane {
   writing: Promise<void> | null;
   /** A write failed and none succeeded since: the person was already told. */
   failing: boolean;
-  /** A lookup could not read the record and none could since: the person was already told. */
+  /**
+   * A lookup could not read the record, and since then no lookup could and nothing but the traces
+   * of lookups was written: the person was already told, and another lookup says nothing.
+   */
   unreadable: boolean;
+  /** A lookup told the person and nothing was written since: a failed write says nothing. */
+  told: boolean;
   /** The agent's record is being removed: nothing more of this lane is written. */
   forgotten: boolean;
+  /**
+   * Settles when it is known whether the record that was there goes or stays: this lane took the
+   * place of a forgotten one and writes nothing before that. Null when nothing was being removed.
+   */
+  after: Promise<unknown> | null;
+}
+
+function newLane(after: Promise<unknown> | null = null): Lane {
+  return {
+    pending: [],
+    pendingBytes: 0,
+    sweeps: [],
+    opening: false,
+    opened: null,
+    last: null,
+    swept: false,
+    writing: null,
+    failing: false,
+    unreadable: false,
+    told: false,
+    forgotten: false,
+    after,
+  };
+}
+
+function emptyLane(lane: Lane): void {
+  lane.pending.length = 0;
+  lane.pendingBytes = 0;
+  lane.sweeps.length = 0;
+  lane.opening = false;
+}
+
+/** The lane of an agent whose record is being removed, until it is known how that ends. */
+interface LeavingLane {
+  /** Settles when nothing of the lane is being written any more. */
+  written: Promise<void>;
+  /** The record is gone, and what waited for it goes too. Only the first of the two calls counts. */
+  removed: () => void;
+  /** The record stays: what waited for it is written, before what was captured since. */
+  kept: () => void;
 }
 
 /** Which turns of one agent looked into memory. */
@@ -682,12 +727,14 @@ export class AgentMemory {
         made = { log: this.#lookupLog(botId), key: event.key, at: stamp.at };
         return event;
       });
+      // An agent forgotten meanwhile has another: what the lookup met says nothing about that one.
+      const lane = this.#lanes.get(botId);
       const outcome = await this.#inTime(this.#answer(botId, call), this.#lookupTimeoutMs);
       if (outcome) result = outcome.result;
       consulted = outcome?.consulted === true;
       // Counted in the log the call was made under: an agent forgotten meanwhile has another.
       if (consulted && made) this.#noteLookup(made.log, call.turnId, made.key, made.at);
-      this.#lookedUp(botId, outcome);
+      this.#lookedUp(botId, lane, outcome);
     } catch {
       // Memory never fails a turn: the agent is told that memory could not be checked.
     }
@@ -876,18 +923,25 @@ export class AgentMemory {
   /**
    * Removes an agent's record, with what was captured for it and not written yet: for a deleted
    * agent, and before a new agent uses an id. False when the record could not be removed: it is
-   * then as it was.
+   * then as it was, and what waited for it is still written.
    *
    * It waits for memory for a bounded time. A record that is still there then stays, and is not
    * removed behind the back of an agent that was not deleted; with `evenLate`, for an agent that
-   * is already gone, it is removed whenever that becomes possible.
+   * is already gone, it is removed whenever that becomes possible, and nothing more is written.
    */
   async forget(botId: string, { evenLate = false } = {}): Promise<boolean> {
     const request: MemoryRemoval = { wanted: true, gone: false };
-    const removed = await this.#inTime(this.#forget(botId, request), this.#settleWaitMs);
+    const leaving = this.#setAside(botId, evenLate);
+    const removed = await this.#inTime(this.#forget(botId, request, leaving), this.#settleWaitMs);
     if (removed !== null) return removed;
-    if (request.gone) return true;
-    if (!evenLate) request.wanted = false;
+    if (request.gone) {
+      leaving.removed();
+      return true;
+    }
+    if (!evenLate) {
+      request.wanted = false;
+      leaving.kept();
+    }
     console.warn("Memory record not removed (timeout).");
     return false;
   }
@@ -901,29 +955,74 @@ export class AgentMemory {
     }
   }
 
-  async #forget(botId: string, request: MemoryRemoval): Promise<boolean> {
+  async #forget(botId: string, request: MemoryRemoval, leaving: LeavingLane): Promise<boolean> {
     try {
-      this.#native.forget(botId);
-      this.#lookups.delete(botId);
-      const lane = this.#lanes.get(botId);
-      if (lane) {
-        // What is captured from now on belongs to a new lane, and to the record that comes after.
-        this.#lanes.delete(botId);
-        lane.forgotten = true;
-        lane.pending.length = 0;
-        lane.pendingBytes = 0;
-        lane.sweeps.length = 0;
-        lane.opening = false;
-        await lane.writing;
-      }
+      await leaving.written;
       if (!request.wanted) return false;
       await this.#store.delete(botId, request);
+      leaving.removed();
       return true;
     } catch (error) {
+      leaving.kept();
       if (!request.wanted) return false;
       console.warn(`Memory record not removed (${failureCode(error)}).`);
       return false;
     }
+  }
+
+  /**
+   * Stops writing what an agent's lane holds, because its record is to be removed. What is captured
+   * from now on belongs to a new lane, and to the record that comes after: it waits until it is
+   * known whether there is one. `gone`: the agent is, so what waited is lost whatever happens.
+   */
+  #setAside(botId: string, gone: boolean): LeavingLane {
+    const forgetTurns = () => {
+      this.#native.forget(botId);
+      this.#lookups.delete(botId);
+    };
+    if (gone) forgetTurns();
+    const lane = this.#lanes.get(botId);
+    let decide: () => void = () => undefined;
+    const decided = new Promise<void>((resolve) => {
+      decide = resolve;
+    });
+    let next: Lane | null = null;
+    if (lane) {
+      lane.forgotten = true;
+      if (gone) emptyLane(lane);
+      next = newLane(Promise.all([lane.after, decided]));
+      this.#lanes.set(botId, next);
+    }
+    let over = false;
+    return {
+      written: Promise.all([lane?.after, lane?.writing]).then(() => undefined),
+      removed: () => {
+        if (over) return;
+        over = true;
+        if (!gone) forgetTurns();
+        if (lane) emptyLane(lane);
+        if (next && !next.writing && this.#lanes.get(botId) === next) this.#lanes.delete(botId);
+        decide();
+      },
+      kept: () => {
+        if (over) return;
+        over = true;
+        if (lane && next) {
+          // One that is being written at this moment is written again: its key makes that nothing.
+          next.pending.unshift(...lane.pending);
+          next.pendingBytes += lane.pendingBytes;
+          next.sweeps.unshift(...lane.sweeps);
+          next.opening ||= lane.opening || lane.writing !== null;
+          next.swept ||= lane.swept;
+          next.failing ||= lane.failing;
+          next.unreadable ||= lane.unreadable;
+          next.told ||= lane.told;
+          emptyLane(lane);
+          if (next.pending.length || next.sweeps.length || next.opening) this.#start(botId, next);
+        }
+        decide();
+      },
+    };
   }
 
   /**
@@ -940,14 +1039,18 @@ export class AgentMemory {
 
   /**
    * Writes what is pending and closes every record, for a bounded time: what a stuck record keeps
-   * from being written by then is written, and the records are closed, if it ever answers.
-   * Records open again on their next use.
+   * from being written by then is written, and the records are closed, if it ever answers. The log
+   * then says how many events were left. Records open again on their next use.
    */
   async close(): Promise<void> {
-    await this.#inTime(this.#close(), this.#settleWaitMs);
+    if ((await this.#inTime(this.#close(), this.#settleWaitMs)) !== null) return;
+    let left = 0;
+    for (const lane of this.#lanes.values()) left += lane.pending.length;
+    console.warn(`Memory records not closed (timeout). Events not written: ${left}.`);
   }
 
-  async #close(): Promise<void> {
+  /** True once it ended. Never rejects. */
+  async #close(): Promise<true> {
     this.#closing = true;
     try {
       this.#native.endAll();
@@ -963,24 +1066,13 @@ export class AgentMemory {
       this.#closing = false;
       for (const lane of this.#lanes.values()) lane.swept = false;
     }
+    return true;
   }
 
   #lane(botId: string): Lane {
     let lane = this.#lanes.get(botId);
     if (!lane) {
-      lane = {
-        pending: [],
-        pendingBytes: 0,
-        sweeps: [],
-        opening: false,
-        opened: null,
-        last: null,
-        swept: false,
-        writing: null,
-        failing: false,
-        unreadable: false,
-        forgotten: false,
-      };
+      lane = newLane();
       this.#lanes.set(botId, lane);
     }
     return lane;
@@ -1046,13 +1138,16 @@ export class AgentMemory {
     // The call that captured the event returns before anything is opened or written.
     await Promise.resolve();
     try {
-      while (lane.pending.length || lane.sweeps.length || lane.opening) {
+      // The record that is being removed goes, or stays, before anything is written after it.
+      if (lane.after) await lane.after;
+      while (!lane.forgotten && (lane.pending.length || lane.sweeps.length || lane.opening)) {
+        const { opening } = lane;
         // Opening the record comes first in any case.
         lane.opening = false;
         const [event] = lane.pending;
         const sweep = event ? undefined : lane.sweeps[0];
+        let wrote: boolean | undefined = false;
         try {
-          let wrote: boolean | undefined = false;
           if (event) {
             wrote = await this.#withRecord(botId, lane, (registro) =>
               this.#append(registro, lane, event),
@@ -1064,11 +1159,16 @@ export class AgentMemory {
           } else {
             await this.#withRecord(botId, lane, async () => undefined);
           }
-          if (wrote) this.#succeeded(botId, lane);
+          if (wrote) this.#succeeded(botId, lane, event?.visibility === "trace");
         } catch (error) {
           // What failed is lost: it is never retried, so nothing is ever written out of order. A
           // later sweep brings back the messages and answers the session still holds.
           this.#failed(botId, lane, error);
+        }
+        // Being removed: what was not written is kept until it is known whether the record goes.
+        if (lane.forgotten && !(event && wrote)) {
+          lane.opening ||= opening;
+          break;
         }
         // Only now: while the record opened, the import had to know that this event was coming.
         if (event && lane.pending[0] === event) {
@@ -1220,8 +1320,14 @@ export class AgentMemory {
     if (lane.last === null || at > lane.last) lane.last = at;
   }
 
-  /** A write worked: a failure episode ends, and what it lost may be swept again. */
-  #succeeded(botId: string, lane: Lane): void {
+  /**
+   * A write worked: a failure episode ends, and what it lost may be swept again. The `trace` of a
+   * lookup ends it for the writes only: each lookup leaves one, also when it could not read the
+   * record, so the person would be told again at every lookup.
+   */
+  #succeeded(botId: string, lane: Lane, trace = false): void {
+    lane.told = false;
+    if (!trace) lane.unreadable = false;
     if (lane.failing) {
       lane.failing = false;
       lane.swept = false;
@@ -1233,12 +1339,12 @@ export class AgentMemory {
 
   /**
    * A write failed: the first failure of an episode tells the person, the others say nothing, nor
-   * does this one when a lookup that could not read the record already told.
+   * does this one when a lookup already told and nothing was written since.
    */
   #failed(botId: string, lane: Lane, error: unknown): void {
     if (lane.failing || lane.forgotten) return;
     lane.failing = true;
-    if (lane.unreadable) return;
+    if (lane.told) return;
     try {
       console.warn(`Memory record unavailable (${failureCode(error)}).`);
       this.#onUnavailable(botId);
@@ -1282,8 +1388,7 @@ export class AgentMemory {
   }
 
   /** Takes note of how a lookup went; `outcome` is null when its answer did not come in time. */
-  #lookedUp(botId: string, outcome: MemoryToolOutcome | null): void {
-    const lane = this.#lanes.get(botId);
+  #lookedUp(botId: string, lane: Lane | undefined, outcome: MemoryToolOutcome | null): void {
     if (!outcome) {
       this.#unreadable(botId, lane, "timeout");
     } else if (outcome.unavailable) {
@@ -1294,6 +1399,7 @@ export class AgentMemory {
     } else if (lane && outcome.consulted) {
       // A call that was refused says nothing about the record.
       lane.unreadable = false;
+      lane.told = false;
     }
   }
 
@@ -1304,7 +1410,9 @@ export class AgentMemory {
    */
   #unreadable(botId: string, lane: Lane | undefined, code: string): void {
     if (!lane || lane.forgotten || lane.failing || lane.unreadable) return;
+    if (this.#providerOf(botId) === null) return;
     lane.unreadable = true;
+    lane.told = true;
     try {
       console.warn(`Memory record unavailable (${code}).`);
       this.#onUnavailable(botId);

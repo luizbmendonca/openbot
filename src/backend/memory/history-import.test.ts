@@ -1076,6 +1076,25 @@ describe("sweep", () => {
       expect(sweep(session("B", ...turns("b")), asRecorded(all))).toEqual([]);
     });
 
+    it("loses and repeats nothing when a turn takes the numbers of one that was rolled back", () => {
+      const kept: Turn = ["t1", ["user", "Um"], ["agent", "Ok."]];
+      const undone = session("A", kept, ["t2", ["user", "Dois"], ["agent", "Certo."]]);
+      const redone = session("A", kept, ["t3", ["user", "Tres"], ["agent", "Certo."]]);
+      // The numbers are the same: only the turn tells the two apart.
+      const ids = (thread: typeof undone) => thread.turns[1].items.map(({ id }) => id);
+      expect(ids(redone)).toEqual(ids(undone));
+      const first = sweep(undone, []);
+      const second = sweep(redone, asRecorded(first));
+      expect(second.map(({ turnId, text }) => [turnId, text])).toEqual([
+        ["t3", "Tres"],
+        ["t3", "Certo."],
+      ]);
+      const all = [...first, ...second];
+      expect(said(all)).toEqual(["Um", "Ok.", "Dois", "Certo.", "Tres", "Certo."]);
+      expect(new Set(all.map(({ key }) => key)).size).toBe(6);
+      expect(sweep(redone, asRecorded(all))).toEqual([]);
+    });
+
     it("does not take a part of a Codex answer for the answer", () => {
       const thread = session("A", ["t1", ["agent", "35 mil."]]);
       expect(said(sweep(thread, [live("x", "O teto é 35 mil.")]))).toEqual(["35 mil."]);
@@ -1114,6 +1133,23 @@ describe("sweep", () => {
       expect(said(sweep(thread, [], "claude")).sort()).toEqual(
         ["Pedido", "Vou ler.", "Terminou.", "Outro", "Certo."].sort(),
       );
+    });
+
+    it("leaves what was said after one of Claude's lines to live capture while its turn runs", () => {
+      const thread = session(
+        "A",
+        ["d1", ["user", "Pedido"], ["agent", "Vou ler."]],
+        ["n1", ["user", "<task-notification>done</task-notification>"], ["agent", "Terminou."]],
+      );
+      const during = [delivery({ id: "d1", turnId: "d1", status: "running" })];
+      expect(said(sweep(thread, [], "claude", [], during))).toEqual(["Pedido"]);
+      // Once the turn is over, what nobody recorded is recovered.
+      const ended = [delivery({ id: "d1", turnId: "d1" })];
+      expect(said(sweep(thread, [], "claude", [], ended))).toEqual([
+        "Pedido",
+        "Vou ler.",
+        "Terminou.",
+      ]);
     });
 
     it("knows the turn a compaction cut in two, whose request the session no longer holds", () => {
