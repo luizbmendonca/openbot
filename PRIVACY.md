@@ -49,6 +49,10 @@ agent can search it later. The record is one database file per agent or thread:
 - Deleting the agent or the thread removes its record. Copies made before that still hold it: delete
   them too if you want nothing to remain. The provider's program keeps a copy of the agent's turns as
   well, which OpenBot does not remove: see [The provider's own copy](#the-providers-own-copy).
+- **Deleting an agent leaves more than copies**: its folder, its routines, its research, the runs of its
+  workflows, the emails made from its answers, and what it and other agents wrote to each other. A
+  deleted thread can leave some of these too. See
+  [what stays and how to remove it](docs/PROFILE.md#deleted-agents-and-older-copies).
 
 [docs/PROFILE.md](docs/PROFILE.md) lists every file and copy.
 
@@ -156,6 +160,29 @@ When Gemini or Grok lists no such model, OpenBot uses the agent's own, which may
 Claude it always asks for the model above: if your account does not have it, upkeep makes no notes. The
 excerpts are still sent, up to three times, before OpenBot leaves them out.
 
+**What the model can reach.** OpenBot sends the excerpts to the provider only, but the request runs in the
+provider's program on your computer, with your own settings for it. With Codex, OpenBot turns off your
+apps, your plugins and your MCP servers for the request. In two cases an MCP server of yours stays on:
+
+- **Its name has anything but letters, digits, `-` and `_`**, such as `corp.tools`. OpenBot does not turn
+  that one off. Codex CLI 0.144.1 does not start such a server; 0.177.4 and 0.180.0 do.
+- **Codex does not tell OpenBot which servers you have**, because it answers with an error or not within
+  ten seconds. OpenBot then sends the request all the same, with none of the servers in your Codex settings
+  turned off.
+
+The model can then call a tool of that server, and **what it sends there can include words of the
+excerpts**. OpenBot gives the model no command tool and tells Codex never to ask you for approval. Codex
+still lets the model use a tool that the server marks as read-only. It refuses one that needs your
+approval, unless your Codex settings approve that tool beforehand: then the model can use it too, also to
+change something. To avoid this, give the server a plain name. OpenBot does not tell you when the second
+case happens; only turning upkeep off rules it out.
+
+A program you set as `notify` in your Codex settings also runs when such a request ends, as it does
+after a turn of the agent, and Codex hands it the excerpts. With Claude, the model gets no tools, but the
+hooks in your own Claude settings run, and one that receives your messages (`UserPromptSubmit`) gets the
+excerpts. With Gemini and Grok, OpenBot does not turn your own tools off: it refuses each one the program
+asks leave for, but does not stop one that the program runs without asking.
+
 **Copies the provider's program keeps.** OpenBot asks the program to keep no copy of these requests, or to
 delete it where the program offers that. A copy can stay all the same: Codex CLI 0.144.1 writes the
 requests to its log in `~/.codex`, and Gemini and Grok may keep them. Deleting the agent does not remove
@@ -212,7 +239,8 @@ Network traffic may also occur when:
   agent is idle;
 - you or an agent visits a page in the embedded browser;
 - a locally installed Codex plugin connects to its service;
-- an installed build checks GitHub Releases for updates;
+- an installed build checks GitHub Releases for updates; each check sends GitHub a random id of this
+  installation, which OpenBot keeps and sends again with the next one;
 - you open an explicitly labeled external support or setup link.
 
 Account usage shown in OpenBot is requested through the local Codex App Server. OpenBot does not send
@@ -252,6 +280,9 @@ Removing `~/OpenBot` removes the workspaces of agents and threads, transfers, an
 does not delete `~/.codex`, `~/.claude`, `~/.copilot`, `~/.gemini` or `~/.grok`, where
 [the provider's own copy](#the-providers-own-copy) of your agents' turns can be; use each CLI's own
 controls if you also want to remove its local data.
+
+Backups you saved, and the `before-restore` folders that a restore leaves beside these folders, are copies
+too: delete them as well. See [Restore](docs/PROFILE.md#restore).
 
 Review folders before deleting them and keep a backup of anything you need. Deleted OpenBot data is
 not recoverable through an OpenBot cloud service because no such service exists.

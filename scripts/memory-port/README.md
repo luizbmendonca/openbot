@@ -151,6 +151,8 @@ tools; with Gemini and Grok, Bastion refuses them leave to use one. With `apps` 
 One exception, seen with Codex 0.177.4 and 0.180.0: an MCP server in your `config.toml` whose name has
 anything but letters, digits, `-` and `_`, such as `corp.tools`. Bastion does not turn that one off for
 upkeep, which then has its tools. Give it another name before the run. 0.144.1 does not start such a server.
+The same happens with every MCP server in your `config.toml`, on 0.144.1 too, when Codex does not tell
+Bastion which servers it has.
 
 **Look before the first run with a real provider.** The trace does not list what your own settings
 bring. To see it:

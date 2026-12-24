@@ -125,6 +125,40 @@ program keeps a copy of the agent's turns as well, which Bastion does not remove
 [Privacy](../PRIVACY.md#the-providers-own-copy). An agent deleted while a backup is being written may be
 in that backup or not.
 
+**More of a deleted agent stays in Bastion's own files:**
+
+- **Its folder** in `~/OpenBot/Bots`, with every file in it. The folder is named after the agent's id,
+  such as `bot-…`, not after the name you gave it.
+- **Its routines**, in `routines.json`. They no longer run, and **Routines** shows them with "Deleted
+  agent".
+- **Its research**, in `research.json` and `research/`: the questions, the text and pictures of the pages,
+  the results and the chats. `research.v1.bak.json`, when it is there, can hold older runs.
+- **The workflows that used it, with their runs**, in `workflows.json` and `workflows/`: the reply of its
+  routine, and the chat and result of each step it did.
+- **What it and other agents wrote to each other**, in the conversations and the memory of those agents.
+  The files it sent them stay in `~/OpenBot/Shared/Transfers`.
+- **The emails made from its answers**, in `publication.json`, with their text.
+- **Files it saved anywhere else**, such as `~/OpenBot/Shared` and `~/OpenBot/Downloads`, and the tabs it
+  left open in the embedded browser, with that browser's cookies and sign-ins.
+
+Deleting a standalone thread does remove its folder. A thread has no routines or workflow steps and cannot
+write to agents, but its research, the emails made from its answers, the files it saved elsewhere and its
+browser tabs stay in the same way.
+
+If nothing of it should remain, remove these yourself:
+
+- Delete its folder in `~/OpenBot/Bots` and the files it saved elsewhere.
+- Close its browser tabs before you delete it: afterwards the app no longer shows them. To remove them
+  then, quit Bastion and delete `openbot-browser-state-v1.json`, which holds the tabs of all your agents.
+- Delete its routines in **Routines**. The request of each time a routine ran still stays in
+  `routines.json`.
+- The app cannot delete one research run, one workflow run or one email. Removing a workflow keeps its
+  runs. To remove them, quit Bastion and delete `research.json`, `research.v1.bak.json` and `research/`;
+  `workflows.json` and `workflows/`; `publication.json`; and `routines.json`. **Each of these holds what
+  belongs to all your agents**: you also lose the others' research, every workflow and every routine, and
+  Gmail has to be connected again.
+- What other agents have of it goes only when you delete those agents too.
+
 ## Restore
 
 ### In the app
