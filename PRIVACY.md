@@ -6,10 +6,11 @@ remote conversation store.
 ## Data stored on your Mac
 
 - `~/OpenBot/Bots` contains one workspace per agent.
+- `~/OpenBot/Threads` contains one workspace per standalone thread.
 - `~/OpenBot/Shared` contains managed transfers shared between agents.
 - `~/OpenBot/Downloads` contains files downloaded by the embedded browser.
-- `~/Library/Application Support/OpenBot` contains agent metadata, message queues, attachment drafts,
-  the shared browser profile, cookies, and application preferences.
+- `~/Library/Application Support/OpenBot` contains agent metadata, the text of your conversations,
+  message queues, attachment drafts, the shared browser profile, cookies, and application preferences.
 - `memory/` in that same folder contains the memory record of each agent and of each standalone thread,
   with its notebook. See [Agent memory](#agent-memory).
 - `memory-work.json`, also there, contains the settings of [memory upkeep](#memory-upkeep) and what it
@@ -106,6 +107,14 @@ lost session.
 
 - Codex keeps it in `~/.codex`, Claude in `~/.claude` and GitHub Copilot in `~/.copilot`. Gemini and Grok
   may keep one in `~/.gemini` and `~/.grok`.
+- In `~/.codex` the text is in more than one place: the session files in `sessions/`, and databases of
+  Codex's own, with the files beside them. Which ones depends on the version: `state_5.sqlite`,
+  `thread_history_1.sqlite` and `logs_2.sqlite` are three. If you delete only the sessions, text remains.
+- With Claude, each step of a workflow and each research run leaves a session of its own in
+  `~/.claude/projects`, in the folder there of the agent or thread that did the work.
+- If you moved one of these folders with the program's own variable (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`,
+  `COPILOT_HOME` or `GROK_HOME`) and OpenBot runs with that variable too, the copy is there instead:
+  OpenBot passes the variable on to the program.
 - An agent that you switched to another provider can have a copy with each of them.
 - **Deleting the agent or the thread does not remove these copies.** If you want nothing to remain, remove
   them yourself, in those folders or with each program's own controls. Look before you delete a whole
@@ -226,8 +235,9 @@ any plugin safety hand-offs remain controlled by macOS and that plugin.
 
 The account menu can save a backup: a local ZIP containing agent profiles, conversation snapshots, agent
 memory with its notebooks, the settings and daily use of memory upkeep, queues, email history, managed
-message attachments, and agent workspace files. It is not encrypted. It intentionally excludes CLI
-credentials, browser cookies, the Gmail app password, and the access of servers connected directly.
+message attachments, and the files of `~/OpenBot/Bots`, `~/OpenBot/Threads` and `~/OpenBot/Shared`.
+It is not encrypted. It intentionally excludes CLI credentials, browser cookies, the Gmail app password,
+and the access of servers connected directly.
 
 The diagnostics export contains application and CLI versions, capability states, aggregate queue
 counts, and six numbers about agent memory: records, events, notes, bytes, records that could not be read,
@@ -238,8 +248,8 @@ email, file contents, or local file paths.
 
 Quit OpenBot, then remove the OpenBot folders listed above. Removing
 `~/Library/Application Support/OpenBot` also removes the embedded browser's cookies and logins.
-Removing `~/OpenBot` removes agent workspaces, transfers, and downloads. OpenBot does not delete
-`~/.codex`, `~/.claude`, `~/.copilot`, `~/.gemini` or `~/.grok`, where
+Removing `~/OpenBot` removes the workspaces of agents and threads, transfers, and downloads. OpenBot
+does not delete `~/.codex`, `~/.claude`, `~/.copilot`, `~/.gemini` or `~/.grok`, where
 [the provider's own copy](#the-providers-own-copy) of your agents' turns can be; use each CLI's own
 controls if you also want to remove its local data.
 
