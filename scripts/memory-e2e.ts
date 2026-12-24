@@ -9,14 +9,19 @@
 // drawn in each run and enter the conversation only as the output of a command; the document is
 // erased; the person asks for one code and Ana finds it with Bastion's memory search; asks what day
 // it is; asks for the first request of the day (the timeline); the app is closed and opened again,
-// and another code is found; the profile and the session are turned into what a Bastion without
+// and another code is found, and the first one again; the profile and the session are turned into what a Bastion without
 // memory leaves, and after that "update" the old code is found in the imported conversation,
 // through the MCP bridge; Ana is deleted, and her record with her.
+//
+// Every time shown must be the local time of the request it stands for, and what the memory tools
+// returned must hold each entry as often as it was said: once, unless it was said again.
 //
 // The stand-in knows no answer: see fake-codex-memory.cjs. No account, no network beyond the
 // loopback, nothing of the person's is read or written.
 //
-// Needs Playwright. On a headless Linux host the script re-runs itself under `xvfb-run`. As
+// Needs Playwright, which is not a dependency of the project. Two ways work: a local or global
+// install (`npm i -g playwright`) that `npm root -g` finds, or NODE_PATH set to the folder that
+// holds `playwright` (needed with Volta, where global packages live elsewhere). On a headless Linux host the script re-runs itself under `xvfb-run`. As
 // root, Electron runs as `nobody`. Screenshots go to OPENBOT_E2E_SCREENSHOTS, else
 // /tmp/memory-e2e-shots.
 import { spawnSync } from "node:child_process";
@@ -132,7 +137,15 @@ function loadPlaywright(): { _electron: ElectronLauncher } {
       }
     }
   }
-  process.stderr.write("Playwright is required: npm i -g playwright (or a local install).\n");
+  process.stderr.write(
+    [
+      "Playwright is required and was not found. Two ways work:",
+      "- a local or global install (npm i -g playwright) that `npm root -g` finds;",
+      "- NODE_PATH set to the folder that holds `playwright` (needed with Volta, where global",
+      "  packages live elsewhere).",
+      "",
+    ].join("\n"),
+  );
   process.exit(1);
 }
 
@@ -330,9 +343,18 @@ async function wholeWindow(page: Page): Promise<string> {
   return page.evaluate(() => `${document.body.innerText}\n${document.body.textContent}`);
 }
 
+/** What was said to and by Ana, and what her command printed, each with the time of its request. */
+interface Said {
+  who: "person" | "agent" | "tool";
+  text: string;
+  at: number;
+}
+const ledger: Said[] = [];
+
 /** Sends a message and gives what the conversation shows from it on, once it was answered. */
 async function ask(page: Page, text: string): Promise<Shown[]> {
   const before = await conversation(page);
+  const at = Date.now();
   await sendMessage(page, text);
   let shown: Shown[] = [];
   try {
@@ -367,6 +389,7 @@ async function ask(page: Page, text: string): Promise<Shown[]> {
     !(await wholeWindow(page)).includes(CLOCK_PREFIX),
     "the clock line is nowhere in the window",
   );
+  for (const { kind, text } of said) if (kind !== "notice") ledger.push({ who: kind, text, at });
   return said;
 }
 
@@ -388,11 +411,15 @@ interface CodexMessage {
   method?: string;
   params?: {
     threadId?: string;
+    text?: string;
     input?: Array<{ text?: string }>;
     config?: { mcp_servers?: Record<string, unknown> };
   };
 }
-/** Everything Bastion sent the stand-in: requests, and its answers to tool calls. */
+/**
+ * Everything Bastion sent the stand-in: requests, and its answers to tool calls. The stand-in adds
+ * an `e2e/memoryAnswer` for each call of a memory tool, with the text it was given.
+ */
 function codexMessages(): CodexMessage[] {
   return readFileSync(codexLog, "utf8")
     .split("\n")
@@ -403,16 +430,66 @@ function codexMessages(): CodexMessage[] {
 interface CodexState {
   threads: Record<
     string,
-    { tools: string[]; turns: Array<{ items: Array<{ content?: Array<{ text?: string }> }> }> }
+    {
+      tools: string[];
+      turns: Array<{ startedAt: number; items: Array<{ content?: Array<{ text?: string }> }> }>;
+    }
   >;
 }
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, "utf8")) as T;
 
-const today = (): string => {
-  const now = new Date();
-  const two = (value: number) => String(value).padStart(2, "0");
-  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
-};
+const two = (value: number): string => String(value).padStart(2, "0");
+const dayOf = (time: Date): string =>
+  `${time.getFullYear()}-${two(time.getMonth() + 1)}-${two(time.getDate())}`;
+const today = (): string => dayOf(new Date());
+
+/** `2026-12-19 14:23 Sat`, on this computer's clock: how a memory tool shows a time. */
+function stampOf(at: number): string {
+  const time = new Date(at);
+  const weekday = new Intl.DateTimeFormat("en-US", { weekday: "short" }).format(time);
+  return `${dayOf(time)} ${two(time.getHours())}:${two(time.getMinutes())} ${weekday}`;
+}
+/** What may be shown for a request made at that time: its minute, or the next one. */
+const stampsOf = (at: number): string[] => [stampOf(at), stampOf(at + 60_000)];
+/** The same for any of these, as a part of a pattern. */
+const stampPattern = (said: Said[]): string =>
+  `(?:${[...new Set(said.flatMap(({ at }) => stampsOf(at)))].join("|")})`;
+
+/**
+ * What Bastion's memory returned for the last question, asked once: every entry is something that
+ * was said (or the document), as often as it was said, at the time it was said. `present` must be
+ * there, so an answer without the old messages does not pass for one without repeats.
+ */
+function checkReturned(logBefore: number, present: string[], label: string): void {
+  const answers = codexMessages()
+    .slice(logBefore)
+    .filter((message) => message.method === "e2e/memoryAnswer");
+  const text = answers.map((message) => message.params?.text ?? "").join("\n");
+  const entries = [...text.matchAll(/^#\d+ \[([^\]]+)\] ([^:]+): (.*)$/gm)].map(
+    ([, stamp, who, excerpt]) => ({ stamp, who: /^tool\b/.test(who) ? "tool" : who, excerpt }),
+  );
+  const wrong = entries.flatMap((entry) => {
+    const same = (other: { who: string }, words: string) =>
+      other.who === entry.who && (entry.who === "tool" || words === entry.excerpt);
+    const said = ledger.filter((one) => same(one, one.text));
+    const times = entries.filter((other) => same(other, other.excerpt)).length;
+    const problems: string[] = [];
+    if (times !== said.length) problems.push(`returned ${times}x, said ${said.length}x`);
+    if (said.length && !said.some(({ at }) => stampsOf(at).includes(entry.stamp))) {
+      problems.push(`said at ${said.map(({ at }) => stampOf(at)).join(", ")}`);
+    }
+    return problems.length ? [`[${entry.stamp}] ${entry.who}: ${problems.join("; ")}`] : [];
+  });
+  const missing = present.filter((words) => !entries.some(({ excerpt }) => excerpt === words));
+  check(
+    answers.length === 1 && !wrong.length && !missing.length,
+    `${label}${
+      answers.length === 1 && !wrong.length && !missing.length
+        ? ` (${entries.length} entries)`
+        : `\nCalls: ${answers.length}\nWrong:\n${wrong.join("\n")}\nMissing:\n${missing.join("\n")}\nReturned:\n${text}`
+    }`,
+  );
+}
 
 /** A run that crosses midnight would ask about two days: it waits for the new one instead. */
 async function avoidMidnight(): Promise<void> {
@@ -457,6 +534,9 @@ async function checkConversation(page: Page, expected: Shown[], label: string): 
  * With the app closed, turns the profile and the stand-in's session into what a Bastion without
  * memory leaves: no record, no mark of which sessions have memory tools, a session started without
  * them, and turns sent without the clock line.
+ *
+ * The run takes seconds, so the time of the update would pass for the time of the conversation. The
+ * conversation is therefore put UPDATE_GAP_MS earlier, wherever Bastion and the session dated it.
  */
 function leaveAsMainWould(): void {
   rmSync(join(userData, "memory"), { recursive: true });
@@ -479,8 +559,20 @@ function leaveAsMainWould(): void {
     )) {
       part.text = part.text?.replace(/^\[Bastion clock\][^\n]*\n+/, "");
     }
+    for (const turn of thread.turns) turn.startedAt -= UPDATE_GAP_MS / 1_000;
   }
   writeAsApp(codexState, JSON.stringify(state));
+  const earlier = (key: string, value: unknown): unknown =>
+    (key === "createdAt" || key === "loggedAt") && typeof value === "string"
+      ? new Date(Date.parse(value) - UPDATE_GAP_MS).toISOString()
+      : value;
+  for (const name of ["conversation-log.json", "mailbox.json"]) {
+    const path = join(userData, name);
+    const moved = JSON.stringify(JSON.parse(readFileSync(path, "utf8"), earlier));
+    check(moved !== JSON.stringify(readJson(path)), `f: the times in ${name} are earlier`);
+    writeAsApp(path, moved);
+  }
+  for (const said of ledger) said.at -= UPDATE_GAP_MS;
 }
 
 const MARK = "Consulted memory";
@@ -490,8 +582,11 @@ const ASK_PROTOCOL = "Qual era o protocolo daquele documento?";
 const ASK_DAY = "Que dia é hoje?";
 const ASK_FIRST = "Qual foi a primeira coisa que eu te pedi hoje?";
 const ASK_SEAL = "E qual era o lacre?";
+const ASK_AFTER_RESTART = "Depois de reiniciar: qual era o protocolo?";
 const ASK_AFTER_UPDATE = "Bastion atualizado. Qual era o protocolo mesmo?";
-const STAMP = "\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} [A-Z][a-z]{2}";
+const UPDATE_GAP_MS = 10 * 60_000;
+/** Where the log stood before the last question: what follows is that question's. */
+let logBefore = 0;
 let app: ElectronApplication | null = null;
 
 try {
@@ -526,6 +621,8 @@ try {
     read.length === 2 && read[1].text.startsWith("Li o documento"),
     "a: the agent read the document",
   );
+  const [reading] = ledger;
+  ledger.push({ ...reading, who: "tool", text: documentText });
   // The document is gone: from here on its codes are only where Bastion kept them.
   rmSync(documentPath);
   const outside = [
@@ -540,11 +637,16 @@ try {
   await shot(page, "01-documento-lido.png");
 
   // --- b: the code that only the tool returned, found by Bastion's search. ---
+  logBefore = codexMessages().length;
   checkLookup(
     await ask(page, ASK_PROTOCOL),
-    new RegExp(`^O protocolo é ${PROTOCOL}\\. Registrado em ${STAMP}, origem: tool .+ result\\.$`),
-    `b: the answer shows ${PROTOCOL}, its time and its origin, a tool result, under "${MARK}"`,
+    new RegExp(
+      `^O protocolo é ${PROTOCOL}\\. Registrado em ${stampPattern([reading])}, origem: tool .+ result\\.$`,
+    ),
+    `b: the answer shows ${PROTOCOL}, the time it was read (${stampOf(reading.at)}) and its origin, a tool result, under "${MARK}"`,
   );
+  const protocolAnswer = ledger.at(-1)?.text ?? "";
+  checkReturned(logBefore, [ASK_PROTOCOL], "b: the search returned each entry once, at its time");
   check(
     codexMessages().some(
       (message) => !message.method && JSON.stringify(message).includes(PROTOCOL),
@@ -569,12 +671,16 @@ try {
   await shot(page, "03-que-dia-e-hoje.png");
 
   // --- d: the timeline. ---
+  logBefore = codexMessages().length;
   checkLookup(
     await ask(page, ASK_FIRST),
-    new RegExp(
-      `^O primeiro pedido, em ${today()} \\d{2}:\\d{2} [A-Z][a-z]{2}, foi: ${escaped(READ)}$`,
-    ),
-    `d: the timeline gives the first request, under "${MARK}"`,
+    new RegExp(`^O primeiro pedido, em ${stampPattern([reading])}, foi: ${escaped(READ)}$`),
+    `d: the timeline gives the first request and its time (${stampOf(reading.at)}), under "${MARK}"`,
+  );
+  checkReturned(
+    logBefore,
+    [READ, ASK_PROTOCOL, ASK_DAY, ASK_FIRST],
+    "d: the timeline returned each request once, at its time",
   );
   await shot(page, "04-linha-do-tempo.png");
 
@@ -597,12 +703,32 @@ try {
   );
   await shot(page, "05-apos-reinicio.png");
   check(!beforeRestart.some(({ text }) => text.includes(SEAL)), "e: the seal was never said");
+  logBefore = codexMessages().length;
   checkLookup(
     await ask(page, ASK_SEAL),
-    new RegExp(`^O lacre é ${SEAL}\\. Registrado em ${STAMP}, origem: tool .+ result\\.$`),
-    `e: another code of the document, ${SEAL}, is found after the restart`,
+    new RegExp(
+      `^O lacre é ${SEAL}\\. Registrado em ${stampPattern([reading])}, origem: tool .+ result\\.$`,
+    ),
+    `e: another code of the document, ${SEAL}, is found after the restart, with the time it was read (${stampOf(reading.at)})`,
   );
+  checkReturned(logBefore, [ASK_SEAL], "e: the search returned each entry once, at its time");
   await shot(page, "06-lacre-encontrado.png");
+  // The seal is in nothing said before the restart. The protocol is: a question and an answer that
+  // Bastion has read back from the session since.
+  logBefore = codexMessages().length;
+  const answered = ledger.filter(({ who, text }) => who === "agent" && text === protocolAnswer);
+  checkLookup(
+    await ask(page, ASK_AFTER_RESTART),
+    new RegExp(
+      `^O protocolo é ${PROTOCOL}\\. Registrado em (?:${stampPattern([reading])}, origem: tool .+ result|${stampPattern(answered)}, origem: agent)\\.$`,
+    ),
+    `e: ${PROTOCOL} is found again after the restart, with the time of its origin`,
+  );
+  checkReturned(
+    logBefore,
+    [ASK_PROTOCOL, protocolAnswer, ASK_AFTER_RESTART],
+    "e: what was said before the restart is returned once, at its time",
+  );
 
   // --- f: the day of the update. ---
   const beforeUpdate = await conversation(page);
@@ -613,7 +739,7 @@ try {
     !existsSync(join(userData, "memory")) && !existsSync(join(userData, "memory.json")),
     "f: the profile holds no memory, as before the update",
   );
-  const logBefore = codexMessages().length;
+  logBefore = codexMessages().length;
   launched = await launch();
   app = launched.app;
   page = launched.page;
@@ -627,10 +753,23 @@ try {
     "f: after the update the old conversation is as it was, without a warning",
   );
   await shot(page, "07-apos-atualizacao.png");
+  // The command's output was in the record that is gone, and a Bastion without memory kept none.
+  ledger.splice(
+    ledger.findIndex(({ who }) => who === "tool"),
+    1,
+  );
+  const saidBefore = ledger.filter(({ who, text }) => who === "agent" && text.includes(PROTOCOL));
   checkLookup(
     await ask(page, ASK_AFTER_UPDATE),
-    new RegExp(`^O protocolo é ${PROTOCOL}\\. Registrado em ${STAMP}, origem: agent\\.$`),
-    `f: the old code is found in what was said before the update, under "${MARK}", without a warning`,
+    new RegExp(
+      `^O protocolo é ${PROTOCOL}\\. Registrado em ${stampPattern(saidBefore)}, origem: agent\\.$`,
+    ),
+    `f: the old code is found in what was said before the update, with the time it was said (${stampOf(saidBefore[0].at)}, not that of the update), under "${MARK}", without a warning`,
+  );
+  checkReturned(
+    logBefore,
+    [ASK_PROTOCOL, protocolAnswer, ASK_AFTER_RESTART, ASK_AFTER_UPDATE],
+    "f: what was said before the update is returned once, at its original time",
   );
   const [session] = Object.values(readJson<CodexState>(codexState).threads);
   const resumed = codexMessages()

@@ -19,7 +19,8 @@
 // is missing it says so.
 //
 // The state file: { threads: { <id>: { tools: [names], turns: [...] } } }. What a tool returned is
-// never in it.
+// never in it. The log gets one line of its own for each call of a memory tool, `e2e/memoryAnswer`,
+// with the text Bastion returned as it came: over HTTP that text is not among the messages received.
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -28,7 +29,7 @@ const CLOCK = /^\[Bastion clock\] (\d{4}-\d{2}-\d{2}) \d{2}:\d{2} ([A-Za-z]+),/;
 /** A line of a memory tool: `#<id> [<date> <time> <weekday>] <who>: <excerpt>`. */
 const ENTRY = /^#\d+ \[([^\]]+)\] ([^:]+): (.*)$/;
 
-module.exports = function createMemoryPart({ statePath, write, nextId }) {
+module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
   const state = fs.existsSync(statePath)
     ? JSON.parse(fs.readFileSync(statePath, "utf8"))
     : { threads: {} };
@@ -87,8 +88,15 @@ module.exports = function createMemoryPart({ statePath, write, nextId }) {
     }
   }
 
-  /** Calls a memory tool the way this session can: its own, or through the MCP server. */
-  async function callMemory({ threadId, turnId }, tool, args) {
+  /** Calls a memory tool and logs what it returned, for the script to check. */
+  async function callMemory(turn, tool, args) {
+    const text = await requestMemory(turn, tool, args);
+    log({ method: "e2e/memoryAnswer", params: { threadId: turn.threadId, tool, text } });
+    return text;
+  }
+
+  /** The call itself, the way this session can: its own tool, or through the MCP server. */
+  async function requestMemory({ threadId, turnId }, tool, args) {
     if (threadOf(threadId).tools.includes(`${MEMORY}.${tool}`)) {
       const callId = nextId("memory-call");
       const answer = new Promise((resolve) => calls.set(callId, resolve));
