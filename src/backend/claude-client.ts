@@ -185,6 +185,10 @@ interface ThreadRuntime {
   begun: BegunCompaction[];
   /** The sub-agents at work, by the id of their task. */
   subAgents: Set<string>;
+  /** The type of every task that the stream told of when it began, by its id. */
+  tasks: Map<string, string | undefined>;
+  /** A task that was never told of was seen at work, so nobody can tell when all are over. */
+  untold: boolean;
   /** The agent's own compaction, while Claude Code tells that it is compacting. */
   compaction?: OwnCompaction;
 }
@@ -550,6 +554,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       activeTurn: null,
       begun: [],
       subAgents: new Set(),
+      tasks: new Map(),
+      untold: false,
       consume: Promise.resolve(),
     };
     // Never leave two queries for one session: whatever the map still holds is closed first.
@@ -1454,8 +1460,9 @@ function readThreadConfig(
 function beginCompaction(runtime: ThreadRuntime, auto: boolean): void {
   const at = Date.now();
   // One of a sub-agent that is still at work is kept, however old: it may end yet. And all are
-  // while the agent compacts: a `SessionStart` that is counted already may be that of any.
-  if (!runtime.compaction) {
+  // while the agent compacts: a `SessionStart` that is counted already may be that of any. With a
+  // sub-agent that is never told of, every one may be that of a sub-agent still at work.
+  if (!runtime.compaction && !runtime.untold) {
     runtime.begun = runtime.begun.filter(
       (begun) => begun.subAgents.size > 0 || at - begun.at < COMPACTION_LOST_MS,
     );
@@ -1464,7 +1471,9 @@ function beginCompaction(runtime: ThreadRuntime, auto: boolean): void {
   runtime.begun.push(entry);
   const own = runtime.compaction;
   if (!own) return;
-  if (own.entry || runtime.subAgents.size > 0) own.shared = true;
+  // After the stream it may be a sub-agent's, but a `/compact` is always the agent's.
+  const doubtful = auto && (runtime.subAgents.size > 0 || runtime.untold);
+  if (own.entry || doubtful) own.shared = true;
   else own.entry = entry;
 }
 
@@ -1473,7 +1482,8 @@ function ownCompaction(runtime: ThreadRuntime): void {
   if (runtime.compaction) return;
   const last = runtime.begun.at(-1);
   let others = runtime.begun.slice(0, -1);
-  const alone = runtime.subAgents.size === 0 && others.every((begun) => begun.orphan);
+  const alone =
+    !runtime.untold && runtime.subAgents.size === 0 && others.every((begun) => begun.orphan);
   // The last to begin is the agent's own, unless a sub-agent's came between the hook and this. So
   // one that no sub-agent at work can have begun goes before it, and what is left when the agent's
   // own is over may be of any sub-agent that the last may be of.
@@ -1482,7 +1492,7 @@ function ownCompaction(runtime: ThreadRuntime): void {
     entry = others.findLast((begun) => begun.subAgents.size === 0) ?? last;
     others = runtime.begun.filter((begun) => begun !== entry);
     for (const other of others) {
-      if (!other.orphan) for (const id of last.subAgents) other.subAgents.add(id);
+      for (const id of last.subAgents) other.subAgents.add(id);
     }
   }
   runtime.compaction = {
@@ -1505,7 +1515,7 @@ function endOwnCompaction(runtime: ThreadRuntime): void {
   runtime.begun = runtime.begun.filter((begun) => begun !== own.entry);
   endOldest(runtime, own.starts - 1);
   // What is nobody else's was the agent's, from before this one.
-  runtime.begun = runtime.begun.filter((begun) => !begun.orphan);
+  if (!runtime.untold) runtime.begun = runtime.begun.filter((begun) => !begun.orphan);
 }
 
 /** So many of the compactions that began are over. Nothing tells which: the oldest go. */
@@ -1516,9 +1526,13 @@ function endOldest(runtime: ThreadRuntime, count: number): void {
 /**
  * The stream tells when a sub-agent begins and ends, on every Claude Code. One whose compaction
  * failed usually ends with it, and no hook tells that.
+ *
+ * An "observer" agent it tells of only while it works, never when it begins or ends. Once one was
+ * seen, a compaction is over only when a `SessionStart` or the agent's own accounts for it.
  */
 function followSubAgents(runtime: ThreadRuntime, message: SDKMessage & { type: "system" }): void {
   if (message.subtype === "task_started") {
+    runtime.tasks.set(message.task_id, message.task_type);
     if (!TASKS_WITHOUT_CONTEXT.has(message.task_type ?? "")) runtime.subAgents.add(message.task_id);
     return;
   }
@@ -1527,6 +1541,14 @@ function followSubAgents(runtime: ThreadRuntime, message: SDKMessage & { type: "
     (message.subtype === "task_updated" &&
       ["completed", "failed", "killed"].includes(message.patch.status ?? ""));
   if (!over && message.subtype !== "task_progress") return;
+  if (!over && !runtime.tasks.has(message.task_id)) {
+    runtime.untold = true;
+    const own = runtime.compaction;
+    if (own && runtime.begun.some((begun) => begun !== own.entry)) own.shared = true;
+    return;
+  }
+  // A workflow is one task for all its agents: while one compacts, the others go on working.
+  if (!over && runtime.tasks.get(message.task_id) === "local_workflow") return;
   if (over) runtime.subAgents.delete(message.task_id);
   const at = Date.now();
   for (const begun of runtime.begun) {

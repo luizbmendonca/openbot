@@ -2108,7 +2108,7 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
   }
 
   it("gives the agent its text as soon as the sub-agent whose compaction failed is over", async () => {
-    const { client, says, begins, ends, pre, own } = await sessionWithSubs();
+    const { client, says, begins, goesOn, ends, pre, own } = await sessionWithSubs();
     for (const status of ["completed", "failed", "killed"] as const) {
       await begins("sub-1");
       await pre();
@@ -2127,6 +2127,7 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     expect(await own()).toBe(1);
     // A command in the background is nobody who compacts.
     await begins("shell-1", "local_bash");
+    await goesOn("shell-1");
     await begins("sub-1");
     await pre();
     await ends("sub-1", "failed");
@@ -2390,8 +2391,14 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     await client.stop();
   });
 
-  it("never gives a sub-agent the text, in thousands of orders", async () => {
-    const { client, threadId, queries, run, asked } = await sessionWithSubs();
+  /**
+   * Random orders in one session. With `observer`, one more sub-agent works in each of them, which
+   * the stream tells of only while it works: as the real programs do, before it first compacts.
+   */
+  async function randomOrders(
+    { client, threadId, queries, run, asked }: Awaited<ReturnType<typeof sessionWithSubs>>,
+    { orders, seed, observer = false }: { orders: number; seed: number; observer?: boolean },
+  ) {
     /** The stream says something, and the client has read it: without a real pause, for speed. */
     const streams = async (message: Record<string, unknown>) => {
       queries[0]?.output.push(message as never);
@@ -2399,7 +2406,6 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     };
     const says = (message: Record<string, unknown>) => streams({ type: "system", ...message });
     const tells = (status: "compacting" | null) => says({ subtype: "status", status });
-    let seed = 20261224;
     const random = () => {
       seed = (seed + 0x6d2b79f5) | 0;
       let mixed = Math.imul(seed ^ (seed >>> 15), seed | 1);
@@ -2420,19 +2426,24 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
       return texts > 0;
     };
     try {
-      for (let order = 0; order < 3000; order += 1) {
+      for (let order = 0; order < orders; order += 1) {
         // Without word of the sub-agents' lives, one that ends does so within half an hour.
-        const told = chance(0.7);
+        const told = chance(0.7) || observer;
         const subs = Array.from({ length: Math.floor(random() * 3) }, (_, i) => ({
           id: `sub-${order}-${i}`,
+          told,
           alive: true,
           began: undefined as number | undefined,
         }));
-        if (told) {
-          for (const { id } of subs) {
-            await says({ subtype: "task_started", task_id: id, task_type: "local_agent" });
-          }
+        if (observer) {
+          subs.push({ id: `observer-${order}`, told: false, alive: true, began: undefined });
         }
+        const begins = async (sub: { id: string; told: boolean }) => {
+          if (sub.told) {
+            await says({ subtype: "task_started", task_id: sub.id, task_type: "local_agent" });
+          } else if (observer) await says({ subtype: "task_progress", task_id: sub.id });
+        };
+        for (const sub of subs) await begins(sub);
         // Whether a sub-agent compacted at all in this order: without one, the agent is sure.
         let clean = true;
         let own: "none" | "hook" | "stream" | "started" = "none";
@@ -2444,9 +2455,7 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
             // Another one takes its place.
             sub.id = `${sub.id}+`;
             sub.alive = true;
-            if (told) {
-              await says({ subtype: "task_started", task_id: sub.id, task_type: "local_agent" });
-            }
+            await begins(sub);
           }
           if (sub?.alive && chance(0.6)) {
             const { id } = sub;
@@ -2456,10 +2465,10 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
                 sub.began = minutes;
                 clean = false;
               } else if (chance(0.5)) {
-                if (told) await says({ subtype: "task_progress", task_id: id });
+                if (sub.told || observer) await says({ subtype: "task_progress", task_id: id });
               } else {
                 sub.alive = false;
-                if (told) {
+                if (sub.told) {
                   await says({ subtype: "task_notification", task_id: id, status: "completed" });
                 }
               }
@@ -2474,7 +2483,8 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
               if (chance(0.5)) {
                 sub.alive = false;
                 const status = chance(0.5) ? "failed" : "killed";
-                if (told) await says({ subtype: "task_updated", task_id: id, patch: { status } });
+                if (sub.told)
+                  await says({ subtype: "task_updated", task_id: id, patch: { status } });
               }
             }
           } else if (own === "none") {
@@ -2503,7 +2513,7 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
         // The next order begins with nothing left of this one.
         if (own === "hook") await tells("compacting");
         if (own !== "none") await tells(null);
-        for (const { id } of subs) {
+        for (const { id, told } of subs) {
           if (told) await says({ subtype: "task_notification", task_id: id, status: "stopped" });
         }
         minutes += 31;
@@ -2511,14 +2521,151 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     } finally {
       vi.restoreAllMocks();
     }
+    return seen;
+  }
+
+  it("never gives a sub-agent the text, in thousands of orders", async () => {
+    const session = await sessionWithSubs();
+    const seen = await randomOrders(session, { orders: 3000, seed: 20261224 });
     // How often the agent went without: read it here when the rule changes.
     console.info("Compactions in random orders:", seen);
     expect(seen.subGiven).toBe(0);
     expect(seen.late).toBeGreaterThan(50);
     expect(seen.cleanGiven).toBe(seen.clean);
     expect(seen.given).toBeGreaterThan(seen.clean);
-    await client.stop();
+    await session.client.stop();
   }, 30_000);
+
+  it("never gives it to one that the stream does not tell of, alone or beside others", async () => {
+    const seen = { own: 0, given: 0, clean: 0, cleanGiven: 0, sub: 0, late: 0, subGiven: 0 };
+    // What was seen of it counts for the rest of its session, so each order has its own.
+    for (let seed = 1; seed <= 1000; seed += 1) {
+      const session = await sessionWithSubs();
+      const one = await randomOrders(session, { orders: 1, seed, observer: true });
+      for (const key of Object.keys(seen) as (keyof typeof seen)[]) seen[key] += one[key];
+      await session.client.stop();
+    }
+    console.info("Compactions beside one that is not told of:", seen);
+    expect(seen.subGiven).toBe(0);
+    expect(seen.late).toBeGreaterThan(50);
+    expect(seen.cleanGiven).toBe(seen.clean);
+    expect(seen.given).toBeGreaterThan(seen.clean);
+  }, 60_000);
+
+  it("gives a sub-agent nothing that is seen at work but was never told of", async () => {
+    // As Claude Code 2.1.228 and 2.1.308 tell of an "observer" agent: no `task_started`, no end.
+    // It compacts beside the sub-agent that it observes, which ends meanwhile, or beside nobody.
+    for (const beside of [true, false]) {
+      const { client, begins, goesOn, ends, pre, start, own, tells, compacts, asked } =
+        await sessionWithSubs();
+      const at = clock();
+      try {
+        if (beside) await begins("sub-1");
+        await goesOn("observer-1");
+        // While nobody else compacts, the agent has its text.
+        expect(await own()).toBe(1);
+        asked.length = 0;
+        await pre();
+        if (beside) await ends("sub-1");
+        await compacts();
+        for (let i = 0; i < 2; i += 1) expect(await start()).toBe(0);
+        await tells(null, { compact_result: "success" });
+        expect(await own()).toBe(1);
+        // Its compaction may take longer than any other's: nothing would tell.
+        asked.length = 0;
+        await pre();
+        at(31);
+        await compacts();
+        for (let i = 0; i < 2; i += 1) expect(await start()).toBe(0);
+        await tells(null, { compact_result: "success" });
+        expect(asked).toEqual([]);
+        expect(await own()).toBe(1);
+      } finally {
+        vi.restoreAllMocks();
+      }
+      await client.stop();
+    }
+  });
+
+  it("gives it nothing either when it is first seen at work after it began to compact", async () => {
+    // Its compaction looked like one that is over, because the sub-agent beside it is. The agent
+    // compacts already when the observer is seen, or not yet.
+    for (const already of [true, false]) {
+      const { client, begins, goesOn, ends, pre, start, tells, compacts, asked } =
+        await sessionWithSubs();
+      await begins("sub-1");
+      await pre();
+      await ends("sub-1");
+      if (!already) await goesOn("observer-1");
+      await compacts();
+      if (already) await goesOn("observer-1");
+      expect(await start()).toBe(0);
+      // Only one of the two is over, so the other still counts beside the agent's next.
+      await tells(null);
+      await compacts();
+      for (let i = 0; i < 2; i += 1) expect(await start()).toBe(0);
+      expect(asked).toEqual([]);
+      await client.stop();
+    }
+  });
+
+  it("gives nobody anything when the stream comes first and one it does not tell of works", async () => {
+    const { client, goesOn, pre, start, tells, asked } = await sessionWithSubs();
+    await goesOn("observer-1");
+    // The hook that follows may be the observer's.
+    await tells("compacting");
+    await pre();
+    expect(await start()).toBe(0);
+    expect(asked).toEqual([]);
+    await client.stop();
+  });
+
+  it("gives the agent its text after a `/compact` beside sub-agents at work", async () => {
+    // Claude Code 2.1.228 and 2.1.308 tell of that one in the stream before the hook.
+    const { client, run, begins, goesOn, pre, start, own, tells } = await sessionWithSubs();
+    await begins("sub-1");
+    await goesOn("observer-1");
+    for (const beside of [false, true]) {
+      await tells("compacting");
+      await run("PreCompact", { trigger: "manual" });
+      if (beside) await pre();
+      expect(await start()).toBe(0);
+      if (beside) expect(await start()).toBe(0);
+      await tells(null, { compact_result: "success" });
+      expect(await own()).toBe(1);
+    }
+    await client.stop();
+  });
+
+  it("gives an agent of a workflow nothing while the others of that workflow go on", async () => {
+    // Claude Code tells of a workflow as one task, whose progress is that of any of its agents.
+    const { client, begins, goesOn, ends, pre, start, own, tells, compacts, asked } =
+      await sessionWithSubs();
+    const at = clock();
+    try {
+      await begins("flow-1", "local_workflow");
+      await goesOn("flow-1");
+      await pre();
+      // The computer slept meanwhile, say.
+      at(31);
+      await goesOn("flow-1");
+      await compacts();
+      for (let i = 0; i < 2; i += 1) expect(await start()).toBe(0);
+      await tells(null, { compact_result: "success" });
+      expect(asked).toEqual([]);
+      expect(await own()).toBe(1);
+      // One whose compaction failed counts until the workflow is over.
+      await pre();
+      at(62);
+      await goesOn("flow-1");
+      expect(await own()).toBe(0);
+      await ends("flow-1");
+      expect(await own()).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    await client.stop();
+  });
 
   it("knows the agent's own whichever comes first, the hook or the stream", async () => {
     const { client, threadId, run, tells, asked } = await agentSession();
