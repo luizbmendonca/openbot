@@ -1,0 +1,467 @@
+// @vitest-environment node
+
+import { readdir, readFile, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  applyPendingRestore,
+  stageRestore,
+  writeProfileBackup,
+  writeRestorePending,
+} from "../main/profile-backup";
+import { LoopbackMcpBridge } from "./acp-mcp-bridge";
+import { MEMORY_UNAVAILABLE_CODE, MEMORY_UNAVAILABLE_TEXT } from "./memory/agent-memory";
+import { fakeClaudeRuntime, protocolMessages, waitFor } from "./testing/agent-service-fakes";
+import { type Bastion, lookupLines, MemoryBench } from "./testing/memory-bench";
+import {
+  lateMemoryNamespace,
+  type MemoryProvider,
+  type ScriptedCall,
+} from "./testing/memory-providers";
+
+/**
+ * A Codex session keeps the tools it was started with. One that was started without the memory
+ * tools gets them from Bastion's MCP bridge at every resume, over real HTTP here, and loses
+ * nothing: not its thread, not what was said on it.
+ */
+
+const TOOLS = ["search", "open", "timeline"];
+const OFF = { memory: { mode: "off" as const } };
+
+let bench: MemoryBench;
+let codex: MemoryProvider;
+
+beforeEach(async () => {
+  bench = await MemoryBench.open();
+  codex = await bench.provider("codex");
+});
+
+afterEach(async () => {
+  await bench.close();
+  vi.restoreAllMocks();
+});
+
+const search = (query: string, more: object = {}): ScriptedCall => ({
+  tool: "search",
+  arguments: { query, ...more },
+});
+/** The same, as the model calls it on a session that has the tools through the bridge. */
+const bridged = (query: string, more: object = {}): ScriptedCall => ({
+  ...search(query, more),
+  namespace: lateMemoryNamespace("codex"),
+});
+
+const requests = async (method: string) =>
+  (await protocolMessages(process.env.OPENBOT_FAKE_CODEX_LOG as string))
+    .filter((message) => message.method === method)
+    .map((message) => message.params as Record<string, unknown>);
+interface GivenServer {
+  url: string;
+  http_headers: Record<string, string>;
+}
+/** The memory server each resume gave, null for a resume that gave none. */
+const givenServers = async (): Promise<Array<GivenServer | null>> =>
+  (await requests("thread/resume")).map(({ config }) => {
+    const { mcp_servers = {} } = (config ?? {}) as { mcp_servers?: Record<string, GivenServer> };
+    return mcp_servers.bastion_memory ?? null;
+  });
+const lastAnswer = async () => (await codex.answers()).at(-1);
+const warnings = (bastion: Bastion) =>
+  bastion.events.filter(
+    (event) => event.type === "error" && event.code === MEMORY_UNAVAILABLE_CODE,
+  );
+
+/** An agent whose session is older than the memory tools. Bastion is closed when it returns. */
+async function olderSession(botId = "chief", text = "The code is WOMBAT"): Promise<string> {
+  const before = await bench.start(codex, OFF);
+  await before.agent(botId);
+  await before.turn(botId, text);
+  await before.agents.stop();
+  const threadId = before.store.find(botId)?.threadId;
+  if (!threadId) throw new Error("No session.");
+  return threadId;
+}
+
+describe.sequential("a Codex session that was started without the memory tools", () => {
+  it("searches after the update and after another restart, on the same session, recorded once as trace", async () => {
+    const threadId = await olderSession();
+    for (const run of [1, 2]) {
+      const bastion = await bench.start(codex);
+      await bastion.turn("chief", `Which code, ${run}?`, {
+        calls: [bridged("WOMBAT", { types: ["person"] })],
+        answer: "It is that one.",
+      });
+      expect(await lastAnswer()).toMatchObject({
+        success: true,
+        text: expect.stringContaining("person: The code is WOMBAT"),
+      });
+      expect(bastion.store.find("chief")?.threadId).toBe(threadId);
+      const turnId = `turn-${run + 1}`;
+      const line = { id: `memory-lookup-${turnId}`, turnId, text: "Consulted memory" };
+      expect(lookupLines(bastion.shown("chief")?.messages).at(-1)).toMatchObject(line);
+      const { messages } = await bastion.agents.readConversation("chief");
+      expect(lookupLines(messages)).toHaveLength(run);
+      expect(messages.map((message) => message.text).slice(-3)).toEqual([
+        `Which code, ${run}?`,
+        "Consulted memory",
+        "It is that one.",
+      ]);
+      expect(warnings(bastion)).toEqual([]);
+      await bastion.agents.stop();
+    }
+
+    expect(
+      (await codex.sessions()).map(({ how, id, memoryTools }) => [how, id, memoryTools]),
+    ).toEqual([
+      ["started", null, []],
+      ["resumed", threadId, TOOLS],
+      ["resumed", threadId, TOOLS],
+    ]);
+    const record = await bench.record("chief");
+    expect(
+      record
+        .filter((event) => event.kind.startsWith("tool"))
+        .map((event) => [event.turnId, event.kind, event.tool, event.visibility]),
+    ).toEqual(
+      ["turn-2", "turn-3"].flatMap((turnId) => [
+        [turnId, "tool_call", "bastion_memory.search", "trace"],
+        [turnId, "tool_result", "bastion_memory.search", "trace"],
+      ]),
+    );
+    expect(
+      record.filter((event) => event.kind === "marker").map(({ meta }) => meta.marker),
+    ).toEqual(["session_started", "session_resumed", "session_resumed"]);
+  });
+
+  it("gives the bridge's address in the resume request only, a new one in each run", async () => {
+    await olderSession();
+    for (let run = 0; run < 2; run += 1) {
+      const bastion = await bench.start(codex);
+      await bastion.turn("chief", `Look ${run}`, { calls: [bridged("WOMBAT")] });
+      await bastion.agents.stop();
+    }
+    const servers = (await givenServers()) as GivenServer[];
+    expect(servers).toHaveLength(2);
+    expect(new Set(servers.map(({ url }) => url)).size).toBe(2);
+    const secrets = servers.map(({ url, http_headers }) => {
+      expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/[0-9a-f-]{36}$/);
+      expect(http_headers.Authorization).toMatch(/^Bearer [0-9a-f]{64}$/);
+      return [url.split("/").at(-1) as string, http_headers.Authorization.slice(7)];
+    });
+    // Nothing Bastion keeps holds the route or the secret.
+    const files = (await readdir(bench.userData, { recursive: true, withFileTypes: true })).filter(
+      (entry) => entry.isFile(),
+    );
+    expect(files.length).toBeGreaterThan(2);
+    for (const file of files) {
+      const held = await readFile(join(file.parentPath, file.name), "latin1");
+      for (const secret of secrets.flat()) expect(held).not.toContain(secret);
+    }
+    // And nothing answers there once Bastion stopped.
+    for (const { url } of servers) await expect(fetch(url, { method: "POST" })).rejects.toThrow();
+  });
+
+  it("keeps one route while Codex has the session loaded: it ignores the setting of a second resume", async () => {
+    await olderSession();
+    const bastion = await bench.start(codex);
+    await bastion.turn("chief", "Look once", { calls: [bridged("WOMBAT")] });
+    // An edited prompt is given by resuming the session again.
+    await bastion.agents.updateBot({ botId: "chief", description: "Be brief." });
+    await bastion.turn("chief", "Look twice", { calls: [bridged("WOMBAT"), bridged("once")] });
+    expect((await codex.answers()).map(({ success }) => success)).toEqual([true, true, true]);
+    const [first, second] = await givenServers();
+    expect(first).not.toBeNull();
+    expect(second).toEqual(first);
+    expect(lookupLines(bastion.shown("chief")?.messages).map(({ text }) => text)).toEqual([
+      "Consulted memory",
+      "Consulted memory (2 lookups)",
+    ]);
+  });
+
+  it("reads the record of the agent whose session called, whatever the arguments say", async () => {
+    const chief = await olderSession("chief", "The chief's word is WOMBAT");
+    const sales = await olderSession("sales", "The seller's word is QUOKKA");
+    expect(sales).not.toBe(chief);
+    const bastion = await bench.start(codex);
+    await bastion.turn("chief", "Look for both", {
+      calls: [bridged("QUOKKA"), bridged("QUOKKA", { botId: "sales" }), bridged("WOMBAT")],
+    });
+    await bastion.turn("sales", "Look too", { calls: [bridged("seller")] });
+    const [none, refused, own, theirs] = await codex.answers();
+    expect(none?.text).toMatch(/^Nothing found in memory for "QUOKKA"/);
+    expect(refused?.text).not.toContain("The seller's word");
+    expect(own?.text).toContain("The chief's word is WOMBAT");
+    expect(theirs?.text).toContain("The seller's word is QUOKKA");
+    const [one, other] = (await givenServers()) as GivenServer[];
+    expect(one.url).not.toBe(other.url);
+    expect(one.http_headers).not.toEqual(other.http_headers);
+  });
+
+  it("answers nothing on the route of an agent that was deleted", async () => {
+    await olderSession();
+    const bastion = await bench.start(codex);
+    await bastion.turn("chief", "Look once", { calls: [bridged("WOMBAT")] });
+    const [server] = (await givenServers()) as GivenServer[];
+    const ask = async () => {
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+      return (await fetch(server.url, { method: "POST", headers: server.http_headers, body }))
+        .status;
+    };
+    expect(await ask()).toBe(200);
+    await bastion.agents.deleteBot("chief");
+    expect(await ask()).toBe(401);
+  });
+
+  it("answers the other tools and what is refused with the same texts", async () => {
+    await olderSession();
+    const bastion = await bench.start(codex);
+    const namespace = lateMemoryNamespace("codex");
+    await bastion.turn("chief", "Try the others", {
+      calls: [
+        { namespace, tool: "open", arguments: { id: 999_999 } },
+        { namespace, tool: "timeline", arguments: { from: "2020-01-01", to: "2020-01-02" } },
+        bridged("x", { from: "19/12/2026" }),
+        { namespace, tool: "forget", arguments: {} },
+        // The name of the tools of a session started with them: this one has none.
+        search("WOMBAT"),
+      ],
+    });
+    const answers = await codex.answers();
+    expect(answers[0]).toEqual({ success: false, text: "No entry #999999 in memory." });
+    expect(answers[1]?.text).toContain("Nothing in memory between 2020-01-01 and 2020-01-02.");
+    expect(answers[2]?.text).toMatch(/^Invalid date "19\/12\/2026"/);
+    expect(answers[3]?.text).toBe("unsupported call: mcp__bastion_memoryforget");
+    expect(answers[4]?.text).toBe("unsupported call: bastion_memorysearch");
+    // What was refused before the record was read is no lookup.
+    expect(lookupLines(bastion.shown("chief")?.messages)).toMatchObject([
+      { text: "Consulted memory (2 lookups)" },
+    ]);
+  });
+
+  it("gives nothing in mode off", async () => {
+    await olderSession();
+    const bastion = await bench.start(codex, OFF);
+    await bastion.turn("chief", "Look anyway", { calls: [bridged("WOMBAT")] });
+    expect(await givenServers()).toEqual([null]);
+    expect((await codex.sessions()).map(({ memoryTools }) => memoryTools)).toEqual([[], []]);
+    expect(JSON.stringify(await requests("thread/resume"))).not.toMatch(/bastion_memory/);
+    expect((await codex.turnTexts()).join("\n")).not.toContain("[Bastion clock]");
+    expect(await lastAnswer()).toEqual({
+      success: false,
+      text: "unsupported call: mcp__bastion_memorysearch",
+    });
+    expect(lookupLines(bastion.shown("chief")?.messages)).toEqual([]);
+  });
+
+  it("gets them again on the session it returns to after another provider", async () => {
+    const threadId = await olderSession();
+    const claude = await bench.provider("claude");
+    const bastion = await bench.start(codex, claude.options);
+    await bastion.turn("chief", "Look here", { calls: [bridged("WOMBAT")] });
+    await bastion.agents.updateBot({ botId: "chief", model: claude.model });
+    await bastion.turn("chief", "On Claude", { calls: [search("WOMBAT")] }, claude);
+    await bastion.agents.updateBot({ botId: "chief", model: codex.model });
+    await bastion.turn("chief", "Back here", { calls: [bridged("On Claude")] });
+    expect((await claude.answers()).map(({ success }) => success)).toEqual([true]);
+    expect((await codex.answers()).map(({ success }) => success)).toEqual([true, true]);
+    expect(bastion.store.find("chief")).toMatchObject({
+      threadId,
+      memoryToolThreads: [bastion.store.find("chief")?.providerThreads?.claude],
+    });
+  });
+});
+
+describe.sequential("a Codex session that was started with the memory tools", () => {
+  it("has its own and no bridge, new and at every resume", async () => {
+    const register = vi.spyOn(LoopbackMcpBridge.prototype, "register");
+    const first = await bench.start(codex);
+    await first.agent("chief");
+    await first.turn("chief", "The code is WOMBAT", { calls: [search("nothing")] });
+    await first.agents.stop();
+    const second = await bench.start(codex);
+    await second.turn("chief", "Which code?", { calls: [search("WOMBAT"), bridged("WOMBAT")] });
+    const [, own, none] = await codex.answers();
+    expect(own?.text).toContain("The code is WOMBAT");
+    expect(none?.text).toBe("unsupported call: mcp__bastion_memorysearch");
+    expect((await codex.sessions()).map(({ memoryTools }) => memoryTools)).toEqual([TOOLS, TOOLS]);
+    expect(await givenServers()).toEqual([null]);
+    expect((await requests("thread/start"))[0]).not.toHaveProperty("config");
+    expect(register).not.toHaveBeenCalled();
+  });
+
+  it("is still known as one after a backup and a restore, and so is one without them", async () => {
+    await olderSession("older");
+    const before = await bench.start(codex);
+    await before.agent("newer");
+    await before.turn("newer", "The newer one says QUOKKA");
+    const { sharedRoot } = before.store;
+    await before.agents.stop();
+    const started = before.store.find("newer")?.threadId;
+    expect(before.store.find("newer")?.memoryToolThreads).toEqual([started]);
+    expect(before.store.find("older")).not.toHaveProperty("memoryToolThreads");
+
+    const profile = { userDataDir: bench.userData, workspaceRoot: dirname(sharedRoot) };
+    const zipPath = join(bench.root, "backup.zip");
+    await writeProfileBackup(zipPath, { ...profile, appVersion: "0.1.11", platform: "darwin" });
+    await rm(join(bench.userData, "bots.json"));
+    const staged = await stageRestore({ ...profile, zipPath, currentVersion: "0.1.11" });
+    await writeRestorePending(bench.userData, staged);
+    const outcome = await applyPendingRestore({ ...profile, appVersion: "0.1.11" });
+    expect(outcome.kind).toBe("restored");
+
+    const after = await bench.start(codex);
+    expect(after.store.find("newer")?.memoryToolThreads).toEqual([started]);
+    await after.turn("newer", "Which word?", { calls: [search("QUOKKA")] });
+    expect((await lastAnswer())?.text).toContain("The newer one says QUOKKA");
+    await after.turn("older", "Which code?", { calls: [bridged("WOMBAT")] });
+    expect((await lastAnswer())?.text).toContain("The code is WOMBAT");
+    expect((await givenServers()).map((server) => server !== null)).toEqual([false, true]);
+  });
+});
+
+describe.sequential("when the bridge fails", () => {
+  const WARNING = {
+    type: "error",
+    botId: "chief",
+    code: MEMORY_UNAVAILABLE_CODE,
+    message: MEMORY_UNAVAILABLE_TEXT,
+  };
+
+  it("resumes without it when it cannot start, warns once, and has it back at the next start", async () => {
+    await olderSession();
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const register = vi
+      .spyOn(LoopbackMcpBridge.prototype, "register")
+      .mockRejectedValue(new Error("listen EADDRINUSE PRIVATE-DETAIL"));
+    const bastion = await bench.start(codex);
+    await bastion.turn("chief", "Go on", { calls: [bridged("WOMBAT")], answer: "Gone on." });
+    await bastion.agents.updateBot({ botId: "chief", description: "Be brief." });
+    await bastion.turn("chief", "And on", { answer: "Still here." });
+    expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("Still here.");
+    expect(await givenServers()).toEqual([null, null]);
+    expect(warnings(bastion)).toEqual([WARNING]);
+    expect(JSON.stringify([warned.mock.calls, bastion.events])).not.toContain("PRIVATE-DETAIL");
+    await bastion.agents.stop();
+
+    register.mockRestore();
+    const again = await bench.start(codex);
+    await again.turn("chief", "Look now", { calls: [bridged("WOMBAT")] });
+    expect(await lastAnswer()).toMatchObject({ success: true });
+    expect(warnings(again)).toEqual([]);
+  });
+
+  it("completes the turn and warns once when Codex says that the server failed, without its address", async () => {
+    await olderSession();
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const failed = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // Codex gets an address where nothing listens, and tells it in its error.
+    const url = "http://127.0.0.1:9/mcp/PRIVATE-ROUTE";
+    vi.spyOn(LoopbackMcpBridge.prototype, "register").mockResolvedValue({
+      server: {
+        type: "http",
+        name: "bastion_memory",
+        url,
+        headers: [{ name: "Authorization", value: "Bearer PRIVATE-SECRET" }],
+      },
+      update: () => undefined,
+      dispose: () => undefined,
+    });
+    const bastion = await bench.start(codex);
+    for (const text of ["Go on", "And on"]) {
+      await bastion.turn("chief", text, { calls: [bridged("WOMBAT")], answer: "Gone on." });
+    }
+    expect(await lastAnswer()).toMatchObject({ success: false });
+    expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("Gone on.");
+    expect(lookupLines(bastion.shown("chief")?.messages)).toEqual([]);
+    expect(warnings(bastion)).toEqual([WARNING]);
+    const told = JSON.stringify([warned.mock.calls, failed.mock.calls, bastion.events]);
+    expect(told).not.toMatch(/PRIVATE-ROUTE|PRIVATE-SECRET/);
+    expect(warned.mock.calls).toEqual([["Memory tools unavailable (bridge)."]]);
+    // Codex printed the address too: its line became no error of its own.
+    expect(bastion.errors()).toEqual([MEMORY_UNAVAILABLE_CODE]);
+  });
+
+  it("resumes without it when Codex refuses the setting, and warns once", async () => {
+    const threadId = await olderSession();
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    process.env.OPENBOT_FAKE_OWN_MCP_SERVER = "bastion_memory";
+    const bastion = await bench.start(codex);
+    await bastion.turn("chief", "Go on", { answer: "Gone on." });
+    expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("Gone on.");
+    expect(bastion.store.find("chief")?.threadId).toBe(threadId);
+    expect((await givenServers()).map((server) => server !== null)).toEqual([true, false]);
+    expect(warnings(bastion)).toEqual([WARNING]);
+    expect(bastion.errors()).toEqual([MEMORY_UNAVAILABLE_CODE]);
+    expect(warned.mock.calls).toEqual([["Memory tools unavailable (bridge)."]]);
+  });
+
+  it("resumes an archived session with it", async () => {
+    await olderSession();
+    process.env.OPENBOT_FAKE_ARCHIVED_THREAD = "1";
+    const bastion = await bench.start(codex);
+    await bastion.turn("chief", "Which code?", { calls: [bridged("WOMBAT")] });
+    expect(await lastAnswer()).toMatchObject({ success: true });
+    const [first, second] = await givenServers();
+    expect(second).toEqual(first);
+    expect(warnings(bastion)).toEqual([]);
+  });
+});
+
+describe.sequential("a conversation read while a turn says the same twice", () => {
+  /** What the second turn shows after a reading that held `read` of its first commentaries. */
+  async function shownAfter(read: number): Promise<string[]> {
+    const fake = fakeClaudeRuntime(bench.root);
+    const parts = ["Waiting for the tests.", "Waiting for the tests.", "Passed."];
+    fake.onTurn = async (turnId) => {
+      const { client, threadId } = fake;
+      for (const [index, text] of parts.entries()) {
+        const phase = index < 2 ? "commentary" : "final_answer";
+        const item = { id: `msg_${turnId}_${index}`, type: "agentMessage", text, phase };
+        client?.emit("notification", {
+          method: "item/completed",
+          params: { threadId, turnId, item },
+        });
+      }
+      const turn = { id: turnId, status: "completed" };
+      client?.emit("notification", { method: "turn/completed", params: { threadId, turn } });
+    };
+    const claude = await bench.provider("claude");
+    const bastion = await bench.start({
+      ...claude,
+      options: { providers: { claude: fake.runtime } },
+    });
+    await bastion.agent("chief");
+    await bastion.turn("chief", "One");
+    fake.readTurns.push({
+      id: "claude-turn-2",
+      status: "inProgress",
+      items: parts
+        .slice(0, read)
+        .map((text, index) => ({ type: "agentMessage", id: `item-${index + 6}`, text })),
+    });
+    let open = () => {};
+    fake.readGate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const reading = bastion.agents.readConversation("chief");
+    await waitFor(() => fake.reads === 1);
+    await bastion.turn("chief", "Two");
+    open();
+    const { messages } = await reading;
+    return messages
+      .filter(({ turnId, author }) => turnId === "claude-turn-2" && author === "assistant")
+      .map(({ text }) => text)
+      .sort();
+  }
+
+  it.each([0, 1, 2, 3])(
+    "shows both and the answer when %i of the three had been read",
+    async (read) => {
+      expect(await shownAfter(read)).toEqual([
+        "Passed.",
+        "Waiting for the tests.",
+        "Waiting for the tests.",
+      ]);
+    },
+  );
+});

@@ -16,6 +16,22 @@ import { join } from "node:path";
  * their place in it (`item-1`, `item-2`), as a real one does: a reading never gives back the ids
  * that were notified live.
  *
+ * A thread has the tools it was started with, for good: they outlive the process, and `dynamicTools`
+ * at thread/resume is ignored. A call to a tool the thread lacks never reaches Bastion: the script
+ * gets `unsupported call: <name>`, as the model does. An MCP server given at thread/resume in
+ * `config.mcp_servers` is started for a thread this process had not loaded, over HTTP, and is not
+ * remembered; the script calls it as the namespace `mcp__<server>`, and the call is shown as an
+ * `mcpToolCall` item. What each scripted call was answered, `{ text, success }`, is added to the
+ * file `<script>.answers`, one line each.
+ * `<script>.tools` holds the names of each thread's own tools, and `<script>.tools.mcp` the thread,
+ * the name and the tools of the MCP server that was last ready.
+ *
+ * OPENBOT_FAKE_OWN_MCP_SERVER names a server of the person's own Codex settings that is a program: as
+ * a real one does, it refuses to resume a thread with an address for a server of that name.
+ *
+ * OPENBOT_FAKE_UNLISTED_CALL="1" makes OPENBOT_FAKE_AGENT_TOOL and OPENBOT_FAKE_DYNAMIC_CALL ask
+ * Bastion for a tool the thread lacks, which a real one never does: only to see Bastion refuse it.
+ *
  * It forks a thread as a real one does: only one that has a turn, with its history; a fork that is
  * ephemeral is never read back. OPENBOT_FAKE_TOKEN_USAGE="1" makes it report token usage after each
  * answer and compaction in the shape a real one uses, with counts made of the length of the texts
@@ -101,6 +117,77 @@ const answered = (threadId, turnId, input, output) => {
   usage.context = inputTokens + outputTokens;
   tellUsage(threadId, turnId, { totalTokens: usage.context, inputTokens, cachedInputTokens, cacheWriteInputTokens: 0, outputTokens, reasoningOutputTokens: 0 });
 };
+// The tools each thread was started with, by the name Codex gives them: namespace and tool in one.
+const toolsPath = (scriptPath || log) + ".tools";
+const threadTools = new Map(log && fs.existsSync(toolsPath) ? JSON.parse(fs.readFileSync(toolsPath, "utf8")) : []);
+const keepTools = (threadId, names) => {
+  if (names) threadTools.set(threadId, names);
+  else threadTools.delete(threadId);
+  fs.writeFileSync(toolsPath, JSON.stringify([...threadTools]));
+};
+const toolName = (namespace, tool) => (namespace || "") + tool;
+const toolNames = (dynamicTools) => (dynamicTools || []).flatMap((entry) => entry.type === "namespace" ? entry.tools.map((tool) => toolName(entry.name, tool.name)) : [entry.name]);
+const hasTool = (threadId, call) => (threadTools.get(threadId) || []).includes(toolName(call.namespace, call.tool));
+// MCP servers given when a thread was resumed, by thread and name: { url, headers, tools }.
+const loadedThreads = new Set();
+const mcpServers = new Map();
+const mcpRequest = async (server, method, params, notification) => {
+  const response = await fetch(server.url, {
+    method: "POST",
+    headers: { ...server.http_headers, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", ...(notification ? {} : { id: 1 }), method, params }),
+  }).catch(() => { throw new Error("error sending request for url (" + server.url + ")"); });
+  if (!response.ok) throw new Error("unexpected server response: HTTP " + response.status);
+  if (notification) return null;
+  const answer = await response.json();
+  if (answer.error) throw new Error(answer.error.message);
+  return answer.result;
+};
+const startMcpServers = (threadId, config) => {
+  if (loadedThreads.has(threadId)) return;
+  loadedThreads.add(threadId);
+  for (const [name, given] of Object.entries((config && config.mcp_servers) || {})) {
+    const server = { ...given, tools: [] };
+    mcpServers.set(threadId + " " + name, server);
+    const tell = (status, error) => write({ method: "mcpServer/startupStatus/updated", params: { threadId, name, status, error, failureReason: null } });
+    tell("starting", null);
+    server.ready = (async () => {
+      await mcpRequest(server, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex-mcp-client", version: "0.144.1" } });
+      await mcpRequest(server, "notifications/initialized", {}, true);
+      server.tools = (await mcpRequest(server, "tools/list", {})).tools.map((tool) => tool.name);
+      fs.writeFileSync(toolsPath + ".mcp", JSON.stringify([threadId, name, server.tools]));
+      tell("ready", null);
+    })().catch((error) => {
+      // A real one prints it too, address included.
+      process.stderr.write("ERROR rmcp::transport::worker: worker quit with fatal: " + error.message + "\\n");
+      tell("failed", "MCP client for \`" + name + "\` failed to start: MCP startup failed: " + error.message);
+    });
+  }
+};
+const callMcpServer = async (threadId, turnId, index, call) => {
+  const name = String(call.namespace || "").replace(/^mcp__/, "");
+  const server = String(call.namespace || "").startsWith("mcp__") && mcpServers.get(threadId + " " + name);
+  if (server) await server.ready;
+  if (!server || !server.tools.includes(call.tool)) return { text: "unsupported call: " + toolName(call.namespace, call.tool), success: false };
+  const item = { type: "mcpToolCall", id: "mcp-" + turnId + "-" + index, server: name, tool: call.tool, status: "inProgress", arguments: call.arguments, result: null, error: null };
+  write({ method: "item/started", params: { threadId, turnId, item } });
+  let result = null;
+  let error = null;
+  try {
+    result = await mcpRequest(server, "tools/call", { name: call.tool, arguments: call.arguments, _meta: { threadId } });
+  } catch (failure) {
+    error = { message: failure.message };
+  }
+  const failed = Boolean(error || result.isError);
+  write({ method: "item/completed", params: { threadId, turnId, item: { ...item, status: failed ? "failed" : "completed", result: result && { content: result.content, structuredContent: null, _meta: null }, error, durationMs: 1 } } });
+  return { text: error ? error.message : result.content.map((part) => part.text || "").join("\\n"), success: !failed };
+};
+// The model got the answer to a scripted call: it is kept for the test, and the turn goes on.
+const scriptedCallAnswered = (turnId, index, answer, result) => {
+  fs.appendFileSync(scriptPath + ".answers", JSON.stringify(answer) + "\\n");
+  scriptedTurns.get(turnId)?.results.push(result);
+  nextScriptedCall(turnId, index + 1);
+};
 const nextScriptedCall = (turnId, index) => {
   const { threadId, step } = scriptedTurns.get(turnId) || {};
   if (!step) return;
@@ -108,6 +195,10 @@ const nextScriptedCall = (turnId, index) => {
   if (call && call.told) {
     write({ method: call.told.method, params: { threadId, turnId, item: call.told.item } });
     nextScriptedCall(turnId, index + 1);
+    return;
+  }
+  if (call && !hasTool(threadId, call)) {
+    void callMcpServer(threadId, turnId, index, call).then((answer) => scriptedCallAnswered(turnId, index, answer, answer.text));
     return;
   }
   if (call) {
@@ -156,6 +247,8 @@ process.stdin.on("data", (chunk) => {
       if (message.method === "thread/start") {
         const threadId = "thread-" + (++threadCounter);
         startedThreads.add(threadId);
+        loadedThreads.add(threadId);
+        keepTools(threadId, toolNames(message.params.dynamicTools));
         if (message.params.ephemeral && scriptPath) ephemeralThreads.add(threadId);
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "bastion_setup")) setupThreads.add(threadId);
         if (String(message.params.developerInstructions || "").startsWith("BASTION_AGENT_SETUP_DRAFT")) draftThreads.add(threadId);
@@ -192,7 +285,11 @@ process.stdin.on("data", (chunk) => {
       }
       if (message.method === "thread/resume") {
         if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
-        else {
+        else if (process.env.OPENBOT_FAKE_OWN_MCP_SERVER && message.params.config?.mcp_servers?.[process.env.OPENBOT_FAKE_OWN_MCP_SERVER]) {
+          const name = process.env.OPENBOT_FAKE_OWN_MCP_SERVER;
+          write({ id: message.id, error: { code: -32600, message: "failed to load configuration: url is not supported for stdio\\nin \`mcp_servers." + name + "\`" } });
+        } else {
+          startMcpServers(message.params.threadId, message.params.config);
           write({ id: message.id, result: { thread: { id: message.params.threadId, turns: [] } } });
           const { turnId, total, last } = usages.get(message.params.threadId) || {};
           if (last) write({ method: "thread/tokenUsage/updated", params: { threadId: message.params.threadId, turnId, tokenUsage: { total, last, modelContextWindow: 100000 } } });
@@ -205,6 +302,8 @@ process.stdin.on("data", (chunk) => {
         else {
           const threadId = "thread-" + (++threadCounter);
           startedThreads.add(threadId);
+          loadedThreads.add(threadId);
+          keepTools(threadId, threadTools.get(source) || []);
           if (message.params.ephemeral) ephemeralThreads.add(threadId);
           usages.set(threadId, structuredClone(usageOf(source)));
           write({ id: message.id, result: { thread: { id: threadId, forkedFromId: source, ephemeral: message.params.ephemeral === true, turns: [] } } });
@@ -213,6 +312,7 @@ process.stdin.on("data", (chunk) => {
       if (message.method === "thread/delete") {
         for (const [turnId, turn] of [...turns]) if (turn.threadId === message.params.threadId) turns.delete(turnId);
         if (scriptPath) saveTurns();
+        keepTools(message.params.threadId, null);
         write({ id: message.id, result: {} });
       }
       if (message.method === "thread/unarchive") {
@@ -238,8 +338,11 @@ process.stdin.on("data", (chunk) => {
       if (typeof message.id === "string" && message.id.startsWith("script-") && !message.method) {
         const match = /^script-(.+)-(\\d+)$/.exec(message.id);
         if (match) {
-          scriptedTurns.get(match[1])?.results.push(message.result || message.error);
-          nextScriptedCall(match[1], Number(match[2]) + 1);
+          const { result, error } = message;
+          const answer = error
+            ? { text: error.message, success: false }
+            : { text: (result.contentItems || []).map((item) => item.text || "").join("\\n"), success: result.success !== false };
+          scriptedCallAnswered(match[1], Number(match[2]), answer, result || error);
         }
       }
       if (typeof message.id === "string" && message.id.startsWith("setup-") && !message.method) {
@@ -303,12 +406,14 @@ process.stdin.on("data", (chunk) => {
           write({ method: "thread/tokenUsage/updated", params: { threadId: message.params.threadId, turnId, tokenUsage: { total: { totalTokens }, last: { totalTokens }, modelContextWindow: 100000 } } });
         }
         write({ method: "item/agentMessage/delta", params: { threadId: message.params.threadId, turnId, itemId: "message-" + turnId, delta: "Streaming" } });
-        if (process.env.OPENBOT_FAKE_AGENT_TOOL === "1" && turnCounter === 1) {
+        // Only a tool the thread has is asked of Bastion, unless a test wants its refusal.
+        const asks = (call) => process.env.OPENBOT_FAKE_UNLISTED_CALL === "1" || hasTool(message.params.threadId, call);
+        if (process.env.OPENBOT_FAKE_AGENT_TOOL === "1" && turnCounter === 1 && asks({ namespace: "openbot", tool: "send_message" })) {
           setTimeout(() => write({ id: "agent-tool-1", method: "item/tool/call", params: { threadId: message.params.threadId, turnId, callId: "call-1", namespace: "openbot", tool: "send_message", arguments: { recipientBotIds: ["sales-outbound", "inbox-manager"], text: "Please prepare your reports.", paths: JSON.parse(process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS || "[]") } } }), 30);
         }
         if (process.env.OPENBOT_FAKE_DYNAMIC_CALL && turnCounter === 1) {
           const call = JSON.parse(process.env.OPENBOT_FAKE_DYNAMIC_CALL);
-          setTimeout(() => write({ id: "agent-dynamic-1", method: "item/tool/call", params: { threadId: message.params.threadId, turnId, callId: "call-dyn-1", namespace: call.namespace, tool: call.tool, arguments: call.arguments } }), 30);
+          if (asks(call)) setTimeout(() => write({ id: "agent-dynamic-1", method: "item/tool/call", params: { threadId: message.params.threadId, turnId, callId: "call-dyn-1", namespace: call.namespace, tool: call.tool, arguments: call.arguments } }), 30);
         }
         if (scriptPath) startScriptedTurn(turnId, message.params);
         if (process.env.OPENBOT_FAKE_AUTO_COMPLETE) {

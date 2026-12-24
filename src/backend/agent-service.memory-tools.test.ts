@@ -17,6 +17,7 @@ import {
 } from "./testing/memory-bench";
 import {
   conversationLogText,
+  lateMemoryNamespace,
   MEMORY_PROVIDERS,
   type ScriptedCall,
 } from "./testing/memory-providers";
@@ -313,7 +314,9 @@ describe.sequential("AgentService memory tools", () => {
 
       const bastion = await bench.start(provider, fixed);
       await bastion.turn("chief", "Which code?", {
-        calls: [search("WOMBAT", { types: ["person"] })],
+        calls: [
+          { ...search("WOMBAT", { types: ["person"] }), namespace: lateMemoryNamespace(name) },
+        ],
       });
       expect(await provider.sessions()).toMatchObject([
         { how: "started", memoryTools: [] },

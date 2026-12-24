@@ -1,4 +1,5 @@
 import { isRecord } from "../protocol";
+import { BASTION_MEMORY_NAMESPACE } from "./memory-tools";
 
 /**
  * Provider-native tool calls and their results (shell, files, web, MCP servers a provider runs
@@ -552,7 +553,7 @@ interface CodexToolShape {
  * then) or may have been missed; the record keeps the first one it gets for a call id.
  *
  * Returns nothing for a message, reasoning, plan or compaction item, for `dynamicToolCall`
- * (Bastion's own tools) and for an item without an id. Only `type`, `id`, `command`, `server`,
+ * (Bastion's own tools), for a call to Bastion's own memory server and for an item without an id. Only `type`, `id`, `command`, `server`,
  * `tool`, `arguments`, `query` and `changes` are fields Bastion already reads; the rest of what is
  * read here (`cwd`, `aggregatedOutput`, `exitCode`, `status`, `result`, `error`, `action`) is what
  * the Codex app server is expected to send. An item of an unknown type, or without those fields,
@@ -564,6 +565,8 @@ export function codexNativeToolItems(item: unknown, completed: boolean): NativeT
   if (CODEX_NON_TOOL_ITEM_TYPES.has(item.type) || item.type === CODEX_BASTION_TOOL_ITEM_TYPE) {
     return [];
   }
+  // A memory tool on a session that has them through Bastion's bridge: recorded where answered.
+  if (item.type === "mcpToolCall" && item.server === BASTION_MEMORY_NAMESPACE) return [];
   const shape = codexToolShape(item);
   const call = nativeToolCall(item.id, shape.name, shape.input);
   if (!completed) return shape.asked ? [call] : [];

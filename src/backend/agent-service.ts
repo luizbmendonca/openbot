@@ -60,8 +60,14 @@ import {
   ACP_ACCOUNT_ACCEPTED,
   ACP_ACCOUNT_REFUSED,
   AcpAgentClient,
+  mcpToolResult,
   removeAcpLedger,
 } from "./acp-client";
+import {
+  LoopbackMcpBridge,
+  type McpBridgeRegistration,
+  type McpBridgeToolResult,
+} from "./acp-mcp-bridge";
 import type { AgentClient, AgentProvider } from "./agent-client";
 import {
   CodexSetupDrafter,
@@ -149,7 +155,12 @@ import {
   sweepCandidates,
 } from "./memory/history-import";
 import { memoryLookupMessage, memoryLookupTime } from "./memory/lookup-mark";
-import { BASTION_MEMORY_DYNAMIC_TOOLS, isMemoryToolCall } from "./memory/memory-tools";
+import {
+  BASTION_MEMORY_DYNAMIC_TOOLS,
+  BASTION_MEMORY_NAMESPACE,
+  isMemoryToolCall,
+  MEMORY_TOOL_UNAVAILABLE_TEXT,
+} from "./memory/memory-tools";
 import type { MemoryEventFilter } from "./memory/registro";
 import { ProbeBridge } from "./probe-bridge";
 import {
@@ -632,7 +643,8 @@ function copilotProviderRuntime(userDataPath: string, fetch?: FetchLike): AgentP
 
 /**
  * The live conversation without the replies that its session, just read, gives under other ids
- * (Codex numbers them by their place): merged by id, each would show twice.
+ * (Codex numbers them by their place): merged by id, each would show twice. A reply said twice in
+ * a turn goes only as many times as it was read: one said during the reading stays.
  */
 function withoutReadReplies(
   live: ConversationSnapshot,
@@ -642,12 +654,21 @@ function withoutReadReplies(
   const isReply = ({ author, status, turnId }: ConversationMessage) =>
     author === "assistant" && status === "completed" && Boolean(turnId);
   const ids = new Set(read.messages.map((message) => message.id));
-  const replies = new Set(read.messages.filter(isReply).map(said));
+  const liveIds = new Set(live.messages.map((message) => message.id));
+  /** How many live copies each reply read under another id still takes away. */
+  const copies = new Map<string, number>();
+  for (const message of read.messages) {
+    if (!isReply(message) || liveIds.has(message.id)) continue;
+    copies.set(said(message), (copies.get(said(message)) ?? 0) + 1);
+  }
   return {
     ...live,
-    messages: live.messages.filter(
-      (message) => ids.has(message.id) || !isReply(message) || !replies.has(said(message)),
-    ),
+    messages: live.messages.filter((message) => {
+      if (ids.has(message.id) || !isReply(message)) return true;
+      const left = copies.get(said(message)) ?? 0;
+      copies.set(said(message), left - 1);
+      return left <= 0;
+    }),
   };
 }
 
@@ -663,6 +684,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #memory: AgentMemory;
   /** Agents and standalone threads have the memory tools: false in mode `off`. */
   readonly #memorySearch: boolean;
+  /** Serves the memory tools to the Codex sessions started without them: see `#memoryServers`. */
+  readonly #memoryBridge = new LoopbackMcpBridge();
+  /** The route of each of those sessions, by thread. */
+  readonly #memoryRoutes = new Map<string, Promise<McpBridgeRegistration>>();
+  /** Those of them that were told to have no memory tools, until they have them again. */
+  readonly #memoryRoutesFailed = new Set<string>();
+  /** Every address given in this run, which no message may show. */
+  readonly #memoryAddresses = new Set<string>();
   /** The clock of memory, in epoch milliseconds. Not the retry cooldown's: see `#now`. */
   readonly #clock: () => number;
   /** The IANA time zone memory reads and shows dates in. */
@@ -1512,6 +1541,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#threadToBot.delete(threadId);
       this.#loadedThreads.delete(threadId);
       this.#restoredThreads.delete(threadId);
+      this.#forgetMemoryRoute(threadId);
       await this.#forgetProviderThread(threadId);
     }
     this.#providerFailures.delete(botId);
@@ -1802,6 +1832,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#research?.settle(),
       this.#steps?.settle(),
     ]);
+    // Last to be able to open it: a turn that was still starting when its provider stopped.
+    this.#memoryRoutes.clear();
+    await this.#memoryBridge.close().catch(() => undefined);
     await Promise.all([
       this.#store.flush(),
       this.#mailbox.flush(),
@@ -2510,6 +2543,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#loadedThreads.delete(bot.threadId);
     this.#threadToBot.delete(bot.threadId);
     this.#contextBudgets.delete(bot.threadId);
+    this.#forgetMemoryRoute(bot.threadId);
     await this.#store.clearThreadId(botId);
     this.#droppedSessions.set(`${providerForBot(bot)}:${botId}`, bot.threadId);
     this.#resetConversation(botId, null);
@@ -3018,8 +3052,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       void this.#handleServerRequest(client, request);
     });
     client.on("diagnostic", (message) => {
-      if (/error|failed|warning/i.test(message)) {
-        this.#emitError(`${client.provider}_diagnostic`, message);
+      const told = this.#withoutMemoryRoutes(message);
+      if (/error|failed|warning/i.test(told)) {
+        this.#emitError(`${client.provider}_diagnostic`, told);
       }
     });
     client.once("exit", (error) => this.#handleExit(client, error));
@@ -3177,6 +3212,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           // nothing, the whole transcript goes with its first message.
           this.#restoredThreads.delete(bot.threadId);
           this.#threadToBot.delete(bot.threadId);
+          this.#forgetMemoryRoute(bot.threadId);
           // clearThreadId marks the provider's session fresh, also across a restart.
           const cleared = await this.#store.clearThreadId(bot.id);
           return this.#ensureThread(cleared, client, bot.threadId);
@@ -3199,7 +3235,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ],
     });
     const threadId = response.thread.id;
-    await this.#store.setThreadId(bot.id, threadId);
+    await this.#store.setThreadId(bot.id, threadId, { memoryTools: this.#memorySearch });
     this.#threadToBot.set(threadId, bot.id);
     this.#loadedThreads.add(threadId);
     this.#ensureSnapshot(bot.id, threadId);
@@ -3211,9 +3247,116 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return threadId;
   }
 
+  /**
+   * The setting that gives a Codex session the memory tools when it is resumed, for one that was
+   * started without them: Codex keeps the tools a session was started with, but starts the MCP
+   * servers it is given on a resume, without remembering them. Null for any other session, and
+   * when the tools cannot be served: the session then goes on without them.
+   *
+   * A session keeps its route for the whole run: Codex ignores the setting when it still has the
+   * session loaded, and goes on calling the route it was given first.
+   */
+  async #memoryServers(bot: BotSummary, client: AgentClient): Promise<object | null> {
+    const { threadId } = bot;
+    if (!this.#memorySearch || client.provider !== "codex" || !threadId) return null;
+    if (this.#store.find(bot.id)?.memoryToolThreads?.includes(threadId)) return null;
+    try {
+      let route = this.#memoryRoutes.get(threadId);
+      if (!route) {
+        route = this.#memoryBridge.register(
+          BASTION_MEMORY_DYNAMIC_TOOLS.tools.map(({ name, description, inputSchema }) => ({
+            name,
+            description,
+            inputSchema,
+          })),
+          (tool, args) => this.#lookUpFromBridge(threadId, tool, args),
+          BASTION_MEMORY_NAMESPACE,
+        );
+        this.#memoryRoutes.set(threadId, route);
+      }
+      const { url, headers } = (await route).server;
+      this.#memoryAddresses.add(url);
+      return {
+        [BASTION_MEMORY_NAMESPACE]: {
+          url,
+          http_headers: Object.fromEntries(headers.map(({ name, value }) => [name, value])),
+        },
+      };
+    } catch {
+      this.#memoryRoutes.delete(threadId);
+      this.#memoryRouteFailed(bot.id, threadId);
+      return null;
+    }
+  }
+
+  /**
+   * A memory tool called through the bridge: the same lookup as one Codex asks for itself, in the
+   * record of the agent whose session it is, under its running turn.
+   */
+  async #lookUpFromBridge(
+    threadId: string,
+    tool: string,
+    args: unknown,
+  ): Promise<McpBridgeToolResult> {
+    const botId = this.#threadToBot.get(threadId);
+    if (!botId) {
+      return { content: [{ type: "text", text: MEMORY_TOOL_UNAVAILABLE_TEXT }], isError: true };
+    }
+    this.#memoryRoutesFailed.delete(threadId);
+    return mcpToolResult(
+      await this.#lookUpMemory(botId, {
+        threadId,
+        // A call that comes after its turn ended is kept under none: it shows no line.
+        turnId: this.#snapshots.get(botId)?.activeTurnId ?? randomUUID(),
+        callId: randomUUID(),
+        namespace: BASTION_MEMORY_NAMESPACE,
+        tool,
+        arguments: args,
+      }),
+    );
+  }
+
+  /** The session has no memory tools: the person is told once, until it has them again. */
+  #memoryRouteFailed(botId: string, threadId: string): void {
+    if (this.#memoryRoutesFailed.has(threadId)) return;
+    this.#memoryRoutesFailed.add(threadId);
+    // Nothing of the failure is said: its text can hold the route.
+    console.warn("Memory tools unavailable (bridge).");
+    this.#emitError(MEMORY_UNAVAILABLE_CODE, MEMORY_UNAVAILABLE_TEXT, botId);
+  }
+
+  /**
+   * What a provider printed, without the lines that show the address of a memory route: Codex
+   * prints it at each try to reach it, and then says by itself that the server failed.
+   */
+  #withoutMemoryRoutes(message: string): string {
+    const addresses = [...this.#memoryAddresses];
+    if (!addresses.some((address) => message.includes(address))) return message;
+    return message
+      .split("\n")
+      .filter((line) => !addresses.some((address) => line.includes(address)))
+      .join("\n");
+  }
+
+  /** The session is no longer any agent's: nothing of its route stays. */
+  #forgetMemoryRoute(threadId: string): void {
+    this.#closeMemoryRoute(threadId);
+    this.#memoryRoutesFailed.delete(threadId);
+  }
+
+  /** Nothing answers on the session's route any more. */
+  #closeMemoryRoute(threadId: string): void {
+    void this.#memoryRoutes
+      .get(threadId)
+      ?.then((route) => route.dispose())
+      .catch(() => undefined);
+    this.#memoryRoutes.delete(threadId);
+  }
+
   async #resumeThread(bot: BotSummary, client: AgentClient): Promise<void> {
     if (!bot.threadId) return;
-    const params = {
+    const memoryServers = await this.#memoryServers(bot, client);
+    const withoutServers = {
       threadId: bot.threadId,
       ...this.#threadParams(bot),
       dynamicTools: [
@@ -3225,13 +3368,32 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ],
     };
 
+    let params: object = memoryServers
+      ? { ...withoutServers, config: { mcp_servers: memoryServers } }
+      : withoutServers;
+    const resume = async (): Promise<unknown> => {
+      try {
+        return await client.request("thread/resume", params);
+      } catch (error) {
+        const refused = error instanceof AppServerError && !isArchivedThreadError(error);
+        if (!memoryServers || params === withoutServers || !refused) throw error;
+        // Codex refuses a setting that clashes with the person's own, such as a server they gave
+        // the same name. Memory never keeps a session from going on: once more, without it.
+        params = withoutServers;
+        this.#closeMemoryRoute(withoutServers.threadId);
+        const answer = await client.request("thread/resume", params);
+        this.#memoryRouteFailed(bot.id, withoutServers.threadId);
+        return answer;
+      }
+    };
+
     let answer: unknown;
     try {
-      answer = await client.request("thread/resume", params);
+      answer = await resume();
     } catch (error) {
       if (client.provider !== "codex" || !isArchivedThreadError(error)) throw error;
       await client.request("thread/unarchive", { threadId: bot.threadId });
-      answer = await client.request("thread/resume", params);
+      answer = await resume();
     }
     this.#loadedThreads.add(bot.threadId);
     // An ACP agent that lost the session goes on in a new one under the same thread id. The marker
@@ -4417,6 +4579,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         return;
       }
       case "mcpServer/startupStatus/updated": {
+        if (threadId && botId && getString(params, "name") === BASTION_MEMORY_NAMESPACE) {
+          // The session goes on without the memory tools when Codex could not reach them.
+          if (!this.#memoryRoutes.has(threadId)) return;
+          const memoryStatus = getString(params, "status");
+          if (memoryStatus === "failed") this.#memoryRouteFailed(botId, threadId);
+          else if (memoryStatus === "ready") this.#memoryRoutesFailed.delete(threadId);
+          return;
+        }
         if (getString(params, "name") !== "computer-use") return;
         const status = getString(params, "status");
         this.#setStatus({

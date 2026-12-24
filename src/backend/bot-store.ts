@@ -359,13 +359,16 @@ export class BotStore {
     return { ...record };
   }
 
-  async setThreadId(id: string, threadId: string): Promise<void> {
+  /** `memoryTools`: the session was started with the memory tools, which is kept with it. */
+  async setThreadId(id: string, threadId: string, { memoryTools = false } = {}): Promise<void> {
     const bot = this.#requireBot(id);
     bot.threadId = threadId;
     bot.providerThreads = {
       ...(bot.providerThreads ?? {}),
       [providerOfModel(bot.model)]: threadId,
     };
+    const started = (bot.memoryToolThreads ?? []).filter((known) => known !== threadId);
+    keepMemoryToolThreads(bot, memoryTools ? [...started, threadId] : started);
     bot.updatedAt = new Date().toISOString();
     await this.#persist();
   }
@@ -383,6 +386,7 @@ export class BotStore {
       delete threads[provider];
       bot.providerThreads = threads;
     }
+    keepMemoryToolThreads(bot, bot.memoryToolThreads);
     if (bot.providerSeenUntil) {
       const seen = { ...bot.providerSeenUntil };
       delete seen[provider];
@@ -612,6 +616,7 @@ function migrateStoredBot(bot: StoredBot): StoredBot {
   }
   if (Object.keys(threads).length) migrated.providerThreads = threads;
   else delete migrated.providerThreads;
+  keepMemoryToolThreads(migrated, bot.memoryToolThreads);
   const seen = providerRecord(bot.providerSeenUntil, (value) => !Number.isNaN(Date.parse(value)));
   if (Object.keys(seen).length) migrated.providerSeenUntil = seen;
   else delete migrated.providerSeenUntil;
@@ -640,6 +645,14 @@ function migrateStoredBot(bot: StoredBot): StoredBot {
   // Only a thread can wait for its title, and only with `true`.
   if (bot.titlePending !== true || !isThread(bot)) delete migrated.titlePending;
   return migrated;
+}
+
+/** Keeps which of the agent's sessions were started with the memory tools; one it left is dropped. */
+function keepMemoryToolThreads(bot: StoredBot, started: unknown): void {
+  const sessions = new Set(Object.values(bot.providerThreads ?? {}));
+  const kept = Array.isArray(started) ? started.filter((id) => sessions.has(id)) : [];
+  if (kept.length) bot.memoryToolThreads = [...new Set<string>(kept)];
+  else delete bot.memoryToolThreads;
 }
 
 function isConversationBreak(value: unknown): value is ConversationBreak {

@@ -867,6 +867,26 @@ describe("Codex items", () => {
   });
 });
 
+describe("Bastion's memory server on Codex", () => {
+  const item = (server: string) => ({
+    type: "mcpToolCall",
+    id: "m",
+    server,
+    tool: "search",
+    arguments: { query: "bastion_memory" },
+    status: "completed",
+    result: { content: [{ type: "text", text: "found" }] },
+  });
+
+  it("is told by the exact name of the server, never by what a call was given", () => {
+    for (const completed of [false, true]) {
+      expect(codexNativeToolItems(item("bastion_memory"), completed)).toEqual([]);
+    }
+    expect(codexNativeToolItems(item("bastion_memory_notes"), true)).toHaveLength(2);
+    expect(codexNativeToolItems(item("docs"), true)).toHaveLength(2);
+  });
+});
+
 describe("items of any provider", () => {
   it("takes a call or result an adapter built as it is, and maps a Codex item", () => {
     const call = nativeToolCall("call_1", "bash", { command: "ls" });

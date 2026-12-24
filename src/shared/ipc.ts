@@ -313,6 +313,12 @@ export interface BotSummary {
    */
   providerThreads?: Partial<Record<AgentProviderId, string>>;
   /**
+   * The sessions among `providerThreads` that were started with the memory tools. Codex keeps the
+   * tools a session was started with, so one that is not here gets them another way each time it is
+   * resumed. Absent: none was, as for every agent saved before those tools existed.
+   */
+  memoryToolThreads?: string[];
+  /**
    * Per provider: until when (ISO) it has seen this agent's conversation. What other providers
    * said after it goes to it as a transcript with its next message.
    */

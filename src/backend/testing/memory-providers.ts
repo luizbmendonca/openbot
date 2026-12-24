@@ -95,6 +95,14 @@ export interface MemoryProvider {
   sessions(): Promise<OpenedSession[]>;
 }
 
+/**
+ * How the model names the memory tools of a session that was started without them. Codex keeps the
+ * tools a session was started with, so there they are those of Bastion's MCP server.
+ */
+export function lateMemoryNamespace(provider: AgentProvider): string {
+  return provider === "codex" ? `mcp__${BASTION_MEMORY_NAMESPACE}` : BASTION_MEMORY_NAMESPACE;
+}
+
 export const MEMORY_PROVIDERS = ["codex", "claude", "copilot", "gemini"] as const;
 
 const DEFAULT_ANSWER = "Ok.";
@@ -192,13 +200,34 @@ async function codex(root: string): Promise<MemoryProvider> {
       (await protocolMessages(logPath))
         .filter((message) => message.method === "turn/start")
         .map((message) => turnText(message.params)),
-    answers: async () =>
-      (await protocolMessages(logPath)).flatMap((message) => {
-        if (message.method || !String(message.id).startsWith("script-")) return [];
-        const { error } = message as { error?: { message: string } };
-        return [error ? { text: error.message, success: false } : dynamicAnswer(message.result)];
-      }),
-    sessions: async () => (await protocolMessages(logPath)).filter(opensSession).map(openedSession),
+    answers: async () => {
+      const lines = await readFile(`${scriptPath}.answers`, "utf8").catch(() => "");
+      return lines
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as ToolAnswer);
+    },
+    sessions: async () => {
+      const read = async <T>(path: string, none: T): Promise<T> =>
+        readFile(path, "utf8").then(JSON.parse, () => none);
+      const own = new Map(await read<Array<[string, string[]]>>(`${scriptPath}.tools`, []));
+      const [served, , listed] = await read<[string, string, string[]] | []>(
+        `${scriptPath}.tools.mcp`,
+        [],
+      );
+      return (await protocolMessages(logPath)).filter(opensSession).map((request) => {
+        const session = openedSession(request);
+        if (session.how === "started") return session;
+        // A resumed Codex session has the tools it was started with, whatever the request says,
+        // and those of the MCP servers the request gives.
+        const { config } = request.params as { config?: { mcp_servers?: Record<string, unknown> } };
+        const bridged = config?.mcp_servers?.[BASTION_MEMORY_NAMESPACE] && served === session.id;
+        const started = (own.get(session.id ?? "") ?? [])
+          .filter((name) => name.startsWith(BASTION_MEMORY_NAMESPACE))
+          .map((name) => name.slice(BASTION_MEMORY_NAMESPACE.length));
+        return { ...session, memoryTools: [...started, ...(bridged ? (listed ?? []) : [])] };
+      });
+    },
   };
 }
 

@@ -497,6 +497,48 @@ describe("BotStore", () => {
     expect(sol).not.toHaveProperty("providerSeenUntil");
   });
 
+  it("keeps which sessions were started with the memory tools, while they are a provider's", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    await store.getOrCreate("chief");
+    await store.setThreadId("chief", "codex-old");
+    expect(store.find("chief")).not.toHaveProperty("memoryToolThreads");
+    await store.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await store.setThreadId("chief", "claude-thread", { memoryTools: true });
+    await store.updateBot({ botId: "chief", model: "gpt-5.6-sol" });
+    await store.clearThreadId("chief");
+    await store.setThreadId("chief", "codex-new", { memoryTools: true });
+    expect(store.find("chief")?.memoryToolThreads).toEqual(["claude-thread", "codex-new"]);
+    await store.flush();
+
+    const reopened = new BotStore(userData, join(root, "home"));
+    await reopened.initialize();
+    expect(reopened.find("chief")?.memoryToolThreads).toEqual(["claude-thread", "codex-new"]);
+    // A session that is lost, or replaced by one without the tools, is dropped.
+    expect((await reopened.clearThreadId("chief")).memoryToolThreads).toEqual(["claude-thread"]);
+    await reopened.setThreadId("chief", "codex-third");
+    expect(reopened.find("chief")?.memoryToolThreads).toEqual(["claude-thread"]);
+    await reopened.flush();
+
+    // Malformed or stale: what is not a session of the agent goes, and nothing is refused.
+    const statePath = join(userData, "bots.json");
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    for (const [stored, read] of [
+      [["codex-third", "codex-third", "gone", 7], ["codex-third"]],
+      ["codex-third", undefined],
+      [[null], undefined],
+    ]) {
+      state.bots[0].memoryToolThreads = stored;
+      await writeFile(statePath, JSON.stringify(state));
+      const next = new BotStore(userData, join(root, "home"));
+      await next.initialize();
+      expect(next.find("chief")?.memoryToolThreads).toEqual(read);
+    }
+  });
+
   it("reads per-provider sessions of older and malformed state without refusing it", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);

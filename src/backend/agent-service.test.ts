@@ -77,6 +77,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_CODEX_LOG;
   delete process.env.OPENBOT_FAKE_AGENT_TOOL;
   delete process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS;
+  delete process.env.OPENBOT_FAKE_UNLISTED_CALL;
   delete process.env.OPENBOT_FAKE_THREAD_READ_DELAY;
   delete process.env.OPENBOT_FAKE_AUTO_COMPLETE;
   delete process.env.OPENBOT_FAKE_TURN_STATUS;
@@ -1118,6 +1119,8 @@ describe.sequential("AgentService standalone threads", () => {
 
   it("refuses send_message from a thread", async () => {
     process.env.OPENBOT_FAKE_AGENT_TOOL = "1";
+    // A thread is never given this tool, so Codex would not ask for it: Bastion refuses it anyway.
+    process.env.OPENBOT_FAKE_UNLISTED_CALL = "1";
     const { store, mailbox } = stores();
     service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
@@ -1881,6 +1884,8 @@ describe.sequential("AgentService connection setup assistant", () => {
       tool: "propose_connection",
       arguments: { server: "docs", testTool: "read_document" },
     });
+    // An agent is never given this tool, so Codex would not ask for it: Bastion refuses it anyway.
+    process.env.OPENBOT_FAKE_UNLISTED_CALL = "1";
     const { store, mailbox } = stores();
     service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();

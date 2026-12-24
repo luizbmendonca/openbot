@@ -290,6 +290,37 @@ describe("a script with every event of phase 01", () => {
   });
 });
 
+describe("a restart on Codex", () => {
+  it("leaves the session its memory tools: a call after it is answered from before it", async () => {
+    const lookUp = (id: string) => ({
+      event: "turn",
+      id,
+      text: "Qual era o código?",
+      fake: { calls: [{ tool: "search", arguments: { query: "EVV-0937" } }], answer: "EVV-0937." },
+    });
+    const { exitCode, of, sent } = await play([
+      TOOL,
+      READ,
+      { event: "restart" },
+      lookUp("first"),
+      { event: "restart" },
+      lookUp("second"),
+    ]);
+
+    expect(exitCode).toBe(EXIT.done);
+    const [read, first, second] = of("turn");
+    for (const turn of [first, second]) {
+      expect(turn.nativeThread).toBe(read.nativeThread);
+      expect(turn.memoryToolCalls).toMatchObject([{ command: "search", success: true }]);
+      expect(turn.memoryToolCalls[0].text).toContain("Código interno EVV-0937.");
+    }
+    // It was started with them, so nothing else is given at the resume.
+    expect(sent("thread/start")).toHaveLength(1);
+    expect(sent("thread/resume")).toHaveLength(2);
+    for (const resumed of sent("thread/resume")) expect(resumed).not.toHaveProperty("config");
+  });
+});
+
 describe("the arms", () => {
   const CLOCK = { event: "clock", set: "2026-03-09T09:00" };
   const wire = ({ sent }: Played) => {
