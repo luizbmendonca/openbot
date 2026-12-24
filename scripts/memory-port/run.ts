@@ -14,6 +14,7 @@ import { MailboxStore } from "../../src/backend/mailbox-store";
 import { localTime } from "../../src/backend/memory/clock";
 import {
   MEMORY_WORK_CURSOR,
+  type MemoryWorkCode,
   type MemoryWorkModel,
   memoryWorkModel,
 } from "../../src/backend/memory/consolidator";
@@ -100,6 +101,19 @@ const MARK_WAIT_MS = 5_000;
 
 /** How long the runs of an `idle` that was cut off may take to end once Bastion closed. */
 const SENT_WAIT_MS = 5_000;
+
+/** Why an `idle` sent no request, by the code Bastion gives for it. */
+const NOTHING_SENT: Partial<Record<MemoryWorkCode, string>> = {
+  no_material: "No request was sent: nothing new by the person to read.",
+  limit: "The daily limit was reached: no request was sent.",
+  off: "No request was sent: memory upkeep is switched off.",
+  busy: "No request was sent: another run of memory upkeep is under way.",
+  unusable:
+    "No request was sent: the file with the settings and the account of memory upkeep cannot be used.",
+  retry_wait: "No request was sent: the last one failed less than 30 minutes ago.",
+  notebook_unavailable: "No request was sent: the agent's notebook cannot be used.",
+  record_unavailable: "No request was sent: the agent's memory record cannot be used.",
+};
 
 /** What the person would type to have Claude Code compact. */
 const COMPACT_COMMAND = "/compact";
@@ -827,9 +841,15 @@ class Run {
     await this.#providers.playWork(event.fake && (await this.#workOf(event.fake)));
     let sent: string[] = [];
     let refused: string | null = null;
+    let code: MemoryWorkCode | null = null;
     try {
       const running = this.#service
-        .runUpkeep(PORT_AGENT, { includeSeeds: event.seeded })
+        .runUpkeep(PORT_AGENT, {
+          includeSeeds: event.seeded,
+          ended: (last) => {
+            code = last;
+          },
+        })
         .then((runs) => runs.map(({ runId }) => runId));
       // Kept when an interrupt ends the wait: what it sent is traced after Bastion closed.
       this.#idling = { event, sent: running.catch(() => []) };
@@ -844,19 +864,15 @@ class Run {
     await this.#traceUpkeep();
     this.#idling = null;
     if (sent.length) return;
-    const budget = await this.#budget();
     this.#record("upkeep", {
       line: event.line,
       id: event.id,
       by: "idle",
       seeded: event.seeded,
       outcome: "none",
-      reason:
-        refused ??
-        (budget?.limitReached
-          ? "The daily limit was reached: no request was sent."
-          : "No request was sent: nothing new by the person to read, or the notebook or the count of the day cannot be used."),
-      budget,
+      code,
+      reason: refused ?? nothingSent(code),
+      budget: await this.#budget(),
     });
   }
 
@@ -1299,6 +1315,12 @@ function after(ms: number): Promise<null> {
 
 function elapsed(started: number): number {
   return Math.round(performance.now() - started);
+}
+
+/** Without a code the run was cut off, by a message or the end, before it asked for anything. */
+function nothingSent(code: MemoryWorkCode | null): string {
+  if (code === null) return "No request was sent: the run was cut off before it.";
+  return NOTHING_SENT[code] ?? `No request was sent (${code}).`;
 }
 
 /** A probe the provider refused to start: a failed call, with the reason. */

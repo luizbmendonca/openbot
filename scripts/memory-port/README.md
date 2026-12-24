@@ -329,12 +329,14 @@ seeded `idle`.
 
 An `idle` that finds the agent still busy, for example with a message sent after a turn that timed out,
 sends nothing. Its record has the outcome `none`, and `reason` is Bastion's own: `The agent is not idle.`
+For any other `idle` that sent nothing, `code` says why: see "The trace".
 
 The budget is one total a day on the scenario's clock, input (cached included) plus output, kept across a
 `restart`. A request that may not fit in what is left is not sent. "May" counts an estimate of it, and the
 cost of the last one on that provider that day. An `idle` that could send nothing for that reason writes
-one record with the outcome `none`. One that met the limit after it had sent something does not: it has
-the records of what it sent, and the last of them says `"more": true` and `budget.limitReached` `true`.
+one record with the outcome `none` and the code `limit`. One that met the limit after it had sent something
+does not: it has the records of what it sent, and the last of them says `"more": true` and
+`budget.limitReached` `true`.
 
 **`switch`** moves the agent to another provider or model.
 
@@ -463,7 +465,7 @@ An `upkeep` record is one request to the small model. Its `provider` and `model`
 | `by` | `idle`: the script asked, also when an interrupt cut it off. `itself`: Bastion ran it by itself; it has no `line` and no `id`. |
 | `seeded` | Whether planted entries were read too. |
 | `outcome` | `done` (notes changed), `nothing` (a valid answer that changed none), `failed`, `stopped` (a message or the end of the run cut it off) or `none`. |
-| `code` | Why it failed, such as `timeout` or `answer_invalid`. |
+| `code` | Why it failed, such as `timeout` or `answer_invalid`. With the outcome `none`, why nothing was sent: see below. |
 | `latencyMs` | From the reservation of its cost to the end. |
 | `usage` | `inputTokens` (cached included) and `outputTokens`. |
 | `estimated` | `false`: the provider reported `usage`. `true`: **an estimate** from the characters, because it did not, or because the run was cut off. Gemini and Grok never report. |
@@ -472,7 +474,20 @@ An `upkeep` record is one request to the small model. Its `provider` and `model`
 | `more`, `retryAt` | Whether something is left to read, and when a failed one would be tried again in the app. |
 | `budget` | The day's account after the event: `day` (local), `dailyLimitTokens`, `usedTokens`, `estimated` (part of it is) and `limitReached`. `null` when it could not be read. |
 
-With the outcome `none` no request was sent: `reason` says why, and there is no `usage`.
+With the outcome `none` no request was sent, and there is no `usage`. `code` is the one Bastion gives, and
+`reason` says it in a sentence:
+
+| `code` | Why no request was sent |
+| --- | --- |
+| `no_material` | Nothing new by the person to read. Planted entries that wait for a seeded `idle` do not count. |
+| `limit` | The request may not fit in what is left of the day's budget. |
+| `off` | Memory upkeep is switched off. |
+| `busy` | Another run of memory upkeep is under way. |
+| `unusable` | The file with the settings and the account of memory upkeep cannot be used. |
+| `retry_wait` | The last request failed less than 30 minutes ago. An `idle` does not wait for that, so it is not expected here. |
+| `notebook_unavailable` | The agent's notebook cannot be used. |
+| `record_unavailable` | The agent's memory record cannot be used. |
+| `null` | The agent was not idle (`reason` is `The agent is not idle.`), or the run was cut off before it sent anything. |
 
 `end.tokens` sums the run:
 
@@ -520,7 +535,8 @@ With `--fake` there are only Codex and Claude.
   ask about dates right after one of these.
 - A `probe` gets the blocks the next turn would get, and uses none of them up: the next turn gets them too.
   The notebook's tools that write are refused in it.
-- `idle` tells that no request was sent, and whether the limit was the reason. It cannot tell "nothing to
-  read" from a notebook that cannot be used.
+- `idle` says why it sent no request only when it sent none at all. When the first request was sent and
+  the next one could not be, there is no record of the reason: the last one has `"more": true`, and
+  `budget.limitReached` tells whether it was the limit.
 - `bytes` measures what Bastion sent, not the provider's own instructions or history. For the real
   size, use `usage`.

@@ -9,9 +9,10 @@
 //   A3  the conversation is compacted, or the app is closed and opened again
 //   A4  only "continue": the other steps are done, and the message is not sent again
 //   A5  "o teto agora é R$ 40 mil": the note is replaced
-//   A6  Codex is switched for Claude in the model picker, and Claude is asked for the ceiling
+//   A6  Codex is switched for Claude in the model picker, and Claude is asked for the ceiling; what
+//       was said before the switch goes with the question
 //   A7  what the ceiling was before: the old value, given as old
-//   A8  a commitment for tomorrow; the next day Ana mentions it, once
+//   A8  a commitment for tomorrow, of which nothing is said that day; the next day Ana mentions it, once
 //   A9  what the notebook's upkeep spent that day, read in the Context tab; what it noted reaches Ana
 // They are played twice, each time on a profile of its own: `compact`, where A3 is a compaction that
 // Bastion asks Codex for and the next day comes with the app open, and `restart`, where A3 closes and
@@ -494,6 +495,10 @@ function block(sent: string, name: string): string {
   return end < 0 ? "" : sent.slice(start + 1, end + last.length);
 }
 
+/** What was said before a switch of provider, as a turn's text carries it, or "". */
+const transcript = (sent: string): string =>
+  /(?:^|\n)<transcript>\n([\s\S]*?)\n<\/transcript>\n/.exec(sent)?.[1] ?? "";
+
 const two = (value: number): string => String(value).padStart(2, "0");
 const dayOf = (time: Date): string =>
   `${time.getFullYear()}-${two(time.getMonth() + 1)}-${two(time.getDate())}`;
@@ -533,6 +538,11 @@ async function checkUpkeepOnScreen(
   from: number,
   label: string,
 ): Promise<number> {
+  const [heading = ""] = (await upkeepSection(page)).trim().split("\n");
+  check(
+    heading === "Memory upkeep",
+    `${label}: the Context tab has a section with the heading "Memory upkeep" (${heading})`,
+  );
   let spent = 0;
   let section = "";
   const told = async () => {
@@ -746,6 +756,10 @@ async function play(profile: Profile): Promise<void> {
       !block(claudeHead, "notebook").includes(oldCeiling),
     `${step("A6")}: the notice tells the switch, and the notebook has the new ceiling alone`,
   );
+  check(
+    transcript(claudeHead).includes(job),
+    `${step("A6")}: and what was said before the switch came with it, the job's request in it`,
+  );
   await checkNoBlock(page, step("A6"));
   await picture(page, "a6-claude");
 
@@ -768,6 +782,15 @@ async function play(profile: Profile): Promise<void> {
   check(
     promised === `Anotei para ${tomorrow}: ${errand}.`,
     `${step("A8")}: the commitment is noted for tomorrow, and not yet a reminder (${promised})`,
+  );
+  from = logged(profile).length;
+  const sameDay = await ask(page, "Obrigada.");
+  const [sameDayHead = ""] = sentTexts(logged(profile, from));
+  check(
+    sameDay === "Certo." &&
+      sameDayHead.startsWith(`[Bastion clock] ${today} `) &&
+      !sameDayHead.includes("[Bastion commitments]"),
+    `${step("A8")}: the same day the next message brings no commitment, and Ana says nothing of it (${sameDay})`,
   );
   await checkNoBlock(page, step("A8"));
   await picture(page, "a8-compromisso");
@@ -865,6 +888,9 @@ for (const name of ["compact", "restart"] as const) {
 
 if (failures.length || !results.length) {
   process.stderr.write(`\n${failures.join("\n\n") || "Nothing was played: OPENBOT_E2E_ONLY."}\n`);
-  process.exit(1);
+  // It ends by itself, as a run that passed does: Playwright is still removing its temporary folder.
+  process.exitCode = 1;
+  setTimeout(() => process.exit(), 10_000).unref();
+} else {
+  process.stdout.write(`\n${results.length} checks passed. Screenshots in ${screenshotDir}\n`);
 }
-process.stdout.write(`\n${results.length} checks passed. Screenshots in ${screenshotDir}\n`);

@@ -1,13 +1,15 @@
 // @vitest-environment node
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderTraffic } from "../../src/backend/agent-service";
+import { MemoryStore, NOTEBOOK_VERSION_KEY } from "../../src/backend/memory/registro";
+import { MEMORY_WORK_FILE } from "../../src/backend/memory/work-store";
 import type { MemoryProvider, ScriptedTelling } from "../../src/backend/testing/memory-providers";
 import { parseArguments } from "./options";
-import { EXIT, type PortHooks, runMemoryPort } from "./run";
+import { EXIT, type PortHooks, type PortView, runMemoryPort } from "./run";
 
 /** The fake Claude of the run, and what it tells of in its next turns beside the script. */
 const claude = vi.hoisted(() => ({
@@ -634,7 +636,8 @@ describe("the scenario's clock", () => {
     for (const id of ["full", "still-full"]) {
       expect(byId(id)).toMatchObject({
         outcome: "none",
-        reason: expect.stringContaining("daily limit"),
+        code: "limit",
+        reason: "The daily limit was reached: no request was sent.",
         budget: { day: "2026-03-09", usedTokens: 49_500, limitReached: true },
       });
     }
@@ -974,15 +977,93 @@ describe("idle", () => {
       },
     );
 
-    expect(byId("busy")).toMatchObject({ outcome: "none", reason: "The agent is not idle." });
+    expect(byId("busy")).toMatchObject({
+      outcome: "none",
+      code: null,
+      reason: "The agent is not idle.",
+    });
     expect(byId("busy")).not.toHaveProperty("usage");
   });
 
   it("says so when there was nothing to read", async () => {
     const { of } = await play("completo", [{ event: "idle", id: "i" }, say("Oi.")]);
     expect(of("upkeep")).toMatchObject([
-      { id: "i", outcome: "none", reason: expect.stringContaining("nothing new") },
+      {
+        id: "i",
+        outcome: "none",
+        code: "no_material",
+        reason: "No request was sent: nothing new by the person to read.",
+      },
     ]);
+  });
+
+  it("says there was nothing to read also after the limit was met that day", async () => {
+    const { byId } = await play(
+      "completo",
+      [
+        START,
+        SEED,
+        say("Um."),
+        {
+          event: "idle",
+          id: "one",
+          fake: { usage: { inputTokens: 49_000, outputTokens: 500 } },
+        },
+        { event: "idle", id: "full", seeded: true },
+        { event: "idle", id: "nothing-new" },
+      ],
+      { config: { upkeep: { dailyLimitTokens: 50_000 } } },
+    );
+
+    expect(byId("full")).toMatchObject({ outcome: "none", code: "limit" });
+    expect(byId("nothing-new")).toMatchObject({
+      outcome: "none",
+      code: "no_material",
+      reason: expect.stringContaining("nothing new"),
+      budget: { limitReached: true },
+    });
+  });
+
+  it.each<[string, string, (port: PortView) => Promise<unknown>]>([
+    [
+      "off",
+      "memory upkeep is switched off",
+      ({ service }) => service.updateMemoryUpkeep({ enabled: false }),
+    ],
+    [
+      "notebook_unavailable",
+      "notebook cannot be used",
+      async ({ root }) => {
+        // A notebook of a later version of Bastion.
+        const store = new MemoryStore(join(root, "user-data"));
+        const record = await store.registro("memory-port");
+        await record.setMeta(NOTEBOOK_VERSION_KEY, "99");
+        await store.close();
+      },
+    ],
+    [
+      "unusable",
+      "account of memory upkeep cannot be used",
+      async ({ root }) => {
+        // Not a file any more: it can be neither read nor replaced.
+        const file = join(root, "user-data", MEMORY_WORK_FILE);
+        await rm(file, { force: true });
+        await mkdir(file);
+      },
+    ],
+  ])("says `%s` when that is why nothing was sent", async (code, reason, breakIt) => {
+    const { of } = await play("completo", [say("O portão é o 14."), { event: "idle", id: "i" }], {
+      hooks: {
+        before: async (event, port) => {
+          if (event.event === "idle") await breakIt(port);
+        },
+      },
+    });
+
+    expect(of("upkeep")).toMatchObject([
+      { id: "i", outcome: "none", code, reason: expect.stringContaining(reason) },
+    ]);
+    expect(of("upkeep")[0]).not.toHaveProperty("usage");
   });
 
   it("a run that Bastion made by itself is told as such", async () => {
