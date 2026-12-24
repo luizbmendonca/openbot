@@ -269,6 +269,32 @@ describe("grokMemoryRefusal", () => {
   });
 });
 
+describe("grokMemoryRefusal and Bastion's tools", () => {
+  it("lets Bastion's own memory and notebook tools pass", () => {
+    const home = join(root, ".grok");
+    for (const title of [
+      "bastion_notebook.note",
+      "bastion_notebook.replace",
+      "mcp__bastion_notebook__replace",
+      "bastion__bastion_notebook__note",
+      "bastion_notebook__withdraw",
+      "bastion_memory.search",
+    ]) {
+      expect(grokMemoryRefusal({ toolCallId: `${title}-1`, title, kind: "other" }, home)).toBe(
+        null,
+      );
+    }
+    // Its own memory tools are still refused, by id or by title.
+    for (const call of [
+      { toolCallId: "memory_write-1", title: "Write" },
+      { toolCallId: "remember-1", title: "Note" },
+      { toolCallId: "call_1", title: "Save_Memory" },
+    ]) {
+      expect(grokMemoryRefusal(call, home)).toContain("refused");
+    }
+  });
+});
+
 describe("isGrokMissingSession", () => {
   const notFound = {
     message: "Path not found.",

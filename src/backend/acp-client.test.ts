@@ -16,8 +16,10 @@ import {
 } from "./acp-client";
 import { LoopbackMcpBridge } from "./acp-mcp-bridge";
 import { GEMINI_ACP_PROFILE } from "./gemini-agent";
+import { GROK_ACP_PROFILE } from "./grok-agent";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
 import {
+  contextUse,
   FakeAcpAgent,
   textChunk,
   toolCallChanged,
@@ -1986,6 +1988,342 @@ describe("AcpAgentClient native tools", () => {
       { id: "turn-1:assistant", type: "agentMessage", text: "Fine." },
     ]);
     expect(completion(h, "turn-1")?.params).toMatchObject({ turn: { status: "completed" } });
+  });
+});
+
+describe("AcpAgentClient memory instructions", () => {
+  it.each([
+    [
+      GEMINI_ACP_PROFILE,
+      "Do not save memories elsewhere: do not edit GEMINI.md, knowledge or settings files in Antigravity's own folder (~/.gemini); such changes are refused.",
+    ],
+    [
+      GROK_ACP_PROFILE,
+      "Do not save memories elsewhere: do not edit AGENTS.md, memory, skills or settings files in Grok Build's own folder (~/.grok); such changes are refused.",
+    ],
+  ])(
+    "tells $label of Bastion's memory tools only where the session has them",
+    async (profile, rest) => {
+      const namespace = (name: string) => ({
+        type: "namespace",
+        name,
+        tools: [{ name: "search", inputSchema: { type: "object", properties: {} } }],
+      });
+      const own =
+        "Your memory is this conversation and Bastion's own bastion_memory and bastion_notebook tools.";
+      for (const [tools, memory] of [
+        [[namespace("bastion_memory")], own],
+        [[namespace("bastion_memory"), namespace("bastion_notebook")], own],
+        [AGENT_TOOLS, "Your memory is this conversation."],
+      ] as const) {
+        const h = await harness({
+          profile: {
+            ...PROFILE,
+            sessionInstructions: profile.sessionInstructions,
+          },
+        });
+        const threadId = await startThread(h, { dynamicTools: tools });
+        await h.client.request("turn/start", turnStart(threadId, "Hi", "turn-1"));
+        await waitFor(() => Boolean(completion(h, "turn-1")));
+        expect(promptTexts(h.agent)[0]).toContain(`\n\n${memory} ${rest}\n`);
+      }
+    },
+  );
+});
+
+describe("AcpAgentClient context use", () => {
+  type Update = Parameters<Parameters<FakeAcpAgent["onPrompt"]>[0]["update"]>[0];
+  let turns = 0;
+
+  /** One turn in which the agent sends these updates; answers with the turn's id. */
+  async function turnWith(h: Harness, threadId: string, updates: Update[]): Promise<string> {
+    turns += 1;
+    const id = `use-turn-${turns}`;
+    h.agent.onPrompt = async (context) => {
+      for (const update of updates) await context.update(update);
+      return "end_turn";
+    };
+    await h.client.request("turn/start", turnStart(threadId, "Go", id));
+    await waitFor(() => Boolean(completion(h, id)));
+    // Every update was sent: the fake agent fails the turn on one it cannot send.
+    expect(completion(h, id)?.params).toMatchObject({ turn: { status: "completed" } });
+    return id;
+  }
+  const uses = (...used: number[]) => used.map((value) => contextUse(value));
+  const compactions = (h: Harness) =>
+    completedItems(h).filter(({ item }) => item.type === "contextCompaction");
+  const falls = (h: Harness) =>
+    compactions(h).map(({ item }) => [item.usedTokens, item.postTokens]);
+
+  it("takes a deep fall for a compaction of the agent, told as inferred", async () => {
+    const h = await harness();
+    const threadId = await startThread(h);
+    const turnId = await turnWith(h, threadId, uses(20_000, 50_000, 9_000, 9_500));
+    expect(compactions(h)).toEqual([
+      {
+        threadId,
+        turnId,
+        item: {
+          type: "contextCompaction",
+          id: expect.any(String),
+          usedTokens: 50_000,
+          postTokens: 9_000,
+          inferred: true,
+        },
+      },
+    ]);
+    // Bastion's own compaction must never start for this provider.
+    expect(h.notifications.map(({ method }) => method)).not.toContain("thread/tokenUsage/updated");
+  });
+
+  it("keeps the readings from one turn to the next, across a resume of the open session", async () => {
+    const h = await harness();
+    const threadId = await startThread(h);
+    await turnWith(h, threadId, uses(50_000));
+    await h.client.request("thread/resume", { threadId, ...startParams() });
+    const turnId = await turnWith(h, threadId, uses(9_000));
+    expect(compactions(h).map((params) => params.turnId)).toEqual([turnId]);
+  });
+
+  it("tells two falls apart and takes no shallow fall, small context or rise for one", async () => {
+    const cases: Array<[number[], number[][]]> = [
+      [[50_000, 45_000], []],
+      [
+        [50_000, 9_000, 60_000, 10_000],
+        [
+          [50_000, 9_000],
+          [60_000, 10_000],
+        ],
+      ],
+      // 60% of the highest is not below it; around that line only the reading below counts, and
+      // from there the count begins again.
+      [[50_000, 30_000, 31_000, 30_000], []],
+      [[50_000, 30_001, 29_999, 30_001, 29_999], [[50_000, 29_999]]],
+      // The highest since the last fall, not the one just before.
+      [[50_000, 40_000, 29_000], [[50_000, 29_000]]],
+      [[7_999, 100], []],
+      [[8_000, 100], [[8_000, 100]]],
+      [[9_000, 50_000, 100_000], []],
+    ];
+    for (const [readings, expected] of cases) {
+      const h = await harness();
+      await turnWith(h, await startThread(h), uses(...readings));
+      expect(falls(h), readings.join()).toEqual(expected);
+    }
+  });
+
+  it("starts again when the context window's size or the model changes", async () => {
+    const h = await harness();
+    const threadId = await startThread(h);
+    await turnWith(h, threadId, [contextUse(50_000, 200_000), contextUse(9_000, 100_000)]);
+    expect(compactions(h)).toEqual([]);
+    // The new size's readings count from there.
+    await turnWith(h, threadId, [contextUse(40_000, 100_000), contextUse(5_000, 100_000)]);
+    expect(falls(h)).toEqual([[40_000, 5_000]]);
+
+    await turnWith(h, threadId, [contextUse(80_000, 100_000)]);
+    await h.client.request("thread/resume", {
+      threadId,
+      ...startParams({ model: "gemini:gemini-2.5-pro" }),
+    });
+    expect(h.agent.sessions.get(threadId)?.model).toBe("gemini-2.5-pro");
+    await turnWith(h, threadId, [contextUse(5_000, 100_000)]);
+    expect(falls(h)).toHaveLength(1);
+  });
+
+  it("infers nothing from a reading that comes while the model is being changed", async () => {
+    const h = await harness();
+    const threadId = await startThread(h);
+    let say: (update: Update) => Promise<void> = async () => undefined;
+    h.agent.onPrompt = async (context) => {
+      say = context.update;
+      await context.update(contextUse(50_000));
+      return "end_turn";
+    };
+    await h.client.request("turn/start", turnStart(threadId, "Go", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    // The new model's own count of the same context, before the change is answered.
+    h.agent.onSetModel = () => void say(contextUse(9_000));
+    await h.client.request("thread/resume", {
+      threadId,
+      ...startParams({ model: "gemini:gemini-2.5-pro" }),
+    });
+    await turnWith(h, threadId, uses(9_100));
+    expect(compactions(h)).toEqual([]);
+  });
+
+  it("starts again when the agent says it changed the model, not when it repeats it", async () => {
+    const h = await harness();
+    const threadId = await startThread(h);
+    const model = (currentValue: string) =>
+      ({
+        sessionUpdate: "config_option_update",
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue,
+            options: [],
+          },
+        ],
+      }) as never;
+    await turnWith(h, threadId, [...uses(50_000), model("auto"), ...uses(9_000)]);
+    expect(falls(h)).toEqual([[50_000, 9_000]]);
+    await turnWith(h, threadId, [...uses(50_000), model("gemini-2.5-pro"), ...uses(9_000)]);
+    // And back to the first one.
+    await turnWith(h, threadId, [...uses(50_000), model("auto"), ...uses(9_000)]);
+    expect(falls(h)).toHaveLength(1);
+  });
+
+  it("keeps the readings when the agent refuses another model", async () => {
+    const h = await harness();
+    const threadId = await startThread(h);
+    await turnWith(h, threadId, uses(50_000));
+    h.agent.onSetModel = () => {
+      throw new RequestError(-32000, "Not this model.");
+    };
+    await h.client.request("thread/resume", {
+      threadId,
+      ...startParams({ model: "gemini:gemini-2.5-pro" }),
+    });
+    await turnWith(h, threadId, uses(9_000));
+    expect(falls(h)).toEqual([[50_000, 9_000]]);
+  });
+
+  it("infers nothing from a replay, a loaded session, a replaced one or another thread", async () => {
+    const agent = new FakeAcpAgent();
+    const first = await harness({ agent });
+    const threadId = await startThread(first);
+    await turnWith(first, threadId, uses(50_000));
+    await turnWith(first, await startThread(first), uses(9_000));
+    await first.client.stop();
+    expect(compactions(first)).toEqual([]);
+
+    // The history holds a whole fall, and ends high.
+    agent.sessions.get(threadId)?.history.push(...uses(90_000, 9_000, 90_000));
+    const second = await harness({ agent });
+    await second.client.request("thread/resume", { threadId, ...startParams() });
+    await turnWith(second, threadId, uses(9_000, 80_000));
+    expect(compactions(second)).toEqual([]);
+    await second.client.stop();
+
+    // The agent lost the session: the new one starts small.
+    agent.sessions.delete(threadId);
+    const third = await harness({ agent });
+    await expect(
+      third.client.request("thread/resume", { threadId, ...startParams() }),
+    ).resolves.toHaveProperty("sessionReplaced");
+    await turnWith(third, threadId, uses(9_000));
+    expect(compactions(third)).toEqual([]);
+  });
+
+  it("reports a fall with no turn running, and none after the client stopped", async () => {
+    const h = await harness();
+    const threadId = await startThread(h);
+    let say: (update: Update) => Promise<void> = async () => undefined;
+    h.agent.onPrompt = async (context) => {
+      say = context.update;
+      await context.update(contextUse(50_000));
+      return "end_turn";
+    };
+    await h.client.request("turn/start", turnStart(threadId, "Go", "turn-1"));
+    await waitFor(() => Boolean(completion(h, "turn-1")));
+    await say(contextUse(9_000));
+    await waitFor(() => compactions(h).length === 1);
+    const [found] = compactions(h);
+    expect(found?.turnId).toBe(`between:${String(found?.item.id)}`);
+    await say(contextUse(50_000));
+    const stopped = h.client.stop();
+    await say(contextUse(9_000)).catch(() => undefined);
+    await stopped;
+    expect(compactions(h)).toHaveLength(1);
+  });
+
+  it("ignores readings that are not numbers", async () => {
+    const h = await harness();
+    const threadId = await startThread(h);
+    const reading = (used: unknown, size: unknown) =>
+      ({ sessionUpdate: "usage_update", used, size }) as never;
+    await turnWith(h, threadId, [
+      contextUse(50_000),
+      reading("9000", 1_048_576),
+      reading(null, 1_048_576),
+      reading(-1, 1_048_576),
+      reading(9_000, null),
+      { sessionUpdate: "usage_update" } as never,
+      contextUse(45_000),
+    ]);
+    expect(compactions(h)).toEqual([]);
+    // They did not disturb what was known either.
+    await turnWith(h, threadId, uses(9_000));
+    expect(falls(h)).toEqual([[50_000, 9_000]]);
+  });
+
+  it("reports no fall and no plan for a child, a step or a one-off session", async () => {
+    for (const overrides of [
+      { toolProfile: "research-child" },
+      { toolProfile: "workflow-step" },
+      { toolProfile: "research-child", ephemeral: true },
+      { ephemeral: true },
+    ]) {
+      const h = await harness();
+      await turnWith(h, await startThread(h, overrides), [
+        ...uses(50_000, 9_000),
+        { sessionUpdate: "plan", entries: [] },
+      ]);
+      expect(compactions(h)).toEqual([]);
+      expect(h.notifications.map(({ method }) => method)).not.toContain("turn/plan/updated");
+    }
+  });
+
+  it("reports nothing of a one-shot generation, which never tells its use", async () => {
+    const h = await harness();
+    h.agent.onPrompt = async (context) => {
+      for (const update of uses(50_000, 9_000)) await context.update(update);
+      await context.update(textChunk("Draft"));
+      return "end_turn";
+    };
+    const onUsage = vi.fn();
+    // As the service calls it: with whatever the request carries.
+    const request = { model: "gemini:auto", system: "s", prompt: "p", cwd: root, onUsage };
+    await expect(h.client.generateOnce(request)).resolves.toBe("Draft");
+    expect(onUsage).not.toHaveBeenCalled();
+    expect(h.notifications).toEqual([]);
+  });
+
+  it("passes the agent's plan on in the shape Codex uses", async () => {
+    const h = await harness();
+    const threadId = await startThread(h);
+    const entry = (content: string, status: string) => ({ content, status, priority: "medium" });
+    const turnId = await turnWith(h, threadId, [
+      {
+        sessionUpdate: "plan",
+        entries: [
+          entry("Read", "completed"),
+          entry("Write", "in_progress"),
+          entry("Send", "pending"),
+        ],
+      } as never,
+      { sessionUpdate: "plan", entries: [] },
+      // Not what ACP documents: such an entry is left out, such a plan is no plan.
+      { sessionUpdate: "plan", entries: [entry("", "pending"), entry("Odd", "later"), 7] } as never,
+      { sessionUpdate: "plan", entries: "none" } as never,
+    ]);
+    const plans = h.notifications.filter(({ method }) => method === "turn/plan/updated");
+    expect(plans.map(({ params }) => params)).toEqual([
+      {
+        threadId,
+        turnId,
+        plan: [
+          { step: "Read", status: "completed" },
+          { step: "Write", status: "inProgress" },
+          { step: "Send", status: "pending" },
+        ],
+      },
+      { threadId, turnId, plan: [] },
+    ]);
   });
 });
 

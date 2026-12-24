@@ -33,6 +33,39 @@ export interface OneShotRequest {
   system: string;
   prompt: string;
   signal: AbortSignal;
+  /**
+   * Told what the generation used, at most once and before it settles, also when it fails after
+   * the provider said it. Not called when the provider says nothing (ACP agents never do).
+   */
+  onUsage?: (usage: OneShotUsage) => void;
+}
+
+/** Tokens of one generation; what was read from or written to a cache counts as input. */
+export interface OneShotUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/** A token count a provider gave, or undefined for anything that cannot be one. */
+export function tokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * Passes a generation's use on. All zeros is a provider that failed before it counted anything
+ * (Claude's crash results), not a free generation, so it is not told. Whoever listens cannot fail
+ * the generation.
+ */
+export function reportOneShotUsage(
+  onUsage: OneShotRequest["onUsage"],
+  usage: OneShotUsage | null,
+): void {
+  if (!onUsage || !usage || usage.inputTokens + usage.outputTokens <= 0) return;
+  try {
+    onUsage(usage);
+  } catch {
+    // The text matters more than its accounting.
+  }
 }
 
 export type OneShotGenerator = (request: OneShotRequest) => Promise<string>;
@@ -249,6 +282,8 @@ interface CodexRun {
   turnId: string | null;
   text: string;
   final: string | null;
+  /** The thread's total so far: Codex tells it again after each model call. */
+  usage: OneShotUsage | null;
   resolve: (text: string) => void;
   reject: (error: Error) => void;
 }
@@ -291,7 +326,7 @@ export class CodexSetupDrafter {
     if (request.signal.aborted) throw new Error("The draft was stopped.");
     let run!: CodexRun;
     const finished = new Promise<string>((resolve, reject) => {
-      run = { turnId: null, text: "", final: null, resolve, reject };
+      run = { turnId: null, text: "", final: null, usage: null, resolve, reject };
     });
     // Settled early by an abort or a notification; awaited below, never left unhandled.
     finished.catch(() => undefined);
@@ -320,6 +355,7 @@ export class CodexSetupDrafter {
     } finally {
       request.signal.removeEventListener("abort", abort);
       this.#runs.delete(threadId);
+      reportOneShotUsage(request.onUsage, run.usage);
     }
   }
 
@@ -344,6 +380,16 @@ export class CodexSetupDrafter {
         const item = getRecord(params, "item");
         const text = getString(item, "text");
         if (item?.type === "agentMessage" && text !== null) run.final = text;
+        break;
+      }
+      case "thread/tokenUsage/updated": {
+        // Codex counts cached input inside inputTokens.
+        const total = getRecord(getRecord(params, "tokenUsage"), "total");
+        const inputTokens = tokenCount(total?.inputTokens);
+        const outputTokens = tokenCount(total?.outputTokens);
+        if (inputTokens !== undefined && outputTokens !== undefined) {
+          run.usage = { inputTokens, outputTokens };
+        }
         break;
       }
       case "turn/completed": {

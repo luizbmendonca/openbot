@@ -286,6 +286,11 @@ export function toolCallText(text: string): ToolCallContent {
   return { type: "content", content: { type: "text", text } };
 }
 
+/** The tokens in the session's context after a model call (`usage_update`). */
+export function contextUse(used: number, size = 1_048_576): SessionUpdate {
+  return { sessionUpdate: "usage_update", used, size };
+}
+
 /** Speaks MCP Streamable HTTP to the session's bridge, as an agent's MCP client does. */
 async function mcpRequest(
   session: FakeSession,

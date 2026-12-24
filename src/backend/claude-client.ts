@@ -11,6 +11,7 @@ import {
   type Query,
   query,
   type SDKAssistantMessage,
+  type SDKCompactBoundaryMessage,
   type SDKMessage,
   type SDKUserMessage,
   tool,
@@ -19,6 +20,12 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { APP_NAME } from "../shared/branding";
 import type { AgentProvider } from "./agent-client";
+import {
+  type OneShotRequest,
+  type OneShotUsage,
+  reportOneShotUsage,
+  tokenCount,
+} from "./agent-setup-drafter";
 import type { ClaudeCliInfo } from "./cli";
 import {
   claudeNativeToolCalls,
@@ -30,6 +37,7 @@ import {
 import {
   type AppServerNotification,
   type AppServerRequest,
+  getRecord,
   getString,
   isRecord,
   type RequestId,
@@ -168,6 +176,8 @@ export interface ClaudeGenerateOnceRequest {
   prompt: string;
   cwd: string;
   signal?: AbortSignal;
+  /** Told the tokens of the generation's result, also of a failed one. */
+  onUsage?: OneShotRequest["onUsage"];
 }
 
 interface PendingServerRequest {
@@ -386,6 +396,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           if (text) texts.push(text);
         }
         if (message.type === "result") {
+          reportOneShotUsage(request.onUsage, resultUsage(message));
           if (message.subtype !== "success") {
             throw new Error(
               "errors" in message && message.errors.length
@@ -674,6 +685,11 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       return;
     }
 
+    if (message.type === "system") {
+      if (message.subtype === "compact_boundary") this.#emitCompaction(runtime, message);
+      return;
+    }
+
     if (message.type !== "result") return;
     const fallback = message.subtype === "success" ? message.result : "";
     const turn = runtime.activeTurn;
@@ -693,6 +709,36 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         : "failed";
     if (status === "completed") runtime.restarted = false;
     this.#completeTurn(runtime, status, "errors" in message ? message.errors.join("\n") : null);
+  }
+
+  /**
+   * Claude Code compacted the context of a person's agent, by itself or because the person sent
+   * `/compact`: reported in the shape Codex uses, so that the agent's memory marks it. The
+   * boundary can also come with no turn running.
+   */
+  #emitCompaction(runtime: ThreadRuntime, message: SDKCompactBoundaryMessage): void {
+    if (!this.#running || !isPersonAgent(runtime.config)) return;
+    // The SDK types no parent here; one would mean the context of a sub-agent, not this one.
+    if (getString(message, "parent_tool_use_id")) return;
+    const id = getString(message, "uuid") || randomUUID();
+    const metadata = getRecord(message, "compact_metadata");
+    const usedTokens = tokenCount(metadata?.pre_tokens);
+    const postTokens = tokenCount(metadata?.post_tokens);
+    const trigger = metadata?.trigger;
+    this.emit("notification", {
+      method: "item/completed",
+      params: {
+        threadId: runtime.id,
+        turnId: runtime.activeTurn?.id ?? `between:${id}`,
+        item: {
+          type: "contextCompaction",
+          id,
+          ...(usedTokens !== undefined ? { usedTokens } : {}),
+          ...(postTokens !== undefined ? { postTokens } : {}),
+          ...(trigger === "auto" || trigger === "manual" ? { trigger } : {}),
+        },
+      },
+    });
   }
 
   /**
@@ -1316,6 +1362,21 @@ function readInputText(params: unknown): string {
     .filter((item) => item.type === "text" && typeof item.text === "string")
     .map((item) => item.text as string)
     .join("\n");
+}
+
+/** The tokens of a one-shot's result; Claude counts what the cache held apart from the input. */
+function resultUsage(message: unknown): OneShotUsage | null {
+  const usage = getRecord(message, "usage");
+  const inputTokens = tokenCount(usage?.input_tokens);
+  const outputTokens = tokenCount(usage?.output_tokens);
+  if (inputTokens === undefined || outputTokens === undefined) return null;
+  return {
+    inputTokens:
+      inputTokens +
+      (tokenCount(usage?.cache_creation_input_tokens) ?? 0) +
+      (tokenCount(usage?.cache_read_input_tokens) ?? 0),
+    outputTokens,
+  };
 }
 
 function messageText(message: unknown): string {

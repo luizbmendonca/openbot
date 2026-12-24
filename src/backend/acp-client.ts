@@ -33,6 +33,7 @@ import {
   RESOURCE_NOT_FOUND,
 } from "./acp-rpc";
 import type { AgentProvider } from "./agent-client";
+import { tokenCount } from "./agent-setup-drafter";
 import { type AcpCliInfo, CodexCliError } from "./cli";
 import {
   type AcpToolCallState,
@@ -137,8 +138,11 @@ export interface AcpAgentProfile {
    * memory), in the person's words; null to answer it as usual.
    */
   refusePermission?: (toolCall: Record<string, unknown>) => string | null;
-  /** Added to the instructions of every session, such as what the agent must not use. */
-  sessionInstructions?: string;
+  /**
+   * Added to the instructions of every session, such as what the agent must not use. `memory` is
+   * how the session's memory is described: with Bastion's memory tools only where it has them.
+   */
+  sessionInstructions?: (memory: string) => string;
 }
 
 export interface AcpAgentClientOptions {
@@ -218,6 +222,16 @@ interface SessionModels {
   mode: "unstable" | "config" | null;
   configId: string | null;
   current: string | null;
+  /** The model the agent last said it runs, when it changed it by itself. */
+  announced?: string;
+}
+
+/** The context use an agent reported since its context last fell or changed its measure. */
+interface ContextReadings {
+  /** The highest number of tokens in the context. */
+  highest: number;
+  /** The context window it was read against; another size is another measure. */
+  size: number;
 }
 
 interface ThreadRuntime {
@@ -240,6 +254,11 @@ interface ThreadRuntime {
   oneShotText: string[];
   /** The ids of the tool calls of earlier turns, oldest first; a late update of one is not news. */
   earlierToolCalls: Set<string>;
+  /**
+   * What tells a compaction by the agent, which ACP agents do not announce. Null until a first
+   * reading: every session starts without one, also one that was loaded or replaced.
+   */
+  context: ContextReadings | null;
 }
 
 /**
@@ -305,6 +324,10 @@ export interface AcpGenerateOnceRequest {
 const TEXT_SEPARATOR = "\n\n";
 const LEDGER_HEAD_LENGTH = 256;
 const MAX_EARLIER_TOOL_CALLS = 1_000;
+/** A context that held fewer tokens than this is not taken for a compacted one when it falls. */
+const COMPACTION_MIN_TOKENS = 8_000;
+/** A reading below this part of the highest one is a compaction. */
+const COMPACTION_FALL = 0.6;
 const INSTRUCTIONS_OPEN = "<bastion-instructions>";
 const INSTRUCTIONS_CLOSE = "</bastion-instructions>";
 const ASK_USER_TOOL = "ask_user";
@@ -665,6 +688,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       oneShot: false,
       oneShotText: [],
       earlierToolCalls: new Set(),
+      context: null,
     };
   }
 
@@ -874,7 +898,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       unreachable.length
         ? `Only your workspace (${[config.cwd, ...this.#includeDirectories].join(", ")}) is reachable in this session; ${unreachable.join(", ")} cannot be opened here.`
         : "",
-      this.#profile.sessionInstructions ?? "",
+      this.#profile.sessionInstructions?.(sessionMemory(config)) ?? "",
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -948,6 +972,10 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       model = this.#profile.autoModel.id;
     }
     if (runtime.models.current === model) return;
+    // Another model counts the same context differently. The readings are let go before the
+    // request, for one that comes while it is answered, and again once the model changed.
+    const readings = runtime.context;
+    runtime.context = null;
     try {
       if (runtime.models.mode === "unstable") {
         await this.#requirePeer().request("session/set_model", {
@@ -962,7 +990,11 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
         });
       }
       runtime.models.current = model;
+      runtime.models.announced = undefined;
+      runtime.context = null;
     } catch (error) {
+      // The agent kept its model, so what it had said still counts.
+      runtime.context ??= readings;
       if (error instanceof AcpConnectionClosedError) throw error;
       this.emit("notification", {
         method: "warning",
@@ -1138,6 +1170,19 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       this.#replayUpdate(runtime, update);
       return;
     }
+    // The context can also be compacted, or the model changed, with no turn running.
+    if (kind === "usage_update") {
+      this.#readContextUse(runtime, update);
+      return;
+    }
+    if (kind === "config_option_update") {
+      const model = announcedModel(update);
+      if (model !== null && model !== (runtime.models.announced ?? runtime.models.current)) {
+        runtime.models.announced = model;
+        runtime.context = null;
+      }
+      return;
+    }
     const turn = runtime.activeTurn;
     if (!turn) return;
     switch (kind) {
@@ -1168,10 +1213,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       case "tool_call_update":
         this.#recordSafely(() => this.#followToolCall(runtime, update, true));
         return;
-      case "usage_update":
-        // The session's context use (`used` of `size` tokens) after each model call. It has no
-        // App Server equivalent: thread/tokenUsage/updated would start Bastion's own context
-        // compaction, which the agent does itself, and account usage is the account's quota.
+      case "plan":
+        this.#emitPlan(runtime, turn, update);
         return;
       case "notice": {
         const text =
@@ -1190,6 +1233,59 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
   }
 
   /**
+   * The session's context use (`used` of `size` tokens) after each model call. It is not passed
+   * on: thread/tokenUsage/updated would start Bastion's own context compaction, which the agent
+   * does itself, and account usage is the account's quota. A person's agent's readings only tell
+   * a compaction: the agent announces none, but a context that held much and suddenly holds
+   * little was probably compacted. It is reported in the shape Codex uses, as inferred.
+   */
+  #readContextUse(runtime: ThreadRuntime, update: Record<string, unknown>): void {
+    if (!isPersonAgent(runtime.config)) return;
+    const used = tokenCount(update.used);
+    const size = tokenCount(update.size);
+    if (used === undefined || size === undefined) return;
+    const known = runtime.context;
+    if (!known || known.size !== size) {
+      runtime.context = { highest: used, size };
+      return;
+    }
+    if (known.highest < COMPACTION_MIN_TOKENS || used >= known.highest * COMPACTION_FALL) {
+      known.highest = Math.max(known.highest, used);
+      return;
+    }
+    const usedTokens = known.highest;
+    known.highest = used;
+    const id = randomUUID();
+    this.emit("notification", {
+      method: "item/completed",
+      params: {
+        threadId: runtime.id,
+        turnId: runtime.activeTurn?.id ?? `between:${id}`,
+        item: { type: "contextCompaction", id, usedTokens, postTokens: used, inferred: true },
+      },
+    });
+  }
+
+  /**
+   * The agent's plan, whole each time, as Codex tells its own. Only in a turn of a person's agent,
+   * like its tool calls. An entry without a text or a known status is left out.
+   */
+  #emitPlan(runtime: ThreadRuntime, turn: ActiveTurn, update: Record<string, unknown>): void {
+    if (!isPersonAgent(runtime.config) || !Array.isArray(update.entries)) return;
+    const plan = update.entries.flatMap((entry) => {
+      const step = getString(entry, "content");
+      const status = planStatus(getString(entry, "status"));
+      return step && status ? [{ step, status }] : [];
+    });
+    // Nothing readable in it is not the same as a plan the agent emptied.
+    if (update.entries.length && !plan.length) return;
+    this.emit("notification", {
+      method: "turn/plan/updated",
+      params: { threadId: runtime.id, turnId: turn.id, plan },
+    });
+  }
+
+  /**
    * Follows one of the agent's own tool calls for the agent's memory. The call is reported once
    * the agent says it runs (its input is complete by then) or how it ended, and its result when
    * it ends; a call still waiting when the turn ends is reported then. Only in a turn of a
@@ -1201,8 +1297,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
    */
   #followToolCall(runtime: ThreadRuntime, update: unknown, announced: boolean): void {
     const turn = runtime.activeTurn;
-    const config = runtime.config;
-    if (!turn || config?.toolProfile !== "agent" || config.ephemeral) return;
+    if (!turn || !isPersonAgent(runtime.config)) return;
     const callId = getString(update, "toolCallId") ?? "";
     const known = turn.toolCalls.get(callId);
     if (known?.closed) return;
@@ -1704,6 +1799,41 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     if (!runtime) throw new Error(`Unknown ${this.#profile.label} thread: ${threadId}`);
     return runtime;
   }
+}
+
+/**
+ * A person's agent in its own conversation; not a research child, a workflow step, or a session
+ * loaded only to read its history (which has no config).
+ */
+function isPersonAgent(config: ThreadConfig | null): boolean {
+  return config?.toolProfile === "agent" && !config.ephemeral;
+}
+
+/**
+ * The first sentence about an agent's memory. A research child, a workflow step and an agent
+ * whose memory is off are offered neither namespace, so they are not told of tools they lack.
+ */
+function sessionMemory(config: ThreadConfig): string {
+  const offered = config.dynamicTools.some(
+    (entry) =>
+      isRecord(entry) && (entry.name === "bastion_memory" || entry.name === "bastion_notebook"),
+  );
+  return offered
+    ? "Your memory is this conversation and Bastion's own bastion_memory and bastion_notebook tools."
+    : "Your memory is this conversation.";
+}
+
+/** ACP's plan entry status as Codex writes it; null for one ACP does not define. */
+function planStatus(status: string | null): "pending" | "inProgress" | "completed" | null {
+  if (status === "in_progress") return "inProgress";
+  return status === "pending" || status === "completed" ? status : null;
+}
+
+/** The model a `config_option_update` says the session runs; null when it names none. */
+function announcedModel(update: Record<string, unknown>): string | null {
+  const options = Array.isArray(update.configOptions) ? update.configOptions.filter(isRecord) : [];
+  const option = options.find((entry) => entry.category === "model" && entry.type === "select");
+  return getString(option, "currentValue");
 }
 
 function acpLedgerPath(stateDirectory: string, threadId: string): string {

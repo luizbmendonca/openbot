@@ -19,9 +19,11 @@ import {
 } from "./copilot-client";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
 import {
+  copilotCompaction as compaction,
   copilotEvent as event,
   FakeCopilotSdk as FakeSdk,
   type FakeCopilotSession as FakeSession,
+  copilotModelCall as modelCall,
   copilotToolComplete as toolComplete,
   copilotToolStart as toolStart,
 } from "./testing/copilot-sdk-fake";
@@ -1359,6 +1361,161 @@ describe("CopilotAgentClient generateOnce", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+});
+
+describe("CopilotAgentClient one-shot use", () => {
+  async function generate(end: (session: FakeSession, stop: () => void) => void) {
+    const { client, sdk } = await createHarness();
+    const used: unknown[] = [];
+    const controller = new AbortController();
+    const answer = client.generateOnce({
+      model: "copilot:auto",
+      system: "s",
+      prompt: "p",
+      cwd: "/",
+      signal: controller.signal,
+      onUsage: (usage) => used.push(usage),
+    });
+    await waitFor(() => sdk.sessions[0]?.sent.length === 1);
+    end(sdk.sessions[0] as FakeSession, () => controller.abort());
+    return { used, outcome: await answer.catch((error: Error) => error) };
+  }
+
+  it("tells the sum of the model calls once", async () => {
+    const { used, outcome } = await generate((session) => {
+      session.emit(modelCall(1_000, 7));
+      session.emit(event("assistant.message", { messageId: "m1", content: "ok" }));
+      session.emit(modelCall(500, 3));
+      // A call that says nothing usable changes nothing.
+      session.emit(modelCall("many", Number.NaN));
+      session.emit(event("session.idle", {}));
+    });
+    expect(outcome).toBe("ok");
+    expect(used).toEqual([{ inputTokens: 1_500, outputTokens: 10 }]);
+  });
+
+  it("tells the use of a generation that failed or was stopped after a model call", async () => {
+    const failed = await generate((session) => {
+      session.emit(modelCall(1_000, 7));
+      session.emit(event("session.error", { message: "Rate limited", errorType: "quota" }));
+    });
+    expect(failed.outcome).toMatchObject({ message: "Rate limited" });
+    expect(failed.used).toEqual([{ inputTokens: 1_000, outputTokens: 7 }]);
+    const stopped = await generate((session, stop) => {
+      session.emit(modelCall(1_000, 7));
+      stop();
+    });
+    expect(stopped.outcome).toBeInstanceOf(Error);
+    expect(stopped.used).toEqual([{ inputTokens: 1_000, outputTokens: 7 }]);
+  });
+
+  it("tells nothing when Copilot told nothing", async () => {
+    const { used, outcome } = await generate((session) =>
+      session.emit(event("session.error", { message: "400 bad", errorType: "query" })),
+    );
+    expect(outcome).toMatchObject({ message: "400 bad" });
+    expect(used).toEqual([]);
+  });
+});
+
+describe("CopilotAgentClient compaction", () => {
+  const compactions = (notifications: AppServerNotification[]) =>
+    completedItems(notifications).filter(({ item }) => item.type === "contextCompaction");
+  const send = (client: CopilotAgentClient, threadId: string, id: string) =>
+    client.request("turn/start", {
+      threadId,
+      clientUserMessageId: id,
+      input: [{ type: "text", text: "Go" }],
+    });
+
+  it("reports a successful compaction in its turn, with its numbers and nothing of its summary", async () => {
+    const { client, notifications, threadId, session } = await startedThread();
+    await send(client, threadId, "turn-1");
+    const done = compaction();
+    session().emit(done);
+    expect(compactions(notifications)).toEqual([
+      {
+        threadId,
+        turnId: "turn-1",
+        item: {
+          type: "contextCompaction",
+          id: done.id,
+          usedTokens: 124_454,
+          postTokens: 14_011,
+          trigger: "auto",
+        },
+      },
+    ]);
+    expect(notifications.map(({ method }) => method)).not.toContain("thread/tokenUsage/updated");
+  });
+
+  it("reports one that ends in the background after the turn", async () => {
+    const { client, notifications, threadId, session } = await startedThread();
+    await send(client, threadId, "turn-1");
+    session().emit(event("session.idle", {}));
+    expect(turnStatuses(notifications)).toEqual([["turn-1", "completed"]]);
+    const done = compaction({ trigger: "manual" });
+    session().emit(done);
+    expect(compactions(notifications)).toEqual([
+      {
+        threadId,
+        turnId: `between:${done.id}`,
+        item: expect.objectContaining({ id: done.id, trigger: "manual" }),
+      },
+    ]);
+  });
+
+  it("reports none that failed, none of a sub-agent and none after the client stopped", async () => {
+    const { client, notifications, threadId, session } = await startedThread();
+    await send(client, threadId, "turn-1");
+    session().emit(compaction({ success: false }));
+    session().emit(compaction({ success: "true" }));
+    session().emit(compaction({}, "sub-agent-1"));
+    session().emit({ ...compaction(), data: undefined } as never);
+    session().emit(event("session.compaction_start", { trigger: "threshold" }));
+    const open = session();
+    await client.stop();
+    open.emit(compaction());
+    expect(compactions(notifications)).toEqual([]);
+  });
+
+  it("leaves out numbers that are not numbers and a trigger it does not know", async () => {
+    const { notifications, session } = await startedThread();
+    const done = compaction({
+      preCompactionTokens: "many",
+      postCompactionTokens: Number.POSITIVE_INFINITY,
+      trigger: "a later reason",
+    });
+    session().emit(done);
+    expect(compactions(notifications).map(({ item }) => item)).toEqual([
+      { type: "contextCompaction", id: done.id },
+    ]);
+  });
+
+  it("reports none for a child, a step, a one-off session or a session opened to be read", async () => {
+    const { client, sdk, notifications } = await createHarness();
+    for (const params of [
+      { toolProfile: "research-child" },
+      { toolProfile: "workflow-step" },
+      { ephemeral: true },
+    ]) {
+      await client.request("thread/start", { cwd: "/work", dynamicTools: [], ...params });
+    }
+    await client.request("thread/read", { threadId: "an-old-thread", includeTurns: true });
+    expect(sdk.sessions).toHaveLength(4);
+    for (const session of sdk.sessions) session.emit(compaction());
+    const answer = client.generateOnce({
+      model: "copilot:auto",
+      system: "s",
+      prompt: "p",
+      cwd: "/",
+    });
+    await waitFor(() => sdk.sessions[4]?.sent.length === 1);
+    sdk.sessions[4]?.emit(compaction());
+    sdk.sessions[4]?.emit(event("session.idle", {}));
+    await answer;
+    expect(compactions(notifications)).toEqual([]);
   });
 });
 

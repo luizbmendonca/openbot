@@ -18,6 +18,12 @@ import { APP_NAME } from "../shared/branding";
 import type { AccountUsageLimit } from "../shared/ipc";
 import { providerUpdateCommand, qualifyCopilotModel, unqualifyModel } from "../shared/providers";
 import type { AgentProvider } from "./agent-client";
+import {
+  type OneShotRequest,
+  type OneShotUsage,
+  reportOneShotUsage,
+  tokenCount,
+} from "./agent-setup-drafter";
 import { CodexCliError, type CopilotCliInfo, copilotSpawnEnv } from "./cli";
 import {
   copilotNativeToolCall,
@@ -84,6 +90,8 @@ export interface CopilotGenerateOnceRequest {
   prompt: string;
   cwd: string;
   signal?: AbortSignal;
+  /** Told the sum of the generation's model calls, also when it fails after some of them. */
+  onUsage?: OneShotRequest["onUsage"];
 }
 
 export type CopilotClientFactory = (cli: CopilotCliInfo) => CopilotSdkClient;
@@ -296,6 +304,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
     const sdk = this.#requireSdk();
     const sessionId = randomUUID();
     const texts = new Map<string, string>();
+    let usage: OneShotUsage | null = null;
     let settle: { resolve: () => void; reject: (error: Error) => void } | null = null;
     const answered = new Promise<void>((resolve, reject) => {
       settle = { resolve, reject };
@@ -304,6 +313,11 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
     // is still being created); it is still raised there, so this only silences the early warning.
     answered.catch(() => {});
     const onEvent = (event: SessionEvent) => {
+      // Every model call of the session was spent on this generation, whoever made it.
+      if (event.type === "assistant.usage") {
+        usage = addUsage(usage, event.data);
+        return;
+      }
       if ("agentId" in event && event.agentId) return;
       if (event.type === "assistant.message" && !event.data.parentToolCallId) {
         if (event.data.content) {
@@ -360,6 +374,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         if (request.signal?.aborted) await session.abort().catch(() => undefined);
         await session.disconnect().catch(() => undefined);
       }
+      reportOneShotUsage(request.onUsage, usage);
       await sdk.deleteSession?.(sessionId).catch(() => undefined);
     }
   }
@@ -784,6 +799,9 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       case "session.quota_observation":
         this.#emitUsageChanged();
         return;
+      case "session.compaction_complete":
+        if (event.data?.success === true) this.#emitCompaction(runtime, event);
+        return;
       case "tool.execution_start": {
         const turn = this.#nativeToolTurn(runtime);
         // What a sub-agent or a program calls is an internal of the tool that runs it.
@@ -816,13 +834,42 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
   }
 
   /**
+   * Copilot compacted the context of a person's agent: reported in the shape Codex uses, so that
+   * the agent's memory marks it. It compacts in the background, so this can come after the turn
+   * in which it began. The event's summary and paths stay here.
+   */
+  #emitCompaction(
+    runtime: ThreadRuntime,
+    event: Extract<SessionEvent, { type: "session.compaction_complete" }>,
+  ): void {
+    if (!isPersonAgent(runtime.config)) return;
+    const id = event.id || randomUUID();
+    const usedTokens = tokenCount(event.data.preCompactionTokens);
+    const postTokens = tokenCount(event.data.postCompactionTokens);
+    const trigger = compactionTrigger(event.data.trigger);
+    this.emit("notification", {
+      method: "item/completed",
+      params: {
+        threadId: runtime.id,
+        turnId: runtime.activeTurn?.id ?? `between:${id}`,
+        item: {
+          type: "contextCompaction",
+          id,
+          ...(usedTokens !== undefined ? { usedTokens } : {}),
+          ...(postTokens !== undefined ? { postTokens } : {}),
+          ...(trigger ? { trigger } : {}),
+        },
+      },
+    });
+  }
+
+  /**
    * The turn that Copilot's own tool calls are reported for: only in a person's agent, never in
    * a research child, a workflow step or a session read for its history, and only once the
    * turn's prompt runs, so a late event of an earlier turn is not taken for this one's.
    */
   #nativeToolTurn(runtime: ThreadRuntime): ActiveTurn | null {
-    const config = runtime.config;
-    if (config?.toolProfile !== "agent" || config.ephemeral) return null;
+    if (!isPersonAgent(runtime.config)) return null;
     return runtime.activeTurn?.started ? runtime.activeTurn : null;
   }
 
@@ -1088,6 +1135,43 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
     if (!runtime) throw new Error(`Unknown Copilot thread: ${threadId}`);
     return runtime;
   }
+}
+
+/**
+ * A person's agent in its own conversation; not a research child, a workflow step, a one-off
+ * session or a session opened only to read its history (which has no config).
+ */
+function isPersonAgent(config: ThreadConfig | null): boolean {
+  return config?.toolProfile === "agent" && !config.ephemeral;
+}
+
+/** Everything but the person's own request is automatic; a reason this version does not know is not told. */
+function compactionTrigger(trigger: unknown): "auto" | "manual" | null {
+  switch (trigger) {
+    case "manual":
+      return "manual";
+    case "threshold":
+    case "context_limit_retry":
+    case "memory_pressure":
+    case "model_switch":
+      return "auto";
+    default:
+      return null;
+  }
+}
+
+/** Adds one model call; Copilot counts cached input inside inputTokens. A call without counts adds nothing. */
+function addUsage(
+  total: OneShotUsage | null,
+  call: { inputTokens?: unknown; outputTokens?: unknown } | undefined,
+): OneShotUsage | null {
+  const inputTokens = tokenCount(call?.inputTokens);
+  const outputTokens = tokenCount(call?.outputTokens);
+  if (inputTokens === undefined && outputTokens === undefined) return total;
+  return {
+    inputTokens: (total?.inputTokens ?? 0) + (inputTokens ?? 0),
+    outputTokens: (total?.outputTokens ?? 0) + (outputTokens ?? 0),
+  };
 }
 
 /** Why the Copilot service refused a signed-in account. */

@@ -448,6 +448,82 @@ describe("CodexSetupDrafter", () => {
   });
 });
 
+describe("CodexSetupDrafter use", () => {
+  /** Codex's count for a thread after a model call: this call's, and the thread's total so far. */
+  const counted = (threadId: string, total: unknown, last: unknown = total) => ({
+    method: "thread/tokenUsage/updated",
+    params: { threadId, turnId: "turn-1", tokenUsage: { total, last, modelContextWindow: 1 } },
+  });
+  const tokens = (inputTokens: number, outputTokens: number) => ({
+    totalTokens: inputTokens + outputTokens,
+    inputTokens,
+    cachedInputTokens: 50,
+    outputTokens,
+    reasoningOutputTokens: 1,
+  });
+
+  async function generate(
+    play: (drafter: CodexSetupDrafter, threadId: string, stop: () => void) => void,
+  ) {
+    const client = new FakeCodex();
+    const drafter = new CodexSetupDrafter({ declaredServers: async () => null, cwd: "/tmp" });
+    const controller = new AbortController();
+    client.onTurn = (threadId) => play(drafter, threadId, () => controller.abort());
+    const used: unknown[] = [];
+    const outcome = await drafter
+      .generate(client.asClient(), {
+        ...MODEL,
+        system: AGENT_SETUP_DRAFT_MARKER,
+        prompt: "x",
+        signal: controller.signal,
+        onUsage: (usage) => used.push(usage),
+      })
+      .catch((error: Error) => error);
+    return { used, outcome };
+  }
+  const ended = (threadId: string, status: string) => ({
+    method: "turn/completed",
+    params: { threadId, turn: { id: "turn-1", status } },
+  });
+
+  it("tells the last total of the draft's thread once", async () => {
+    const { used, outcome } = await generate((drafter, threadId) => {
+      expect(drafter.handleNotification(counted(threadId, tokens(100, 5)))).toBe(true);
+      drafter.handleNotification(counted(threadId, tokens(300, 12), tokens(200, 7)));
+      // Neither another thread's count nor one that is no count.
+      expect(drafter.handleNotification(counted("agent-thread", tokens(9_000, 9)))).toBe(false);
+      drafter.handleNotification(counted(threadId, { inputTokens: "1", outputTokens: 2 }));
+      drafter.handleNotification(counted(threadId, null));
+      drafter.handleNotification(ended(threadId, "completed"));
+    });
+    expect(outcome).toBe("");
+    expect(used).toEqual([{ inputTokens: 300, outputTokens: 12 }]);
+  });
+
+  it("tells the use of a draft that failed, was stopped or lost Codex", async () => {
+    const ends: Array<Parameters<typeof generate>[0]> = [
+      (drafter, threadId) => drafter.handleNotification(ended(threadId, "failed")),
+      (_drafter, _threadId, stop) => stop(),
+      (drafter) => drafter.handleClientExit(),
+    ];
+    for (const end of ends) {
+      const { used, outcome } = await generate((drafter, threadId, stop) => {
+        drafter.handleNotification(counted(threadId, tokens(100, 5)));
+        end(drafter, threadId, stop);
+      });
+      expect(outcome).toBeInstanceOf(Error);
+      expect(used).toEqual([{ inputTokens: 100, outputTokens: 5 }]);
+    }
+  });
+
+  it("tells nothing when Codex told nothing", async () => {
+    const { used } = await generate((drafter, threadId) =>
+      drafter.handleNotification(ended(threadId, "completed")),
+    );
+    expect(used).toEqual([]);
+  });
+});
+
 class FakeCodex extends EventEmitter {
   readonly provider = "codex" as const;
   readonly running = true;

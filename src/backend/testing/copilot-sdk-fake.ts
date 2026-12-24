@@ -222,3 +222,35 @@ export function copilotToolComplete(
     ...extra,
   });
 }
+
+/**
+ * Copilot finished compacting the context (`session.compaction_complete`), as runtime 1.0.34 sends
+ * it, without the fields nobody here reads.
+ */
+export function copilotCompaction(
+  data: Record<string, unknown> = {},
+  agentId?: string,
+): SessionEvent {
+  return copilotEvent(
+    "session.compaction_complete",
+    {
+      success: true,
+      preCompactionTokens: 124_454,
+      postCompactionTokens: 14_011,
+      trigger: "threshold",
+      summaryContent: "What was said so far.",
+      ...data,
+    },
+    agentId,
+  );
+}
+
+/** What one model call used (`assistant.usage`); cached input is part of `inputTokens`. */
+export function copilotModelCall(inputTokens: unknown, outputTokens: unknown): SessionEvent {
+  return copilotEvent("assistant.usage", {
+    model: "gpt-5.4",
+    inputTokens,
+    outputTokens,
+    cacheReadTokens: 400,
+  });
+}

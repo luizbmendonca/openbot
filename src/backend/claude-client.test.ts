@@ -567,6 +567,213 @@ describe("ClaudeAgentClient generateOnce", () => {
   });
 });
 
+describe("ClaudeAgentClient one-shot use", () => {
+  async function generate(end: (query: RecordedQuery) => void) {
+    const { client, queries } = await createMultiQueryHarness();
+    const used: unknown[] = [];
+    const answer = client.generateOnce({
+      model: "claude-haiku-4-5",
+      system: "s",
+      prompt: "p",
+      cwd: "/",
+      onUsage: (usage) => {
+        used.push(usage);
+        throw new Error("a listener's own failure");
+      },
+    });
+    await waitFor(() => queries.length === 2);
+    end(queries[1] as RecordedQuery);
+    const outcome = await answer.catch((error: Error) => error);
+    await client.stop();
+    return { used, outcome };
+  }
+  const usage = {
+    input_tokens: 100,
+    cache_creation_input_tokens: 20,
+    cache_read_input_tokens: 3_000,
+    output_tokens: 5,
+  };
+
+  it("tells the result's tokens once, with what the cache held as input", async () => {
+    const { used, outcome } = await generate(({ output }) =>
+      output.push({ ...resultMessage("s", "t1", "ok"), usage } as unknown as SDKMessage),
+    );
+    expect(outcome).toBe("ok");
+    expect(used).toEqual([{ inputTokens: 3_120, outputTokens: 5 }]);
+  });
+
+  it("tells the tokens of a generation that failed", async () => {
+    const { used, outcome } = await generate(({ output }) =>
+      output.push({
+        type: "result",
+        subtype: "error_max_turns",
+        errors: ["Reached max turns"],
+        usage,
+      } as unknown as SDKMessage),
+    );
+    expect(outcome).toMatchObject({ message: "Reached max turns" });
+    expect(used).toEqual([{ inputTokens: 3_120, outputTokens: 5 }]);
+  });
+
+  it("tells nothing when the result counts nothing or no result came", async () => {
+    for (const nothing of [
+      undefined,
+      null,
+      { input_tokens: "100", output_tokens: 5 },
+      { input_tokens: Number.NaN, output_tokens: 5 },
+      // Claude Code's result when the API refused the request.
+      { input_tokens: 0, output_tokens: 0 },
+    ]) {
+      const { used } = await generate(({ output }) =>
+        output.push({
+          ...resultMessage("s", "t1", "ok"),
+          usage: nothing,
+        } as unknown as SDKMessage),
+      );
+      expect(used).toEqual([]);
+    }
+    expect((await generate(({ output }) => output.close())).used).toEqual([]);
+  });
+});
+
+describe("ClaudeAgentClient compaction", () => {
+  const turnId = "33333333-3333-4333-8333-333333333333";
+
+  /** As Claude Code 2.1.357 sends it; `metadata` undefined leaves it out. */
+  function boundary(uuid: string, metadata: unknown, extra: object = {}): SDKMessage {
+    return {
+      type: "system",
+      subtype: "compact_boundary",
+      session_id: "s",
+      uuid,
+      compact_metadata: metadata,
+      ...extra,
+    } as unknown as SDKMessage;
+  }
+  const automatic = {
+    trigger: "auto",
+    pre_tokens: 195_591,
+    post_tokens: 3_428,
+    cumulative_dropped_tokens: 192_163,
+    duration_ms: 19,
+  };
+  const compactions = (notifications: Array<{ method: string; params: unknown }>) =>
+    completedItems(notifications).filter(({ item }) => item.type === "contextCompaction");
+
+  it("reports a manual and an automatic compaction in their turn, with numbers and trigger", async () => {
+    const { client, notifications, output, threadId } = await createHarness();
+    await startTurn(client, threadId, turnId);
+    output.push(boundary("b-1", { trigger: "manual", pre_tokens: 105, post_tokens: 2_704 }));
+    output.push(boundary("b-2", automatic));
+    output.push(resultMessage(threadId, turnId, "Done"));
+    await waitFor(() => turnStatuses(notifications).length === 1);
+    expect(compactions(notifications)).toEqual([
+      {
+        threadId,
+        turnId,
+        item: {
+          type: "contextCompaction",
+          id: "b-1",
+          usedTokens: 105,
+          postTokens: 2_704,
+          trigger: "manual",
+        },
+      },
+      {
+        threadId,
+        turnId,
+        item: {
+          type: "contextCompaction",
+          id: "b-2",
+          usedTokens: 195_591,
+          postTokens: 3_428,
+          trigger: "auto",
+        },
+      },
+    ]);
+    expect(notifications.map(({ method }) => method)).not.toContain("thread/tokenUsage/updated");
+    await client.stop();
+  });
+
+  it("reports a compaction with no turn running", async () => {
+    const { client, notifications, output, threadId } = await createHarness();
+    output.push(boundary("b-1", automatic));
+    await waitFor(() => compactions(notifications).length === 1);
+    expect(compactions(notifications)[0]).toMatchObject({
+      threadId,
+      turnId: "between:b-1",
+      item: { id: "b-1", trigger: "auto" },
+    });
+    await client.stop();
+  });
+
+  it("leaves out numbers that are not numbers and an unknown trigger", async () => {
+    const { client, notifications, output } = await createHarness();
+    output.push(boundary("b-1", undefined));
+    output.push(boundary("b-2", null));
+    output.push(boundary("b-3", { trigger: "other", pre_tokens: "105", post_tokens: Number.NaN }));
+    output.push(boundary("b-4", { trigger: 7, pre_tokens: -1, post_tokens: 12 }));
+    await waitFor(() => compactions(notifications).length === 4);
+    expect(compactions(notifications).map(({ item }) => item)).toEqual([
+      { type: "contextCompaction", id: "b-1" },
+      { type: "contextCompaction", id: "b-2" },
+      { type: "contextCompaction", id: "b-3" },
+      { type: "contextCompaction", id: "b-4", postTokens: 12 },
+    ]);
+    await client.stop();
+  });
+
+  it("reports none for a child, a step, a one-off session or a sub-agent, nor for other system messages", async () => {
+    for (const params of [
+      { toolProfile: "research-child" },
+      { toolProfile: "workflow-step" },
+      { toolProfile: "research-child", ephemeral: true },
+      { ephemeral: true },
+    ]) {
+      const { client, notifications, output, threadId } = await createHarness(params);
+      await startTurn(client, threadId, turnId);
+      output.push(boundary("b-1", automatic));
+      output.push(resultMessage(threadId, turnId, "Done"));
+      await waitFor(() => turnStatuses(notifications).length === 1);
+      expect(compactions(notifications)).toEqual([]);
+      await client.stop();
+    }
+    const { client, notifications, output, threadId } = await createHarness();
+    await startTurn(client, threadId, turnId);
+    output.push(boundary("b-1", automatic, { parent_tool_use_id: "toolu_1" }));
+    output.push({ type: "system", subtype: "status", status: "compacting" } as never);
+    output.push({ type: "system", subtype: "not_known_yet", compact_metadata: automatic } as never);
+    output.push(resultMessage(threadId, turnId, "Done"));
+    await waitFor(() => turnStatuses(notifications).length === 1);
+    expect(compactions(notifications)).toEqual([]);
+    await client.stop();
+  });
+
+  it("reports none of a one-shot generation", async () => {
+    const { client, queries, notifications } = await createMultiQueryHarness();
+    const answer = client.generateOnce({
+      model: "claude-haiku-4-5",
+      system: "s",
+      prompt: "p",
+      cwd: "/",
+    });
+    await waitFor(() => queries.length === 2);
+    queries[1]?.output.push(boundary("b-1", automatic));
+    queries[1]?.output.push(resultMessage("s", "t1", "ok"));
+    expect(await answer).toBe("ok");
+    expect(compactions(notifications)).toEqual([]);
+    await client.stop();
+  });
+
+  it("drops a compaction that comes after the client stopped", async () => {
+    const { client, notifications, output } = await createHarness();
+    const stopped = client.stop();
+    output.push(boundary("b-1", automatic));
+    await stopped;
+    expect(compactions(notifications)).toEqual([]);
+  });
+});
+
 describe("ClaudeAgentClient tool profiles", () => {
   it("gives a research child the agent's tools and settings, the research server and no openbot server", async () => {
     const harness = await createProfileHarness();
