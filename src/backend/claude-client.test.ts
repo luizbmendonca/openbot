@@ -13,6 +13,7 @@ import type {
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isMissingSession } from "./agent-service";
 import { ClaudeAgentClient, RESEARCH_CHILD_DISALLOWED_TOOLS } from "./claude-client";
 import { OPENBOT_RESEARCH_TOOL, RESEARCH_CHILD_DYNAMIC_TOOLS } from "./research-bridge";
 
@@ -599,6 +600,247 @@ describe("ClaudeAgentClient replacing a runtime", () => {
     await client.stop();
   });
 
+  it("keeps nothing of sessions that were lost and replaced", async () => {
+    const lostIds = Array.from(
+      { length: 20 },
+      (_, index) => `77777777-7777-4777-8777-${String(index).padStart(12, "0")}`,
+    );
+    // Every collection that was given one of the ids, whoever owns it.
+    const holders = new Set<Map<unknown, unknown> | Set<unknown>>();
+    const { set } = Map.prototype;
+    const { add } = Set.prototype;
+    const setSpy = vi.spyOn(Map.prototype, "set").mockImplementation(function (
+      this: Map<unknown, unknown>,
+      key,
+      value,
+    ) {
+      if (lostIds.includes(key as string)) add.call(holders, this);
+      return set.call(this, key, value);
+    });
+    const addSpy = vi.spyOn(Set.prototype, "add").mockImplementation(function (
+      this: Set<unknown>,
+      value,
+    ) {
+      if (lostIds.includes(value as string)) add.call(holders, this);
+      return add.call(this, value);
+    });
+    try {
+      const { client, queries, notifications, exits } = await createMultiQueryHarness();
+      for (const id of lostIds) {
+        await client.request("thread/resume", {
+          ...resumeParams(id, "Be concise."),
+          ephemeral: true,
+        });
+        const query = queries.at(-1);
+        await startTurn(client, id, turnA);
+        lose(query, id);
+        await waitFor(() => ofThread(notifications, id, "turn/completed").length > 0);
+        // What the service does next.
+        await client.request("thread/start", { cwd: root, developerInstructions: "x" });
+      }
+      await settled();
+      expect(holders.size).toBeGreaterThan(0);
+      expect(lostIds.filter((id) => [...holders].some((held) => held.has(id)))).toEqual([]);
+      await expect(startTurn(client, lostIds[0] as string, turnB)).rejects.toThrow(
+        "Unknown Claude thread",
+      );
+      expect(exits).toEqual([]);
+      await client.stop();
+    } finally {
+      setSpy.mockRestore();
+      addSpy.mockRestore();
+    }
+  });
+
+  it("gives the turn after a loss that no turn told the last instructions", async () => {
+    const { client, queries, notifications } = await createMultiQueryHarness();
+    await client.request("thread/resume", resumeParams(LOST, "Be concise."));
+    await startTurn(client, LOST, turnA);
+    // They wait for the end of the turn that runs.
+    await client.request("thread/resume", resumeParams(LOST, "New prompt."));
+    queries[1]?.output.push(resultMessage(LOST, turnA, "Done."));
+    lose(queries[1], LOST);
+    await waitFor(() => queries[1]?.closed === true);
+    expect(ofThread(notifications, LOST, "error")).toEqual([]);
+    await startTurn(client, LOST, turnB);
+    expect(queries[2]?.options).toMatchObject({
+      resume: LOST,
+      systemPrompt: { append: "New prompt." },
+    });
+    await client.stop();
+  });
+
+  it("goes on with the new runtime when the lost session is resumed while a turn sets its model", async () => {
+    const { client, queries, notifications, exits } = await createMultiQueryHarness();
+    await client.request("thread/resume", resumeParams(LOST, "Be concise."));
+    const setModel = vi.fn(async () => {
+      lose(queries[1], LOST);
+      await waitFor(() => queries[1]?.closed === true);
+      await client.request("thread/resume", resumeParams(LOST, "Be concise."));
+      throw new Error("ProcessTransport is not ready for writing");
+    });
+    Object.assign(queries[1]?.generator as Query, { setModel });
+    await client.request("turn/start", {
+      threadId: LOST,
+      model: "claude-opus-5",
+      clientUserMessageId: turnA,
+      input: [{ type: "text", text: "Hello" }],
+    });
+    expect(setModel).toHaveBeenCalledTimes(1);
+    expect(queries).toHaveLength(3);
+    lose(queries[2], LOST);
+    await waitFor(() => ofThread(notifications, LOST, "turn/completed").length > 0);
+    expect(ofThread(notifications, LOST, "error")).toEqual([
+      { threadId: LOST, turnId: turnA, message: lostText(LOST) },
+    ]);
+    expect(exits).toEqual([]);
+    await client.stop();
+  });
+
+  it("carries the effort over to the runtime that replaces a lost one, as the model", async () => {
+    const { client, queries } = await createMultiQueryHarness();
+    await client.request("thread/resume", {
+      ...resumeParams(LOST, "Be concise."),
+      effort: "low",
+    });
+    const setMaxThinkingTokens = vi.fn(async () => {
+      lose(queries[1], LOST);
+      await waitFor(() => queries[1]?.closed === true);
+      throw new Error("Query closed before response received");
+    });
+    Object.assign(queries[1]?.generator as Query, { setMaxThinkingTokens });
+    await client.request("turn/start", {
+      threadId: LOST,
+      model: "claude-opus-5",
+      effort: "max",
+      clientUserMessageId: turnA,
+      input: [{ type: "text", text: "Hello" }],
+    });
+    expect(setMaxThinkingTokens).toHaveBeenCalledTimes(1);
+    expect(queries[2]?.options).toMatchObject({
+      resume: LOST,
+      model: "claude-opus-5",
+      effort: "max",
+    });
+    await client.stop();
+  });
+
+  it("refuses a turn whose model a healthy session does not take, once", async () => {
+    const { client, queries, threadId, exits } = await createMultiQueryHarness();
+    // Taken in the end, so that a turn tried again and again ends as a failure of this test.
+    const setModel = vi
+      .fn(async () => undefined)
+      .mockRejectedValueOnce(new Error("Model not available"));
+    Object.assign(queries[0]?.generator as Query, { setModel });
+    const turn = (turnId: string) =>
+      client.request("turn/start", {
+        threadId,
+        model: "claude-opus-5",
+        clientUserMessageId: turnId,
+        input: [{ type: "text", text: "Hello" }],
+      });
+    await expect(turn(turnA)).rejects.toThrow("Model not available");
+    expect(setModel).toHaveBeenCalledTimes(1);
+    await turn(turnB);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.closed).toBe(false);
+    expect(exits).toEqual([]);
+    await client.stop();
+  });
+
+  it("fails only the thread when just the thrown error tells the loss, in the service's words", async () => {
+    const { client, queries, notifications, exits } = await createMultiQueryHarness();
+    await client.request("thread/resume", resumeParams(LOST, "Be concise."));
+    await startTurn(client, LOST, turnA);
+    queries[1]?.output.fail(new Error(`Claude Code returned an error result: ${lostText(LOST)}`));
+    await waitFor(() => ofThread(notifications, LOST, "turn/completed").length > 0);
+    await settled();
+    const errors = ofThread(notifications, LOST, "error");
+    expect(errors).toEqual([
+      {
+        threadId: LOST,
+        turnId: turnA,
+        message: `Claude Code returned an error result: ${lostText(LOST)}`,
+      },
+    ]);
+    expect(isMissingSession("claude", errors[0]?.message, LOST)).toBe(true);
+    expect(ofThread(notifications, LOST, "turn/completed")).toEqual([
+      { threadId: LOST, turn: { id: turnA, status: "failed" } },
+    ]);
+    expect(exits).toEqual([]);
+    expect(client.running).toBe(true);
+    await client.stop();
+  });
+
+  // The adapter forgets a lost thread, so it must take for a loss what the service does: no more,
+  // or the service would send turns to a thread that is gone; and no less.
+  const OTHER = "77777777-7777-4777-8777-777777777778";
+  it.each([
+    ["another failure", "API Error: 500", false],
+    ["the sentence about another session", lostText(OTHER), false],
+    [
+      "a quote about another session",
+      `Error: Command failed: claude --resume ${OTHER}\n${lostText(OTHER)}`,
+      false,
+    ],
+    ["this session's id with more behind it", lostText(`${LOST}-2`), false],
+    ["the sentence in the middle of a line", `The tool said: ${lostText(LOST)}`, false],
+    ["the sentence without an id", "No conversation found with session ID", false],
+    ["the bare words in a longer text", "MCP server: session not found", false],
+    ["this session's sentence", lostText(LOST), true],
+    ["this session's sentence after another error", `Exit code 1\n${lostText(LOST)}`, true],
+    ["the bare words alone", "session not found", true],
+  ])("a turn that fails with %s: lost only if the service says so", async (_name, says, lost) => {
+    const { client, queries, notifications, exits } = await createMultiQueryHarness();
+    await client.request("thread/resume", resumeParams(LOST, "Be concise."));
+    await startTurn(client, LOST, turnA);
+    // The query stays open.
+    queries[1]?.output.push({
+      ...lostResult(LOST),
+      errors: says.split("\n"),
+    } as unknown as SDKMessage);
+    await waitFor(() => ofThread(notifications, LOST, "turn/completed").length > 0);
+    expect(ofThread(notifications, LOST, "error")).toEqual([
+      { threadId: LOST, turnId: turnA, message: says },
+    ]);
+    expect(isMissingSession("claude", says, LOST)).toBe(lost);
+    expect(queries[1]?.closed).toBe(lost);
+    if (!lost) {
+      await startTurn(client, LOST, turnB);
+      expect(queries).toHaveLength(2);
+      queries[1]?.output.push(resultMessage(LOST, turnB, "Done."));
+      await waitFor(() => ofThread(notifications, LOST, "turn/completed").length === 2);
+      expect(ofThread(notifications, LOST, "turn/completed")[1]).toMatchObject({
+        turn: { id: turnB, status: "completed" },
+      });
+    }
+    expect(exits).toEqual([]);
+    await client.stop();
+  });
+
+  it("takes no turn that had already answered for the proof of a loss", async () => {
+    const { client, queries, notifications, exits } = await createMultiQueryHarness();
+    await client.request("thread/resume", resumeParams(LOST, "Be concise."));
+    await startTurn(client, LOST, turnA);
+    queries[1]?.output.push(assistantMessage(LOST, "m1", "Working."));
+    queries[1]?.output.push(lostResult(LOST));
+    await waitFor(() => ofThread(notifications, LOST, "turn/completed").length === 1);
+    expect(queries[1]?.closed).toBe(false);
+
+    // The service keeps such a session and sends the next turn without a resume: also when the
+    // process ended, that turn is taken.
+    await startTurn(client, LOST, turnB);
+    expect(queries).toHaveLength(2);
+    queries[1]?.output.push(assistantMessage(LOST, "m2", "Working."));
+    queries[1]?.output.fail(new Error(lostText(LOST)));
+    await waitFor(() => ofThread(notifications, LOST, "turn/completed").length === 2);
+    await startTurn(client, LOST, turnC);
+    expect(queries).toHaveLength(3);
+    expect(queries[2]?.options).toMatchObject({ resume: LOST });
+    expect(exits).toEqual([]);
+    await client.stop();
+  });
+
   it("still stops the client when a resumed first runtime fails in another way", async () => {
     const { client, queries, notifications, exits } = await createMultiQueryHarness();
     await client.request("thread/resume", resumeParams(LOST, "Be concise."));
@@ -762,6 +1004,29 @@ describe("ClaudeAgentClient one-shot that is no answer", () => {
       message: "Claude could not answer.",
     });
     expect((await generate({ is_error: false })).outcome).toBe("Answer.");
+  });
+
+  it("rejects when no result came, whatever was said before", async () => {
+    for (const before of [["API Error: 500"], ["Half an", "answer"], []]) {
+      const { client, queries, exits } = await createMultiQueryHarness();
+      const outcome = client
+        .generateOnce({ model: "claude-haiku-4-5", system: "s", prompt: "p", cwd: "/" })
+        .catch((error: Error) => error);
+      await waitFor(() => queries.length === 2);
+      for (const [index, text] of before.entries()) {
+        queries[1]?.output.push(assistantMessage("s", `m${index}`, text));
+      }
+      queries[1]?.output.close();
+      expect(await outcome).toBeInstanceOf(Error);
+      expect(await outcome).toMatchObject({ message: "Claude could not answer." });
+      expect(queries[1]?.closed).toBe(true);
+      expect(exits).toEqual([]);
+      await client.stop();
+    }
+  });
+
+  it("returns an empty answer that is a success as it is", async () => {
+    expect((await generate({ is_error: false, result: "" })).outcome).toBe("");
   });
 
   it("rejects an answer that comes after the abort, and still tells its use", async () => {

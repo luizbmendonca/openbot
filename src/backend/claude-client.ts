@@ -138,6 +138,8 @@ interface ActiveTurn {
    * be its notice; a refused request takes back only itself.
    */
   stopRequests: number;
+  /** Claude Code sent something of the turn's own: it has the session, or had it. */
+  worked?: boolean;
 }
 
 /** How Claude Code marks its notice for a tool that a stop cut short or kept from running. */
@@ -193,8 +195,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   readonly #createQuery: QueryFactory;
   readonly #threads = new Map<string, ThreadRuntime>();
   /**
-   * Threads whose restarted runtime failed, or whose session Claude Code does not have; the next
-   * turn resumes them with this config.
+   * Threads whose restarted runtime failed, or whose session Claude Code does not have and no turn
+   * has told yet; the next turn resumes them with this config.
    */
   readonly #failedThreads = new Map<string, ThreadConfig>();
   readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
@@ -419,7 +421,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         }
       }
       if (abortController.signal.aborted) throw new Error("Claude generation was stopped.");
-      return texts.join(TEXT_SEPARATOR);
+      // No result came: what was gathered may be half an answer, or the text of an error.
+      throw new Error("Claude could not answer.");
     } finally {
       request.signal?.removeEventListener("abort", abort);
       claudeQuery.close();
@@ -557,7 +560,11 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         // The session turned out to be lost meanwhile: its next runtime starts with these settings
         // and the turn fails there, as that of any lost session does.
         const lost = runtime.closing ? this.#failedThreads.get(threadId) : undefined;
-        if (!lost) throw error;
+        if (!lost) {
+          // Resumed again, or replaced, before this was seen: the turn goes to the new runtime.
+          if (runtime.closing && this.#threads.has(threadId)) continue;
+          throw error;
+        }
         lost.model = getString(params, "model") ?? lost.model;
         lost.effort = getString(params, "effort") ?? lost.effort;
         continue;
@@ -622,7 +629,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       else this.#fail(error);
     } catch (error) {
       if (!this.#running || runtime.closing) return;
-      if (isMissingSession(error)) {
+      if (isMissingSession(error, runtime.id)) {
         this.#loseThread(runtime, error);
         return;
       }
@@ -657,16 +664,24 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
    * Claude Code does not have the session this runtime was to resume: it says so before any model
    * call, then its process ends. Only this thread fails, and the person is told once: by the turn
    * that needed the session. With no turn running nothing is said yet; the next one resumes the
-   * session again and fails the same way.
+   * session again and fails the same way, so the thread's settings are kept for it. Once a turn
+   * told the loss nothing is kept: the service gives the session up, and only a resume, which
+   * brings its own settings, could name it again. The service keeps a session whose turn had
+   * already done something, so its settings stay too.
    */
   #loseThread(runtime: ThreadRuntime, error: unknown): void {
     this.#closeRuntime(runtime);
-    // Before the turn's end is told: a resume or a turn that answers it gets a new runtime.
+    // Before the turn's end is told: a resume that answers it gets a new runtime.
     if (this.#threads.get(runtime.id) === runtime) {
       this.#threads.delete(runtime.id);
-      this.#failedThreads.set(runtime.id, runtime.config);
+      if (!runtime.activeTurn || runtime.activeTurn.worked) {
+        this.#failedThreads.set(runtime.id, runtime.pendingConfig ?? runtime.config);
+      } else {
+        this.#toolProfiles.delete(runtime.id);
+        this.#ephemeralThreads.delete(runtime.id);
+      }
     }
-    this.#completeTurn(runtime, "failed", error);
+    this.#completeTurn(runtime, "failed", errorMessage(error));
   }
 
   #fail(error: Error): void {
@@ -676,6 +691,12 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   }
 
   #handleMessage(runtime: ThreadRuntime, message: SDKMessage): void {
+    if (
+      runtime.activeTurn &&
+      (message.type === "stream_event" || message.type === "assistant" || message.type === "user")
+    ) {
+      runtime.activeTurn.worked = true;
+    }
     if (message.type === "stream_event" && message.parent_tool_use_id === null) {
       const event = message.event as unknown;
       const delta = isRecord(event) ? event.delta : null;
@@ -750,7 +771,12 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         : "failed";
     if (status === "completed") runtime.restarted = false;
     const error = "errors" in message ? message.errors.join("\n") : null;
-    if (status === "failed" && !runtime.closing && isMissingSession(error)) {
+    if (
+      status === "failed" &&
+      !runtime.closing &&
+      !turn?.worked &&
+      isMissingSession(error, runtime.id)
+    ) {
       this.#loseThread(runtime, error);
       return;
     }
@@ -1410,9 +1436,24 @@ function readInputText(params: unknown): string {
     .join("\n");
 }
 
-/** Claude Code was asked to resume a session it does not have: how it says so, alone or quoted. */
-function isMissingSession(error: unknown): boolean {
-  return /\bNo conversation found with session ID\b/i.test(String(error));
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Claude Code was asked to resume the session `threadId` and does not have it. The same texts as
+ * the service's own `isMissingSession` takes for Claude: were this one wider, the adapter would
+ * forget a thread that the service still sends turns to.
+ */
+function isMissingSession(error: unknown, threadId: string): boolean {
+  const message = errorMessage(error);
+  const id = `${threadId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`;
+  return (
+    new RegExp(
+      `^(?:Claude Code returned an error result: )?No conversation found with session ID: ${id}`,
+      "m",
+    ).test(message) || message === "session not found"
+  );
 }
 
 /** The tokens of a one-shot's result; Claude counts what the cache held apart from the input. */
