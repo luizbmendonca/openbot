@@ -252,9 +252,18 @@ describe("runs for labels", () => {
     expect((await usable()).limitReached).toBe(false);
   });
 
-  it("take nothing of what notes left of the day, and that is the day's limit", async () => {
+  it("do not end the day when what is left of it is too little for them: notes that fit go on", async () => {
     await store.settle(await begun(1), cost(95_000));
+    // Well within their share, and one token more than the day has left.
     expect(await store.reserve(labels(5_001, { provider: "claude" }))).toEqual({
+      ok: false,
+      reason: "share",
+    });
+    expect((await usable()).limitReached).toBe(false);
+    await store.settle(await begun(5_000, { provider: "claude" }), cost(1_000));
+    expect(await usable()).toMatchObject({ limitReached: false, usedTokens: 96_000 });
+    // Only notes that do not fit end it.
+    expect(await store.reserve(request(4_001, { provider: "claude" }))).toEqual({
       ok: false,
       reason: "limit",
     });

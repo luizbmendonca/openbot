@@ -283,12 +283,16 @@ export async function startCopilotRoutine(
   return deliveryId;
 }
 
-/** Waits until `check` holds. `what` says, when it never does, what was waited for. */
+/**
+ * Waits until `check` holds. `what` says, when it never does, what was waited for. `limitMs` is for
+ * a test in which it may never hold: elsewhere a longer wait only delays a failure.
+ */
 export async function waitFor(
   check: () => boolean | undefined | Promise<boolean | undefined>,
   what: () => string = () => "the fake App Server",
+  limitMs = 10_000,
 ): Promise<void> {
-  const deadline = Date.now() + 3_000;
+  const deadline = Date.now() + limitMs;
   while (Date.now() < deadline) {
     if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));

@@ -4401,6 +4401,32 @@ describe("MemoryUpkeep and the labels of jobs", () => {
     };
     return { go: () => go() };
   };
+  /** A run of today that is over, with what it cost: for notes, unless it says labels. */
+  const pay = async (tokens: number, provider: "codex" | "copilot", kind?: "labels") => {
+    const paid = await work.reserve({
+      botId: "x",
+      provider,
+      model: "m",
+      estimate: tokens,
+      ...(kind ? { work: kind } : {}),
+    });
+    if (!paid.ok) throw new Error(paid.reason);
+    await work.settle(paid.id, {
+      outcome: "nothing",
+      inputTokens: tokens,
+      outputTokens: 0,
+      estimated: false,
+      accepted: 0,
+      discarded: 0,
+    });
+  };
+  /** Of 50,000 tokens 6,500 are left: on Codex labels need 8,000 now, and notes 1,000. */
+  const nearlySpent = async () => {
+    await work.updateSettings({ dailyLimitTokens: 50_000 });
+    await pay(1_000, "codex");
+    await pay(8_000, "codex", "labels");
+    await pay(34_500, "copilot");
+  };
   const askedForLabels = (times = 1) =>
     vi.waitFor(() => expect(kinds().filter((kind) => kind === "labels")).toHaveLength(times), {
       timeout: 4_000,
@@ -4659,6 +4685,163 @@ describe("MemoryUpkeep and the labels of jobs", () => {
     await upkeep.update({ dailyLimitTokens: 200_000 });
     await look();
     expect(kinds()).toEqual(["labels"]);
+  });
+
+  it.each([
+    ["with a job whose label does not fit in what is left of the day", true],
+    ["with no job", false],
+  ])("never keep another agent's notes that fit from being made: %s", async (_, isDue) => {
+    await nearlySpent();
+    if (isDue) await turn("Resumo", { routine: true });
+    later(61);
+    await look();
+    expect(asked).toEqual([]);
+    expect(await work.read()).toMatchObject({ usedTokens: 43_500, limitReached: false });
+    await turn("Anote: o teto é 100", { botId: "scout", steps: 0 });
+    later(6);
+    await look();
+    expect(kinds()).toEqual(["notes"]);
+    expect(await work.read()).toMatchObject({ usedTokens: 44_500, limitReached: false });
+    expect(await waiting()).toEqual(isDue ? ["chief"] : []);
+  });
+
+  it("that do not fit in the day are passed over in the same look, also for the agent's own notes", async () => {
+    await nearlySpent();
+    await turn("Resumo", { routine: true });
+    await turn("Anote: o teto é 100", { botId: "scout", steps: 0 });
+    later(61);
+    await look();
+    expect(observed.map((run) => [run.botId, run.work])).toEqual([["scout", "notes"]]);
+    await turn("Anote: o prazo é sexta", { steps: 0 });
+    later(6);
+    await look();
+    expect(observed.map((run) => [run.botId, run.work])).toEqual([
+      ["scout", "notes"],
+      ["chief", "notes"],
+    ]);
+    expect(await work.read()).toMatchObject({ limitReached: false, waiting: ["chief"] });
+  });
+
+  it.each<[string, () => unknown]>([
+    ["a higher limit", () => upkeep.update({ dailyLimitTokens: 200_000 })],
+    ["a new day", () => later(12 * 60)],
+    ["another provider", () => providers.set("chief", "claude")],
+  ])("that do not fit in the day wait, unread, for %s", async (_, change) => {
+    await nearlySpent();
+    await turn("Resumo", { routine: true });
+    later(61);
+    await look();
+    touched = [];
+    later(61);
+    await look(2);
+    expect(touched).toEqual([]);
+    expect(asked).toEqual([]);
+    await change();
+    await look();
+    expect(kinds()).toEqual(["labels"]);
+    expect((await heads())[0]?.label?.title).toBe("Relatório de vendas");
+  });
+
+  it("have a share for each provider, so a switch to another asks at once", async () => {
+    await work.updateSettings({ dailyLimitTokens: 50_000 });
+    await pay(15_000, "codex", "labels");
+    await turn("Resumo", { routine: true });
+    later(61);
+    await look(2);
+    expect(asked).toEqual([]);
+    providers.set("chief", "claude");
+    await look();
+    expect(observed).toMatchObject([{ work: "labels", provider: "claude", accepted: 1 }]);
+  });
+
+  it("are told as stored only when they were written", async () => {
+    const taken = await turn("Resumo", { routine: true });
+    const model = held();
+    const running = upkeep.run("chief");
+    await askedForLabels();
+    // Labelled by somebody else while the model answers.
+    const registro = await store.registro("chief");
+    const label = {
+      title: "De outro",
+      family: "outra",
+      familyKey: "outra",
+      keywords: ["x"],
+      verdict: "no_answer" as const,
+      sources: [],
+      saidTo: 0,
+      relabelled: false,
+      labelledAt: clock,
+      runId: "other",
+    };
+    await registro.changeLabels([taken], () => ({
+      value: null,
+      writes: [{ type: "label", id: taken, label }],
+    }));
+    model.go();
+    expect(await running).toMatchObject([
+      { work: "labels", outcome: "nothing", code: null, accepted: 0, labels: [], refused: [] },
+    ]);
+    expect(observed).toMatchObject([{ accepted: 0, labels: [] }]);
+    expect(await work.read()).toMatchObject({ runs: [{ outcome: "nothing", accepted: 0 }] });
+    expect((await heads())[0]?.label?.title).toBe("De outro");
+  });
+
+  it("are not asked for, and no job is read, when the notebook cannot be used", async () => {
+    await turn("Resumo", { routine: true });
+    vi.spyOn(await store.registro("chief"), "notebookProblem").mockResolvedValue("corrupt");
+    const codes: unknown[] = [];
+    touched = [];
+    expect(await upkeep.run("chief", { ended: (code) => codes.push(code) })).toEqual([]);
+    expect(codes).toEqual(["notebook_unavailable"]);
+    expect(asked).toEqual([]);
+    expect(touched).toEqual([]);
+  });
+
+  it("do not keep failed notes waiting for their hour, nor wait for the half hour of those", async () => {
+    await turn("Um");
+    note = async () => {
+      throw new Error("not now");
+    };
+    later(6);
+    await look();
+    expect(kinds()).toEqual(["notes"]);
+    // The notes may be tried again at 36 minutes, the job is due at 60.
+    later(29);
+    await look();
+    expect(kinds()).toEqual(["notes"]);
+    later(1);
+    await look();
+    expect(kinds()).toEqual(["notes", "notes"]);
+    // Now at 66 and at 60.
+    later(23);
+    await look();
+    expect(kinds()).toHaveLength(2);
+    later(1);
+    await look();
+    expect(kinds()).toEqual(["notes", "notes", "labels"]);
+  });
+
+  it("and notes that failed are left alone for half an hour, also when something new is said", async () => {
+    await turn("Um");
+    note = async () => {
+      throw new Error("not now");
+    };
+    later(6);
+    await look();
+    await turn("Mais", { steps: 0 });
+    touched = [];
+    later(6);
+    await look(2);
+    expect(kinds()).toEqual(["notes"]);
+    expect(touched).toEqual([]);
+    note = nothing;
+    later(24);
+    await look();
+    expect(kinds()).toEqual(["notes", "notes"]);
+    // The same request again; what was said since goes in the next one.
+    await look();
+    expect(kinds()).toEqual(["notes", "notes", "notes"]);
+    expect(asked[2]?.prompt).toContain("Mais");
   });
 
   it("are cut off by a message, and nothing is written, not even a try", async () => {

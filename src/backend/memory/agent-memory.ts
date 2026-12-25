@@ -3156,7 +3156,7 @@ export class MemoryUpkeep {
       if (this.#options.target(botId)) this.#waiting.add(botId);
       else await this.#store.forget(botId);
     }
-    // The last run asked for did not fit in today: the next one is tomorrow's.
+    // The last notes asked for did not fit in today: the next run is tomorrow's.
     if (view.limitReached) return;
     for (const botId of [...this.#waiting]) {
       if (this.#stopped) return;
@@ -3552,10 +3552,13 @@ async function askForLabels(
     });
     const stored = await storeLabels(registro, reading.changes, { now, stillIdle, runId });
     if (stored === "stopped") throw new MemoryWorkStopped();
+    const written = stored === "write_failed" ? [] : stored;
     result.code = stored === "write_failed" ? stored : reading.code;
     if (result.code) result.outcome = "failed";
     else {
-      const { labels, refused } = reading;
+      const { refused } = reading;
+      // Only what is in the record now: a job labelled by another meanwhile keeps that label.
+      const labels = reading.labels.filter(({ job }) => written.includes(job));
       result.outcome = labels.length ? "done" : "nothing";
       result.labels = labels;
       result.refused = refused;

@@ -143,17 +143,26 @@ async function onRecord<T>(botId: string, read: (registro: Registro) => Promise<
   }
 }
 const notesOf = (botId = "chief") => onRecord(botId, (registro) => registro.notes());
-async function idOf(text: string, botId = "chief"): Promise<number> {
+async function idOf(text: string, botId = "chief", limitMs?: number): Promise<number> {
   let found: MemoryEvent | undefined;
-  await waitFor(async () => {
-    found = (await bench.record(botId)).find((event) => event.text.includes(text));
-    return found !== undefined;
-  });
+  await waitFor(
+    async () => {
+      found = (await bench.record(botId)).find((event) => event.text.includes(text));
+      return found !== undefined;
+    },
+    undefined,
+    limitMs,
+  );
   return (found as MemoryEvent).id;
 }
 /** An answer that adds one decision, resting on the whole message that holds `quote`. */
-async function adding(quote = SAID, text = NOTED, botId = "chief"): Promise<string> {
-  const source = await idOf(quote, botId);
+async function adding(
+  quote = SAID,
+  text = NOTED,
+  botId = "chief",
+  limitMs?: number,
+): Promise<string> {
+  const source = await idOf(quote, botId, limitMs);
   return JSON.stringify({
     operations: [{ op: "add", kind: "decision", text, source_id: source, quote }],
   });
@@ -209,7 +218,9 @@ async function working(provider: MemoryProvider, more?: AgentServiceOptions): Pr
 }
 /** The model answers now, whether anybody still listens or not. */
 async function released(provider: MemoryProvider): Promise<void> {
-  await provider.work({ answer: await adding().catch(() => ""), usage: USAGE });
+  // An agent that was deleted has no record: the wait for its entry gives up.
+  const answer = await adding(SAID, NOTED, "chief", 3_000).catch(() => "");
+  await provider.work({ answer, usage: USAGE });
   await pause(80);
 }
 
@@ -1240,13 +1251,22 @@ describe("the day's budget", () => {
     later(10);
     await released(provider);
     await waitFor(async () => (await notesOf()).length === 1);
+    // The run is written down before the agent is said to be free, and only then told of.
+    await waitFor(async () => (await quiet(bastion)).working === null);
     expect(await file()).toMatchObject({ day: "2026-12-25", runs: [{ outcome: "done" }] });
     expect(await quiet(bastion)).toMatchObject({ usedTokens: 1_560, working: null });
+    await waitFor(() => upkeepEvents(bastion) > before);
     expect(upkeepEvents(bastion)).toBeGreaterThan(before);
-    await pause();
+    // What tells of a change reads the file first, in the order of asking: a reading asked for
+    // after the run was over ends after the last of it was told.
+    await quiet(bastion);
     const told = upkeepEvents(bastion);
     later(DAY);
-    await look();
+    // The look that made the note may not be over yet, and a new one waits for it.
+    await waitFor(async () => {
+      await look();
+      return upkeepEvents(bastion) > told;
+    });
     expect(upkeepEvents(bastion)).toBe(told + 1);
     await look(2);
     expect(upkeepEvents(bastion)).toBe(told + 1);
@@ -1396,6 +1416,10 @@ describe("a run that fails", () => {
     later(10);
     await expectNoCall(provider);
     const failures = () => logged.filter((line) => line.startsWith("Memory upkeep"));
+    await waitFor(async () => {
+      await look();
+      return failures().length > 0;
+    });
     expect(failures()).toEqual(["Memory upkeep failed (record_unavailable)."]);
     expect((await file()).waiting).toEqual(["chief"]);
     broken = false;

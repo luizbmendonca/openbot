@@ -109,15 +109,19 @@ interface UsableView {
   usedTokens: number;
   /** Some of `usedTokens` is an estimate. */
   estimated: boolean;
-  /** The last run asked for did not fit in what is left of today. Not kept across a restart. */
+  /**
+   * The last request for notes did not fit in what is left of today; one for labels never says so.
+   * Not kept across a restart.
+   */
   limitReached: boolean;
 }
 
 export type MemoryWorkReservation =
   | { ok: true; id: string }
   /**
-   * `off`: switched off. `limit`: does not fit today. `share`: does not fit in what this kind of
-   * work may take of the day; other work may still. `busy`: another run is under way.
+   * `off`: switched off. `limit`: notes that do not fit today. `share`: labels that do not fit in
+   * what they may take of the day, or in what is left of it; notes may still. `busy`: another run is
+   * under way.
    */
   | { ok: false; reason: "off" | "limit" | "share" | "busy" | "unusable" };
 
@@ -139,7 +143,7 @@ interface SharedFile {
   queue: Promise<unknown>;
   /** Runs under way in this process. Any other `running` row was cut by a crash. */
   live: Set<string>;
-  /** The day on which a run did not fit. */
+  /** The day on which a run for notes did not fit. */
   limitDay: string | null;
   /** The last write of the file failed: no run can be written down, so none can start. */
   unwritten: boolean;
@@ -236,7 +240,8 @@ export class MemoryWorkStore {
    * Writes a run down as begun, with what it may cost as already spent: `estimate`, or what the
    * last run on the same provider that cost something cost today when that is more: one of the same
    * work, or else of any. `share` is how much of the day, from 0 to 1, all runs of this work may
-   * take together. Without an `ok` nothing may be sent. Never rejects.
+   * take together. Only notes that do not fit end the day's upkeep. Without an `ok` nothing may be
+   * sent. Never rejects.
    */
   async reserve(run: {
     botId: string;
@@ -267,8 +272,9 @@ export class MemoryWorkStore {
           // Before the day's limit, and without a word of it: notes may still fit.
           refused = "share";
         } else if (!(needed <= dailyLimitTokens - usedBy(state.runs))) {
-          refused = "limit";
-          this.#shared.limitDay = state.day;
+          // Labels need more than short notes do: what is too little for them may do for those.
+          refused = run.work === "labels" ? "share" : "limit";
+          if (refused === "limit") this.#shared.limitDay = state.day;
         }
         if (refused) return false;
         state.runs.push({

@@ -204,7 +204,7 @@ const store = (changes: Parameters<typeof storeLabels>[1], runId = "run-1") =>
 async function labelled(id: number, fields: object = {}): Promise<void> {
   const reading = await readLabels(registro, await request(), answered(label(-id, fields)));
   expect(reading.refused.filter((one) => one.job === id)).toEqual([]);
-  expect(await store({ labels: reading.changes.labels, tries: [] })).toBe("stored");
+  expect(await store({ labels: reading.changes.labels, tries: [] })).toEqual([id]);
 }
 
 /** The example of the map, with the ids it has there. */
@@ -433,7 +433,7 @@ describe("what is never sent", () => {
     expect(prompt).not.toContain("Monte o relatório");
     expect(Math.min(...entryIds)).toBe(next);
     expect(withheld.tries).toEqual([{ job: 1, code: "said_while_off" }]);
-    expect(await store(withheld)).toBe("stored");
+    expect(await store(withheld)).toEqual([]);
     expect((await headOf(1)).tries).toMatchObject({ count: 3, code: "said_while_off" });
     // Whatever she says next, and after a restart.
     at += DAY;
@@ -1405,7 +1405,7 @@ describe("what is stored", () => {
       ...verdict("corrected", [807, "faltou a coluna de variação"], [811, "perfeito, obrigada"]),
       keywords: ["faturamento", "loja"],
     });
-    expect(await store(reading.changes)).toBe("stored");
+    expect(await store(reading.changes)).toEqual([id]);
     const [after] = await registro.processes([id]);
     expect(after).toEqual({
       ...before[0],
@@ -1509,7 +1509,7 @@ describe("what is stored", () => {
     await say("quanto é 2+2?");
     await build();
     const { changes } = await check(id, {});
-    expect(await store(changes)).toBe("stored");
+    expect(await store(changes)).toEqual([id]);
     expect((await headOf(id)).label).toMatchObject({ verdict: "no_answer", relabelled: true });
     const said = await say("faltou o total");
     await build();
@@ -1520,7 +1520,7 @@ describe("what is stored", () => {
       verdict: "corrected" as const,
       sources: [{ eventId: said, quote: "faltou o total" }],
     };
-    expect(await store({ labels: [late], tries: [] } as never)).toBe("stored");
+    expect(await store({ labels: [late], tries: [] } as never)).toEqual([]);
     expect((await headOf(id)).label).toMatchObject({ verdict: "no_answer", sources: [] });
   });
 
@@ -1567,6 +1567,23 @@ describe("what is stored", () => {
     expect(await headOf(other)).toMatchObject({ tries: null, label: { verdict: "no_answer" } });
   });
 
+  it("tells which labels were written, without one that came too late or a job without one", async () => {
+    const taken = await job("Monte o relatório");
+    const free = await job("Escreva a ata");
+    const bare = await job("Traduza o contrato");
+    await build();
+    const { changes } = await readLabels(
+      registro,
+      await request(),
+      answered(label(-taken), label(-free)),
+    );
+    expect(changes.tries).toEqual([{ job: bare, code: "not_labelled" }]);
+    await labelled(taken, { title: "De outro" });
+    expect(await store(changes)).toEqual([free]);
+    expect((await headOf(taken)).label?.title).toBe("De outro");
+    expect(await headOf(bare)).toMatchObject({ label: null, tries: { count: 1 } });
+  });
+
   it("is nothing when the agent is needed, and that is no try", async () => {
     const id = await job("Monte o relatório");
     await build();
@@ -1608,7 +1625,7 @@ describe("what is stored", () => {
     expect(await storeLabels(record, changes, options)).toBe("write_failed");
     expect((await due({}, record)).jobs).toEqual([]);
     broken = false;
-    expect(await storeLabels(record, changes, options)).toBe("stored");
+    expect(await storeLabels(record, changes, options)).toEqual([id]);
     expect(await headOf(id)).toMatchObject({ tries: null, label: { title: expect.any(String) } });
     // What was remembered went with the write: said something new, it has all its tries.
     await say("faltou o total");

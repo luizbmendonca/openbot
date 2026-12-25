@@ -505,6 +505,24 @@ it("labels stop at their share of the day while notes go on, and the limit is no
   });
 });
 
+it("jobs remembered before are not asked about once the memories of jobs are off", async () => {
+  const provider = await bench.provider("claude");
+  let { bastion, job } = await worked(provider);
+  await bastion.agents.stop();
+  bastion = await start(provider, { memory: { processes: false } });
+  await provider.work({ labels: { answer: labelling(label(job.number)) } });
+  later(120);
+  await waitFor(async () => {
+    await look();
+    return observed.length > 0;
+  });
+  // Nothing more comes: the pause of these looks is before a check that nothing did.
+  await look(3);
+  expect(await bastion.agents.runUpkeep("chief")).toEqual([]);
+  expect(observed.map((run) => run.work)).toEqual(["notes"]);
+  expect(await labelRequests(provider)).toEqual([]);
+});
+
 it("without the memories of jobs no label is ever asked for, and notes are made as before", async () => {
   const provider = await bench.provider("claude");
   const bastion = await start(provider, { memory: { processes: false } });

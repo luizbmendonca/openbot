@@ -18,7 +18,13 @@ import type { MemoryEvent, MemoryEventPart } from "./events";
 import { holdsQuote, type NoteQuestionEntry, normalizeQuote, parseNoteId } from "./notebook";
 import { clippedText, noteOneLine } from "./notebook-block";
 import { familyKeyOf, groupsOf } from "./process-groups";
-import { isFailedResult, isProcessStep, isPromptEntry, resultFinder } from "./process-jobs";
+import {
+  isFailedResult,
+  isProcessStep,
+  isPromptEntry,
+  resultFinder,
+  sentBeforeEnd,
+} from "./process-jobs";
 import type {
   ProcessEnded,
   ProcessHead,
@@ -409,14 +415,6 @@ async function partsOf(
     parts.push(...(await registro.eventParts(some, { headChars, tailChars: 0 })));
   }
   return parts;
-}
-
-/**
- * Whether the person sent this before the job ended, so without seeing its result: a message queued
- * while the agent worked is recorded after the answer. One without a time of its own is not told.
- */
-function sentBeforeEnd({ meta }: MemoryEventPart, endedAt: number): boolean {
-  return typeof meta.sentAt === "number" && meta.sentAt < endedAt;
 }
 
 /** The lines of a job, or why it is never sent. */
@@ -902,20 +900,21 @@ export interface StoreLabelsOptions {
 }
 
 /**
- * Writes labels and tries in one transaction, or nothing. Never a body. Never rejects.
- * `write_failed`: a try for each of these jobs is remembered until Bastion closes.
+ * Writes labels and tries in one transaction, or nothing. Never a body. Never rejects. Gives the
+ * jobs whose label it wrote: one that got a label since it was sent keeps that one, and is not
+ * among them. `write_failed`: a try for each of these jobs is remembered until Bastion closes.
  */
 export async function storeLabels(
   registro: LabelRegistro,
   { labels, tries }: LabelChanges,
   { now, stillIdle = () => true, runId = null }: StoreLabelsOptions,
-): Promise<"stored" | "stopped" | "write_failed"> {
+): Promise<number[] | "stopped" | "write_failed"> {
   const ids = [...new Set([...labels, ...tries].map(({ job }) => job))];
-  if (!ids.length) return "stored";
+  if (!ids.length) return [];
   const remembered = triesInMemory.get(registro) ?? new Map<number, ProcessTries>();
   let needed = false;
   try {
-    await registro.changeLabels(ids, (stored) => {
+    const labelled = await registro.changeLabels(ids, (stored) => {
       // The last moment: the write follows with nothing in between. What is thrown in here
       // travels on as a cause, so it says nothing.
       needed = !asked(stillIdle);
@@ -923,21 +922,23 @@ export async function storeLabels(
       const at = now();
       const heads = new Map(stored.map((head) => [head.id, withTries(registro, head)]));
       const writes: ProcessLabelWrite[] = [];
+      const written: number[] = [];
       for (const checked of labels) {
         const head = heads.get(checked.job);
         const label = head && labelFrom(checked, head, at, runId);
         if (!label) continue;
         writes.push({ type: "label", id: head.id, label });
         writes.push({ type: "tries", id: head.id, tries: null });
+        written.push(head.id);
       }
       for (const { job, code } of tries) {
         const head = heads.get(job);
         if (head) writes.push({ type: "tries", id: job, tries: oneMore(head.tries, code, at) });
       }
-      return { value: null, writes };
+      return { value: written, writes };
     });
     for (const id of ids) remembered.delete(id);
-    return "stored";
+    return labelled;
   } catch {
     if (needed) return "stopped";
     const codes = new Map(tries.map(({ job, code }) => [job, code]));
