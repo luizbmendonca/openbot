@@ -10,8 +10,18 @@ export type ProcessEnded = "finished" | "failed" | "interrupted" | "no_answer";
 /** What the person said of a job's result: a label, checked against her own words. */
 export type ProcessVerdict = "accepted" | "corrected" | "refused" | "no_answer";
 
-/** What an entry was to the job it is a source of. */
-export type ProcessSourceRole = "request" | "before" | "step" | "said" | "result" | "after";
+/**
+ * What an entry was to the job it is a source of. `other_job` is what was asked, or said, for a job
+ * just before or after this one: the body tells of it, but a search must not find this job by it.
+ */
+export type ProcessSourceRole =
+  | "request"
+  | "before"
+  | "step"
+  | "said"
+  | "result"
+  | "after"
+  | "other_job";
 
 export interface ProcessSource {
   eventId: number;

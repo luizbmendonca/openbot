@@ -635,6 +635,44 @@ describe("the entries a job rests on", () => {
       { eventId: 13, role: "after" },
     ]);
   });
+
+  it("are told apart from what was asked, or said, for the jobs next to it", () => {
+    const l = new Log();
+    const previous = l.say("Monte o relatório");
+    l.work();
+    l.answer();
+    const between = l.say("antes");
+    const request = l.say("Escreva a ata");
+    l.work();
+    l.answer();
+    const thanks = l.say("obrigada");
+    const next = l.say("Pesquise passagens");
+    l.work(1);
+    const inside = l.add("na janela", { key: "prompt:1:a", turnId: l.turn });
+    const roles = () => {
+      const job = jobsIn(l.entries).find((found) => found.request.id === request);
+      const sources = job ? processSources(job) : [];
+      return new Map(sources.map(({ eventId, role }) => [eventId, role]));
+    };
+    // One step: what she said is said after it, whatever it was for.
+    const before = roles();
+    expect([previous, between, request].map((id) => before.get(id))).toEqual([
+      "other_job",
+      "before",
+      "request",
+    ]);
+    expect([thanks, next, inside].map((id) => before.get(id))).toEqual(["after", "after", "after"]);
+    // A second step makes it a job: its words are that one's, and its last step stays.
+    const [step] = l.work(1);
+    l.answer();
+    const now = roles();
+    expect([thanks, next, inside, step].map((id) => now.get(id))).toEqual([
+      "after",
+      "other_job",
+      "other_job",
+      "after",
+    ]);
+  });
 });
 
 describe("a mark of a turn that did not complete", () => {

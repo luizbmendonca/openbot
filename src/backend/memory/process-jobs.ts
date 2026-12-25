@@ -388,16 +388,16 @@ export function processSources(job: ProcessJob): ProcessSource[] {
   const add = (role: ProcessSourceRole, entries: readonly (ProcessEntry | null | undefined)[]) => {
     for (const entry of entries) if (entry) roles.set(entry.id, role);
   };
-  add("before", [job.previous]);
+  add("other_job", [job.previous]);
   for (const { message, said, answer } of job.before) add("before", [message, ...said, answer]);
   for (const entry of job.own) {
     if (entry.kind !== "marker") add(entry.kind === "message" ? "said" : "step", [entry]);
   }
   add("result", [lastAnswerOf(job.own)]);
   for (const { message, said, answer, steps, results, job: isJob } of job.after) {
-    // One that is a job has its own memory. Its last step is here because it moves whenever that
-    // job grows, and this body tells how many steps it had.
-    add("after", [message, ...said]);
+    // One that is a job has its own memory, and its words find that one. Its last step is here
+    // because it moves whenever that job grows, and this body tells how many steps it had.
+    add(isJob ? "other_job" : "after", [message, ...said]);
     add("after", isJob ? [steps.at(-1)] : [answer, ...steps, ...results]);
   }
   return [...roles]

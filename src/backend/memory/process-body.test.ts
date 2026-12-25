@@ -478,7 +478,7 @@ describe("the job before", () => {
     expect(built.body).toContain(
       '\nSaid before the request:\n- Request of the job before this one, job -801 (#801): "Monte o relatório semanal de vendas da loja"\nRequest (#806): "use dezembro em vez de novembro"\n',
     );
-    expect(built.sources).toContainEqual({ eventId: 801, role: "before" });
+    expect(built.sources).toContainEqual({ eventId: 801, role: "other_job" });
     // Nothing of how it went.
     expect(built.body.split("NOT FINISHED")).toHaveLength(1);
   });

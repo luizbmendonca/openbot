@@ -48,7 +48,7 @@ const ROWS_PAGE = 10;
  * Memories written in one step. Almost every pass writes one or two; one word of hers can be said
  * after each of the hundreds of jobs that a routine left open in four days.
  */
-const WRITE_PAGE = 25;
+const WRITE_PAGE = 10;
 /** A pass that another one overtook begins again, this many times in all. */
 const TRIES = 2;
 

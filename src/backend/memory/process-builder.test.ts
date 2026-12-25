@@ -267,13 +267,26 @@ describe("a pass", () => {
     await expect(record.build({ registro: { writeProcesses } })).rejects.toThrow("no");
     // Those that were written are whole, and the state says that more is to come.
     const some = await record.jobs();
-    expect(some).toHaveLength(25);
+    expect(some).toHaveLength(10);
     expect(await record.state()).toEqual(before);
-    expect(await record.build({ registro: { writeProcesses } })).toHaveLength(35);
+    expect(await record.build({ registro: { writeProcesses } })).toHaveLength(50);
     const all = await record.jobs();
     expect(all).toHaveLength(60);
-    expect(all.slice(0, 25)).toEqual(some);
+    expect(all.slice(0, 10)).toEqual(some);
     expect((await record.state()).open).toBeGreaterThan(before.open);
+  });
+
+  it("writes ten memories in a step at most", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    for (let job = 0; job < 21; job += 1) talk.job(`Trabalho ${job}`);
+    await record.write(talk.take());
+    const pages: number[] = [];
+    const writeProcesses: Registro["writeProcesses"] = async (write) => {
+      pages.push(write.rows.length);
+      return record.registro.writeProcesses(write);
+    };
+    expect(await record.build({ registro: { writeProcesses } })).toHaveLength(21);
+    expect(pages).toEqual([10, 10, 1]);
   });
 
   it("begins again when another pass wrote meanwhile, and gives up the second time", async () => {
@@ -491,6 +504,62 @@ describe("one pass or several", () => {
       expect(await several.jobs(), `round ${round}`).toEqual(expected);
     }
   }, 60_000);
+});
+
+describe("a job among others of the same morning", () => {
+  it("is found by its own words and not by theirs, in one pass or several", async () => {
+    const talk = new Talk();
+    const turns: MemoryEventInput[][] = [];
+    for (const request of [
+      "Monte o relatório semanal de vendas da loja",
+      "Escreva a ata da reunião com a contabilidade",
+      "Prepare o convite do aniversário da empresa",
+      "Pesquise passagens para Recife em março",
+    ]) {
+      talk.at += 50 * MINUTE;
+      talk.job(request);
+      turns.push(talk.take());
+    }
+    for (const { registro } of Object.values(await bothWays(turns))) {
+      const ids = (await registro.processHeads()).map(({ id }) => id).reverse();
+      expect(ids).toHaveLength(4);
+      const [report, minutes, invitation, trip] = ids;
+      for (const [query, id] of [
+        ["relatório semanal", report],
+        ["ata da reunião", minutes],
+        ["escreva a ata da reunião de abril", minutes],
+        ["convite do aniversário", invitation],
+        ["passagens Recife", trip],
+        ["passagens baratas para Recife em abril", trip],
+      ] as const) {
+        const { hits } = await registro.searchProcesses({ query });
+        expect(
+          hits.map((hit) => hit.id),
+          query,
+        ).toEqual([id]);
+      }
+    }
+  });
+
+  it("is no longer found by a message after it once that one has become a job", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    const found = async (query: string) =>
+      (await record.registro.searchProcesses({ query })).hits.map(({ id }) => id);
+    talk.job("Monte o relatório");
+    talk.job("Pesquise passagens para Recife", 1);
+    await record.write(talk.take());
+    await record.build();
+    const [first] = await record.jobs();
+    expect(await found("passagens")).toEqual([first?.id]);
+    talk.say("continue");
+    talk.work(1);
+    talk.answer("Feito.");
+    await record.write(talk.take());
+    expect(await record.build()).toHaveLength(2);
+    const [, trip] = await record.jobs();
+    expect(await found("passagens")).toEqual([trip?.id]);
+    expect(await found("relatório")).toEqual([first?.id]);
+  });
 });
 
 describe("one pass or several, around what a job goes on with", () => {

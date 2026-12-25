@@ -164,10 +164,14 @@ const PROCESS_INDEXED_ENTRIES = 400;
 const PROCESS_TERM_LETTERS = 4;
 /** How many different terms of that size a job must hold when no job holds every term. */
 const PROCESS_TERMS_HELD = 2;
-/** The least letters of a term that also matches as the beginning of a word, and of that beginning. */
+/** A term of so many letters also matches as the beginning of a word; a shorter one its plural. */
+const PROCESS_INFLECTED_LETTERS = 6;
+/** The least letters of such a beginning. */
 const PROCESS_BEGINNING_LETTERS = 5;
 /** How many letters an ending takes: "semana", "semanal" and "semanais" begin alike. */
 const PROCESS_ENDING_LETTERS = 2;
+/** A beginning the person wrote (`re*`) of fewer characters is in every job, and slow to look up. */
+const PROCESS_WRITTEN_BEGINNING = 3;
 
 // --- Failure -------------------------------------------------------------------------------------
 
@@ -668,11 +672,19 @@ const PROCESS_TRIES_ROWS = `SELECT process_id, count, at, code FROM process_trie
 const PROCESS_BODY = "SELECT body FROM processes WHERE id = ?";
 const PROCESS_SOURCE_ROWS =
   "SELECT event_id, role FROM process_sources WHERE process_id = ? ORDER BY event_id";
-/** The messages of a job, of whoever asked for it and of the person before and after it. */
+/**
+ * What was said for a job: its request, of whoever asked for it, and what the person said before,
+ * while it was done and after. Not what she asked for in the jobs next to it (`other_job`).
+ */
 const PROCESS_SAID =
-  "SELECT substr(e.text, 1, ?) AS text FROM process_sources s CROSS JOIN events e " +
-  "ON e.seq = s.event_id WHERE s.process_id = ? AND s.role IN ('request', 'before', 'after') " +
-  "AND e.kind = 'message' ORDER BY s.event_id";
+  "SELECT s.role, substr(e.text, 1, ?) AS text FROM process_sources s CROSS JOIN events e " +
+  "ON e.seq = s.event_id WHERE s.process_id = ? AND s.role IN ('request', 'before', 'said', 'after') " +
+  "AND e.kind = 'message' AND (s.role <> 'said' OR e.actor = 'person') ORDER BY s.event_id";
+/** The entries of the work of a job: with them, what others than the person said meanwhile. */
+const PROCESS_WORK_SOURCES =
+  "SELECT event_id, role FROM process_sources WHERE process_id = ? AND (role IN ('step', 'result') " +
+  "OR (role = 'said' AND (SELECT actor FROM events WHERE seq = event_id) <> 'person')) " +
+  "ORDER BY event_id";
 /** What the work of a job is indexed from, one entry at a time: the tool and the beginning of the text. */
 const PROCESS_WORK = "SELECT tool, substr(text, 1, ?) AS text FROM events WHERE seq = ?";
 const COUNT_EVENTS = `SELECT count(*) AS found FROM events WHERE seq IN ${GIVEN_IDS}`;
@@ -693,8 +705,12 @@ const REPLACE_PROCESS_TRIES =
 const DELETE_PROCESS_TRIES = "DELETE FROM process_tries WHERE process_id = ?";
 const UNINDEX_PROCESS = "DELETE FROM processes_fts WHERE rowid = CAST(? AS INTEGER)";
 const INDEX_PROCESS = "INSERT INTO processes_fts (rowid, label, said, body) VALUES (?, ?, ?, ?)";
-/** The order of matching jobs: a word of the label counts 6, one that was said 3, any other 1. */
-const PROCESS_RANK = "bm25(processes_fts, 6.0, 3.0, 1.0)";
+/**
+ * The order of matching jobs: a word of the label, then one that was said, then any other. The
+ * length of the whole job lowers what each counts, and saying a word again raises it: only weights
+ * this far apart keep the order when one job has a thousand times the words of another.
+ */
+const PROCESS_RANK = "bm25(processes_fts, 1000000000.0, 1000.0, 0.001)";
 
 const META_GET = "SELECT value FROM meta WHERE key = ?";
 const META_SET =
@@ -1214,7 +1230,7 @@ export interface ProcessSearchResult {
    * like them, chosen as `searchProcesses` says.
    */
   matched: "all" | "any";
-  /** The terms searched for, as read from the query; a prefix term ends in `*`. */
+  /** The terms as read from the query, those that find no job included; a prefix term ends in `*`. */
   terms: string[];
 }
 
@@ -1323,10 +1339,11 @@ export interface Registro {
   processes(ids: readonly number[]): Promise<ProcessRow[]>;
   /**
    * Search by words over the labels, the messages, the tool calls and results and the last answers
-   * of the jobs. The terms are read as `search` reads them. When no job holds them all, a word of
-   * five letters or more also matches words that begin like it ("semana" finds "semanal"), and a
-   * job must hold two different terms of four letters or more, or the only one the query has:
-   * common words alone find nothing.
+   * of the jobs. The terms are read as `search` reads them, but a beginning of one or two letters
+   * (`re*`) is left out. When no job holds them all, a word of six letters or more also matches
+   * words that begin like it ("semana" finds "semanal"), one of four or five also its plural or
+   * singular, and a job must hold two different terms of four letters or more, or the only one the
+   * query has. Common words ("como", "para", "this") are no such terms: alone they find nothing.
    */
   searchProcesses(query: ProcessSearchQuery): Promise<ProcessSearchResult>;
   /**
@@ -1782,6 +1799,7 @@ const PROCESS_ROLES: readonly ProcessSourceRole[] = [
   "said",
   "result",
   "after",
+  "other_job",
 ];
 
 /** One of the values a column of the jobs holds, or a TypeError that names the field only. */
@@ -1833,44 +1851,108 @@ function plainTerm({ text, prefix }: SearchTerm): string {
 }
 
 /**
- * The term as the beginning of a word, without its last letters: plain inflection must not hide a
- * job. A short word, a phrase, a word with digits (a number, a code) and a beginning the person
- * wrote herself stay as they are.
+ * Words that say nothing of a job, in Portuguese and in English: articles, prepositions, pronouns,
+ * auxiliaries, question words and a few adverbs. Compared without case and accents, as the index
+ * reads them. A word that also names something people work with ("conta", "nota") is not here.
  */
-function wordBeginning(term: SearchTerm): SearchTerm {
+const COMMON_WORDS = new Set(
+  `
+  o a os as um uma uns umas ao aos do da dos das no na nos nas num numa pelo pela pelos pelas
+  de em com sem por para pra pro até desde entre sobre e ou mas se nem pois porque também então
+  eu tu ele ela eles elas nós você vocês me te lhe lhes mim si
+  meu minha meus minhas seu sua seus suas dele dela deles delas nosso nossa nossos nossas
+  este esta estes estas esse essa esses essas isto isso aquele aquela aqueles aquelas aquilo
+  deste desta destes destas desse dessa desses dessas disto disso daquele daquela
+  neste nesta nestes nestas nesse nessa nesses nessas nisto nisso
+  outro outra outros outras algum alguma alguns algumas cada tudo
+  ser é são era foi foram está estão estava estar estou tem têm tinha ter há vai vão vou
+  pode podem posso poderia quero queria preciso favor
+  que quê quem qual quais quando quanto quanta quantos quantas onde como
+  não sim já só mais menos muito ainda agora aqui antes depois
+
+  the an of to in on at by for from with without into about over under between before after until
+  than and or but if so not i you he she it we they him her us them my your his its our their
+  this that these those some any all each other
+  am is are was were be been being have has had does did can could will would shall should might
+  must please what which who whom whose when where why how there here just also like
+  `
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => plainTerm({ text: word, prefix: false })),
+);
+
+/** A term whose every word is a common one. A beginning the person wrote herself is not a word. */
+function isCommon(term: SearchTerm): boolean {
+  return (
+    !term.prefix &&
+    plainTerm(term)
+      .split(" ")
+      .every((word) => COMMON_WORDS.has(word))
+  );
+}
+
+/** The terms of a query that a search over jobs uses. */
+function jobTerms(terms: readonly SearchTerm[]): SearchTerm[] {
+  return terms.filter(
+    ({ text, prefix }) =>
+      !prefix || (text.match(/[\p{L}\p{N}]/gu)?.length ?? 0) >= PROCESS_WRITTEN_BEGINNING,
+  );
+}
+
+/**
+ * The forms a term is searched for in when no job holds every term: plain inflection must not hide
+ * a job. A long word is searched for by its beginning, one of four or five letters as written and
+ * with a final `s` more or less. A shorter word, a phrase, a word with digits (a number, a code)
+ * and a beginning the person wrote herself stay as they are.
+ */
+function formsOf(term: SearchTerm): SearchTerm[] {
   const words = term.text.split(NOT_IN_A_WORD).filter(Boolean);
   const letters = words[0]?.match(WHOLE_LETTER) ?? [];
   if (
     term.prefix ||
     words.length !== 1 ||
-    letters.length < PROCESS_BEGINNING_LETTERS ||
+    letters.length < PROCESS_TERM_LETTERS ||
     letters.join("") !== words[0]
   ) {
-    return term;
+    return [term];
+  }
+  if (letters.length < PROCESS_INFLECTED_LETTERS) {
+    const singular = plainLetter(letters.at(-1) ?? "") === "s" ? letters.slice(0, -1) : letters;
+    const text = singular.join("");
+    return [
+      { text, prefix: false },
+      { text: `${text}s`, prefix: false },
+    ];
   }
   const kept = Math.max(PROCESS_BEGINNING_LETTERS, letters.length - PROCESS_ENDING_LETTERS);
-  return { text: letters.slice(0, kept).join(""), prefix: true };
+  return [{ text: letters.slice(0, kept).join(""), prefix: true }];
 }
 
 /**
- * The different terms of a query that are long enough to tell one job from another, as they are
- * searched for when no job holds every term. Two words of which one begins like the other ("semana
- * semanal") are one term, the shorter beginning: a single word of a job would hold both.
+ * The different terms, common words left out before, that are long enough to tell one job from
+ * another, each in its forms. Two that one word of a job would hold are one term: two forms of a
+ * word, or two of which one begins like the other ("semana semanal", "venda vendas"), and the
+ * shorter beginning is kept.
  */
-function tellingTerms(terms: readonly SearchTerm[]): SearchTerm[] {
-  const asWritten = new Map<string, SearchTerm>();
-  const beginnings = new Map<string, SearchTerm>();
+function tellingTerms(terms: readonly SearchTerm[]): SearchTerm[][] {
+  const asWritten = new Map<string, SearchTerm[]>();
+  const beginnings = new Map<string, SearchTerm[]>();
   for (const term of terms) {
     if ((term.text.match(/\p{L}/gu)?.length ?? 0) < PROCESS_TERM_LETTERS) continue;
-    const searched = wordBeginning(term);
-    const kept = searched === term ? asWritten : beginnings;
-    const plain = plainTerm(searched);
-    if (!kept.has(plain)) kept.set(plain, searched);
+    const forms = formsOf(term);
+    const kept = forms[0].prefix && !term.prefix ? beginnings : asWritten;
+    const plain = plainTerm(forms[0]);
+    if (!kept.has(plain)) kept.set(plain, forms);
   }
   const plains = [...beginnings.keys()].map((plain) => plain.slice(0, -1));
   for (const plain of plains) {
     if (plains.some((other) => other !== plain && plain.startsWith(other))) {
       beginnings.delete(`${plain}*`);
+    }
+  }
+  for (const [plain, forms] of asWritten) {
+    if (forms.length > 1 && plains.some((other) => `${plain}s`.startsWith(other))) {
+      asWritten.delete(plain);
     }
   }
   return [...asWritten.values(), ...beginnings.values()];
@@ -2374,19 +2456,22 @@ class SqliteRegistro implements Registro {
   searchProcesses(query: ProcessSearchQuery): Promise<ProcessSearchResult> {
     return this.#run(() => {
       this.#useProcesses();
-      const terms = searchTerms(query.query);
+      const read = searchTerms(query.query);
+      const terms = jobTerms(read);
+      // Common words narrow the first try, and find nothing without another word.
+      const uncommon = terms.filter((term) => !isCommon(term));
       const limit = bounded(query.limit, PROCESS_SEARCH_LIMIT, 1, PROCESS_SEARCH_LIMIT_MAX);
       const filter: Conditions = { sql: [], params: [] };
       addOverlap(filter, query);
       let matched: ProcessSearchResult["matched"] = "all";
-      let ids = terms.length ? this.#rankProcesses(matchExpression(terms, "AND"), filter) : [];
-      const telling = tellingTerms(terms);
-      // Also for a single term: it was searched for as written, not yet as the beginning of a word.
+      let ids = uncommon.length ? this.#rankProcesses(matchExpression(terms, "AND"), filter) : [];
+      const telling = tellingTerms(uncommon);
+      // Also for a single term: it was searched for as written, not yet in its other forms.
       if (!ids.length && telling.length) {
         ids = this.#rankProcesses(
-          matchExpression(terms.map(wordBeginning), "OR"),
+          matchExpression(uncommon.flatMap(formsOf), "OR"),
           filter,
-          telling.map((term) => matchExpression([term], "OR")),
+          telling.map((forms) => matchExpression(forms, "OR")),
         );
         if (ids.length) matched = "any";
       }
@@ -2394,7 +2479,7 @@ class SqliteRegistro implements Registro {
         hits: this.#processHeads(ids.slice(0, limit)),
         total: ids.length,
         matched,
-        terms: terms.map((term) => `${term.text}${term.prefix ? "*" : ""}`),
+        terms: read.map((term) => `${term.text}${term.prefix ? "*" : ""}`),
       };
     });
   }
@@ -2764,9 +2849,15 @@ class SqliteRegistro implements Registro {
    */
   #indexProcess(id: number): void {
     const label = this.#processHeads([id])[0]?.label;
-    const said = this.#statement(PROCESS_SAID)
-      .all(PROCESS_INDEXED_SAID_CHARS, id)
-      .map((row) => String(row.text));
+    const messages = this.#statement(PROCESS_SAID).all(PROCESS_INDEXED_SAID_CHARS, id);
+    const textsOf = (chosen: (role: unknown) => boolean) =>
+      messages.filter(({ role }) => chosen(role)).map(({ text }) => String(text));
+    // Only so much of a column is indexed: what the job is about first, the way to it last.
+    const said = [
+      ...textsOf((role) => role === "request"),
+      ...textsOf((role) => role === "before" || role === "after"),
+      ...textsOf((role) => role === "said"),
+    ];
     this.#statement(UNINDEX_PROCESS).run(id);
     this.#statement(INDEX_PROCESS).run(
       id,
@@ -2778,13 +2869,16 @@ class SqliteRegistro implements Registro {
 
   /**
    * The words of the work of a job: the tools it used, each once, its last answer, and the beginning
-   * of its calls and results, within the limits above. A job too long for them is read from both
-   * ends, as its body is: what is left out is in the middle.
+   * of its calls and results and of what others said meanwhile, within the limits above. A job too
+   * long for them is read from both ends, as its body is: what is left out is in the middle.
    */
   #processWork(id: number): string {
-    const sources = this.#statement(PROCESS_SOURCE_ROWS).all(id);
-    const withRole = (role: ProcessSourceRole) => sources.filter((source) => source.role === role);
-    const entries = [...withRole("result"), ...endsFirst(withRole("step"))];
+    const sources = this.#statement(PROCESS_WORK_SOURCES).all(id);
+    const isResult = ({ role }: Row) => role === "result";
+    const entries = [
+      ...sources.filter(isResult),
+      ...endsFirst(sources.filter((source) => !isResult(source))),
+    ];
     const tools = new Set<string>();
     const texts: string[] = [];
     let left = PROCESS_INDEXED_WORK_CHARS;
