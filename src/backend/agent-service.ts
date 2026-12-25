@@ -2042,9 +2042,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       return this.#readStoredTools(client, session);
     });
     // A turn or a reading may open the current session; nothing opens an earlier one, unless the
-    // agent moves back to it.
+    // agent moves back to it. When it did so during the reading, that is asked again.
     if (recovery.state !== "later") settled.add(key);
-    else if (!isCurrent) settled.add(earlierSessionKey(key));
+    else if (!isCurrent && !this.#isCurrentSession(session)) settled.add(earlierSessionKey(key));
     // Its record says that there is nothing to ask for: that is so at every start.
     if (!isAsked && recovery.state !== "failed") return;
     try {

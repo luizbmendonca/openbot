@@ -713,6 +713,40 @@ describe.sequential("AgentService: when a stored session is read, and when again
     expect(claude.calls).toHaveLength(2);
   });
 
+  it("asks again for an earlier session that the agent went back to, and left, while it was read", async () => {
+    const reading = gate();
+    let isSlow = false;
+    const claude = await claudeWithTools(async () => {
+      if (!isSlow) return { state: "later" };
+      await reading.held;
+      return storedProtocol("old-claude");
+    });
+    const { codex } = await leftClaude(claude);
+    isSlow = true;
+    const bastion = await start(claude.provider);
+    await waitFor(() => claude.calls.length === 1);
+    // Back on Claude with a message that waits: what is read meanwhile is not taken.
+    await bastion.agents.setQueuePaused("chief", true);
+    await bastion.agents.updateBot({ botId: "chief", model: claude.provider.model });
+    await codex.script({ when: "Espere", answer: "Pronto." });
+    const { deliveries } = await bastion.agents.sendMessage({ botId: "chief", text: "Espere" });
+    reading.release();
+    await bastion.agents.toolsRecovered();
+    expect(ofClaude()).toEqual(["later"]);
+
+    // It leaves with that message, and no turn ran on Claude. The end of the turn on Codex asks.
+    await bastion.agents.updateBot({ botId: "chief", model: codex.model });
+    await bastion.agents.setQueuePaused("chief", false);
+    await bastion.ended("chief", deliveries[0]?.id);
+    await waitFor(
+      () => ofClaude().length > 1,
+      () => "the session to be asked for again",
+    );
+    await bastion.agents.toolsRecovered();
+    expect(ofClaude()).toEqual(["later", "done"]);
+    expect(await texts("chief")).toContain("Protocolo 4410-CL");
+  });
+
   it("gives up a reading that never ends after two minutes, and goes on to the next session", async () => {
     const asked = gate();
     let isOpen = false;
