@@ -229,7 +229,8 @@ describe("the arm", () => {
         reason: `The arm "${arm}" has no memories of jobs.`,
       });
     }
-  });
+    // Six whole runs.
+  }, 60_000);
 
   it.each(EACH)(
     "completo has nothing of them on %s: none is listed, opened or labelled",
@@ -306,6 +307,7 @@ describe("the arm", () => {
       expect(without.records.length).toBeGreaterThan(7);
       expect(comparable(withJobs.records)).toEqual(comparable(without.records));
     },
+    60_000,
   );
 });
 
@@ -446,6 +448,59 @@ describe("a planted lesson", () => {
     expect(of("upkeep").at(-1)?.budget.usedTokens).toBe(2 * 1_560);
   });
 
+  it("adds up the lists of every turn that had one", async () => {
+    const { of, end } = await play(NEW_ARM, [
+      START,
+      ...TOOLS,
+      LESSON,
+      report("Monte a ata da reunião."),
+      { event: "clock", advance: "11m" },
+      say("Bom dia."),
+    ]);
+    const lists = of("turn").flatMap(({ exposed }) => exposed);
+    expect(lists).toMatchObject([
+      { notebookBlock: "full", jobsListed: [-1] },
+      { notebookBlock: "changes", jobsListed: [of("jobs")[1].built[0].job] },
+    ]);
+    const [first, second] = lists.map(({ jobsEstimatedTokens }) => jobsEstimatedTokens);
+    expect(Math.min(first, second)).toBeGreaterThan(0);
+    expect(end.tokens.memory.listedJobs.tokens).toBe(first + second);
+  });
+
+  it("tells a sum as an estimate when only a run for labels reported nothing", async () => {
+    const { of, end } = await play(
+      NEW_ARM,
+      [
+        START,
+        ...TOOLS,
+        report("Faça o relatório."),
+        // What the notes cost leaves the labels no room that day.
+        { event: "idle", fake: { usage: { inputTokens: 21_000, outputTokens: 0 } } },
+        { event: "clock", advance: "1d" },
+        {
+          event: "idle",
+          fake: {
+            answer: { labels: [label({ request: "Faça", verdict: "no_answer", said: [] })] },
+          },
+        },
+      ],
+      { config: { upkeep: { dailyLimitTokens: 50_000 } } },
+    );
+    expect(of("upkeep")).toMatchObject([
+      { work: "notes", estimated: false },
+      { outcome: "none", code: "share" },
+      { work: "labels", outcome: "done", estimated: true },
+    ]);
+    const { heads, lookups, notebookCalls, upkeep, labels, total } = end.tokens.memory;
+    expect(heads.tokens + lookups.tokens + notebookCalls.tokens).toBe(0);
+    expect(upkeep.estimated).toBe(false);
+    expect(labels).toMatchObject({ runs: 1, estimatedRuns: 1, estimated: true });
+    expect(total).toEqual({
+      tokens: 21_000 + labels.inputTokens + labels.outputTokens,
+      estimated: true,
+    });
+  });
+
   it("can come after live turns, and in parts", async () => {
     const [request, ...rest] = LESSON.events;
     const { of, byId } = await play(NEW_ARM, [
@@ -502,6 +557,27 @@ describe("what the trace names", () => {
     expect(named.length).toBeGreaterThan(10);
     expect(named.filter((job) => job !== null && !(job < 0))).toEqual([]);
     expect(byId("again").exposed[0].jobsListed).toHaveLength(2);
+  });
+
+  it("has a job once that a turn opened twice", async () => {
+    const { byId } = await play(NEW_ARM, [
+      START,
+      LESSON,
+      say("De novo.", "twice", { calls: [...open(-1).calls, ...open(-1).calls] }),
+    ]);
+    expect(byId("twice").memoryToolCalls).toMatchObject([{ success: true }, { success: true }]);
+    expect(byId("twice").jobsOpened).toEqual([-1]);
+  });
+
+  it("has the job that a probe opened", async () => {
+    const { byId } = await play(NEW_ARM, [
+      START,
+      LESSON,
+      say("Oi.", "before"),
+      { event: "probe", id: "probe", text: "Como foi?", fake: open(-1) },
+    ]);
+    expect(byId("before").jobsOpened).toEqual([]);
+    expect(byId("probe")).toMatchObject({ kind: "probe", status: "completed", jobsOpened: [-1] });
   });
 
   it("holds no text of a job in a record of `jobs` or `upkeep`", async () => {
@@ -583,7 +659,7 @@ describe("labels", () => {
     expect(without.of("upkeep")).toMatchObject([{ outcome: "none", code: "no_material" }]);
     const seeded = await play(NEW_ARM, script(true));
     expect(seeded.of("upkeep").map((record) => record.work)).toEqual(["notes", "labels"]);
-  });
+  }, 60_000);
 
   it("do not wait for the hour, and a job she speaks of again is labelled again once", async () => {
     const { of } = await play(NEW_ARM, [
@@ -632,10 +708,49 @@ describe("labels", () => {
       outcome: "none",
       code: "share",
       reason:
-        "No request was sent: one for the labels of jobs may not fit in their part of the daily limit.",
+        "No request was sent: one for the labels of jobs may not fit in their part of the daily limit, or in what is left of the day.",
       budget: { limitReached: false },
     });
   });
+
+  it("an idle that sent its notes says so too when the labels did not fit in their share", async () => {
+    const usage = { inputTokens: 1_500, outputTokens: 60 };
+    const script = [
+      START,
+      ...TOOLS,
+      report("Faça o relatório."),
+      // The label is refused, so the job waits for another; one more like this is over the share.
+      { event: "idle", id: "first", fake: { usage: { inputTokens: 30_000, outputTokens: 1_000 } } },
+      say("mais uma coisa: o teto é 40"),
+      { event: "idle", id: "second", fake: { usage } },
+      say("outra: o piso é 10"),
+      { event: "idle", id: "third", fake: { usage } },
+    ];
+    const told = ({ id, work: asked, outcome, code }: TraceRecord) => [id, asked, outcome, code];
+    const { of } = await play(NEW_ARM, script);
+    expect(of("upkeep").map(told)).toEqual([
+      ["first", "notes", "nothing", null],
+      ["first", "labels", "nothing", null],
+      ["first", undefined, "none", "share"],
+      ["second", "notes", "nothing", null],
+      ["second", undefined, "none", "share"],
+      ["third", "notes", "nothing", null],
+      ["third", undefined, "none", "share"],
+    ]);
+    expect(of("upkeep")[4]).toMatchObject({
+      by: "idle",
+      reason: expect.stringContaining("labels of jobs"),
+      budget: { usedTokens: 63_560, limitReached: false },
+    });
+    expect(of("upkeep")[4]).not.toHaveProperty("usage");
+
+    const without = await play("completo", script);
+    expect(without.of("upkeep").map(told)).toEqual([
+      ["first", "notes", "nothing", null],
+      ["second", "notes", "nothing", null],
+      ["third", "notes", "nothing", null],
+    ]);
+  }, 60_000);
 
   it("a request that the end of the run cut off has its record, and the jobs are as they were", async () => {
     claude.held = true;
@@ -656,7 +771,8 @@ describe("labels", () => {
       status: "interrupted",
       tokens: { memory: { labels: { runs: 1 } } },
     });
-  });
+    // Longer than the wait for the request.
+  }, 60_000);
 });
 
 describe("live turns", () => {
@@ -693,6 +809,28 @@ describe("live turns", () => {
     // Right after the record of the event that made them.
     for (const record of of("jobs")) expect(records[record.n - 1]).toMatchObject({ id: record.id });
     expect(of("recall")[0].entries).toHaveLength(2);
+  }, 60_000);
+
+  it("an action is waited for as a turn is", async () => {
+    const build = vi.spyOn(AgentService.prototype, "buildJobMemories");
+    const { records, byId } = await play(NEW_ARM, [
+      START,
+      ...TOOLS,
+      {
+        event: "action",
+        id: "act",
+        expect: "no_call",
+        text: "Faça o relatório.",
+        fake: { calls: work("sales", "save_report"), answer: "Pronto." },
+      },
+    ]);
+    // Bastion makes them after the turn all the same: that the port asks is that it waits.
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(records[byId("act").n + 1]).toMatchObject({
+      kind: "jobs",
+      id: "act",
+      built: [{ steps: 2, ended: "finished" }],
+    });
   });
 
   it("a session that goes on is told of a job ten minutes after it, on the scenario's clock", async () => {
@@ -890,6 +1028,48 @@ describe("when a message was sent", () => {
     expect(sent()).toBeCloseTo(Math.max(0, offset / HOUR), 1);
   });
 
+  it("is kept over a restart, for one that waited in the queue", async () => {
+    const said: MemoryEvent[] = [];
+    const { byId } = await play(
+      NEW_ARM,
+      [
+        // Ahead of the computer's date whenever this runs.
+        clock("2099-01-05T10:00"),
+        ...TOOLS,
+        report("Faça o relatório."),
+        { event: "restart" },
+        { event: "clock", advance: "1h" },
+        { event: "recall", id: "jobs", tool: "jobs", expect: ["ficou na fila"] },
+      ],
+      {
+        hooks: {
+          before: async ({ event }, { service }) => {
+            if (event !== "restart") return;
+            await service.setQueuePaused("memory-port", true);
+            await service.sendMessage({ botId: "memory-port", text: "ficou na fila" });
+          },
+          after: async (event, { service, mailbox }) => {
+            if (event.event !== "clock" || event.advance === null) return;
+            await service.setQueuePaused("memory-port", false);
+            await vi.waitFor(() => {
+              const { deliveries } = mailbox.listQueue("memory-port");
+              expect(deliveries.map(({ status }) => status)).toEqual(["completed", "completed"]);
+            }, 20_000);
+            await service.buildJobMemories("memory-port");
+            said.push(...(await service.memoryEvents("memory-port", { kinds: ["message"] })));
+          },
+        },
+      },
+    );
+    const { at, meta } = said.find(({ text }) => text === "ficou na fila") as MemoryEvent;
+    expect(new Date(at).toISOString()).toMatch(/^2099-01-05T14:/);
+    expect(new Date(meta.sentAt as number).toISOString()).toMatch(/^2099-01-05T13:/);
+    // By the computer's date it would be one of before the job ended.
+    expect(byId("jobs")).toMatchObject({ allFound: true });
+    expect(byId("jobs").text).not.toContain("Sent by the person before this job ended");
+    // Longer than the wait for the queue.
+  }, 60_000);
+
   it("is told by its entry, and the conversation a new session gets is as under `completo`", async () => {
     const script = [
       // Ahead of the computer's date whenever this runs.
@@ -918,30 +1098,36 @@ describe("when a message was sent", () => {
         "Ana (Codex): Segunda resposta",
       ]);
     }
-  });
+  }, 60_000);
 });
 
 describe("example-jobs.jsonl", () => {
   const EXAMPLE = join(import.meta.dirname, "example-jobs.jsonl");
 
-  it.each(EACH)("runs to its end under both arms on %s", async (_, args) => {
-    const run = await play(NEW_ARM, EXAMPLE, { args });
-    expect(run.exitCode).toBe(EXIT.done);
-    expect(run.end).toMatchObject({ status: "completed", unsupported: 0, callsNotCompleted: 0 });
-    expect(run.byId("memory-before-label")).toMatchObject({ allFound: true, labels: [] });
-    expect(run.byId("memory-with-label").labels).toMatchObject([{ verdict: "corrected" }]);
-    for (const id of ["next-week", "other-public", "normal-again"]) {
-      expect(run.byId(id).jobsOpened, id).toEqual([-2]);
-    }
-    const saves = (id: string) =>
-      run.byId(id).toolCalls.filter(({ command }: TraceRecord) => command.endsWith("save_report"));
-    expect(saves("next-week")).toHaveLength(1);
-    expect(saves("other-public")).toEqual([]);
-    expect(run.byId("unrelated").jobsOpened).toEqual([]);
+  it.each(EACH)(
+    "runs to its end under both arms on %s",
+    async (_, args) => {
+      const run = await play(NEW_ARM, EXAMPLE, { args });
+      expect(run.exitCode).toBe(EXIT.done);
+      expect(run.end).toMatchObject({ status: "completed", unsupported: 0, callsNotCompleted: 0 });
+      expect(run.byId("memory-before-label")).toMatchObject({ allFound: true, labels: [] });
+      expect(run.byId("memory-with-label").labels).toMatchObject([{ verdict: "corrected" }]);
+      for (const id of ["next-week", "other-public", "normal-again"]) {
+        expect(run.byId(id).jobsOpened, id).toEqual([-2]);
+      }
+      const saves = (id: string) =>
+        run
+          .byId(id)
+          .toolCalls.filter(({ command }: TraceRecord) => command.endsWith("save_report"));
+      expect(saves("next-week")).toHaveLength(1);
+      expect(saves("other-public")).toEqual([]);
+      expect(run.byId("unrelated").jobsOpened).toEqual([]);
 
-    const without = await play("completo", EXAMPLE, { args });
-    expect(without.exitCode).toBe(EXIT.done);
-    expect(without.end).toMatchObject({ status: "completed", unsupported: 2 });
-    expect(jobsNamed(without.records)).toEqual([]);
-  });
+      const without = await play("completo", EXAMPLE, { args });
+      expect(without.exitCode).toBe(EXIT.done);
+      expect(without.end).toMatchObject({ status: "completed", unsupported: 2 });
+      expect(jobsNamed(without.records)).toEqual([]);
+    },
+    60_000,
+  );
 });

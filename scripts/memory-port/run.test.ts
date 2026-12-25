@@ -419,7 +419,7 @@ describe("the arms", () => {
 
     const search = await play([question]);
     expect(inputText(search.sent("turn/start")[0])).not.toContain("EVV-0937");
-  });
+  }, 60_000);
 
   it("contexto-cheio never asks for a compaction, where the other arms do", async () => {
     // Together they fill the fake's window of 100 000 tokens.
@@ -440,7 +440,7 @@ describe("the arms", () => {
     expect(native.of("turn").flatMap(({ compactions }) => compactions)).toEqual([
       { by: "request", before: expect.any(Number), after: expect.any(Number) },
     ]);
-  });
+  }, 60_000);
 
   it("completo-lembrancas runs as the others do", async () => {
     const { exitCode, records, sent } = await play([TOOL, READ], {
@@ -608,7 +608,7 @@ describe("the events", () => {
     const whole = await play(script, { args: [...CLAUDE, "--arm", "contexto-cheio"] });
     expect(whole.exitCode).toBe(EXIT.unsupportedArm);
     expect(whole.records[1].reason).toContain("compacts by itself");
-  });
+  }, 60_000);
 });
 
 const SEARCH = (query: string) => ({ tool: "search", arguments: { query } });
@@ -654,7 +654,7 @@ describe("a call that does not complete", () => {
     expect(of("action")[0]).toMatchObject({ status: "timeout", held: null, actionCalls: 0 });
     expect(of("turn")[1]).toMatchObject({ id: "next", status: "completed", modelReply: "Pronto." });
     expect(records.at(-1)).toMatchObject({ status: "completed", callsNotCompleted: 1 });
-  });
+  }, 60_000);
 
   it("the same on Claude", async () => {
     const { exitCode, of } = await play(
@@ -664,7 +664,7 @@ describe("a call that does not complete", () => {
 
     expect(exitCode).toBe(EXIT.done);
     expect(of("turn").map(({ status }) => status)).toEqual(["timeout", "completed"]);
-  });
+  }, 60_000);
 
   it.each([
     ["codex", CODEX],

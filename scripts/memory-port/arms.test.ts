@@ -245,7 +245,7 @@ describe("what an arm gives", () => {
       texts.push(of("recall")[0].text);
     }
     expect(new Set(texts).size).toBe(1);
-  });
+  }, 60_000);
 
   it("completo gives a session of before the update the notebook as well", async () => {
     const { exitCode, byId, of } = await play("completo", [

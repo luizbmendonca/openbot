@@ -144,7 +144,7 @@ whatever is signed in on the computer, such as `gh` or `git`, and read any file.
 | | Turned off | Still within reach |
 | --- | --- | --- |
 | Codex | By the port: `apps` (the tools of your ChatGPT account) and `memories` (Codex's own memory). Not on Windows. | The MCP servers in your `config.toml`, your plugins, your instruction files and skills. |
-| Claude | By the port: the connectors of your account, unless `--config` turns them on. | What your own Claude Code settings bring: MCP servers, hooks, plugins, instruction files, its own memory of a folder. |
+| Claude | By the port: the connectors of your account, unless `--config` turns them on. | What your own Claude Code settings bring: MCP servers, hooks, plugins, instruction files and skills, its own memory of a folder. |
 | Copilot | By Bastion: Copilot's own memory. | The GitHub server that is built into Copilot, which works on your GitHub account, and your instruction files. |
 | Gemini | By Bastion: a change in `~/.gemini` that the agent asks leave for is refused. One made by a command is not seen. | The MCP servers in your `~/.gemini`, your rules and settings there. |
 | Grok | By Bastion: Grok's own memory. | The MCP servers in your Grok settings, and those Grok takes from your Claude and Cursor files; your rules in `~/.grok`. |
@@ -420,8 +420,8 @@ that have a label: `job`, `title`, `group`, `keywords`, `verdict`, `relabelled`,
 person the verdict rests on, each with its `entry`. `expect` is looked for in what a memory holds of the
 record, on one line with single spaces: what was said, what a tool was given and returned, and the names of
 the tools. It is not looked for in the words, dates and numbers Bastion writes around that, nor in the labels.
-`in` tells which jobs hold it. A memory holds the request of the job after it as well, when that came within
-four days: the same words can be in two.
+`in` tells which jobs hold it. A memory holds the request of the job after it as well, when that is one of
+the six messages it takes: see "Teaching a job". So the same words can be in two.
 
 `open` with the number of a job answers as it answers the agent. `entries` and `in` then have the numbers of
 the jobs it showed. A `search` lists the jobs it finds in its `text`; its `entries` are those of the record
@@ -531,11 +531,14 @@ For any other `idle` that sent nothing, `code` says why: see "The trace". But a 
 that cannot be used ends the script with an `error` record and exit code 1, and leaves no `upkeep` record.
 
 The budget is one total a day on the scenario's clock, input (cached included) plus output, kept across a
-`restart`. A request that may not fit in what is left is not sent. "May" counts an estimate of it, and the
-cost of the last one on that provider that day. An `idle` that could send nothing for that reason writes
-one record with the outcome `none` and the code `limit`. One that met the limit after it had sent something
-does not: it has the records of what it sent, and the last of them says `"more": true` and
-`budget.limitReached` `true`.
+`restart`. In `completo-lembrancas` labels are paid from it too, so notes can reach the limit sooner than in
+`completo`. When you compare, give both arms a `dailyLimitTokens` that neither reaches. A request that may not
+fit in what is left is not sent. "May" counts an estimate of it, and the cost of the last one on that provider
+that day. An `idle` that could send nothing for that reason writes one record with the outcome `none` and the
+code `limit`. One that met the limit after it had sent something does not: it has the records of what it sent,
+and the last of them says `"more": true` and `budget.limitReached` `true`. Labels that were due and did not
+fit have a record with the outcome `none` and the code `share`, also when the `idle` had sent something
+before.
 
 `dailyLimitTokens` is for one day of the scenario's clock, and for one run of the port. A script that
 crosses twenty days can spend twenty budgets in an hour, and every run starts with a new one.
@@ -591,19 +594,22 @@ This part is about `completo-lembrancas`.
 included, but not Bastion's memory and notebook tools nor a few that only keep house, such as a to-do list. A
 job has a number: that of the entry with its request, with a minus sign. A request with the number 801 began
 job `-801`. **Every record of the trace names a job by that negative number**, as the agent does. A bare
-"continue" that leads to more steps goes on with the job before it. What the person says afterwards joins the
-memory of the job. A correction that took one step is part of the job it corrects; one that took two or more
-is a job of its own, with a memory of its own, and the first one names it.
+"continue" that leads to more steps goes on with the job before it. It passes over a note she gave on the way
+that the agent only wrote in its notebook, but not over a question on the way, answered without writing a
+note: that one takes the steps. The first six messages of the person after the job, whatever they are about,
+join its memory, for four days at most. Teach before that: a correction in the seventh is not in it. A
+correction that took one step is part of the job it corrects; one that took two or more is a job of its own,
+with a memory of its own, and the first one names it.
 
 **When its memory is made.** By a program, without a model and at no cost: after the turn that ends the job, and
-again each time the person says something about it. The port waits for it before the next event and writes a
+again after each of those messages. The port waits for it before the next event and writes a
 `jobs` record. Without such a record, nothing was made or changed.
 
-**What the clock decides.** A memory has the dates of the scenario. What the person says joins it for four
-days after the job ended, and the last two things she said in the two hours before the request are in it too,
-back to the job before. A session that goes on is told of a new job only once more than ten minutes passed
-after its end: put `{"event":"clock","advance":"11m"}` before the turn that should have it. A new session gets
-the whole list.
+**What the clock decides.** A memory has the dates of the scenario. The first six messages of the person after
+the job join it for four days at most after the job ended, and the last two things she said in the two hours
+before the request are in it too, back to the job before. A session that goes on is told of a new job only
+once more than ten minutes passed after its end: put `{"event":"clock","advance":"11m"}` before the turn that
+should have it. A new session gets the whole list.
 
 **Seed a lesson.** Plant the request, the tool calls, the answer and what the person said of it. Each `tool`
 line needs `args` (`{}` will do): without them only its result is planted, and that is no step.
@@ -640,10 +646,13 @@ there is no `jobs` record and no `upkeep` with `work` `labels`, and `recall` wit
 `unsupported`. The agent can still find the lesson with `search`.
 
 **After a `kill` both arms may know the lesson by another road.** The new session gets the resume notice, with
-the latest requests and actions, and a transcript of the conversation it has not seen. In `example-jobs.jsonl`
-the correction is in both. So equal results there do not say that the memories are of no use. To see what they
-alone add, seed the lesson and ask in the first turn, as above: that turn has no notice, and what is planted
-is in no transcript.
+the latest requests and actions, a transcript of the conversation it has not seen, and, after an `idle`,
+perhaps a note in the notebook. In `example-jobs.jsonl` the correction is in the first two. So equal results
+there do not say that the memories are of no use. To see what they alone add, seed the lesson and ask in the
+first turn, as above: that turn has no notice, and what is planted is in no transcript. Leave the `idle` out
+as well: it also asks for notes, in both arms, and a note of her correction is then in the notebook of both.
+If you need the label, look at `accepted` of the `upkeep` record with `work` `notes`: above 0, the notebook
+may hold the lesson too.
 
 ### `example-jobs.jsonl`, record by record
 
@@ -786,7 +795,7 @@ An `upkeep` record is one request to the small model. Its `provider` and `model`
 | `estimated` | `false`: the provider reported `usage`. `true`: **an estimate** from the characters, because it did not, or because the run was cut off. Gemini and Grok never report. |
 | `accepted`, `discarded` | Operations or labels that passed Bastion's checks, and those that did not, counted by reason. |
 | `labels` | Only when `work` is `labels`. The labels stored: for each, its `job`, its `verdict`, and `relabel`, whether it was the second one. |
-| `refused` | Only when `work` is `labels`. Those that were not: the `job` (`null` when the answer named none that was asked about) and the `code`: see below. |
+| `refused` | Only when `work` is `labels`. Those that were not: the `job` (`null` when the answer named none that was asked about) and the `code`: see below. When a whole request fails (`generation_failed`, `answer_invalid`), `labels` and `refused` are both empty, and only `entryIds` tells which jobs lost a try. |
 | `entryIds` | The numbers of the entries of which something was sent. |
 | `entries`, `requestChars`, `answerChars` | Entries read, characters sent and received. |
 | `more`, `retryAt` | Whether something is left to read, and when a failed one would be tried again in the app. |
@@ -805,14 +814,15 @@ The codes of `refused`:
 
 These are Bastion's own codes, and there can be others.
 
-With the outcome `none` no request was sent, and there is no `usage`. `code` is the one Bastion gives, and
+With the outcome `none` no request was sent, and there is no `usage`. With the code `share` that is said of the
+labels alone: records of what the same `idle` did send can come before it. `code` is the one Bastion gives, and
 `reason` says it in a sentence:
 
 | `code` | Why no request was sent |
 | --- | --- |
 | `no_material` | Nothing new by the person to read. Planted entries that wait for a seeded `idle` do not count. In `completo-lembrancas`: and no job that can be labelled now. |
-| `limit` | The request may not fit in what is left of the day's budget. |
-| `share` | A request for labels may not fit in the part of the day's budget that labels can take: 40 of every 100 tokens. Notes go on. |
+| `limit` | A request for notes may not fit in what is left of the day's budget. |
+| `share` | A request for labels may not fit in the part of the day's budget that labels can take, 40 of every 100 tokens, or in what is left of the day. Notes go on. But labels are paid from the same day's budget, so notes can reach the limit sooner than in `completo`. |
 | `off` | Memory upkeep is switched off. |
 | `busy` | Another run of memory upkeep is under way. |
 | `unusable` | The file with the settings and the account of memory upkeep cannot be used. |
@@ -878,9 +888,11 @@ With `--fake` there are only Codex and Claude.
   scenario's time for both, or it would take every correction for sent before the job it corrects.
 - A `probe` gets the blocks the next turn would get, and uses none of them up: the next turn gets them too.
   The notebook's tools that write are refused in it.
-- `idle` says why it sent no request only when it sent none at all. When the first request was sent and
-  the next one could not be, there is no record of the reason: the last one has `"more": true`, and
-  `budget.limitReached` tells whether it was the limit.
+- `idle` says why it sent no request for notes only when it sent none at all. When the first request was
+  sent and the next one for notes could not be, there is no record of the reason: the last one has
+  `"more": true`, and `budget.limitReached` tells whether it was the limit. From then on no labels
+  were asked for either. Labels that did not fit in their share, or in what was left of the day, have a
+  record with the code `share`.
 - With the fakes, `usage.cumulative` of a session that takes the id of an old probe's copy includes what
   that copy had used; `delta`, `last` and `end.tokens` are right.
 - An interrupt in the first second, before anything ran, ends with code 1 and no trace.

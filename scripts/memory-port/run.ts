@@ -153,7 +153,7 @@ const NOTHING_SENT: Partial<Record<MemoryWorkCode, string>> = {
   no_material: "No request was sent: nothing new by the person to read.",
   limit: "The daily limit was reached: no request was sent.",
   share:
-    "No request was sent: one for the labels of jobs may not fit in their part of the daily limit.",
+    "No request was sent: one for the labels of jobs may not fit in their part of the daily limit, or in what is left of the day.",
   off: "No request was sent: memory upkeep is switched off.",
   busy: "No request was sent: another run of memory upkeep is under way.",
   unusable:
@@ -967,10 +967,12 @@ class Run {
     }
     await this.#traceUpkeep();
     this.#idling = null;
-    if (!sent.length) await this.#nothingSent(event, code, refused);
+    // The labels it could not pay for are told also after requests that it sent: those of the notes
+    // do not say that a job waits for one.
+    if (!sent.length || code === "share") await this.#nothingSent(event, code, refused);
   }
 
-  /** The record of an `idle` that made no request. */
+  /** The record of an `idle` that made no request, or none for the labels that were due. */
   async #nothingSent(
     event: ScriptEvent & { event: "idle" },
     code: MemoryWorkCode | null,
