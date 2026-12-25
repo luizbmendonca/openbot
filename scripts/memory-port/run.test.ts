@@ -5,11 +5,11 @@ import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promise
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProviderTraffic } from "../../src/backend/agent-service";
+import { AgentService, type ProviderTraffic } from "../../src/backend/agent-service";
 import type { MemoryEvent } from "../../src/backend/memory/events";
 import { PortClock } from "./clock";
 import { type PortOptions, parseArguments, readConfig, realProfilePaths } from "./options";
-import { checkSettings, codexSettings } from "./providers";
+import { checkSettings, codexSettings, portProviders } from "./providers";
 import { returnedEntries } from "./recall";
 import { EXIT, PORT_AGENT, type PortHooks, type PortView, runMemoryPort } from "./run";
 import { PortUsageError } from "./script";
@@ -44,6 +44,25 @@ vi.mock("../../src/backend/testing/memory-providers", async (importOriginal) => 
     },
   };
 });
+
+/** What Bastion's own Claude client gives Claude Code, which is never started here. */
+const claudeCode = vi.hoisted(() => ({ environments: [] as Array<NodeJS.ProcessEnv | undefined> }));
+vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>()),
+  query: ({ options }: { options?: { env?: NodeJS.ProcessEnv } }) => {
+    claudeCode.environments.push(options?.env);
+    let close = () => {};
+    const closed = new Promise<void>((resolve) => {
+      close = resolve;
+    });
+    return {
+      close,
+      [Symbol.asyncIterator]: () => ({
+        next: () => closed.then(() => ({ done: true, value: undefined })),
+      }),
+    };
+  },
+}));
 
 const REPOSITORY = join(import.meta.dirname, "..", "..");
 const ZONE = "America/Sao_Paulo";
@@ -1589,6 +1608,184 @@ describe("what a run has of the person's own account on Codex", () => {
       expect(existsSync(settings.trace)).toBe(false);
     },
   );
+});
+
+describe("what a run has of the person's own account on Claude", () => {
+  const NAME = "ENABLE_CLAUDEAI_MCP_SERVERS";
+  const AS_THEY_ARE = { claude: { connectors: true } };
+  const TO_CLAUDE = { event: "switch", provider: "claude", model: "claude-opus-5" };
+
+  beforeEach(() => {
+    claudeCode.environments = [];
+  });
+
+  /** The variable at each event of a run, and what the trace says of it. */
+  async function seen(config?: Line, args = CLAUDE, script: Line[] = [READ_ONLY_TURN]) {
+    const during: Array<string | undefined> = [];
+    const { exitCode, of } = await play(
+      script,
+      { config, args },
+      { before: () => void during.push(process.env[NAME]) },
+    );
+    expect(exitCode).toBe(EXIT.done);
+    return { during, start: of("start")[0] };
+  }
+
+  /** What a session gets from the real client of a run without the fakes. */
+  async function given(config: Line) {
+    const file = join(folder, "config.json");
+    await writeFile(file, JSON.stringify(config));
+    const providers = await portProviders(new Set(["claude"]), folder, readConfig(file), false);
+    try {
+      const client = providers.runtimes.claude?.createClient(
+        { executable: "claude", version: "none" },
+        1_000,
+      );
+      if (!client) throw new Error("The run has no Claude.");
+      await client.start();
+      await client.request("thread/start", { cwd: folder, model: "claude-opus-5" });
+      await client.stop();
+    } finally {
+      providers.release();
+    }
+    expect(claudeCode.environments).toHaveLength(1);
+    return claudeCode.environments[0];
+  }
+
+  it.each([undefined, "true", "", "false"])(
+    "a session of the real client has the connectors off, and %j is put back",
+    async (before) => {
+      vi.stubEnv(NAME, before);
+      expect(await given({})).toMatchObject({ [NAME]: "false" });
+      expect(process.env[NAME]).toBe(before);
+      expect(NAME in process.env).toBe(before !== undefined);
+    },
+  );
+
+  it.each([undefined, "true", "false"])(
+    "a session of the real client has the person's own %j when the run asks for it",
+    async (before) => {
+      vi.stubEnv(NAME, before);
+      expect((await given(AS_THEY_ARE))?.[NAME]).toBe(before);
+      expect(process.env[NAME]).toBe(before);
+    },
+  );
+
+  it.each<[string, Line | undefined]>([
+    ["with no configuration", undefined],
+    ["with other settings", { agent: { name: "Bia" } }],
+    ["when the run says so", { claude: { connectors: false } }],
+  ])("has the connectors off for the whole run %s", async (_, config) => {
+    vi.stubEnv(NAME, "true");
+    const { during, start } = await seen(config, CLAUDE, [READ_ONLY_TURN, READ_ONLY_TURN]);
+
+    expect(during).toEqual(["false", "false"]);
+    expect(start.claudeSettings).toEqual({ connectors: "off" });
+    expect(process.env[NAME]).toBe("true");
+  });
+
+  it("has them as the person has them, when the run asks for it", async () => {
+    vi.stubEnv(NAME, "true");
+    const { during, start } = await seen(AS_THEY_ARE);
+
+    expect(during).toEqual(["true"]);
+    expect(start.claudeSettings).toEqual({ connectors: "as the person has them" });
+    expect(process.env[NAME]).toBe("true");
+  });
+
+  it("has them off also when the script only gets to Claude by a switch", async () => {
+    vi.stubEnv(NAME, undefined);
+    const { during, start } = await seen(undefined, CODEX, [READ_ONLY_TURN, TO_CLAUDE]);
+
+    expect(during).toEqual(["false", "false"]);
+    expect(start.claudeSettings).toEqual({ connectors: "off" });
+    expect(NAME in process.env).toBe(false);
+  });
+
+  it.each([undefined, AS_THEY_ARE])(
+    "is not touched or told of without Claude: %j",
+    async (config) => {
+      vi.stubEnv(NAME, "true");
+      const { during, start } = await seen(config, CODEX);
+
+      expect(during).toEqual(["true"]);
+      expect(start).not.toHaveProperty("claudeSettings");
+      const real = await portProviders(new Set(["codex"]), folder, readConfig(null), false);
+      expect(process.env[NAME]).toBe("true");
+      real.release();
+      expect(process.env[NAME]).toBe("true");
+    },
+  );
+
+  it.each([undefined, "true"])("is put back to %j after a run that failed", async (before) => {
+    vi.stubEnv(NAME, before);
+    const { exitCode, of } = await play(
+      [READ_ONLY_TURN],
+      { args: CLAUDE },
+      {
+        after: () => {
+          throw new Error("It broke.");
+        },
+      },
+    );
+
+    expect(exitCode).toBe(EXIT.failed);
+    expect(of("error")).toHaveLength(1);
+    expect(process.env[NAME]).toBe(before);
+  });
+
+  it("is put back after a run that was interrupted", async () => {
+    vi.stubEnv(NAME, undefined);
+    const stop = new AbortController();
+    const settings = await options([READ_ONLY_TURN, READ_ONLY_TURN], { args: CLAUDE });
+    const { exitCode } = await runMemoryPort(settings, {
+      signal: stop.signal,
+      hooks: { after: () => stop.abort() },
+    });
+
+    expect(exitCode).toBe(EXIT.interrupted);
+    expect(NAME in process.env).toBe(false);
+  });
+
+  it("is put back after a run that was refused", async () => {
+    vi.stubEnv(NAME, undefined);
+    claude.state = "signed out";
+    const settings = await options([READ_ONLY_TURN], { args: CLAUDE });
+    await expect(runMemoryPort(settings)).rejects.toThrow(PortUsageError);
+
+    expect(NAME in process.env).toBe(false);
+  });
+
+  it("is put back also when Bastion does not close well", async () => {
+    vi.stubEnv(NAME, undefined);
+    const stop = AgentService.prototype.stop;
+    const closing = vi.spyOn(AgentService.prototype, "stop").mockImplementation(async function (
+      this: AgentService,
+    ) {
+      await stop.call(this);
+      throw new Error("It did not close.");
+    });
+    try {
+      const settings = await options([READ_ONLY_TURN], { args: CLAUDE });
+      await expect(runMemoryPort(settings)).rejects.toThrow("It did not close.");
+    } finally {
+      closing.mockRestore();
+    }
+
+    expect(NAME in process.env).toBe(false);
+  });
+
+  it.each<[Line, RegExp]>([
+    [{ claude: { connectors: "yes" } }, /"connectors" must be true or false/],
+    [{ claude: { connectors: null } }, /"connectors" must be true or false/],
+    [{ claude: { connectors: 0 } }, /"connectors" must be true or false/],
+    [{ claude: { apps: true } }, /Unknown setting "apps" in "claude"/],
+    [{ claude: true }, /"claude" must be an object/],
+  ])("is refused when it is something else: %j", async (config, message) => {
+    const asked = options([READ_ONLY_TURN], { args: CLAUDE, config });
+    await expect(asked).rejects.toThrow(PortUsageError);
+    await expect(asked).rejects.toThrow(message);
+  });
 });
 
 it("never writes a secret of the environment in the trace", async () => {

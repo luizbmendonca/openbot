@@ -31,6 +31,7 @@ import { RunCost } from "./cost";
 import { type PortOptions, refuseRealProfile } from "./options";
 import {
   checkSettings,
+  claudeSettings,
   codexSettings,
   FAKE_PROVIDERS,
   type PortProviders,
@@ -333,13 +334,16 @@ class Run {
         errors: this.#told(),
       });
     } finally {
-      threads = await this.#deleteThreads();
-      // One that came after the last call, as a compaction in the background does.
-      if (this.#running) await this.#compactionsMarked().catch(() => []);
-      await this.#close();
-      // A run that closing Bastion cut off has its cost as well.
-      if (this.#n > 0) await this.#traceUpkeep();
-      this.#providers?.release();
+      try {
+        threads = await this.#deleteThreads();
+        // One that came after the last call, as a compaction in the background does.
+        if (this.#running) await this.#compactionsMarked().catch(() => []);
+        await this.#close();
+        // A run that closing Bastion cut off has its cost as well.
+        if (this.#n > 0) await this.#traceUpkeep();
+      } finally {
+        this.#providers?.release();
+      }
       if (this.#n > 0) this.#end(status, started, threads, reason);
     }
     return exitCode;
@@ -1400,6 +1404,9 @@ class Run {
           typeof value === "number" || typeof value === "boolean" ? value : "(set)",
         ]),
       ),
+      ...(this.#namedProviders().has("claude")
+        ? { claudeSettings: claudeSettings(config.claude) }
+        : {}),
       turnTimeoutMs: config.turnTimeoutMs,
       maxConsecutiveFailures: config.maxConsecutiveFailures,
       keep,

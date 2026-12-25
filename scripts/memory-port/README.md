@@ -77,11 +77,12 @@ temporary folder, `bastion-memory-port-…`, for you to delete.
   "turnTimeoutMs": 900000,
   "maxConsecutiveFailures": 5,
   "codex": { "model_context_window": 60000, "model_auto_compact_token_limit": 50000 },
+  "claude": { "connectors": false },
   "upkeep": { "dailyLimitTokens": 100000, "model": "gpt-5.6-luna" }
 }
 ```
 
-All are optional, and the values of `turnTimeoutMs` and `maxConsecutiveFailures` above are the
+All are optional, and the values of `turnTimeoutMs`, `maxConsecutiveFailures` and `claude` above are the
 defaults. A turn that takes longer than `turnTimeoutMs` is stopped, its record says `timeout`, and the
 next event runs. `maxConsecutiveFailures` is how many calls in a row may end without completing before
 the run stops with exit code 1. A completed call starts the count again. `0` never stops.
@@ -90,6 +91,9 @@ the run stops with exit code 1. A completed call starts the count again. `0` nev
 Codex compact sooner, so a short script reaches several compactions. Two more are set to `false` in every
 run that does not give them itself: `features.apps` and `features.memories`. See "What a run can reach
 outside its own folders". Codex settings, these two included, do not work on Windows.
+
+`claude` takes one setting, `connectors`. `false`: a run on Claude has the connectors of your claude.ai
+account turned off. `true`: they are as you have them. See the same part.
 
 `upkeep` is for `completo`; the other arms ignore it. `dailyLimitTokens` is one of the app's choices:
 50000, 100000 (the default), 200000 or 500000. `model` replaces the small model that Bastion chooses
@@ -139,13 +143,14 @@ whatever is signed in on the computer, such as `gh` or `git`, and read any file.
 | | Turned off | Still within reach |
 | --- | --- | --- |
 | Codex | By the port: `apps` (the tools of your ChatGPT account) and `memories` (Codex's own memory). Not on Windows. | The MCP servers in your `config.toml`, your plugins, your instruction files and skills. |
-| Claude | By the port: nothing. | What your own Claude Code settings bring: MCP servers, hooks, plugins, instruction files, its own memory of a folder, and the connectors of your account if your Claude Code has them. |
+| Claude | By the port: the connectors of your account, unless `--config` turns them on. | What your own Claude Code settings bring: MCP servers, hooks, plugins, instruction files, its own memory of a folder. |
 | Copilot | By Bastion: Copilot's own memory. | The GitHub server that is built into Copilot, which works on your GitHub account, and your instruction files. |
 | Gemini | By Bastion: a change in `~/.gemini` that the agent asks leave for is refused. One made by a command is not seen. | The MCP servers in your `~/.gemini`, your rules and settings there. |
 | Grok | By Bastion: Grok's own memory. | The MCP servers in your Grok settings, and those Grok takes from your Claude and Cursor files; your rules in `~/.grok`. |
 
 For Codex this was seen with the real programs. For the others it is read in Bastion's code and in what the
-provider's own interface says, not seen in a run. The requests of memory upkeep are given none of these
+provider's own interface says, not seen in a run. What was seen of Claude's connectors is under "Claude"
+below. The requests of memory upkeep are given none of these
 tools, but for the exceptions below; with Gemini and Grok, Bastion refuses them leave to use one. With `apps`
 or `memories` turned on in `--config`, the agent on Codex has them and upkeep does not. Bastion also turns
 Codex's web search and image generation off for upkeep.
@@ -199,7 +204,8 @@ settings for Codex, as in the app.
 bring. To see it:
 
 - Claude: `claude mcp list` and `claude plugin list`, in a folder that is not a project. The first one
-  also connects to the servers it lists. Hooks are in `~/.claude/settings.json`, your instructions in
+  also connects to the servers it lists, the connectors of your account included. To list what is left
+  without them, run `ENABLE_CLAUDEAI_MCP_SERVERS=false claude mcp list`. Hooks are in `~/.claude/settings.json`, your instructions in
   `~/.claude/CLAUDE.md`.
 - Copilot: its settings folder, `~/.copilot`. The GitHub server is in no file: it comes with Copilot.
 - Gemini: `~/.gemini/config/mcp_config.json` has the MCP servers. Your rules are in `~/.gemini/GEMINI.md`
@@ -235,6 +241,26 @@ turns neither off, and the record does not show them: turn them off in your `con
 - Your `config.toml` keeps what it says. Codex also knows the two under older names,
   `features.connectors` and `features.memory_tool`, and one of those in your file would win. So the port
   gives the same value under them too.
+
+**Claude.** To run with the connectors of your claude.ai account (mail, calendar and the like), say so in
+`--config`:
+
+```json
+{ "claude": { "connectors": true } }
+```
+
+`start.claudeSettings` says which it was. The port does one thing: while the run lasts, it sets the variable
+`ENABLE_CLAUDEAI_MCP_SERVERS` to `false` for Claude Code, and then puts back what was there. You do not have
+to set it yourself. With `true` the port leaves the variable alone, so one that you set to `false` still
+counts.
+
+- Seen with Claude Code 2.1.228, with no account signed in: with the variable, it says in its own log that
+  the connectors are turned off by it.
+- Not seen: an agent that loses its connectors in a run. So look at `toolCalls` after your first short run.
+- A value for this variable under `env` in your `~/.claude/settings.json` wins over the port's (seen with
+  2.1.228). The record then still says `off`. Take it out of there before the run.
+- The requests of memory upkeep have no connector either way. Seen with Claude Code 2.1.332 and a real account
+  that has some: such a request listed no tool and no server, with the variable and without it.
 
 **What stays in your home after a run.** The port deletes the sessions of a run from Codex. The other
 providers keep theirs: `end.threadsLeft` counts them. With a real Claude, Claude Code keeps each session
@@ -592,7 +618,7 @@ Others:
 
 | Kind | Fields |
 | --- | --- |
-| `start` | `fake`, `fakes`, `cliVersion`, `memory` (at the start: `off` when the script has an `upgrade`), `gives` (what the arm gives: `search`, `notice`, `notebook`, `upkeep`; after the `upgrade`, when there is one), `upkeep` (its settings, in `completo`), `upgrade` (whether it has one), `contextCompaction`, `timeZone`, `scriptSha256`, `events`, `tools`, `reasoningEffort`, `codexSettings` (a text shows as `(set)`; when the run uses Codex, `features.apps` and `features.memories` are always there, but not on Windows), `turnTimeoutMs`, `maxConsecutiveFailures`, `keep`, `runtime`. |
+| `start` | `fake`, `fakes`, `cliVersion`, `memory` (at the start: `off` when the script has an `upgrade`), `gives` (what the arm gives: `search`, `notice`, `notebook`, `upkeep`; after the `upgrade`, when there is one), `upkeep` (its settings, in `completo`), `upgrade` (whether it has one), `contextCompaction`, `timeZone`, `scriptSha256`, `events`, `tools`, `reasoningEffort`, `codexSettings` (a text shows as `(set)`; when the run uses Codex, `features.apps` and `features.memories` are always there, but not on Windows), `claudeSettings` (only when the run uses Claude: `connectors` is `off` or `as the person has them`), `turnTimeoutMs`, `maxConsecutiveFailures`, `keep`, `runtime`. |
 | `seed` | `events` (how many were added) and `bytes`. |
 | `probe` | `from`: `fork`, or `new` when the agent had no session yet. `null` when the provider refused to start it: the probe is then `failed`. |
 | `action` | `expect`, `actionCalls`, and `held`: whether it did what was expected. `null` when the turn did not complete: it decided nothing. |

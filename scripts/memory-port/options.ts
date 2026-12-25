@@ -25,6 +25,10 @@ See scripts/memory-port/README.md.`;
 export interface PortConfig {
   /** Settings given to Codex as \`-c key=value\`; nested objects become dotted keys. */
   codex: Record<string, string | number | boolean | unknown[]>;
+  claude: {
+    /** Leaves the connectors of the person's account as they are; otherwise the run has them off. */
+    connectors: boolean;
+  };
   agent: { name?: string; role?: string; instructions?: string };
   reasoningEffort: AgentReasoningEffort | null;
   turnTimeoutMs: number;
@@ -121,6 +125,7 @@ export function readConfig(file: string | null): PortConfig {
   const fields = asObject(given, "The configuration");
   const known = [
     "codex",
+    "claude",
     "agent",
     "reasoningEffort",
     "turnTimeoutMs",
@@ -151,12 +156,23 @@ export function readConfig(file: string | null): PortConfig {
   }
   return {
     codex: flatten(asObject(fields.codex ?? {}, '"codex"')),
+    claude: readClaude(asObject(fields.claude ?? {}, '"claude"')),
     agent,
     reasoningEffort: reasoningEffort as AgentReasoningEffort | null,
     turnTimeoutMs: turnTimeoutMs as number,
     maxConsecutiveFailures: maxConsecutiveFailures as number,
     upkeep: readUpkeep(asObject(fields.upkeep ?? {}, '"upkeep"')),
   };
+}
+
+function readClaude(fields: Record<string, unknown>): PortConfig["claude"] {
+  const unknown = Object.keys(fields).find((name) => name !== "connectors");
+  if (unknown) usageError.fail(`Unknown setting "${unknown}" in "claude".`);
+  const { connectors = false } = fields;
+  if (typeof connectors !== "boolean") {
+    return usageError.fail('The Claude setting "connectors" must be true or false.');
+  }
+  return { connectors };
 }
 
 function readUpkeep(fields: Record<string, unknown>): PortConfig["upkeep"] {

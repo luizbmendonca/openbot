@@ -99,26 +99,25 @@ export async function portProviders(
       };
     }
     const nothing = async () => {};
+    const putBack = setVariables(used.has("claude") ? claudeVariables(config.claude) : {});
     return {
       runtimes,
       fakes: null,
       play: nothing,
       playCompact: nothing,
       playWork: nothing,
-      release: () => {},
+      release: putBack,
     };
   }
 
   const folder = join(root, "fakes");
   await mkdir(folder, { recursive: true });
   const script = join(folder, "codex-script.json");
-  const variables: Record<string, string> = {
+  const putBackFakes = setVariables({
     OPENBOT_FAKE_CODEX_LOG: join(folder, "codex.jsonl"),
     OPENBOT_FAKE_TURN_SCRIPT: script,
     OPENBOT_FAKE_TOKEN_USAGE: "1",
-  };
-  const before = Object.keys(variables).map((name) => [name, process.env[name]] as const);
-  Object.assign(process.env, variables);
+  });
   await writeFile(script, "[]");
   const executable = await createFakeCodex(folder);
   const claude = await memoryProvider("claude", folder);
@@ -143,6 +142,9 @@ export async function portProviders(
         failing(working(claudeRuntime.createClient(...given)), takeFailure),
     };
   }
+  // The fake reads none of these. They are set all the same: a run with it then goes the way of a
+  // real one, and what its trace says of them is true.
+  const putBackClaude = setVariables(used.has("claude") ? claudeVariables(config.claude) : {});
   return {
     runtimes,
     fakes: FAKE_PROVIDERS.filter((provider) => used.has(provider)),
@@ -196,11 +198,21 @@ export async function portProviders(
       await claude.work({ ...told, usage });
     },
     release() {
-      for (const [name, value] of before) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
+      putBackClaude();
+      putBackFakes();
     },
+  };
+}
+
+/** Sets variables of this process, which the programs it starts get; returns what undoes it. */
+function setVariables(variables: Record<string, string>): () => void {
+  const before = Object.keys(variables).map((name) => [name, process.env[name]] as const);
+  Object.assign(process.env, variables);
+  return () => {
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   };
 }
 
@@ -298,6 +310,21 @@ const OFF_BY_DEFAULT = {
   "features.apps": "features.connectors",
   "features.memories": "features.memory_tool",
 } as const;
+
+/**
+ * The same for Claude: the connectors of the person's claude.ai account. Claude Code reads this
+ * variable, and Bastion's client gives it a copy of this process's environment for each session.
+ */
+function claudeVariables(given: PortConfig["claude"]): Record<string, string> {
+  return given.connectors ? {} : { ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
+}
+
+/** What the trace says of it. */
+export function claudeSettings(given: PortConfig["claude"]): {
+  connectors: "off" | "as the person has them";
+} {
+  return { connectors: given.connectors ? "as the person has them" : "off" };
+}
 
 /** The settings Codex is started with. None are added where they cannot be given: on Windows. */
 export function codexSettings(
