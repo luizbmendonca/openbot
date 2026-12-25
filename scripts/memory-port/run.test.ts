@@ -6,7 +6,9 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentService, type ProviderTraffic } from "../../src/backend/agent-service";
+import { CodexOriginBridge } from "../../src/backend/connections/codex-origin";
 import type { MemoryEvent } from "../../src/backend/memory/events";
+import { UpkeepFolders } from "../../src/backend/sealed-request";
 import { PortClock } from "./clock";
 import { type PortOptions, parseArguments, readConfig, realProfilePaths } from "./options";
 import { checkSettings, codexSettings, portProviders } from "./providers";
@@ -1943,6 +1945,54 @@ describe("the seal of upkeep's request on Codex", () => {
     expect(of("upkeep")[0]).not.toHaveProperty("seal");
     expect(text).not.toContain("secret-server");
   });
+
+  it.each([
+    ["codex_servers", "No request was sent: Codex still has an MCP server on for it."],
+    [
+      "codex_unanswered",
+      "No request was sent: Codex did not confirm that the MCP servers are off.",
+    ],
+    ["codex_folder", "No request was sent: the folder for it could not be made."],
+  ] as const)(
+    "that only the labels could not have is told after the notes (%s)",
+    async (code, reason) => {
+      // The request for the notes gets its seal, and the one for the labels, right after, does not.
+      const servers = vi.spyOn(CodexOriginBridge.prototype, "serversOnThread");
+      const create = UpkeepFolders.prototype.create;
+      const folders = vi.spyOn(UpkeepFolders.prototype, "create");
+      if (code === "codex_folder") {
+        folders.mockImplementationOnce(function (this: UpkeepFolders) {
+          return create.call(this);
+        });
+        folders.mockRejectedValue(new Error("No."));
+      }
+      servers.mockResolvedValueOnce([]);
+      if (code === "codex_servers") {
+        servers.mockResolvedValue([{ name: "secret-server", runtimeStatus: "connected" }]);
+      } else servers.mockRejectedValue(new Error("No."));
+      try {
+        const { exitCode, of, text } = await play(
+          [
+            TOOL,
+            { ...READ, fake: { ...READ.fake, calls: [...READ.fake.calls, ...READ.fake.calls] } },
+            { event: "idle", id: "idle" },
+          ],
+          { args: [...CODEX, "--arm", "completo-lembrancas"] },
+        );
+        expect(exitCode).toBe(EXIT.done);
+        const upkeep = of("upkeep");
+        expect(upkeep).toMatchObject([
+          { id: "idle", work: "notes", outcome: "nothing", code: null, seal: { servers: 0 } },
+          { id: "idle", by: "idle", outcome: "none", code, reason },
+        ]);
+        expect(upkeep[1]).not.toHaveProperty("seal");
+        expect(text).not.toContain("secret-server");
+      } finally {
+        servers.mockRestore();
+        folders.mockRestore();
+      }
+    },
+  );
 
   it("is told of on Codex only", async () => {
     const { of } = await play([TOLD, { event: "idle" }], {

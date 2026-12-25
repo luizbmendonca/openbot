@@ -5700,6 +5700,31 @@ describe("MemoryUpkeep and the labels of jobs", () => {
       expect(upkeep.holding("codex")).toBeNull();
     });
 
+    it("forgets the reason at the day's limit, though its agent still waits", async () => {
+      made = () => "codex_servers";
+      providers.set("ana", "claude");
+      await work.updateSettings({ dailyLimitTokens: 50_000 });
+      await pay(49_900, "copilot");
+      await turn("Bom dia", { steps: 0 });
+      await turn("Recado da Ana", { steps: 0, botId: "ana" });
+      later(5);
+      // Codex cannot be asked, and what the other agent asks for does not fit in the day any more.
+      await look();
+      expect(await work.read()).toMatchObject({ limitReached: true });
+      // Not before its five minutes are over.
+      later(4);
+      await look();
+      expect(upkeep.holding("codex")).toBe("codex_servers");
+      const before = changes;
+      later(1);
+      await look();
+      // Nobody tries again before tomorrow, so nothing may say that somebody does.
+      expect(upkeep.holding("codex")).toBeNull();
+      await vi.waitFor(() => expect(changes).toBe(before + 1));
+      expect(attempts).toHaveLength(1);
+      expect(await waiting()).toEqual(["chief", "ana"]);
+    });
+
     it("keeps the jobs too: no label is asked for, and none loses a try", async () => {
       const id = await turn("Monte o relatório");
       // What holds the notes holds the labels: nothing more is tried in that turn of the line.
@@ -5742,6 +5767,30 @@ describe("MemoryUpkeep and the labels of jobs", () => {
       expect(await runsToday()).toEqual([]);
       expect(await waiting()).toEqual(["chief"]);
       expect(logged).toEqual([]);
+    });
+
+    it("too old, is told of when that begins and when it ends, and only then", async () => {
+      // Nobody waits and nothing is held: only the version, and who uses that provider, change.
+      await look(2);
+      const before = changes;
+      version = "codex_version";
+      await look(2);
+      expect(changes).toBe(before + 1);
+      version = null;
+      await look(2);
+      expect(changes).toBe(before + 2);
+
+      // The same when its only agent leaves that provider, and comes back to it.
+      version = "codex_version";
+      await look();
+      expect(changes).toBe(before + 3);
+      for (const id of providers.keys()) providers.set(id, "claude");
+      await look(2);
+      expect(changes).toBe(before + 4);
+      providers.set("chief", "codex");
+      await look(2);
+      expect(changes).toBe(before + 5);
+      expect(attempts).toEqual([]);
     });
 
     it("too old, never sends what was said, quoted or done until it is not", async () => {

@@ -486,6 +486,53 @@ describe("the sealed request on Codex", () => {
     expect(logged).toEqual(["Memory upkeep is waiting (codex_folder)."]);
   });
 
+  it("counts no request and loses no try when Codex closes right before it is made", async () => {
+    process.env.OPENBOT_FAKE_MCP_CALL = "exit";
+    const request = vi.spyOn(CodexAppServerClient.prototype, "request");
+    const open = MemoryStore.prototype.registro;
+    const records: Registro[] = [];
+    vi.spyOn(MemoryStore.prototype, "registro").mockImplementation(async function (
+      this: MemoryStore,
+      botId,
+    ) {
+      const registro = await open.call(this, botId);
+      if (!records.includes(registro)) records.push(registro);
+      return registro;
+    });
+    const provider = await bench.provider("codex");
+    const bastion = await told(provider);
+    await turnOver();
+    const client = request.mock.contexts.at(-1) as CodexAppServerClient;
+    const threadId = bastion.store.find("chief")?.threadId;
+    // The agent was idle and Codex was there when the pass began. The notes are the last thing it
+    // reads before the request is made ready: Codex closes then, by itself.
+    let closed = 0;
+    for (const registro of records) {
+      const notes = registro.notes.bind(registro);
+      vi.spyOn(registro, "notes").mockImplementationOnce(async () => {
+        const gone = new Promise((resolve) => client.once("exit", resolve));
+        void client.request("mcpServer/tool/call", { threadId }).catch(() => undefined);
+        await gone;
+        closed += 1;
+        return notes();
+      });
+    }
+    logged = [];
+    expect(await bastion.agents.runUpkeep("chief")).toEqual([]);
+    expect(closed).toBe(1);
+    expect(bastion.errors()).toContain("codex_exited");
+    expect(await file()).toMatchObject({ runs: [], waiting: ["chief"] });
+    expect(await onRecord("chief", (registro) => registro.getMeta("work.tries"))).toBeNull();
+    expect((await quiet(bastion)).usedTokens).toBe(0);
+    expect(logged.filter((line) => line.startsWith("Memory upkeep failed"))).toEqual([]);
+
+    // Codex is back by itself, and the same words go at the next look: no half hour of a failure.
+    later(5);
+    await lookUntil(provider, 1);
+    expect(await prompts(provider)).toContain(SAID);
+    await waitFor(async () => (await notesOf()).length === 1);
+  });
+
   it("ends at once when a message comes while Codex is asked for its servers", async () => {
     process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS = "hang";
     const provider = await bench.provider("codex");
