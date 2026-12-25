@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { isAgentProviderId } from "../../shared/providers";
+import { isRecord } from "../protocol";
 import {
   MEMORY_WORK_FILE,
   type MemoryWorkSettlement,
@@ -205,6 +207,90 @@ describe("the day's account", () => {
     await afterCrash();
     now += 24 * HOUR;
     expect(await usable()).toMatchObject({ day: "2026-12-26", usedTokens: 0 });
+  });
+});
+
+describe("runs for labels", () => {
+  const labels = (estimate: number, fields: { botId?: string; provider?: "claude" } = {}) => ({
+    ...request(estimate, fields),
+    work: "labels" as const,
+    share: 0.4,
+  });
+  const labelled = async (estimate: number, inputTokens: number) => {
+    const reserved = await store.reserve(labels(estimate));
+    if (!reserved.ok) throw new Error(reserved.reason);
+    await store.settle(reserved.id, cost(inputTokens));
+  };
+
+  it("are in the day's one sum, and say what they were", async () => {
+    await store.settle(await begun(1), cost(5_000));
+    await labelled(1, 7_000);
+    const view = await usable();
+    expect(view.usedTokens).toBe(12_000);
+    expect(view.runs.map(({ work }) => work)).toEqual([undefined, "labels"]);
+    expect(Object.keys((await onDisk()).runs[0])).not.toContain("work");
+    expect((await onDisk()).runs[1]).toMatchObject({ work: "labels", outcome: "done" });
+  });
+
+  it("stop at their share, which is not the day's limit, and notes go on", async () => {
+    await labelled(1, 30_000);
+    // What the last one cost is needed again: 10,000 are left of 40,000.
+    const share = { ok: false, reason: "share" };
+    expect(await store.reserve(labels(1))).toEqual(share);
+    expect(await store.reserve(labels(10_001, { provider: "claude" }))).toEqual({
+      ok: false,
+      reason: "share",
+    });
+    expect((await usable()).limitReached).toBe(false);
+    // Exactly what is left of it fits.
+    const last = await store.reserve(labels(10_000, { provider: "claude" }));
+    if (!last.ok) throw new Error(last.reason);
+    await store.settle(last.id, cost(10_000));
+    await store.settle(await begun(60_000, { provider: "claude" }), cost(50_000));
+    expect(await usable()).toMatchObject({ limitReached: false, usedTokens: 90_000 });
+    expect(await store.reserve(labels(1, { provider: "claude" }))).toEqual(share);
+    expect((await usable()).limitReached).toBe(false);
+  });
+
+  it("take nothing of what notes left of the day, and that is the day's limit", async () => {
+    await store.settle(await begun(1), cost(95_000));
+    expect(await store.reserve(labels(5_001, { provider: "claude" }))).toEqual({
+      ok: false,
+      reason: "limit",
+    });
+    expect((await usable()).limitReached).toBe(true);
+  });
+
+  it("set aside what the last one of their own cost, or else the last of any", async () => {
+    const setAside = async (run: Parameters<MemoryWorkStore["reserve"]>[0]) => {
+      const reserved = await store.reserve(run);
+      if (!reserved.ok) throw new Error(reserved.reason);
+      const tokens = (await usable()).runs.at(-1)?.inputTokens;
+      await store.settle(reserved.id, cost(0));
+      return tokens;
+    };
+    await store.settle(await begun(1), cost(9_000));
+    expect(await setAside(labels(1))).toBe(9_000);
+    await labelled(1, 3_000);
+    expect(await setAside(labels(1))).toBe(3_000);
+    expect(await setAside(request(1))).toBe(9_000);
+  });
+
+  it("are refused as any other when switched off or while another runs", async () => {
+    await begun(1);
+    expect(await store.reserve(labels(90_000))).toEqual({ ok: false, reason: "busy" });
+    await store.updateSettings({ enabled: false });
+    expect(await store.reserve(labels(90_000))).toEqual({ ok: false, reason: "off" });
+  });
+
+  it("leave a file that the version before them reads", async () => {
+    await labelled(1, 3_000);
+    await store.setWaiting("chief", true);
+    const state = await onDisk();
+    expect(state.version).toBe(1);
+    expect(state.runs[0].work).toBe("labels");
+    expect(isStoredStateBefore(state)).toBe(true);
+    expect(isStoredStateBefore({ ...state, runs: [{ work: "labels" }] })).toBe(false);
   });
 });
 
@@ -436,3 +522,51 @@ describe("a file that cannot be used", () => {
     expect(await usable()).toMatchObject({ usedTokens: 3_000, runs: [{ outcome: "stopped" }] });
   });
 });
+
+// --- The checks of the file as they were at 86a2c9f58, before a run said what it was for -------------
+
+const RUN_OUTCOMES = ["running", "done", "nothing", "failed", "stopped"] as const;
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isStoredStateBefore(value: unknown): value is Record<string, unknown> {
+  return (
+    isRecord(value) &&
+    value.version === 1 &&
+    isRecord(value.settings) &&
+    typeof value.settings.enabled === "boolean" &&
+    isCount(value.settings.dailyLimitTokens) &&
+    typeof value.day === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value.day) &&
+    Array.isArray(value.runs) &&
+    value.runs.every(isStoredRunBefore) &&
+    Array.isArray(value.waiting) &&
+    value.waiting.every((id) => typeof id === "string") &&
+    (value.starting === undefined ||
+      (Array.isArray(value.starting) && value.starting.every((id) => typeof id === "string"))) &&
+    (value.switchedOn === undefined ||
+      (isRecord(value.switchedOn) &&
+        Number.isFinite(value.switchedOn.at) &&
+        Number.isFinite(value.switchedOn.systemAt)))
+  );
+}
+
+function isStoredRunBefore(value: unknown): value is Record<string, unknown> {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    (value.botId === null || typeof value.botId === "string") &&
+    isAgentProviderId(value.provider) &&
+    typeof value.model === "string" &&
+    typeof value.startedAt === "number" &&
+    (value.endedAt === null || typeof value.endedAt === "number") &&
+    isCount(value.inputTokens) &&
+    isCount(value.outputTokens) &&
+    typeof value.estimated === "boolean" &&
+    isCount(value.accepted) &&
+    isCount(value.discarded) &&
+    (RUN_OUTCOMES as readonly unknown[]).includes(value.outcome)
+  );
+}

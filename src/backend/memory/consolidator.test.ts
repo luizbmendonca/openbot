@@ -271,6 +271,21 @@ Answer with exactly this shape:
     );
   });
 
+  it("tells the entries it sent, by id, and only when it is sent", async () => {
+    const sent: number[][] = [];
+    const onSent = (ids: number[]) => sent.push(ids);
+    await page("O saldo é R$ 9.", { provider: "claude" });
+    const first = await entry("O fornecedor é a Acme.");
+    const second = await answered("Certo.");
+    await store.updateSettings({ enabled: false });
+    expect(await pass(scripted(), { onSent })).toMatchObject({ code: "off" });
+    expect(sent).toEqual([]);
+    await store.updateSettings({ enabled: true });
+    // Also when the answer is worth nothing: they left all the same.
+    expect(await pass(scripted("no"), { onSent })).toMatchObject({ outcome: "failed", entries: 2 });
+    expect(sent).toEqual([[first, second]]);
+  });
+
   it("names what left the notebook during the period, by id only", async () => {
     await noted();
     const id = await entry("Esqueça o teto do projeto, não existe mais limite.");

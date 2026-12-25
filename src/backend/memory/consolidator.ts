@@ -74,7 +74,7 @@ export const MEMORY_WORK_RETRY_MS = 30 * 60_000;
 export const MEMORY_WORK_ANSWER_CHARS = 100_000;
 /** An estimate of tokens: characters by this, plus what the provider adds of its own. */
 const CHARS_PER_TOKEN = 3;
-const OVERHEAD_TOKENS = 2_000;
+export const MEMORY_WORK_OVERHEAD_TOKENS = 2_000;
 
 /** What is read of a record: everything but Bastion's own marks. */
 const READ_KINDS: readonly MemoryEventKind[] = ["message", "answer", "tool_call", "tool_result"];
@@ -242,7 +242,7 @@ function isDelivered({ kind, key }: Pick<MemoryEventHead, "kind" | "key">): bool
  * the message its turn answers was sent before, however late that turn came. Never when upkeep was
  * not switched on again since it exists. Rejects as the record does.
  */
-function saidEarly(
+export function saidEarly(
   registro: Pick<MemoryWorkRegistro, "events" | "recentEvents">,
   switchedOn: MemorySwitchOn | null | undefined,
 ): (entry: Told) => Promise<boolean> {
@@ -346,7 +346,7 @@ async function giveUp(registro: MemoryWorkRegistro, { through }: Tries): Promise
 }
 
 /** Lets the app's own work run in between: the record is read, and entries prepared, in its thread. */
-function turnOfTheLoop(): Promise<void> {
+export function turnOfTheLoop(): Promise<void> {
   return new Promise((done) => setImmediate(done));
 }
 
@@ -366,12 +366,18 @@ interface Material {
   early: number;
 }
 
-/** The tags around the data. A text that imitates one must not open or close it. */
-const TAGS = /<(?=[\s\p{Cf}/]*(?:notebook|entries)(?![\p{L}\p{N}]))/giu;
+/**
+ * Finds how a tag with one of these names begins, for `asData`: `names` are the tags a request puts
+ * around its data. A text that imitates one must not open or close it.
+ */
+export function tagsNamed(...names: readonly string[]): RegExp {
+  return new RegExp(`<(?=[\\s\\p{Cf}/]*(?:${names.join("|")})(?![\\p{L}\\p{N}]))`, "giu");
+}
+const TAGS = tagsNamed("notebook", "entries");
 
 /** A text on one line, unable to pass for one of the request's own tags. */
-function asData(text: string): string {
-  return noteOneLine(text).replace(TAGS, "‹");
+export function asData(text: string, tags: RegExp = TAGS): string {
+  return noteOneLine(text).replace(tags, "‹");
 }
 
 function entryLine(entry: MemoryEventPart, zone: string): string {
@@ -386,7 +392,7 @@ function isPersonMessage(entry: Pick<MemoryEventPart, "kind" | "actor">): boolea
   return entry.kind === "message" && entry.actor === "person";
 }
 
-function isToolEntry(entry: { kind: string }): boolean {
+export function isToolEntry(entry: { kind: string }): boolean {
   return entry.kind === "tool_call" || entry.kind === "tool_result";
 }
 
@@ -571,7 +577,7 @@ function promptOf(
   ].join("\n");
 }
 
-function tokensFor(characters: number): number {
+export function tokensFor(characters: number): number {
   return Math.ceil(characters / CHARS_PER_TOKEN);
 }
 
@@ -604,7 +610,7 @@ const OBJECTS_TRIED = 25;
  * list of operations, and the answer is refused. Each piece may be read to the end of the text,
  * which is why only so many are.
  */
-function objectWithin(text: string): Record<string, unknown> | null {
+export function objectWithin(text: string): Record<string, unknown> | null {
   let tried = 0;
   for (let start = text.indexOf("{"); start !== -1; start = text.indexOf("{", start + 1)) {
     OBJECT_BEGINS.lastIndex = start;
@@ -638,7 +644,7 @@ function endOfObject(text: string, start: number): number {
   return -1;
 }
 
-function parsedObject(text: string): Record<string, unknown> | null {
+export function parsedObject(text: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(text);
     return isRecord(value) ? value : null;
@@ -824,6 +830,8 @@ export interface MemoryWorkPass {
   includeSeeds?: boolean;
   /** Test tools only: does not wait the 30 minutes after a failure. */
   ignoreRetryWait?: boolean;
+  /** Told the ids of the entries in the request, in the step in which it is sent. */
+  onSent?: (entryIds: number[]) => void;
   /** For tests; MEMORY_WORK_TIMEOUT_MS. */
   timeoutMs?: number;
 }
@@ -873,13 +881,17 @@ export interface MemoryWorkResult {
   retryAt: number | null;
 }
 
+/** The agent was needed: what `generated` throws after an abort. Holds no text. */
 class Stopped extends Error {}
 
+/** Why a request came to nothing: a code, and never what a provider said. */
 class Failure extends Error {
   constructor(readonly code: MemoryWorkCode) {
     super(code);
   }
 }
+
+export { Failure as MemoryWorkFailure, Stopped as MemoryWorkStopped };
 
 /**
  * Reads the next stretch of an agent's conversation and changes its notebook. Never rejects. The
@@ -963,7 +975,7 @@ async function prepare(pass: MemoryWorkPass, result: MemoryWorkResult): Promise<
     botId: pass.botId,
     provider: pass.provider,
     model: pass.model.model,
-    estimate: tokensFor(result.requestChars) + OVERHEAD_TOKENS,
+    estimate: tokensFor(result.requestChars) + MEMORY_WORK_OVERHEAD_TOKENS,
   });
   if (!reserved.ok) return { ...result, code: reserved.reason, more: true };
   result.runId = reserved.id;
@@ -1011,7 +1023,8 @@ async function run(
     );
     if (stopped() || !unmoved) throw new Stopped();
     sent = true;
-    const answer = await generated(pass, prompt, (usage) => {
+    pass.onSent?.(material.entries.map(({ id }) => id));
+    const answer = await generated(pass, { system: MEMORY_WORK_SYSTEM, prompt }, (usage) => {
       told.usage ??= readUsage(usage);
     });
     result.answerChars = answer.length;
@@ -1068,7 +1081,7 @@ async function run(
   if (told.usage) Object.assign(result, told.usage);
   else if (sent) {
     // As it was set aside, plus what came back: cut or not reported, it was not cheaper.
-    result.inputTokens = tokensFor(result.requestChars) + OVERHEAD_TOKENS;
+    result.inputTokens = tokensFor(result.requestChars) + MEMORY_WORK_OVERHEAD_TOKENS;
     result.outputTokens = tokensFor(result.answerChars);
     result.estimated = true;
   }
@@ -1091,17 +1104,20 @@ function idle(pass: MemoryWorkPass): boolean {
   }
 }
 
-function readUsage({ inputTokens, outputTokens }: OneShotUsage): OneShotUsage | null {
+export function readUsage({ inputTokens, outputTokens }: OneShotUsage): OneShotUsage | null {
   // A number that is no count of tokens says nothing, and must not reach the day's account.
   const valid = (tokens: number) => tokens >= 0 && Number.isSafeInteger(Math.ceil(tokens));
   if (!valid(inputTokens) || !valid(outputTokens) || inputTokens + outputTokens <= 0) return null;
   return { inputTokens: Math.ceil(inputTokens), outputTokens: Math.ceil(outputTokens) };
 }
 
-/** The model's answer. Ends at once at the time limit or the caller's abort, whatever it does. */
-async function generated(
-  pass: MemoryWorkPass,
-  prompt: string,
+/**
+ * The model's answer. Ends at once at the time limit or the caller's abort, whatever it does.
+ * Rejects with a MemoryWorkStopped or a MemoryWorkFailure, and nothing else.
+ */
+export async function generated(
+  pass: Pick<MemoryWorkPass, "signal" | "generate" | "model" | "timeoutMs">,
+  { system, prompt }: Pick<OneShotRequest, "system" | "prompt">,
   onUsage: (usage: OneShotUsage) => void,
 ): Promise<string> {
   const { signal, generate, model, timeoutMs = MEMORY_WORK_TIMEOUT_MS } = pass;
@@ -1113,7 +1129,7 @@ async function generated(
       // In a function of its own: a generator that throws at once is a failure like the others.
       (async () =>
         generate({
-          system: MEMORY_WORK_SYSTEM,
+          system,
           prompt,
           ...model,
           signal: controller.signal,

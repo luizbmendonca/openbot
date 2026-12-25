@@ -42,8 +42,16 @@ const RUN_OUTCOMES = ["running", "done", "nothing", "failed", "stopped"] as cons
 /** `done`: it changed notes. `nothing`: a valid answer that changed none. */
 export type MemoryWorkOutcome = (typeof RUN_OUTCOMES)[number];
 
+/** What a run was for, when it was not for notes. */
+export type MemoryWorkKind = "labels";
+
 export interface MemoryWorkRun {
   id: string;
+  /**
+   * Absent for notes. A build that knows only those reads the file all the same, and counts the
+   * run in the day's sum: that is why the file's version did not go up.
+   */
+  work?: MemoryWorkKind;
   /** Null once the agent was deleted: its cost still counts today. */
   botId: string | null;
   provider: AgentProviderId;
@@ -107,8 +115,11 @@ interface UsableView {
 
 export type MemoryWorkReservation =
   | { ok: true; id: string }
-  /** `off`: switched off. `limit`: does not fit today. `busy`: another run is under way. */
-  | { ok: false; reason: "off" | "limit" | "busy" | "unusable" };
+  /**
+   * `off`: switched off. `limit`: does not fit today. `share`: does not fit in what this kind of
+   * work may take of the day; other work may still. `busy`: another run is under way.
+   */
+  | { ok: false; reason: "off" | "limit" | "share" | "busy" | "unusable" };
 
 export interface MemoryWorkSettlement {
   outcome: Exclude<MemoryWorkOutcome, "running">;
@@ -223,33 +234,46 @@ export class MemoryWorkStore {
 
   /**
    * Writes a run down as begun, with what it may cost as already spent: `estimate`, or what the
-   * last run on the same provider that cost something cost today when that is more. Without an `ok`
-   * nothing may be sent. Never rejects.
+   * last run on the same provider that cost something cost today when that is more: one of the same
+   * work, or else of any. `share` is how much of the day, from 0 to 1, all runs of this work may
+   * take together. Without an `ok` nothing may be sent. Never rejects.
    */
   async reserve(run: {
     botId: string;
     provider: AgentProviderId;
     model: string;
     estimate: number;
+    work?: MemoryWorkKind;
+    share?: number;
   }): Promise<MemoryWorkReservation> {
     const id = randomUUID();
-    let refused: "off" | "limit" | "busy" | null = null;
+    let refused: "off" | "limit" | "share" | "busy" | null = null;
     try {
       await this.#change((state) => {
-        const last = state.runs.findLast(
+        const paid = state.runs.filter(
           // One that sent nothing says nothing of what the next one costs.
           (one) => one.provider === run.provider && tokensOf(one) > 0,
         );
+        const last = paid.findLast(({ work }) => work === run.work) ?? paid.at(-1);
         const needed = Math.max(Math.ceil(run.estimate), last ? tokensOf(last) : 0);
+        const { dailyLimitTokens } = state.settings;
+        const ofThisWork = usedBy(state.runs.filter(({ work }) => work === run.work));
         if (!state.settings.enabled) refused = "off";
         else if (state.runs.some(({ outcome }) => outcome === "running")) refused = "busy";
-        else if (!(needed <= state.settings.dailyLimitTokens - usedBy(state.runs))) {
+        else if (
+          run.share !== undefined &&
+          !(needed <= dailyLimitTokens * run.share - ofThisWork)
+        ) {
+          // Before the day's limit, and without a word of it: notes may still fit.
+          refused = "share";
+        } else if (!(needed <= dailyLimitTokens - usedBy(state.runs))) {
           refused = "limit";
           this.#shared.limitDay = state.day;
         }
         if (refused) return false;
         state.runs.push({
           id,
+          ...(run.work ? { work: run.work } : {}),
           botId: run.botId,
           provider: run.provider,
           model: run.model,

@@ -19,6 +19,7 @@ export * from "./process-builder";
 export * from "./process-groups";
 export * from "./process-index";
 export * from "./process-jobs";
+export * from "./process-labels";
 export * from "./process-types";
 export * from "./profile";
 export {
