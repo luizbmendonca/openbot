@@ -35,8 +35,12 @@ export function builtJobs(jobs: readonly BuiltJob[]) {
 
 // --- The list in front of the agent --------------------------------------------------------------
 
-/** How the list begins: in a whole notebook block, and in one of changes. */
-const LIST_HEADINGS = ["Jobs you did before, by the record.", "New in your list of jobs"];
+/**
+ * How the list begins: in a whole notebook block, and in one of changes. The first goes on with a
+ * full stop or, when older jobs were left out, with ", over your latest 2,000 jobs."
+ */
+const LIST_HEADINGS = ["Jobs you did before, by the record", "New in your list of jobs"];
+/** Bastion's own words end the line, so what is quoted in it gives no number. */
 const LISTED_JOB = /^[-+] .* Open (-\d+)\.$/;
 const NOT_LISTED = /^[\d,]+ more jobs? (?:is|are) not listed here: /;
 
@@ -56,6 +60,17 @@ export function listedJobs(notebook: string | null): { text: string; jobs: numbe
     else if (!NOT_LISTED.test(lines[end])) break;
   }
   return { text: lines.slice(first, end).join("\n"), jobs };
+}
+
+// --- The job a message asks for again -------------------------------------------------------------
+
+/** The numbers that the block right before a message gives to open first; none without one. */
+export function pointedJobs(block: string | null): number[] {
+  if (!block?.startsWith("[Bastion job] ")) return [];
+  return block.split("\n").flatMap((line) => {
+    const pointed = line.startsWith("- ") ? LISTED_JOB.exec(line) : null;
+    return pointed ? [Number(pointed[1])] : [];
+  });
 }
 
 // --- What `open` gave ----------------------------------------------------------------------------

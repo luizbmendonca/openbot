@@ -39,7 +39,7 @@ export class RunCost {
   readonly #probes = nothing();
   readonly #inside = { heads: 0, lookups: 0, notebookCalls: 0 };
   /** Parts of the heads and of the lookups. */
-  readonly #jobs = { listed: 0, opened: 0 };
+  readonly #jobs = { listed: 0, pointed: 0, opened: 0 };
   readonly #upkeep = {
     notes: { runs: 0, inputTokens: 0, outputTokens: 0, estimatedRuns: 0 },
     labels: { runs: 0, inputTokens: 0, outputTokens: 0, estimatedRuns: 0 },
@@ -60,6 +60,7 @@ export class RunCost {
     for (const exposure of exposed) {
       this.#inside.heads += exposure.estimatedTokens;
       this.#jobs.listed += exposure.jobsEstimatedTokens;
+      this.#jobs.pointed += exposure.jobEstimatedTokens;
     }
     this.#inside.lookups += callTokens(calls.memoryToolCalls);
     this.#inside.notebookCalls += callTokens(calls.notebookToolCalls);
@@ -90,8 +91,9 @@ export class RunCost {
         heads: { tokens: heads, estimated: true },
         lookups: { tokens: lookups, estimated: true },
         notebookCalls: { tokens: notebookCalls, estimated: true },
-        // Not in the total by themselves: the heads have the first, the lookups the second.
+        // Not in the total by themselves: the heads have the first two, the lookups the third.
         listedJobs: { tokens: this.#jobs.listed, estimated: true },
+        pointedJobs: { tokens: this.#jobs.pointed, estimated: true },
         openedJobs: { tokens: this.#jobs.opened, estimated: true },
         upkeep: { ...notes, estimated: notes.estimatedRuns > 0 },
         labels: { ...labels, estimated: labels.estimatedRuns > 0 },

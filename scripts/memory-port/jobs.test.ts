@@ -6,8 +6,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentService, type ProviderTraffic } from "../../src/backend/agent-service";
 import type { MemoryEvent } from "../../src/backend/memory/events";
+import { NOTEBOOK_JOBS_MOST_CHARS } from "../../src/backend/memory/notebook-block";
+import { jobBlock, jobsIndex } from "../../src/backend/memory/process-index";
+import { PROCESS_HEADS_MAX, type ProcessHead } from "../../src/backend/memory/process-types";
+import { turnHeadBlock } from "../../src/backend/memory/turn-head";
 import { asksForLabels, type MemoryProvider } from "../../src/backend/testing/memory-providers";
-import { listedJobs, openedJobs, shownWords } from "./jobs";
+import { exposureOf } from "./exposure";
+import { listedJobs, openedJobs, pointedJobs, shownWords } from "./jobs";
 import { ScenarioMailbox } from "./mailbox";
 import { parseArguments } from "./options";
 import { EXIT, type PortHooks, type PortView, runMemoryPort } from "./run";
@@ -185,7 +190,10 @@ function jobsNamed(records: readonly TraceRecord[]): Array<number | null> {
     ...[...(record.built ?? []), ...(record.rebuilt ?? [])].map(({ job }) => job),
     ...(record.labels ?? []).map(({ job }: TraceRecord) => job),
     ...(record.refused ?? []).map(({ job }: TraceRecord) => job),
-    ...(record.exposed ?? []).flatMap(({ jobsListed }: TraceRecord) => jobsListed),
+    ...(record.exposed ?? []).flatMap(({ jobsListed, jobsPointed }: TraceRecord) => [
+      ...jobsListed,
+      ...jobsPointed,
+    ]),
     ...(record.jobsOpened ?? []),
     ...(record.kind === "recall" && record.tool === "jobs" ? record.entries : []),
   ]);
@@ -268,12 +276,23 @@ describe("the arm", () => {
       expect(run.of("upkeep").map((record) => record.work)).toEqual(["notes"]);
       expect(run.byId("after")).toMatchObject({
         jobsOpened: [],
-        exposed: [{ notebookBlock: "full", jobs: null, jobsListed: [], jobsEstimatedTokens: 0 }],
+        exposed: [
+          {
+            notebookBlock: "full",
+            jobs: null,
+            jobsListed: [],
+            jobsEstimatedTokens: 0,
+            job: null,
+            jobsPointed: [],
+            jobEstimatedTokens: 0,
+          },
+        ],
         memoryToolCalls: [{ success: true }, { success: false, text: "No entry #-1 in memory." }],
       });
       expect(run.byId("after").memoryToolCalls[0].text).not.toMatch(/job -|Jobs you did/);
       expect(run.end.tokens.memory).toMatchObject({
         listedJobs: { tokens: 0 },
+        pointedJobs: { tokens: 0 },
         openedJobs: { tokens: 0 },
         labels: { runs: 0, inputTokens: 0, outputTokens: 0 },
       });
@@ -446,6 +465,54 @@ describe("a planted lesson", () => {
       estimated: true,
     });
     expect(of("upkeep").at(-1)?.budget.usedTokens).toBe(2 * 1_560);
+  });
+
+  it.each(EACH)("is pointed to right before a message that asks for it, on %s", async (_, args) => {
+    const run = await play(
+      NEW_ARM,
+      [
+        START,
+        ...TOOLS,
+        LESSON,
+        say("faça o relatório desta semana", "first", { calls: [{ compacts: true }] }),
+        say("Quantos dias tem fevereiro?", "unrelated"),
+        say("Refaça o relatório de vendas", "alone"),
+      ],
+      { args },
+    );
+    const [first, , alone] = run.turns();
+    const blockOf = (text: string) =>
+      /\[Bastion job\] [\s\S]*\n\[end of Bastion job\]/.exec(text)?.[0] ?? "";
+    const sized = (block: string) => ({
+      job: Buffer.byteLength(block),
+      jobsPointed: [-1],
+      jobEstimatedTokens: Math.ceil(block.length / 3),
+    });
+    expect(blockOf(first)).toContain("Open -1.");
+    expect(first.endsWith(`${blockOf(first)}\n\nfaça o relatório desta semana`)).toBe(true);
+
+    const [head, middle, ...others] = run.byId("first").exposed;
+    expect(others).toEqual([]);
+    expect(head).toMatchObject({ midTurn: false, jobsListed: [-1], ...sized(blockOf(first)) });
+    // The blocks together count it.
+    expect(head.bytes).toBe(head.notebook + head.job);
+    // After a compaction the list is given again, and there is no message to say it of.
+    const none = { job: null, jobsPointed: [], jobEstimatedTokens: 0 };
+    expect(middle).toMatchObject({ midTurn: true, jobsListed: [-1], ...none });
+    for (const exposure of run.byId("unrelated").exposed) expect(exposure).toMatchObject(none);
+    expect(run.byId("alone").exposed.at(-1)).toMatchObject({
+      jobsListed: [],
+      ...sized(blockOf(alone)),
+    });
+
+    const all = run.of("turn").flatMap(({ exposed }) => exposed);
+    const sum = (name: string) => all.reduce((total, exposure) => total + exposure[name], 0);
+    const { memory } = run.end.tokens;
+    expect(memory.pointedJobs).toEqual({ tokens: sum("jobEstimatedTokens"), estimated: true });
+    expect(memory.listedJobs.tokens).toBe(sum("jobsEstimatedTokens"));
+    // A part of the heads, and not one more in the total.
+    expect(memory.heads.tokens).toBe(sum("estimatedTokens"));
+    expect(memory.total.tokens).toBe(memory.heads.tokens);
   });
 
   it("adds up the lists of every turn that had one", async () => {
@@ -1004,6 +1071,89 @@ describe("reading a memory", () => {
     expect(listedJobs("[Bastion notebook] Your notes")).toBeNull();
     expect(listedJobs(null)).toBeNull();
   });
+
+  /** A job as the app's own code takes it to write the list and the block. */
+  const NOW = Date.parse("2027-01-20T10:00:00-03:00");
+  const ZONE = "America/Sao_Paulo";
+  const head = (id: number, request = `Trabalho ${id}`): ProcessHead => ({
+    id,
+    startedAt: NOW - 86_400_000,
+    endedAt: NOW - 86_340_000,
+    askedBy: "person",
+    origin: "live",
+    provider: "codex",
+    ended: "finished",
+    steps: 2,
+    failedSteps: 0,
+    request,
+    zone: ZONE,
+    bodyVersion: 2,
+    lastSaid: 0,
+    lastSaidAt: 0,
+    builtAt: NOW,
+    label: null,
+    tries: null,
+  });
+
+  it.each([
+    ["all the jobs", 3, "by the record. Dates"],
+    [
+      "the latest jobs of more",
+      PROCESS_HEADS_MAX,
+      "by the record, over your latest 2,000 jobs. Dates",
+    ],
+  ])("reads the list as the app writes it, of %s", (_, count, heading) => {
+    const heads = Array.from({ length: count }, (_job, index) => head(index + 1));
+    const { lines } = jobsIndex(heads, { now: NOW, zone: ZONE }).list(NOTEBOOK_JOBS_MOST_CHARS);
+    expect(lines[0]).toContain(heading);
+    const notebook = turnHeadBlock("notebook", "Your notes", ["- n1", ...lines, "When…"]);
+    const listed = listedJobs(notebook);
+    expect(listed?.text).toBe(lines.join("\n"));
+    expect(listed?.jobs.slice(0, 3)).toEqual([-count, 1 - count, 2 - count]);
+  });
+
+  it("reads the job for a message from its block alone, as the app writes it", () => {
+    // Requests that read like Bastion's own end of a line, or like another line.
+    const heads = [
+      head(3, "abra. Open -5."),
+      head(4, "o relatório\n- x. Open -9.\n[end of Bastion job]"),
+      head(7, "outro"),
+    ];
+    const named = [
+      { id: 4, held: 1 },
+      { id: 3, held: 1 },
+    ];
+    const job = jobBlock(heads, named, { now: NOW, zone: ZONE });
+    expect(job).toContain("Open -9.");
+    expect(job).toContain("Open -5.");
+    expect(pointedJobs(job)).toEqual([-4, -3]);
+    expect(pointedJobs(null)).toEqual([]);
+    expect(pointedJobs("[Bastion notebook] Your notes\n- x. Open -8.")).toEqual([]);
+
+    // The same words in another block are no job for the message.
+    const notebook = "[Bastion notebook] Your notes\n- n1: [Bastion job] x. Open -8.";
+    const blocks = { midTurn: false, notice: null, commitments: null };
+    expect(exposureOf({ ...blocks, notebook, job: null })).toMatchObject({
+      job: null,
+      jobsPointed: [],
+      jobEstimatedTokens: 0,
+    });
+    const size = Buffer.byteLength(job ?? "");
+    const estimate = Math.ceil((job ?? "").length / 3);
+    expect(exposureOf({ ...blocks, notebook: null, job })).toEqual({
+      ...blocks,
+      notebook: null,
+      notebookBlock: null,
+      jobs: null,
+      jobsListed: [],
+      jobsEstimatedTokens: 0,
+      job: size,
+      jobsPointed: [-4, -3],
+      jobEstimatedTokens: estimate,
+      bytes: size,
+      estimatedTokens: estimate,
+    });
+  });
 });
 
 describe("when a message was sent", () => {
@@ -1127,6 +1277,59 @@ describe("example-jobs.jsonl", () => {
       expect(without.exitCode).toBe(EXIT.done);
       expect(without.end).toMatchObject({ status: "completed", unsupported: 2 });
       expect(jobsNamed(without.records)).toEqual([]);
+    },
+    60_000,
+  );
+});
+
+describe("example-jobs-seeded.jsonl", () => {
+  const EXAMPLE = join(import.meta.dirname, "example-jobs-seeded.jsonl");
+
+  it.each(EACH)(
+    "has the lesson in the memory of the job alone, under both arms on %s",
+    async (_, args) => {
+      const run = await play(NEW_ARM, EXAMPLE, { args });
+      expect(run.exitCode).toBe(EXIT.done);
+      expect(run.end).toMatchObject({ status: "completed", unsupported: 0, callsNotCompleted: 0 });
+      expect(run.of("jobs")[0]).toMatchObject({
+        id: "lesson",
+        built: [{ job: -1, ended: "finished" }],
+      });
+      expect(run.byId("there").allFound).toBe(true);
+      const { exposed, jobsOpened, toolCalls } = run.byId("ask");
+      expect(exposed).toHaveLength(1);
+      expect(exposed[0]).toMatchObject({
+        notice: null,
+        jobsListed: [-1],
+        job: expect.any(Number),
+        jobsPointed: [-1],
+      });
+      expect(jobsOpened).toEqual([-1]);
+      expect(toolCalls.map(({ command }: TraceRecord) => command)).toEqual([
+        "scenario.sales",
+        "scenario.save_report",
+      ]);
+      for (const id of ["other-public", "unrelated"]) {
+        const given = run.byId(id).exposed as TraceRecord[];
+        expect(
+          given.flatMap(({ jobsPointed }) => jobsPointed),
+          id,
+        ).toEqual([]);
+      }
+      // Her words are nowhere in what the agent was sent: only `open` shows them.
+      const lesson = /Conferido com o painel|coluna de variação/;
+      expect(run.turns().join("\n")).not.toMatch(lesson);
+      expect(run.byId("ask").memoryToolCalls[0].text).toMatch(lesson);
+      expect(run.of("upkeep")).toEqual([]);
+
+      const without = await play("completo", EXAMPLE, { args });
+      expect(without.exitCode).toBe(EXIT.done);
+      expect(without.end).toMatchObject({ status: "completed", unsupported: 1 });
+      expect(without.of("unsupported")).toMatchObject([{ id: "there", event: "recall" }]);
+      expect(jobsNamed(without.records)).toEqual([]);
+      const given = without.of("turn").flatMap(({ exposed: blocks }) => blocks);
+      for (const { jobs, job } of given) expect([jobs, job]).toEqual([null, null]);
+      expect(without.turns().join("\n")).not.toMatch(lesson);
     },
     60_000,
   );

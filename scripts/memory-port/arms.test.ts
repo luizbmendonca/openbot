@@ -182,15 +182,20 @@ describe.each([
       let heads = 0;
       for (const [index, text] of sent.entries()) {
         const { exposed } = of("turn")[index];
-        const blocks = ["resume notice", "notebook", "notebook changes", "commitments"].flatMap(
-          (name) => block(name, text) ?? [],
-        );
+        const blocks = [
+          "resume notice",
+          "notebook",
+          "notebook changes",
+          "commitments",
+          "job",
+        ].flatMap((name) => block(name, text) ?? []);
         expect(exposed).toHaveLength(blocks.length ? 1 : 0);
         if (!blocks.length) continue;
         const [given] = exposed;
         const bytes = blocks.reduce((sum, each) => sum + Buffer.byteLength(each), 0);
         expect(given.notice).toBe(bytesOf(block("resume notice", text)));
         expect(given.notebook).toBe(bytesOf(block("notebook", text)));
+        expect(given.job).toBe(bytesOf(block("job", text)));
         expect(given.bytes).toBe(bytes);
         expect(given.estimatedTokens).toBe(Math.ceil(blocks.join("").length / 3));
         heads += given.estimatedTokens;
@@ -478,6 +483,9 @@ describe("a compaction in the middle of a turn", () => {
       jobsListed: [],
       jobsEstimatedTokens: 0,
       commitments: null,
+      job: null,
+      jobsPointed: [],
+      jobEstimatedTokens: 0,
       bytes: Buffer.byteLength(blocks.join("")),
       estimatedTokens: Math.ceil(blocks.join("").length / 3),
     });

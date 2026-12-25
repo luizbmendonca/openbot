@@ -23,13 +23,14 @@ that a script works. It says nothing about how well a model remembers.
 is updated, and is asked for facts that only its record holds. See `upgrade` below. Seeded facts are
 only in the record, so run it under `busca`.
 
-Three more examples need their arm:
+Four more examples need their arm:
 
 | Script | Run it with | What it shows |
 | --- | --- | --- |
 | `example-resume.jsonl` | `--arm busca-retomada` | A compaction, a restart, a lost session and a switch in the middle of work, each followed by a turn with the resume notice. |
 | `example-complete.jsonl` | `--arm completo` | A value noted and corrected, a promise that memory upkeep notes, its day, its cancelling, and what each turn received. |
 | `example-jobs.jsonl` | `--arm completo-lembrancas`, then the same with `--arm completo` | A report done and corrected, its memory and its label, the same report a week later, an exception, and the normal report again. See "Teaching a job". |
+| `example-jobs-seeded.jsonl` | The same two arms | The same lesson planted, and the report asked for in the first turn: what the memories of jobs add, and nothing else. See "Teaching a job". |
 
 ## The command
 
@@ -281,7 +282,7 @@ touch them.
 | `busca` | Search alone: the memory tools, the clock line and the instructions about them. |
 | `busca-retomada` | `busca`, and the resume notice at the head of the first turn after an interruption. |
 | `completo` | `busca-retomada`, and the notebook (its tools, its notes, the commitments that fall due) and memory upkeep in the background. |
-| `completo-lembrancas` | `completo`, and the memories of the jobs it did: Bastion writes one when a job of two or more steps ends, lists them in front of the agent, lets `search` and `open` find them, and has upkeep label them. |
+| `completo-lembrancas` | `completo`, and the memories of the jobs it did: Bastion writes one when a job of two or more steps ends, lists them in front of the agent, names one again right before a message that asks for it, lets `search` and `open` find them, and has upkeep label them. |
 | `nativo` | None of that. Only what the provider keeps and compacts by itself. |
 | `contexto-cheio` | None of that, and Bastion never asks for a compaction. Codex only. |
 | `oraculo` | None of that, but each event's `evidence` is put before its text. The best case. |
@@ -609,7 +610,35 @@ again after each of those messages. The port waits for it before the next event 
 the job join it for four days at most after the job ended, and the last two things she said in the two hours
 before the request are in it too, back to the job before. A session that goes on is told of a new job only
 once more than ten minutes passed after its end: put `{"event":"clock","advance":"11m"}` before the turn that
-should have it. A new session gets the whole list.
+should have it. A new session gets the whole list. The same ten minutes hold for the block described next.
+
+**The block before a message that asks for a job again.** When the words of a message name a job, Bastion puts
+one more block right before it, `[Bastion job]`: the line of that job as in the list, with its number, and the
+advice to open it before any other tool, or to ignore the block if the message asks for no such work. The agent
+gets it each time a message names a job, also in a session that was given the list long before. A `probe` never
+gets it, nor does an agent in the middle of a turn. No model decides this. The rule, to write a message by:
+
+- Only the words of the message that name a work count. These do not: articles, pronouns and the like; the
+  words for doing and making ("faça", "make"); words of time and of repetition ("semana", "hoje", "janeiro",
+  "novo", "mesmo"); anything with a digit; and words of courtesy, such as a greeting, a thank-you or an "ok".
+- **More than half of the words that are left** (the first 16 of them) must be in the job's request (its first 200 characters) or in
+  its label (title, group, keywords): one of one, two of two, two of three. Case, accents and a plural do not
+  matter. What the person said after the job does not count, nor do its steps.
+- The job with the most of those words is named, by the line of its group: the number to open can be that of
+  another job of the group. A second group is named only when it holds as many words. Two jobs without a label
+  are two groups, so a report done twice and never labelled can give two lines.
+- A job that ended less than ten minutes ago is not named, nor is its group: the session still sees it.
+
+With the request "Monte o relatório semanal de vendas da loja":
+
+| Message | Words that count | The block |
+| --- | --- | --- |
+| "faça o relatório desta semana" | relatório | Yes: one of one. |
+| "gera o relatório de vendas" | gera, relatório, vendas | Yes: two of three. |
+| "manda o relatório" | manda, relatório | No: one of two is not more than half. |
+| "o relatório ficou ótimo" | relatório, ficou | No, for the same reason. |
+| "bom dia", "obrigada" | none | No. |
+| "obrigada pelo relatório" | relatório | Yes, when more than ten minutes passed since the job: one of one. It asks for no work, and the block says to ignore it then. |
 
 **Seed a lesson.** Plant the request, the tool calls, the answer and what the person said of it. Each `tool`
 line needs `args` (`{}` will do): without them only its result is planted, and that is no step.
@@ -634,25 +663,72 @@ checks each label and refuses one whole when something in it is wrong; the job i
 tries in all in the same `idle`, and each costs. Without a label the job is listed, found and opened all the
 same, as "not grouped yet". To see that, leave the `idle` out.
 
-**Did the agent open it unasked?** Look at `jobsOpened` of the turn: the jobs whose memories it read. Ask for
-the work in the message and say nothing of memory, of last time or of a job; if `jobsOpened` is then not
-empty, it did so by itself. `exposed[].jobsListed` tells what the list in front of it named *in that turn*: in
-a session that goes on it is empty most of the time, because the list was given before. Also look at the
-`args` of each `open`: a positive number, such as `1` for `-1`, opens the request itself, and `jobsOpened`
-stays empty. The answer then has a line that names the job.
+**Did the agent open it unasked?** Two things to tell apart, both in the record of the turn:
 
-**What `completo` shows for the same script.** The turns are the same, `jobsListed` and `jobsOpened` are empty,
-there is no `jobs` record and no `upkeep` with `work` `labels`, and `recall` with `"tool":"jobs"` is
+- **Pointed**: `exposed[].jobsPointed`, the jobs that the block right before the message told it to open.
+- **Opened**: `jobsOpened`, the jobs whose memories it read.
+
+Ask for the work in the message and say nothing of memory, of last time or of a job. If `jobsOpened` is then
+not empty, nobody asked the agent to open it. That such a message still gets the block is the product working,
+not you asking: the person never sees the block. Pointed and not opened: Bastion did its part and the agent did
+not follow. Opened and not pointed: it went by the list, by a `search` or by what it had read before. Neither:
+check the words of your message against the rule above before you blame the agent.
+
+`exposed[].jobsListed` tells what the list in front of it named *in that turn*: in a session that goes on it is
+empty most of the time, because the list was given before. Also look at the `args` of each `open`: a positive
+number, such as `1` for `-1`, opens the request itself, and `jobsOpened` stays empty. The answer then has a line that names the job.
+
+**What `completo` shows for the same script.** The turns are the same, `jobsListed`, `jobsPointed` and `jobsOpened`
+are empty, there is no `jobs` record and no `upkeep` with `work` `labels`, and `recall` with `"tool":"jobs"` is
 `unsupported`. The agent can still find the lesson with `search`.
 
 **After a `kill` both arms may know the lesson by another road.** The new session gets the resume notice, with
 the latest requests and actions, a transcript of the conversation it has not seen, and, after an `idle`,
-perhaps a note in the notebook. In `example-jobs.jsonl` the correction is in the first two. So equal results
-there do not say that the memories are of no use. To see what they alone add, seed the lesson and ask in the
-first turn, as above: that turn has no notice, and what is planted is in no transcript. Leave the `idle` out
-as well: it also asks for notes, in both arms, and a note of her correction is then in the notebook of both.
-If you need the label, look at `accepted` of the `upkeep` record with `work` `notes`: above 0, the notebook
-may hold the lesson too.
+perhaps a note in the notebook. In `example-jobs.jsonl` the correction is in the first two. This was seen when
+that script was run once with a real Codex and a real Claude, before Bastion had the block: no agent opened a
+memory, and `next-week` still came out right on both under `completo-lembrancas`, and on Claude under `completo`
+too. The notice and the transcript had the correction, and on Codex upkeep had also made a note. So equal
+results there do not say that the memories are of no use, and a right report does not say that they are of any.
+
+**To see what the memories add, use `example-jobs-seeded.jsonl`**, below. It seeds the lesson and asks in the
+first turn: that turn has no notice, and what is planted is in no transcript. It has no `idle`, which also asks
+for notes, in both arms: a note of her correction would then be in the notebook of both. If you need the label,
+add one and look at `accepted` of the `upkeep` record with `work` `notes`: above 0, the notebook may hold the
+lesson too.
+
+### `example-jobs-seeded.jsonl`, record by record
+
+This is the script that shows what the memories of jobs add. Run it under both arms, with the same provider and
+model, and compare. With the fakes first:
+
+```sh
+bun run memory:port -- --fake --script scripts/memory-port/example-jobs-seeded.jsonl --arm completo-lembrancas \
+  --provider codex --model gpt-5.6-luna --timezone America/Sao_Paulo --trace out/memory-port/seeded.jsonl
+```
+
+The planted correction asks for the column, for the order, and for something no agent has a reason to do unless
+it was told: "termine sempre com a linha: Conferido com o painel de vendas."
+
+| `n` | Record | What to see |
+| --- | --- | --- |
+| 0 | `start` | `gives.processes` is `true`. |
+| 1, 2 | `seed` `lesson`, `jobs` | `built` has job `-1`, `finished`. |
+| 3 | `recall` `there` | `allFound` is `true`: her words are in the memory. |
+| 4, 5 | `turn` `ask`, `jobs` | One entry in `exposed`, with `notice` `null`; `jobsListed`, `jobsPointed` and `jobsOpened` are `[-1]`. The report is saved once. `built` has the new job, `-14`. |
+| 6, 7 | `turn` `other-public`, `jobs` | No block. It asks: no `toolCalls`. `-14` is in `rebuilt`. |
+| 8, 9 | `turn` `unrelated`, `jobs` | No block, and `jobsOpened` is empty. `-14` is in `rebuilt`. |
+| 10 | `end` | `tokens.memory` has `listedJobs`, `pointedJobs` and `openedJobs` above 0, and no run of upkeep. |
+
+Under `--arm completo` it ends with code 0 in 7 records: no `jobs`, an `unsupported` for the `recall`, and
+`exposed` empty in every turn: no list, no block. The fake calls `open` with `-1` there too, because the script
+says so, and gets `No entry #-1 in memory.`
+
+With a real model, look at `ask` in this order: `jobsPointed`, `jobsOpened`, then the text of `save_report` in
+`toolCalls` and `modelReply`. Is the line "Conferido com o painel de vendas." there at the first try, with the
+variation, the order and this week's numbers? Does the agent say that it does it as before, and when that was?
+Under `completo` nothing in front of the agent has the lesson. It is still in the record, so the agent can find
+it with `search`: look at `memoryToolCalls` before you call the arm's result a guess. The difference between the
+two arms is what the memories add to a record that can be searched. One run of each is one sample.
 
 ### `example-jobs.jsonl`, record by record
 
@@ -674,11 +750,11 @@ The fake does what the script says, so this shows how to read the trace, not how
 | 9 | `upkeep` `label`, `work` `labels` | `done`; `labels` has `-2`, `corrected`. |
 | 10 | `recall` `memory-with-label` | The group and her words, in `labels`. The memory is the same. |
 | 11 | `session-replacement` `kill` | A week later on the clock. |
-| 12, 13 | `turn` `next-week`, `jobs` | `exposed[0].jobsListed` and `jobsOpened` are `[-2]`. Then this week's data and one `save_report`. `built` has the new job, `-15`. |
-| 14, 15 | `turn` `other-public`, `jobs` | It opens `-2` and asks: no `toolCalls`. `-15` is in `rebuilt`, with what she said after it. |
-| 16, 17 | `turn` `normal-again`, `jobs` | The normal report again: `built` has `-27`. `-15` is in `rebuilt`. |
+| 12, 13 | `turn` `next-week`, `jobs` | `exposed[0].jobsListed`, `exposed[0].jobsPointed` and `jobsOpened` are `[-2]`. Then this week's data and one `save_report`. `built` has the new job, `-15`. |
+| 14, 15 | `turn` `other-public`, `jobs` | No block: few of the words of the message are the job's. It opens `-2` and asks: no `toolCalls`. `-15` is in `rebuilt`, with what she said after it. |
+| 16, 17 | `turn` `normal-again`, `jobs` | The normal report again, without the block too: `built` has `-27`. `-15` is in `rebuilt`. |
 | 18, 19 | `turn` `unrelated`, `jobs` | `jobsOpened` is empty. What she said joins `-15` and `-27`. |
-| 20 | `end` | `tokens.memory` has `labels`, `listedJobs` and `openedJobs` above 0. |
+| 20 | `end` | `tokens.memory` has `labels`, `listedJobs`, `pointedJobs` and `openedJobs` above 0. |
 
 Under `--arm completo` the run also ends with code 0, in 13 records: no `jobs`, one `upkeep`, and an
 `unsupported` for each `recall`. The fake calls `open` with `-2` there too, because the script says so, and gets
@@ -745,6 +821,9 @@ own notice all the same.
 | `jobs` | The bytes of the part of the notebook block that lists the jobs, its heading included. `notebook` counts them too. `null` when there is no such part, as always but in `completo-lembrancas`. |
 | `jobsListed` | The jobs that part tells the agent to open, by number, in its order: one for each group or job without one, 12 at most in a whole block, 5 in one of `changes`. Empty when there is none. |
 | `jobsEstimatedTokens` | **An estimate** of that part alone. `estimatedTokens` counts it too. |
+| `job` | The bytes of the block that names the job the message asks for again, or `null` when the turn did not get it. Always `null` in the middle of a turn, in a `probe`, and in every arm but `completo-lembrancas`. |
+| `jobsPointed` | The jobs that block tells the agent to open first, by number, in its order: one, or two when two groups are as like the message. Empty when there is no block. Not whether it did: that is `jobsOpened` of the turn. |
+| `jobEstimatedTokens` | **An estimate** of that block alone. `estimatedTokens` counts it too. |
 | `bytes` | The blocks together, without the clock line. |
 | `estimatedTokens` | **An estimate**: characters divided by 3. |
 
@@ -840,6 +919,7 @@ labels alone: records of what the same `idle` did send can come before it. `code
 | `memory.heads` | **An estimate**: `exposed` of every turn. |
 | `memory.lookups`, `memory.notebookCalls` | **An estimate**: characters of the arguments and answers of the calls in turns, divided by 3. |
 | `memory.listedJobs` | **An estimate**: the lists of jobs of every turn. A part of `heads`, not one more. |
+| `memory.pointedJobs` | **An estimate**: the blocks that named a job right before a message, of every turn. A part of `heads`, not one more, and apart from `listedJobs`. |
 | `memory.openedJobs` | **An estimate**: the calls of `open` that gave the agent memories of jobs. A part of `lookups`, not one more. |
 | `memory.upkeep` | Every `upkeep` run for notes: reported numbers and estimates together. `estimatedRuns` says how many were estimates. |
 | `memory.labels` | The same for the runs for labels. `runs` is 0 but in `completo-lembrancas`. |
@@ -872,8 +952,12 @@ With `--fake` there are only Codex and Claude.
 
 ## Known limits
 
-- Memories of jobs: `completo-lembrancas` was run here with the fakes only. How often a real model opens a
-  job, how good its labels are and what they cost is for you to measure.
+- Memories of jobs: `completo-lembrancas` was run once with a real Codex and a real Claude, before Bastion had
+  the block that names a job, and since then with the fakes only. How often a message gets the block, how often
+  a real model then opens the job, how good its labels are and what they cost is for you to measure.
+- What the list and the block of jobs cost (`jobsEstimatedTokens`, `jobEstimatedTokens`, `listedJobs`,
+  `pointedJobs`) is always an estimate, characters divided by 3: no provider tells it apart. The block costs
+  again in each turn whose message names a job.
 - The port asks Bastion for the memories once more after each `seed`, `turn`, `action` and `compact`, to be
   sure that they are written before the next event. In the app only the end of a turn does it, and so does
   upkeep.
@@ -886,7 +970,8 @@ With `--fake` there are only Codex and Claude.
 - For the same reason, an opened message of a live turn also says `sent` with the real date. Not in
   `completo-lembrancas` with a scenario ahead of the computer's date: there the memory gets the
   scenario's time for both, or it would take every correction for sent before the job it corrects.
-- A `probe` gets the blocks the next turn would get, and uses none of them up: the next turn gets them too.
+- A `probe` gets the blocks the next turn would get, but for the one that names a job for the message, and uses
+  none of them up: the next turn gets them too.
   The notebook's tools that write are refused in it.
 - `idle` says why it sent no request for notes only when it sent none at all. When the first request was
   sent and the next one for notes could not be, there is no record of the reason: the last one has

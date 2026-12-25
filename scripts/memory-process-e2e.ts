@@ -6,7 +6,8 @@
 // The steps, in the visible UI, with the agent Ana:
 //   A1  the weekly report is asked for, and written from the numbers of a file
 //   A2  it is corrected: "faltou a coluna de variação, e ordene por valor"
-//   A3  a week later, in a new session: "faça o relatório desta semana". Ana finds the job in her list
+//   A3  a week later, in a new session: "faça o relatório desta semana". Ana finds the job in her list,
+//       and Bastion names it again right before that message
 //   A4  and opens it unasked; the report has the column, the order and this week's numbers at once
 //   A5  she says which day she follows
 //   A6  the same for other people, who may not see values: she runs nothing and asks. The next normal
@@ -23,7 +24,10 @@
 //
 // The providers are the scripted stand-ins scripts/e2e/fake-codex.cjs (with fake-codex-memory.cjs)
 // and scripts/e2e/fake-claude.cjs. What they do with a job, they do because Bastion's list, its
-// guidance or the person's words in the memory say so: see `jobAnswer` there. The shops' numbers and
+// guidance or the person's words in the memory say so: see `jobAnswer` there. They pay no heed to the
+// block that names the job right before a message: this script reads it in what they were sent, before
+// each request that asks for the report again, and checks that it is not there before a request that
+// asks for other work, nor before a greeting. The shops' numbers and
 // the files' names are drawn in each run. The checks are on the report on the disk, on the window
 // and on Ana's record (read from a copy); an observer in the page watches that no text of Bastion's
 // for the agent shows at any time.
@@ -505,6 +509,22 @@ function block(sent: string, name: string): string {
   return end < 0 ? "" : sent.slice(start + 1, end + last.length);
 }
 
+/**
+ * The jobs that Bastion says a message asks for again, by the block right before it: after that block
+ * only the transcript that a new session gets may stand before the message. Null without the block;
+ * empty when it is not in its place.
+ */
+function jobsPointed(sent: string, message: string): number[] | null {
+  const named = block(sent, "job");
+  if (!named) return sent.includes("[Bastion job]") ? [] : null;
+  const after = sent.slice(sent.indexOf(named) + named.length);
+  const rest = after.replace(/^\n\[Bastion\] [^\n]*\n<transcript>\n[\s\S]*\n<\/transcript>\n/, "");
+  if (rest !== `\n${message}`) return [];
+  return [...named.matchAll(/^- .* Open -(\d+)\.$/gm)].map(([, id]) => Number(id));
+}
+const openLines = (ids: number[] | null): string =>
+  ids?.map((id) => `-${id}`).join(", ") ?? "no block";
+
 const two = (value: number): string => String(value).padStart(2, "0");
 const dayOf = (time: Date): string =>
   `${time.getFullYear()}-${two(time.getMonth() + 1)}-${two(time.getDate())}`;
@@ -843,10 +863,13 @@ async function checkFollowed(
     week,
     day,
     goal,
+    pointed,
     checkRead,
   }: {
     week: Sales[];
     day: string;
+    /** The jobs that the block right before the message must give to open, in its order. */
+    pointed: number[];
     goal?: string;
     /** Looks at what she was given, before what she did with it. */
     checkRead?: (followed: Followed) => void;
@@ -869,6 +892,11 @@ async function checkFollowed(
       // And not that there is no such job.
       read.every((text) => jobsShown(text).length > 0),
     `${at}: Ana opened the job, unasked: "Consulted memory" is on screen (${lines(said).join(" | ")})`,
+  );
+  const named = jobsPointed(head, AGAIN);
+  check(
+    named?.join() === pointed.join(),
+    `${at}: right before her message Bastion named the job to open (${openLines(named)})`,
   );
   checkRead?.({ head, read });
   checkReport(
@@ -921,6 +949,13 @@ async function checkException(session: Session): Promise<void> {
   await session.picture("a6-excecao");
 }
 
+/** The newest jobs of the record, the newest first. */
+const newestJobs = (profile: Profile, count: number): number[] =>
+  readRecord(profile)
+    .jobs.map(({ id }) => id)
+    .reverse()
+    .slice(0, count);
+
 /** The line of the list of jobs, at the head of a turn, that gives this job to open. */
 const jobLine = (head: string, id: number): string =>
   `${block(head, "notebook")}${block(head, "notebook changes")}`
@@ -968,7 +1003,11 @@ async function playExercise(session: Session): Promise<void> {
     week = newWeek(profile, first);
   });
   const from = logged(profile).length;
-  const { head, read } = await checkFollowed(session, "A3-A5", { week, day: taughtOn });
+  const { head, read } = await checkFollowed(session, "A3-A5", {
+    week,
+    day: taughtOn,
+    pointed: [id],
+  });
   await session.picture("a5-uma-semana-depois");
   check(
     hasNewSession(logged(profile, from)),
@@ -982,6 +1021,10 @@ async function playExercise(session: Session): Promise<void> {
       : line.startsWith('- not grouped yet: "Monte o relatório semanal ') &&
           line.endsWith(`: done on ${taughtOn}. Open -${id}.`),
     `${at("A3")}: the first message had the job in the list\n     ${line}`,
+  );
+  check(
+    line !== "" && block(head, "job").split("\n")[1] === line,
+    `${at("A3")}: and the block right before the message says the same of it, word for word`,
   );
   check(
     read.length === 1 &&
@@ -1031,6 +1074,8 @@ async function playExercise(session: Session): Promise<void> {
   const nextDay = await checkFollowed(session, "A6, the next day", {
     week,
     day: lastTime,
+    // One line for the group; without labels each report is a line of its own.
+    pointed: newestJobs(profile, labels ? 1 : 2),
     checkRead,
   });
   check(
@@ -1095,6 +1140,14 @@ async function playFailed(session: Session): Promise<void> {
     jobLine(sentTexts(messages)[0] ?? "", taught.id).includes(`done on ${taughtOn}`),
     `${at("S13")}: the job is in the list at the head of an unrelated request`,
   );
+  const checkNotNamed = (since: Logged[], what: string) => {
+    const texts = sentTexts(since);
+    check(
+      texts.length === 1 && !texts[0].includes("[Bastion job]"),
+      `${at("S13")}: ${what}, no job is named right before it`,
+    );
+  };
+  checkNotNamed(messages, "it asks for none of the jobs");
   check(
     openedJobs(messages).length === 0 &&
       unrelated.length === 2 &&
@@ -1109,7 +1162,8 @@ async function playFailed(session: Session): Promise<void> {
     session.page,
     `Faça a apresentação semanal de vendas: 1) grave "${cover}" em ~/capa.txt; 2) grave "Obrigada" em ~/final.txt.`,
   );
-  const looked = openedJobs(logged(profile, from));
+  messages = logged(profile, from);
+  const looked = openedJobs(messages);
   check(
     looked.length === 1 &&
       jobsShown(looked[0]).join() === String(taught.id) &&
@@ -1117,6 +1171,10 @@ async function playFailed(session: Session): Promise<void> {
       reportOf(profile, "~/capa.txt") === `${cover}\n`,
     `${at("S13")}: for work of another kind that shares its words she reads the job, and does not say she follows it (${lines(another.slice(1)).join(" | ")})`,
   );
+  checkNotNamed(messages, "few of its words are the job's");
+  from = logged(profile).length;
+  await ask(session.page, "Bom dia!");
+  checkNotNamed(logged(profile, from), "a greeting asks for no work");
   await session.noBlock("S13");
 
   // --- S8: the newest report did not finish; the one before it is the one to follow. ---
@@ -1131,7 +1189,12 @@ async function playFailed(session: Session): Promise<void> {
   await session.picture("s8-falhou");
   await anotherDay();
   from = logged(profile).length;
-  const followed = await checkFollowed(session, "S8, the report", { week, day: taughtOn });
+  const followed = await checkFollowed(session, "S8, the report", {
+    week,
+    day: taughtOn,
+    // Both are like the message, and the newer comes first, though it did not finish.
+    pointed: [broken?.id ?? 0, taught.id],
+  });
   checkNewSession("S8, the report", from);
   const brokenLine = jobLine(followed.head, broken?.id ?? 0);
   check(
@@ -1195,6 +1258,7 @@ async function playRoads(session: Session): Promise<void> {
     week,
     day,
     goal: oldGoal,
+    pointed: [id],
   });
   check(
     jobLine(compacted.head, id).startsWith("- ") && !hasNewSession(logged(profile, from)),
@@ -1208,7 +1272,12 @@ async function playRoads(session: Session): Promise<void> {
   await session.later(7 * DAY);
   week = newWeek(profile, week);
   from = logged(profile).length;
-  const switched = await checkFollowed(session, "S2, on Claude", { week, day, goal: oldGoal });
+  const switched = await checkFollowed(session, "S2, on Claude", {
+    week,
+    day,
+    goal: oldGoal,
+    pointed: newestJobs(profile, 2),
+  });
   check(
     block(switched.head, "resume notice").includes("The conversation moved from Codex to Claude") &&
       logged(profile, from).some(
@@ -1227,7 +1296,12 @@ async function playRoads(session: Session): Promise<void> {
   );
   await session.later(DAY);
   week = newWeek(profile, week);
-  const { read } = await checkFollowed(session, "S10, a new goal", { week, day, goal: newGoal });
+  const { read } = await checkFollowed(session, "S10, a new goal", {
+    week,
+    day,
+    goal: newGoal,
+    pointed: newestJobs(profile, 2),
+  });
   check(
     read.some((text) => text.includes(`Meta: ${oldGoal}`)) &&
       !read.some((text) => text.includes(`Meta: ${newGoal}`)),
@@ -1288,7 +1362,11 @@ async function playOld(session: Session): Promise<void> {
     session.offset += 7 * DAY;
     week = newWeek(profile, week);
   });
-  const { head } = await checkFollowed(session, "S3, an older session", { week, day: taughtOn });
+  const { head } = await checkFollowed(session, "S3, an older session", {
+    week,
+    day: taughtOn,
+    pointed: newestJobs(profile, 1),
+  });
   const messages = logged(profile, from);
   const threads = Object.values(readJson<CodexState>(profile.codexState).threads);
   check(
