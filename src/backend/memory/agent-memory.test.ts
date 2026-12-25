@@ -30,6 +30,8 @@ import {
   type MemoryUpkeepRun,
   NOTEBOOK_KNOWN_META_KEY,
   RESUME_NOTICE_META_KEY,
+  TOOLS_RECOVERY_BATCH,
+  TOOLS_RECOVERY_BATCH_CHARS,
   TURN_HEAD_TIMEOUT_MS,
   type TurnHeadRequest,
 } from "./agent-memory";
@@ -37,7 +39,9 @@ import { systemTimeZone } from "./clock";
 import { MEMORY_WORK_CURSOR } from "./consolidator";
 import type { MemoryEvent, MemoryEventInput } from "./events";
 import { MEMORY_TOOL_UNAVAILABLE_TEXT } from "./memory-tools";
+import { nativeToolCall, nativeToolResult } from "./native-tools";
 import { NOTEBOOK_TOOL_UNAVAILABLE_TEXT, runNotebookTool } from "./notebook-tools";
+import type { StoredToolsReading } from "./recovered-tools";
 import {
   type MemoryAppendResult,
   MemoryStore,
@@ -860,6 +864,360 @@ describe("AgentMemory import and sweep", () => {
     memory.sweep("chief", found);
     expect(await keys()).toEqual(["msg:b"]);
     expect(warned).toEqual(["chief"]);
+  });
+});
+
+describe("AgentMemory recovery of old tool results", () => {
+  const LONG_AGO = NOON - 30 * 24 * 60 * MINUTE;
+  const session = { provider: "codex", threadId: "thread-1" };
+  const MARK = "tools_recovered:codex:thread-1";
+
+  /** A stored session of so many turns, one tool call with its result in each. */
+  const stored =
+    (turns: number, output = (turn: number) => `Resultado ${turn}`) =>
+    async (): Promise<StoredToolsReading> => ({
+      state: "read",
+      turns: Array.from({ length: turns }, (_, turn) => ({
+        turnId: `old-${turn}`,
+        at: LONG_AGO + turn * 1_000,
+        running: false,
+        tools: [
+          { item: nativeToolCall(`c${turn}`, "shell", `cat ${turn}`), at: LONG_AGO + turn * 1_000 },
+          {
+            item: nativeToolResult(`c${turn}`, "shell", output(turn), false),
+            at: LONG_AGO + turn * 1_000 + 1,
+          },
+        ],
+      })),
+    });
+  const unread = async (): Promise<StoredToolsReading> => {
+    throw new Error("Not to be read.");
+  };
+
+  /** The store, telling of each batch it is given before it writes it. */
+  function batchesTold(told: (events: readonly MemoryEventInput[]) => unknown): AgentMemoryStore {
+    const known = new WeakMap<Registro, AgentMemoryRegistro>();
+    return {
+      registro: async (botId) => {
+        const registro = await store.registro(botId);
+        const other =
+          known.get(registro) ??
+          new Proxy(registro, {
+            get: (target, name) => {
+              if (name === "appendMany") {
+                return async (events: readonly MemoryEventInput[]) => {
+                  await told(events);
+                  return target.appendMany(events);
+                };
+              }
+              const value = Reflect.get(target, name, target);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+        known.set(registro, other);
+        return other;
+      },
+      delete: (botId, request) => store.delete(botId, request),
+      close: () => store.close(),
+    };
+  }
+
+  const markOf = async (botId = "chief") => {
+    const value = await (await store.registro(botId)).getMeta(MARK);
+    return value === null ? null : JSON.parse(value);
+  };
+  const recoveredKeys = async () =>
+    (await recorded("chief")).filter(({ origin }) => origin === "recovered").map(({ key }) => key);
+
+  it("writes in small steps, which give way to what is captured and to a lookup", async () => {
+    const sizes: number[] = [];
+    let found: Promise<string> | null = null;
+    memory = memoryOver(
+      batchesTold((events) => {
+        sizes.push(events.length);
+        if (sizes.length !== 1) return;
+        memory.message(delivery());
+        found = memory.lookup("chief", lookupCall("search", { query: "Resultado" })).then(textOf);
+        void found.then(() => sizes.push(0));
+      }),
+    );
+    expect(await memory.recoverTools("chief", session, stored(250))).toEqual({
+      state: "done",
+      calls: 250,
+      results: 250,
+    });
+    expect(sizes.filter(Boolean)).toEqual(Array(5).fill(TOOLS_RECOVERY_BATCH));
+    // Answered before the last step, with what was there by then.
+    expect(sizes.at(-1)).not.toBe(0);
+    expect(await found).toContain("Resultado");
+    // The record numbers its entries as they are written: the message came right after that step.
+    const message = (await recorded("chief")).find(({ key }) => key === "msg:delivery-1");
+    expect(message?.id).toBe(TOOLS_RECOVERY_BATCH + 1);
+    expect(await markOf()).toEqual({
+      v: 1,
+      state: "done",
+      tries: 1,
+      calls: 250,
+      results: 250,
+      at: expect.any(Number),
+    });
+    expect(warned).toEqual([]);
+  });
+
+  it("lets the rest of the app run between two steps", async () => {
+    let others = 0;
+    const seen: number[] = [];
+    memory = memoryOver(
+      batchesTold(() => {
+        seen.push(others);
+        // Anything else that waits its turn, such as an answer to the window.
+        setImmediate(() => {
+          others += 1;
+        });
+      }),
+    );
+    await memory.recoverTools("chief", session, stored(250));
+    expect(seen).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it("puts long results in steps of their own", async () => {
+    const sizes: number[] = [];
+    memory = memoryOver(batchesTold((events) => sizes.push(events.length)));
+    const long = "x".repeat(TOOLS_RECOVERY_BATCH_CHARS * 0.6);
+    await memory.recoverTools(
+      "chief",
+      session,
+      stored(4, (turn) => (turn === 3 ? long + long : long)),
+    );
+    // One that is alone more than a step is written whole, by itself.
+    expect(sizes).toEqual([3, 2, 2, 1]);
+    expect(await recoveredKeys()).toHaveLength(8);
+  });
+
+  it("goes on after it was cut off between two steps, and adds nothing twice", async () => {
+    let batches = 0;
+    let closed: Promise<void> | null = null;
+    memory = memoryOver(
+      batchesTold(() => {
+        batches += 1;
+        if (batches === 2) closed = memory.close();
+      }),
+    );
+    expect(await memory.recoverTools("chief", session, stored(250))).toMatchObject({
+      state: "later",
+    });
+    await closed;
+    expect(batches).toBe(2);
+    expect(await recoveredKeys()).toHaveLength(2 * TOOLS_RECOVERY_BATCH);
+    expect(await markOf()).toBeNull();
+    expect(console.warn).not.toHaveBeenCalled();
+
+    expect(await memory.recoverTools("chief", session, stored(250))).toEqual({
+      state: "done",
+      calls: 150,
+      results: 150,
+    });
+    const keys = await recoveredKeys();
+    expect(keys).toHaveLength(500);
+    expect(new Set(keys).size).toBe(500);
+    // It is over: nothing asks for the session again.
+    expect(await memory.recoverTools("chief", session, unread)).toMatchObject({ state: "done" });
+  });
+
+  it("writes nothing more for an agent deleted halfway, nor for the one that takes its id", async () => {
+    let removed: Promise<boolean> | null = null;
+    let batches = 0;
+    memory = memoryOver(
+      batchesTold(() => {
+        batches += 1;
+        removed ??= memory.forget("chief");
+      }),
+    );
+    expect(await memory.recoverTools("chief", session, stored(250))).toMatchObject({
+      state: "later",
+    });
+    expect(await removed).toBe(true);
+    await memory.settled();
+    expect(batches).toBe(1);
+    expect(await recorded("chief")).toEqual([]);
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(await memory.recoverTools("ghost", session, unread)).toMatchObject({ state: "later" });
+    expect(await exists(dirname(registroPath(root, "ghost")))).toBe(false);
+  });
+
+  it("does not count as something that happened to the agent now", async () => {
+    let time = NOON;
+    memory = memoryOver(store, { now: () => time });
+    memory.message(delivery());
+    await memory.settled();
+    time += 10 * MINUTE;
+    expect(memory.quietFor("chief", 10 * MINUTE)).toBe(true);
+    // Its time is not known: the best that can be said is now.
+    await memory.recoverTools("chief", session, async () => ({
+      state: "read",
+      turns: [
+        {
+          turnId: "old",
+          at: time + 5 * MINUTE,
+          running: false,
+          tools: [{ item: nativeToolCall("c", "shell", "ls"), at: null }],
+        },
+      ],
+    }));
+    expect(await recoveredKeys()).toHaveLength(1);
+    expect(memory.quietFor("chief", 10 * MINUTE)).toBe(true);
+    // Nor does it move the time of what is captured next.
+    time -= MINUTE;
+    memory.answer("chief", "turn-1", answer());
+    expect((await recorded("chief")).find(({ key }) => key === "msg:item-1")?.at).toBe(time);
+  });
+
+  it.each(["gone", "failed"] as const)(
+    "tries a session that is %s three times in all",
+    async (state) => {
+      let reads = 0;
+      const read = async (): Promise<StoredToolsReading> => {
+        reads += 1;
+        if (state === "failed") throw new Error("PRIVATE detail of thread-1");
+        return { state: "gone" };
+      };
+      const seen: unknown[] = [];
+      for (let time = 0; time < 5; time += 1) {
+        seen.push(await memory.recoverTools("chief", session, read));
+      }
+      expect(seen).toEqual(Array(5).fill({ state, calls: 0, results: 0 }));
+      expect(reads).toBe(3);
+      expect(await markOf()).toMatchObject({ state, tries: 3 });
+      expect(vi.mocked(console.warn).mock.calls).toEqual(
+        Array(state === "failed" ? 3 : 0).fill([
+          "Old tool results could not be recovered (provider_unanswered).",
+        ]),
+      );
+      expect(warned).toEqual([]);
+    },
+  );
+
+  it("writes no mark while the session cannot be read yet", async () => {
+    for (let time = 0; time < 4; time += 1) {
+      const recovery = memory.recoverTools("chief", session, async () => ({ state: "later" }));
+      expect(await recovery).toEqual({ state: "later", calls: 0, results: 0 });
+    }
+    expect(await markOf()).toBeNull();
+    expect(await memory.recoverTools("chief", session, stored(1))).toMatchObject({ state: "done" });
+  });
+
+  it("tries again after a step was refused, and counts what both tries wrote", async () => {
+    let batches = 0;
+    memory = memoryOver(
+      batchesTold(() => {
+        batches += 1;
+        if (batches === 2) throw new MemoryUnavailableError("io");
+      }),
+    );
+    expect(await memory.recoverTools("chief", session, stored(100))).toEqual({
+      state: "failed",
+      calls: 50,
+      results: 50,
+    });
+    expect(vi.mocked(console.warn).mock.calls).toEqual([
+      ["Old tool results could not be recovered (io)."],
+    ]);
+    // The person is not told: nothing of what she says is lost.
+    expect(warned).toEqual([]);
+    expect(await memory.recoverTools("chief", session, stored(100))).toEqual({
+      state: "done",
+      calls: 100,
+      results: 100,
+    });
+    expect(await markOf()).toMatchObject({ state: "done", tries: 2 });
+    expect(await recoveredKeys()).toHaveLength(200);
+  });
+
+  it("says nothing but one log line when the record cannot be opened", async () => {
+    const flaky = flakyStore();
+    flaky.failing = true;
+    memory = memoryOver(flaky);
+    expect(await memory.recoverTools("chief", session, stored(1))).toMatchObject({
+      state: "failed",
+    });
+    expect(vi.mocked(console.warn).mock.calls).toEqual([
+      ["Old tool results could not be recovered (cannot_open)."],
+    ]);
+    expect(warned).toEqual([]);
+    // Once a write failed too, that is what the log says, and the person: nothing is added to it.
+    memory.message(delivery());
+    await memory.settled();
+    expect(await memory.recoverTools("chief", session, stored(1))).toMatchObject({
+      state: "failed",
+    });
+    expect(vi.mocked(console.warn).mock.calls.slice(1)).toEqual([
+      ["Memory record unavailable (cannot_open)."],
+    ]);
+    expect(warned).toEqual(["chief"]);
+    flaky.failing = false;
+    expect(await memory.recoverTools("chief", session, stored(1))).toMatchObject({ state: "done" });
+    expect(await markOf()).toMatchObject({ tries: 1 });
+  });
+
+  it("recovers into a record whose import was over long ago", async () => {
+    memory = memoryOver(store, { history: () => [oldEvent("a", LONG_AGO)] });
+    await memory.importHistory("chief");
+    await memory.close();
+    expect(await memory.recoverTools("chief", session, stored(1))).toMatchObject({ state: "done" });
+    expect((await recorded("chief")).map(({ origin }) => origin)).toEqual([
+      "import",
+      "recovered",
+      "recovered",
+    ]);
+  });
+
+  it("does not read a session that began, or replaced a lost one, under live capture", async () => {
+    memory.sessionStarted("chief", "thread-1");
+    memory.sessionReplaced("chief", "thread-2", "thread-1");
+    memory.sessionResumed("chief", "thread-3");
+    for (const threadId of ["thread-1", "thread-2"]) {
+      expect(await memory.recoverTools("chief", { ...session, threadId }, unread)).toEqual({
+        state: "known",
+        calls: 0,
+        results: 0,
+      });
+    }
+    // One that was only taken up again is older than that.
+    expect(
+      await memory.recoverTools("chief", { ...session, threadId: "thread-3" }, stored(1)),
+    ).toMatchObject({ state: "done", calls: 1, results: 1 });
+  });
+
+  it("leaves out what is later than the first live entry only by the system's clock", async () => {
+    for (const [botId, systemClock] of [
+      ["chief", true],
+      ["scout", false],
+    ] as const) {
+      memory = memoryOver(store, { now: () => LONG_AGO + 500, systemClock });
+      memory.message(delivery({ recipientBotId: botId }));
+      const { calls } = await memory.recoverTools(botId, session, stored(3));
+      expect(calls).toBe(systemClock ? 1 : 3);
+      await memory.close();
+    }
+  });
+
+  it("marks a restart with the last time of what lived, not of what was recovered after it", async () => {
+    let time = NOON;
+    memory = memoryOver(store, { now: () => time });
+    memory.runStarted("run-1");
+    memory.message(delivery());
+    time += MINUTE;
+    memory.answer("chief", "turn-1", answer());
+    await memory.settled();
+    await memory.recoverTools("chief", session, stored(150));
+    await memory.close();
+
+    time += 60 * MINUTE;
+    memory = memoryOver(store, { now: () => time });
+    memory.runStarted("run-2");
+    memory.turnComing("chief");
+    const marker = (await recorded("chief")).find(({ meta }) => meta.marker === "app_restarted");
+    expect(marker?.meta.lastAt).toBe(NOON + MINUTE);
   });
 });
 

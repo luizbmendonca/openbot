@@ -159,6 +159,7 @@ import {
   NOTEBOOK_STANDING_INSTRUCTIONS,
   NOTEBOOK_UNAVAILABLE_TEXT,
   RESUME_NOTICE_STANDING_INSTRUCTIONS,
+  type ToolsRecovery,
   type TurnHead,
   type TurnHeadRequest,
 } from "./memory/agent-memory";
@@ -186,6 +187,11 @@ import {
   NOTEBOOK_TOOL_UNAVAILABLE_TEXT,
 } from "./memory/notebook-tools";
 import type { BuiltJob } from "./memory/process-builder";
+import {
+  codexStoredTurns,
+  type StoredToolsClient,
+  type StoredToolsReading,
+} from "./memory/recovered-tools";
 import type { MemoryEventFilter } from "./memory/registro";
 import { composeMidTurnHead, composeTurnHead, isCommandText } from "./memory/turn-head";
 import {
@@ -587,8 +593,8 @@ export interface AgentServiceOptions {
   contextCompaction?: false;
   /**
    * Test seam (scripts/memory-port): told of what Bastion puts before a message, each time it
-   * composes it, of each run of memory upkeep once it ended, and of the memories of jobs each time
-   * some were written. What it throws is ignored. Bastion itself never sets it.
+   * composes it, of each run of memory upkeep once it ended, of the memories of jobs each time
+   * some were written, and of each stored session whose old tool results were asked for. What it throws is ignored. Bastion itself never sets it.
    */
   observeMemory?: (event: MemoryObservation) => void;
 }
@@ -597,7 +603,18 @@ export interface AgentServiceOptions {
 export type MemoryObservation =
   | MemoryHeadObservation
   | MemoryUpkeepObservation
-  | MemoryJobsObservation;
+  | MemoryJobsObservation
+  | MemoryRecoveryObservation;
+
+/**
+ * What became of the old tool results of one stored session that was read: a state and counts only.
+ * Nothing is told of a session that the record already says all of, or that began under memory.
+ */
+export type MemoryRecoveryObservation = ToolsRecovery & {
+  kind: "recovery";
+  botId: string;
+  provider: AgentProvider;
+};
 
 /** The memories of jobs one build wrote: numbers and codes only. */
 export interface MemoryJobsObservation {
@@ -668,6 +685,26 @@ type CompactionAskingClient = AgentClient & Pick<ClaudeAgentClient, "afterCompac
  * small for the text, and more of it would not help.
  */
 const MID_TURN_STEERS = 3;
+
+/**
+ * The longest one reading of a stored session for its old tool results may take. They are read one
+ * at a time in the whole app, so one that never ends would keep all the others from being read.
+ */
+const STORED_TOOLS_TIMEOUT_MS = 2 * 60_000;
+
+/** A client that gives the tools of a stored session by a route of its own: see StoredToolsClient. */
+function givesStoredTools(client: AgentClient): client is AgentClient & StoredToolsClient {
+  return "readStoredTools" in client && typeof client.readStoredTools === "function";
+}
+
+/** A session of an agent whose tool results from before its record may still be recovered. */
+interface StoredSession {
+  botId: string;
+  provider: AgentProvider;
+  threadId: string;
+}
+
+const storedSessionKey = ({ botId, threadId }: StoredSession): string => `${botId} ${threadId}`;
 
 /** The states of a message that is still to be answered. */
 const WAITING_DELIVERIES: ReadonlySet<string> = new Set(["queued", "starting", "running"]);
@@ -809,6 +846,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #memory: AgentMemory;
   /** Adds notes to the agents' notebooks while they are idle. No turn ever waits for it. */
   readonly #upkeep: MemoryUpkeep;
+  /** The stored sessions to be read for their old tool results: see `#queueRecovery`. */
+  readonly #recoveryQueue = new Map<string, StoredSession>();
+  /** By provider, the sessions with nothing more to do until it connects again. */
+  readonly #recoverySettled = new Map<AgentProvider, Set<string>>();
+  /** Settles when that queue is empty; null while nothing is recovered. */
+  #recovering: Promise<void> | null = null;
   /** Agents and standalone threads have the memory tools: false in mode `off`. */
   readonly #memorySearch: boolean;
   /** Those tools, which tell of the agent's jobs only when memories of them are made. */
@@ -987,6 +1030,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         ),
       history: (botId, now) => this.#memoryHistory(botId, now),
       now: this.#clock,
+      systemClock: !this.#clockGiven,
       timeZone: this.#timeZone,
       onLookupsRead: (botId) => this.#showMemoryLookups(botId),
       notice: this.#resumeNotice,
@@ -1909,6 +1953,154 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     );
   }
 
+  // --- Tool results from before the record --------------------------------------------------------
+
+  /**
+   * Queues the agent's stored sessions, the current one first, to be read for the tool calls and
+   * results its memory record lacks; only those on `provider` when it is given. Asked when a
+   * provider connects, when a conversation was read and when a turn ended. A session that has
+   * nothing more to give is not queued again before its provider connects again.
+   *
+   * It starts no provider, and nothing waits for it: neither the start, nor a turn, nor the screen.
+   */
+  #queueRecovery(botId: string, provider: AgentProvider | null = null): void {
+    const bot = this.#store.find(botId);
+    if (!bot || bot.setup || !this.#initialized || this.#stopping) return;
+    const queued: Array<[string, StoredSession]> = [];
+    for (const session of this.#storedSessions(bot)) {
+      if (provider && session.provider !== provider) continue;
+      const key = storedSessionKey(session);
+      if (this.#recoverySettled.get(session.provider)?.has(key)) continue;
+      if (this.#storedToolsClient(session.provider)) queued.push([key, session]);
+    }
+    // An agent nobody talked to yet has nothing to recover, and no record.
+    if (!queued.length || !this.#hasTalked(bot)) return;
+    for (const [key, session] of queued) this.#recoveryQueue.set(key, session);
+    this.#recovering ??= this.#recoverQueued();
+  }
+
+  /** The sessions Bastion knows of an agent: the current one, then those on earlier providers. */
+  #storedSessions(bot: BotSummary): StoredSession[] {
+    const current = providerForBot(bot);
+    const threads = new Map<AgentProvider, string>();
+    if (bot.threadId) threads.set(current, bot.threadId);
+    for (const provider of AGENT_PROVIDER_IDS) {
+      const threadId = bot.providerThreads?.[provider];
+      if (threadId && !threads.has(provider)) threads.set(provider, threadId);
+    }
+    return [...threads].map(([provider, threadId]) => ({ botId: bot.id, provider, threadId }));
+  }
+
+  /** The provider's client, when it is connected and can give the tools of a stored session. */
+  #storedToolsClient(provider: AgentProvider): AgentClient | null {
+    const client = this.#clients.get(provider);
+    if (!client?.running) return null;
+    return client.provider === "codex" || givesStoredTools(client) ? client : null;
+  }
+
+  /** One session at a time in the whole app. Never rejects. */
+  async #recoverQueued(): Promise<void> {
+    // What asked for it goes on first.
+    await Promise.resolve();
+    for (const [key, session] of this.#recoveryQueue) {
+      this.#recoveryQueue.delete(key);
+      if (this.#stopping) continue;
+      try {
+        await this.#recoverSession(key, session);
+      } catch {
+        // Recovery never fails anything else.
+      }
+    }
+    // In the step that found the queue empty: what is queued from here on starts it again.
+    this.#recovering = null;
+  }
+
+  async #recoverSession(key: string, session: StoredSession): Promise<void> {
+    const { botId, provider, threadId } = session;
+    const settled = this.#recoverySettled.get(provider) ?? new Set();
+    this.#recoverySettled.set(provider, settled);
+    // Queued again while it was being read.
+    if (settled.has(key)) return;
+    const bot = this.#store.find(botId);
+    const client = this.#storedToolsClient(provider);
+    if (!bot || bot.setup || !client) return;
+    // Not the agent's any more.
+    if (!this.#storedSessions(bot).some((known) => storedSessionKey(known) === key)) return;
+    // The end of that turn asks again.
+    if (this.#isCurrentSession(session) && this.#hasTurn(botId)) return;
+    let isAsked = false;
+    const recovery = await this.#memory.recoverTools(botId, { provider, threadId }, () => {
+      isAsked = true;
+      return this.#readStoredTools(client, session);
+    });
+    if (recovery.state !== "later") settled.add(key);
+    // Its record says that there is nothing to ask for: that is so at every start.
+    if (!isAsked && recovery.state !== "failed") return;
+    try {
+      this.#observeMemory?.({ kind: "recovery", botId, provider, ...recovery });
+    } catch {
+      // Whoever watches never changes what is watched.
+    }
+  }
+
+  #isCurrentSession({ botId, provider, threadId }: StoredSession): boolean {
+    const bot = this.#store.find(botId);
+    return bot?.threadId === threadId && providerForBot(bot) === provider;
+  }
+
+  /** Whether a turn of the agent is running or a message waits for one. */
+  #hasTurn(botId: string): boolean {
+    if (this.#snapshots.get(botId)?.activeTurnId) return true;
+    return this.#mailbox
+      .listQueue(botId)
+      .deliveries.some(({ status }) => WAITING_DELIVERIES.has(status));
+  }
+
+  /**
+   * The tools a stored session holds. This is a route of its own: what the screen is made of comes
+   * from another reading, which has no tools in it.
+   */
+  async #readStoredTools(client: AgentClient, session: StoredSession): Promise<StoredToolsReading> {
+    const { threadId } = session;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      if (!givesStoredTools(client)) {
+        // A plain request: a thread the person archived stays archived.
+        const params = { threadId, includeTurns: true };
+        const { thread } = await client.request<ThreadResponse>("thread/read", params);
+        return { state: "read", turns: codexStoredTurns(thread) };
+      }
+      const reading = await Promise.race([
+        client.readStoredTools(threadId, { current: this.#isCurrentSession(session) }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("The stored session was not read in time.")),
+            STORED_TOOLS_TIMEOUT_MS,
+          );
+          timer.unref();
+        }),
+      ]);
+      // Unlike Codex, the others do not say which turn is still running. One that began meanwhile
+      // is captured live, and may be half in what was read.
+      const isDisturbed = this.#isCurrentSession(session) && this.#hasTurn(session.botId);
+      return isDisturbed ? { state: "later" } : reading;
+    } catch (error) {
+      if (this.#stopping) return { state: "later" };
+      if (isSessionGoneOnRead(client.provider, error, threadId)) return { state: "gone" };
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Test seam (scripts/memory-port): settles when no stored session waits to be read for its old
+   * tool results. It asks for nothing.
+   */
+  async toolsRecovered(): Promise<void> {
+    while (this.#recovering) await this.#recovering;
+  }
+
   /** Reports whether a lazy provider's CLI is installed, without starting its runtime. */
   async #probeProvider(provider: AgentProvider): Promise<void> {
     if (this.#clients.has(provider) || this.#providerStarts.has(provider)) return;
@@ -2055,6 +2247,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const turnAssociations = [...this.#turnAssociations.values()];
     this.#turnAssociations.clear();
     this.#scheduledDrains.clear();
+    this.#recoveryQueue.clear();
+    this.#recoverySettled.clear();
     this.#stepAgents.clear();
     this.#productiveTurns.clear();
     this.#browser.clearControls();
@@ -2146,6 +2340,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#snapshots.set(botId, snapshot);
       this.#threadToBot.set(bot.threadId, botId);
       this.#sweepMemory(bot, snapshot, response.thread);
+      this.#queueRecovery(botId);
       return structuredClone(snapshot);
     } catch (error) {
       // A session the provider no longer has (such as after a reinstall) keeps the local
@@ -3375,6 +3570,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#setReady(providerStatuses, computerUse);
     void this.#refreshUsage().catch(() => undefined);
     await this.#settleProviderDeliveries(provider, hadClients);
+    // After the turns that were cut off are settled, or their agents would count as having one.
+    this.#recoverySettled.delete(provider);
+    for (const { id } of this.#store.list()) this.#queueRecovery(id, provider);
   }
 
   /** Reports the service ready: the preferred provider, if connected, names the account. */
@@ -5491,7 +5689,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           this.#emitError("turn_completion_failed", error, botId),
         );
         this.#turnCompletions.set(completion, botId);
-        void completion.finally(() => this.#turnCompletions.delete(completion));
+        void completion.finally(() => {
+          this.#turnCompletions.delete(completion);
+          this.#queueRecovery(botId);
+        });
         return;
       }
       case "thread/tokenUsage/updated": {

@@ -34,6 +34,15 @@ import { join } from "node:path";
  * first line is BASTION_MEMORY_WORK LABELS is answered as `labels` in that file says, in the same
  * shape: what is absent there is as for the others, but the answer, which is then of no labels.
  *
+ * A scripted call with an `output` is one of the shell Codex itself has: it is notified as a
+ * `commandExecution` with that output, never asked of Bastion, and stays in the thread.
+ *
+ * OPENBOT_FAKE_STORED_TOOLS="1", with a script, makes thread/read return also the tools of a turn, as a
+ * real one does for a session that 0.151.0 or newer wrote: the calls to a thread's own tools as
+ * `dynamicToolCall`, and what was told with `item/completed`, each dated. Without it a reading holds
+ * messages and calls to MCP servers only. OPENBOT_FAKE_THREAD_READ_ERROR is a message that refuses the
+ * thread/read of every thread whose id it names.
+ *
  * OPENBOT_FAKE_CODEX_VERSION is the version it says it is, 0.144.1 when absent, and it behaves as a
  * real one of that version in two things: below 0.145.0 it refuses a thread with `agents.enabled`,
  * and only from 0.150.0 does it say what each server of a thread is doing (`runtimeStatus`).
@@ -213,11 +222,14 @@ const startMcpServers = (threadId, config) => {
     });
   }
 };
-// A completed call to an MCP server stays in the thread, and a reading gives it back.
-const keepMcpToolCall = (turnId, item) => {
+const storesTools = Boolean(scriptPath) && process.env.OPENBOT_FAKE_STORED_TOOLS === "1";
+const isMessage = (item) => item.type === "userMessage" || item.type === "agentMessage";
+// A completed call to an MCP server stays in the thread, and a reading gives it back. The other tools
+// do too when the environment says so.
+const keepToolCall = (turnId, item, kept = storesTools) => {
   const turn = turns.get(turnId);
-  if (!turn || item.type !== "mcpToolCall") return;
-  turn.items.push(item);
+  if (!turn || isMessage(item) || (item.type !== "mcpToolCall" && !kept)) return;
+  turn.items.push(kept ? { ...item, startedAtMs: Date.now(), completedAtMs: Date.now() } : item);
   saveTurns();
 };
 const callMcpServer = async (threadId, turnId, index, call) => {
@@ -236,7 +248,7 @@ const callMcpServer = async (threadId, turnId, index, call) => {
   }
   const failed = Boolean(error || result.isError);
   const completed = { ...item, status: failed ? "failed" : "completed", result: result && { content: result.content, structuredContent: null, _meta: null }, error, durationMs: 1 };
-  keepMcpToolCall(turnId, completed);
+  keepToolCall(turnId, completed);
   write({ method: "item/completed", params: { threadId, turnId, item: completed } });
   return { text: error ? error.message : result.content.map((part) => part.text || "").join("\\n"), success: !failed };
 };
@@ -261,8 +273,18 @@ const nextScriptedCall = (turnId, index) => {
     return;
   }
   if (call && call.told) {
-    if (call.told.method === "item/completed") keepMcpToolCall(turnId, call.told.item);
+    if (call.told.method === "item/completed") keepToolCall(turnId, call.told.item);
     write({ method: call.told.method, params: { threadId, turnId, item: call.told.item, ...call.told.params } });
+    nextScriptedCall(turnId, index + 1);
+    return;
+  }
+  if (call && typeof call.output === "string") {
+    const item = { type: "commandExecution", id: "exec-" + turnId + "-" + index, command: call.arguments?.command || "", status: "inProgress", aggregatedOutput: null, exitCode: null };
+    write({ method: "item/started", params: { threadId, turnId, item } });
+    const completed = { ...item, status: "completed", aggregatedOutput: call.output, exitCode: 0 };
+    keepToolCall(turnId, completed, true);
+    write({ method: "item/completed", params: { threadId, turnId, item: completed } });
+    scriptedTurns.get(turnId).results.push(call.output);
     nextScriptedCall(turnId, index + 1);
     return;
   }
@@ -290,7 +312,7 @@ const nextScriptedCall = (turnId, index) => {
   saveTurns();
   write({ method: "item/completed", params: { threadId, turnId, item } });
   // What an MCP server answered is among the results already.
-  answered(threadId, turnId, [turn.items.filter((kept) => kept.type !== "mcpToolCall"), scriptedTurns.get(turnId).results], step.answer);
+  answered(threadId, turnId, [turn.items.filter(isMessage), scriptedTurns.get(turnId).results], step.answer);
   write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
 };
 const startScriptedTurn = (turnId, params) => {
@@ -411,6 +433,12 @@ process.stdin.on("data", (chunk) => {
           if (item.type === "userMessage" || item.type === "agentMessage") item.id = "item-" + (++place);
         }
         const respond = () => write({ id: message.id, result: { thread: { id: message.params.threadId, turns: capturedTurns } } });
+        const refusal = process.env.OPENBOT_FAKE_THREAD_READ_ERROR || "";
+        if (refusal.includes(message.params.threadId)) {
+          write({ id: message.id, error: { code: -32600, message: refusal } });
+          newline = buffer.indexOf("\\n");
+          continue;
+        }
         const delay = Number(process.env.OPENBOT_FAKE_THREAD_READ_DELAY || 0);
         if (delay > 0) setTimeout(respond, delay);
         else respond();
@@ -426,6 +454,10 @@ process.stdin.on("data", (chunk) => {
           const answer = error
             ? { text: error.message, success: false }
             : { text: (result.contentItems || []).map((item) => item.text || "").join("\\n"), success: result.success !== false };
+          const call = scriptedTurns.get(match[1])?.step.calls[Number(match[2])];
+          if (call && storesTools) {
+            keepToolCall(match[1], { type: "dynamicToolCall", id: "call-" + match[2], namespace: call.namespace || null, tool: call.tool, arguments: call.arguments, status: answer.success ? "completed" : "failed", contentItems: result ? result.contentItems : null, success: answer.success });
+          }
           scriptedCallAnswered(match[1], Number(match[2]), answer, result || error);
         }
       }

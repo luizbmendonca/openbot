@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
   MemoryJobsObservation,
+  MemoryRecoveryObservation,
   MemoryUpkeepObservation,
   ProviderTraffic,
   TurnResult,
@@ -24,7 +25,7 @@ import {
 } from "../../src/backend/memory/consolidator";
 import type { MemoryEvent, MemoryEventInput } from "../../src/backend/memory/events";
 import { BASTION_MEMORY_NAMESPACE } from "../../src/backend/memory/memory-tools";
-import { MemoryStore } from "../../src/backend/memory/registro";
+import { MEMORY_FOLDER, MemoryStore } from "../../src/backend/memory/registro";
 import type { ProbeBridge, ProbeResult } from "../../src/backend/probe-bridge";
 import { getRecord, getString } from "../../src/backend/protocol";
 import { providerLabel, providerOfModel } from "../../src/shared/providers";
@@ -283,6 +284,8 @@ class Run {
   #lastMark = 0;
   /** Builds of the memories of jobs that wrote some and have no record yet. */
   #builds: MemoryJobsObservation[] = [];
+  /** By provider, what the last asking for the tools used before the record gave in this Bastion. */
+  readonly #recoveries = new Map<string, MemoryRecoveryObservation>();
   /** Runs of memory upkeep that ended and have no record yet. */
   #upkeepRuns: MemoryUpkeepObservation[] = [];
   /** The `idle` whose runs have no record yet, with the ids of those it sent once they are known. */
@@ -527,7 +530,8 @@ class Run {
             this.#upkeepRuns.push(event);
             this.#upkeepEnded += 1;
             this.#upkeepWatch?.(event);
-          } else this.#builds.push(event);
+          } else if (event.kind === "recovery") this.#recoveries.set(event.provider, event);
+          else this.#builds.push(event);
         },
         extraTools: this.#scenario.extraTools,
         ...(arm === "contexto-cheio" ? { contextCompaction: false as const } : {}),
@@ -1230,9 +1234,11 @@ class Run {
     this.#replaced(event, prior, "restart");
   }
 
-  async #reopen(): Promise<void> {
+  async #reopen(whileClosed: () => Promise<void> = async () => {}): Promise<void> {
     this.#clock.use();
     await this.#close();
+    await whileClosed();
+    this.#recoveries.clear();
     await this.#open();
     // As the app does when the person opens the conversation again: it is read from the provider.
     await this.#service.readConversation(PORT_AGENT);
@@ -1243,7 +1249,8 @@ class Run {
     const prior = this.#mainThread();
     const memoryBefore = this.#memory;
     this.#memory = this.#armMemory;
-    await this.#reopen();
+    await this.#reopen(event.newRecord ? () => this.#recordAside() : undefined);
+    if (event.newRecord) await this.#orInterrupted(this.#service.toolsRecovered());
     this.#record("upgrade", {
       line: event.line,
       id: event.id,
@@ -1251,7 +1258,32 @@ class Run {
       current: this.#mainThread(),
       memoryBefore,
       memoryAfter: this.#memory,
+      ...(event.newRecord ? { recovered: this.#recovered() } : {}),
     });
+  }
+
+  /**
+   * The next Bastion meets the conversation without a record, as one from before memory: the port
+   * records from the first turn on, so what a tool returned would be there already.
+   */
+  async #recordAside(): Promise<void> {
+    const memory = join(this.#root, "user-data", MEMORY_FOLDER);
+    await rename(memory, join(this.#root, "memory-before-upgrade"));
+    // They name entries of the record that is gone: the new one counts from 1 again.
+    this.#lastMark = 0;
+    this.#seedsRead = 0;
+  }
+
+  /** All the agent's sessions together: how many calls and results, and the state that says most. */
+  #recovered(): NonNullable<TraceFields["recovered"]> {
+    const recoveries = [...this.#recoveries.values()];
+    const sum = (what: "calls" | "results") =>
+      recoveries.reduce((total, recovery) => total + recovery[what], 0);
+    // What went wrong comes first. None: nothing could be asked for it.
+    const state = (["failed", "gone", "later", "done"] as const).find((state) =>
+      recoveries.some((recovery) => recovery.state === state),
+    );
+    return { state: state ?? "none", calls: sum("calls"), results: sum("results") };
   }
 
   /** Asks the record itself, with no model: whether the fact was there to be found. */

@@ -23,12 +23,13 @@ that a script works. It says nothing about how well a model remembers.
 is updated, and is asked for facts that only its record holds. See `upgrade` below. Seeded facts are
 only in the record, so run it under `busca`.
 
-Four more examples need their arm:
+Five more examples need their arm:
 
 | Script | Run it with | What it shows |
 | --- | --- | --- |
 | `example-resume.jsonl` | `--arm busca-retomada` | A compaction, a restart, a lost session and a switch in the middle of work, each followed by a turn with the resume notice. |
 | `example-complete.jsonl` | `--arm completo` | A value noted and corrected, a promise that memory upkeep notes, its day, its cancelling, and what each turn received. |
+| `example-recover.jsonl` | `--arm busca` | What only a command had shown before the update: Bastion reads it from the provider's own session, and the agent finds it. See `upgrade` below. |
 | `example-jobs.jsonl` | `--arm completo-lembrancas`, then the same with `--arm completo` | A report done and corrected, its memory and its label, the same report a week later, an exception, and the normal report again. See "Teaching a job". |
 | `example-jobs-seeded.jsonl` | The same two arms | A lesson like that one planted, and the report asked for in the first turn: what the memories of jobs add, and nothing else. See "Teaching a job". |
 
@@ -457,6 +458,50 @@ tools of its own and can be probed. In the arms without memory `upgrade` is a `r
 
 `example-upgrade.jsonl` is a whole script with one.
 
+With `"record": "new"` the agent also loses its memory record at that point, so that the next Bastion meets
+a conversation from before memory:
+
+```json
+{"event":"upgrade","record":"new"}
+```
+
+Without it the record is already there, because the port records from the first turn on: that the agent finds
+what a tool returned before the `upgrade` then proves nothing. With it, the record that Bastion makes gets the
+messages from Bastion's own files, and the tool calls and results from the provider's session. The run waits
+until that ended, and the `upgrade` record says in `recovered` how it went: `state`, and how many `calls` and
+`results` the record got.
+
+| `recovered.state` | What it means |
+| --- | --- |
+| `done` | The session was read. `results` can still be 0: see below. |
+| `gone` | The provider no longer has the session. |
+| `failed` | It could not be read, or not written. Bastion's console has one line with a code. |
+| `later` | It cannot be read now without disturbing the agent: Bastion takes it once the session is open. |
+| `none` | No session was asked for: no provider that was connected can give the tools of a stored one. |
+
+With sessions on more than one provider, the counts are of all of them, and the state is the first of
+`failed`, `gone`, `later` and `done` that one of them has.
+
+What comes back is what the provider kept. **Codex keeps what a command printed only in sessions written by
+0.151.0 or newer**: from an older one come the calls to MCP servers and the changes to files, and the version
+that reads the session changes nothing. 0.177.4 and newer cut the middle out of a long output. What was
+planted with `seed` before such an `upgrade` is gone with the old record, so plant after it. The old record
+is kept beside the profile in the run's folder, as `memory-before-upgrade`, for a run with `--keep`.
+
+`example-recover.jsonl` is a whole script with one. It needs no `clock`: the provider dates what it kept
+with the real time.
+
+```sh
+bun run memory:port -- --script scripts/memory-port/example-recover.jsonl \
+  --provider codex --model gpt-5.6-luna --arm busca --trace out/memory-port/recover-trace.jsonl
+```
+
+Its first message has the command add two numbers, so the protocol number is nowhere in what was said: only the
+command's output has it. In a good run, `upgrade` has `"recovered":{"state":"done","calls":1,"results":1}`, more
+if the agent used other tools; `recall` has `"allFound":true`, with one entry `in` `expected`; and in the last
+turn the agent searches, and answers with 7731-QX and the date. If the first answer has the number although the
+message asked for `feito` alone, the run proves less: the number is then in an imported message too.
+
 **`idle`** runs memory upkeep now, as if the agent had been left alone: a small model of the agent's
 provider reads what was said since the last time and proposes notes, and Bastion checks each one. Only
 `completo` and `completo-lembrancas` have it; under another arm it is `unsupported` and the script goes on.
@@ -544,6 +589,13 @@ crosses twenty days can spend twenty budgets in an hour, and every run starts wi
 A call's `namespace` is `bastion_memory` when it is left out. Use `scenario` for the scenario's tools.
 To see what a bad call looks like in a trace, use `"fake":{"hold":true}` for a turn that never ends, or
 `"fake":{"fail":"You have hit your usage limit."}` for one the provider refuses with that message.
+
+A call with an `output` is one of the shell Codex itself has, which prints that. Only the fake Codex has one:
+
+```json
+{"event":"turn","text":"Run it.","fake":{"calls":[{"tool":"shell","arguments":{"command":"./number.sh"},"output":"7731"}],"answer":"Done."}}
+```
+
 `bastion_notebook` is the namespace of the notebook's tools. `{"compacts":true}` among the `calls` makes the
 fake compact by itself at that point, in the middle of the turn:
 
@@ -887,7 +939,7 @@ Others:
 | `recall` | `tool`, `args`, `success`, `text` (what the tool answered), `bytes`, `ms`, `entries` (the numbers of the entries it returned, in order; of the jobs, when it gave those), `labels` (only with `"tool":"jobs"`), `expected` (each `text`, whether it was `found`, and `in`: the numbers of the entries that hold it) and `allFound` (`null` with no `expect`). It is not a call: it has no `usage` and `end.calls` leaves it out. |
 | `upkeep` | A run of memory upkeep: see below. |
 | `session-replacement` | `prior`, `current` and `reason`: `kill`, `switch`, `restart` or `lost`. `current` is `null` until the next turn opens a session. After a `restart` it is normally the same as `prior`. |
-| `upgrade` | `prior` and `current`, normally the same session, `memoryBefore` and `memoryAfter` (`off` or `search`). |
+| `upgrade` | `prior` and `current`, normally the same session, `memoryBefore` and `memoryAfter` (`off` or `search`). With `"record": "new"` also `recovered`: `state`, `calls` and `results`. |
 | `unsupported` | `event` and `reason`. |
 | `error` | `status` and `reason`: the run ends here. `errors` as in a call, empty when there were none. |
 | `end` | `status` (`completed`, `failed`, `stopped`, `interrupted` or `unsupported`), `reason` when it is `stopped`, `calls`, `callsWithoutUsage`, `callsNotCompleted`, `unsupported`, `nativeCompactions`, `inferredCompactions`, `tokens` (see below), `threadsDeleted`, `threadsLeft`. |
@@ -1003,9 +1055,9 @@ With `--fake` there are only Codex and Claude.
 - The port asks Bastion for the memories once more after each `seed`, `turn`, `action` and `compact`, to be
   sure that they are written before the next event. In the app only the end of a turn does it, and so does
   upkeep.
-- Bastion writes the record in every arm and from the first turn, also before an `upgrade`. So
-  `upgrade` shows how an old session gets the memory tools. It does not show how Bastion reads an old
-  conversation into a new record.
+- Bastion writes the record in every arm and from the first turn, also before an `upgrade`. So a plain
+  `upgrade` shows how an old session gets the memory tools. Only one with `"record": "new"` shows how
+  Bastion reads an old conversation, and what its tools returned, into a new record.
 - The scenario's clock rules the memory and the clock line. Bastion's own message list keeps the real
   time. So the transcript that a new session gets after `kill` or `switch` shows the real dates. Do not
   ask about dates right after one of these.

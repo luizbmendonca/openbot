@@ -114,6 +114,7 @@ import {
   storeLabels,
 } from "./process-labels";
 import type { ProcessHead, ProcessRow } from "./process-types";
+import { recoveredEvents, type StoredToolsReading } from "./recovered-tools";
 import {
   type MemoryEventFilter,
   type MemoryRecentPage,
@@ -268,6 +269,12 @@ export const MEMORY_SETTLE_WAIT_MS = 5_000;
  */
 export const MEMORY_PENDING_BYTES = 64 * 1024 * 1024;
 
+/** The most entries, and the most characters, that one step of a recovery writes: see recoverTools. */
+export const TOOLS_RECOVERY_BATCH = 100;
+export const TOOLS_RECOVERY_BATCH_CHARS = 1_000_000;
+/** How often a session that was gone, or could not be read, is tried in all. */
+export const TOOLS_RECOVERY_TRIES = 3;
+
 /**
  * The provider that completes each answer by itself. The others complete their one answer in the
  * same step as the turn, whatever the turn's status: see `turnEnded`.
@@ -340,6 +347,11 @@ export interface AgentMemoryOptions {
   history?: (botId: string, now: number) => MemoryEventInput[];
   /** The clock of event times and of the periods a memory tool reads; `Date.now` when absent. */
   now?: () => number;
+  /**
+   * Whether `now` tells the system's time, as a provider's own times do, so that the two can be
+   * compared. True when absent only if `now` is absent too.
+   */
+  systemClock?: boolean;
   /**
    * The IANA time zone that memory tools read and show dates in; the system's when absent or
    * unknown.
@@ -649,6 +661,71 @@ interface JobBuilds {
   cancelled: boolean;
 }
 
+/**
+ * What became of the old tool results of one session. `known`: the session began under memory, and
+ * was not read. `later`: nothing was found out, and it can be asked again at any time. `calls` and
+ * `results` count what the record got from the session, over all the tries.
+ */
+export type ToolsRecovery = {
+  state: "done" | "gone" | "failed" | "later" | "known";
+  calls: number;
+  results: number;
+};
+
+/** What the record keeps of the recovery of a session. The version lets a later one do more. */
+interface RecoveryMark {
+  v: 1;
+  state: "done" | "gone" | "failed";
+  tries: number;
+  calls: number;
+  results: number;
+  at: number;
+}
+
+/** The provider did not give the session, and did not say that it is gone. */
+class StoredToolsUnreadError extends Error {}
+
+const recoveryMarkKey = (provider: string, threadId: string): string =>
+  `tools_recovered:${provider}:${threadId}`;
+
+/** The mark as it is stored; null when there is none, or none that this version wrote. */
+function recoveryMarkOf(value: string | null): RecoveryMark | null {
+  if (value === null) return null;
+  try {
+    const mark: unknown = JSON.parse(value);
+    if (!isRecord(mark) || mark.v !== 1) return null;
+    const { state } = mark;
+    if (state !== "done" && state !== "gone" && state !== "failed") return null;
+    const [tries, calls, results, at] = [mark.tries, mark.calls, mark.results, mark.at].map(
+      (count) => wholeNumber(count) ?? 0,
+    ) as [number, number, number, number];
+    return { v: 1, state, tries, calls, results, at };
+  } catch {
+    return null;
+  }
+}
+
+/** The entries of a recovery in the steps they are written in, in the same order. */
+function recoveryBatches(events: readonly MemoryEventInput[]): MemoryEventInput[][] {
+  const batches: MemoryEventInput[][] = [];
+  let batch: MemoryEventInput[] = [];
+  let chars = 0;
+  for (const event of events) {
+    const isFull =
+      batch.length >= TOOLS_RECOVERY_BATCH ||
+      chars + event.text.length > TOOLS_RECOVERY_BATCH_CHARS;
+    if (batch.length && isFull) {
+      batches.push(batch);
+      batch = [];
+      chars = 0;
+    }
+    batch.push(event);
+    chars += event.text.length;
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
 const NOTHING_BUILT: Readonly<JobsBuild> = { built: 0, rebuilt: 0, code: null };
 
 const NO_LOOKUPS: ReadonlyMap<string, MemoryTurnLookups> = new Map();
@@ -938,6 +1015,7 @@ function textBytes(event: MemoryEventInput): number {
 /** What a log line may say about a failure: a code, never a path or anything said. */
 function failureCode(error: unknown): string {
   if (error instanceof PendingLimitError) return "too_much_pending";
+  if (error instanceof StoredToolsUnreadError) return "provider_unanswered";
   if (error instanceof MemoryUnavailableError) return error.code;
   return error instanceof TypeError ? "invalid_event" : "unknown";
 }
@@ -1025,6 +1103,7 @@ export class AgentMemory {
   readonly #onLookupsRead: ((botId: string) => void) | null;
   readonly #history: ((botId: string, now: number) => MemoryEventInput[]) | null;
   readonly #now: () => number;
+  readonly #systemClock: boolean;
   readonly #timeZone: string;
   readonly #turnHeadTimeoutMs: number;
   readonly #notice: boolean;
@@ -1066,6 +1145,8 @@ export class AgentMemory {
   /** The key of the message whose turn is under way, for each agent that has one. */
   readonly #underWay = new Map<string, string>();
   readonly #jobBuilds = new Map<string, JobBuilds>();
+  /** The recoveries under way of each agent: one that is cancelled writes nothing more. */
+  readonly #recoveries = new Map<string, Set<{ cancelled: boolean }>>();
   /** The agents whose last build failed: the log says it once. */
   readonly #jobsUnmade = new Set<string>();
   /** The agents whose jobs could not be read for their latest turn: the log says it once. */
@@ -1084,6 +1165,7 @@ export class AgentMemory {
     this.#onLookupsRead = options.onLookupsRead ?? null;
     this.#history = options.history ?? null;
     this.#now = options.now ?? Date.now;
+    this.#systemClock = options.systemClock ?? options.now === undefined;
     this.#timeZone = isTimeZone(options.timeZone) ? options.timeZone : systemTimeZone();
     this.#notice = options.notice !== false;
     this.#notebook = options.notebook !== false;
@@ -1645,6 +1727,115 @@ export class AgentMemory {
   }
 
   /**
+   * Writes into the agent's record the tool calls and results that a session holds from before the
+   * record: `read` asks the provider for them. Once per session: a mark in the record says how it
+   * ended, so a session that is `done` is never read again, and one that was gone or failed is not
+   * read more than TOOLS_RECOVERY_TRIES times.
+   *
+   * It works beside everything else. The provider answers outside the agent's lane, and each batch
+   * is a short step in it, after what was captured by then. Whoever waits for the lane gets its
+   * turn between two of them. It moves neither the record's last time nor `quietFor`. The mark is
+   * written last: a pass that was cut off runs again, and the keys add only what is missing.
+   *
+   * Never rejects, and the person is told of no failure: the log is, in one line, unless it has just
+   * been told that the record takes nothing.
+   */
+  async recoverTools(
+    botId: string,
+    session: { provider: string; threadId: string },
+    read: () => Promise<StoredToolsReading>,
+  ): Promise<ToolsRecovery> {
+    const { provider } = session;
+    const pass = { cancelled: false };
+    const passes = this.#recoveries.get(botId) ?? new Set();
+    this.#recoveries.set(botId, passes.add(pass));
+    const step = async <T>(work: (registro: AgentMemoryRegistro) => Promise<T>): Promise<T> => {
+      if (pass.cancelled) throw new RecordGoneError();
+      const given = await this.#inLane(botId, (registro) => {
+        // The step may have waited for a removal: what comes after it is another agent's record.
+        if (pass.cancelled) throw new RecordGoneError();
+        return work(registro);
+      });
+      // The rest of the app goes first, and so does a lookup, which waits for an empty lane.
+      await breathe();
+      return given;
+    };
+    const markKey = recoveryMarkKey(provider, session.threadId);
+    let earlier: RecoveryMark | null | undefined;
+    const added = { calls: 0, results: 0 };
+    const mark = async (state: RecoveryMark["state"]): Promise<ToolsRecovery> => {
+      const calls = (earlier?.calls ?? 0) + added.calls;
+      const results = (earlier?.results ?? 0) + added.results;
+      const tries = (earlier?.tries ?? 0) + 1;
+      const value: RecoveryMark = { v: 1, state, tries, calls, results, at: this.#now() };
+      await step((registro) => registro.setMeta(markKey, JSON.stringify(value)));
+      return { state, calls, results };
+    };
+    try {
+      earlier = await step(async (registro) => recoveryMarkOf(await registro.getMeta(markKey)));
+      if (earlier && (earlier.state === "done" || earlier.tries >= TOOLS_RECOVERY_TRIES)) {
+        return { state: earlier.state, calls: earlier.calls, results: earlier.results };
+      }
+      if (await step((registro) => this.#beganLive(registro, session.threadId))) {
+        return { state: "known", calls: 0, results: 0 };
+      }
+      const reading = await read().catch(() => {
+        throw new StoredToolsUnreadError();
+      });
+      if (reading.state === "later") return { state: "later", calls: 0, results: 0 };
+      if (reading.state === "gone") return await mark("gone");
+      // Read after the session, so that whatever live capture took of it is there.
+      const recorded = await step((registro) => registro.recorded());
+      let firstLiveAt: number | null = null;
+      for (const { origin, at } of this.#systemClock ? recorded : []) {
+        if (origin === "live" && (firstLiveAt === null || at < firstLiveAt)) firstLiveAt = at;
+      }
+      const events = recoveredEvents(reading.turns, {
+        provider,
+        recorded,
+        now: this.#now(),
+        firstLiveAt,
+      });
+      for (const batch of recoveryBatches(events)) {
+        const written = await step((registro) => registro.appendMany(batch));
+        for (const [index, { kind }] of batch.entries()) {
+          if (written[index]?.added) added[kind === "tool_call" ? "calls" : "results"] += 1;
+        }
+      }
+      return await mark("done");
+    } catch (error) {
+      // The agent is gone, or Bastion is closing: nothing failed.
+      if (pass.cancelled || error instanceof RecordGoneError) {
+        return { state: "later", calls: 0, results: 0 };
+      }
+      // While the record refuses what is captured, the log and the person know of it already.
+      if (error instanceof StoredToolsUnreadError || !this.#lane(botId).failing) {
+        console.warn(`Old tool results could not be recovered (${failureCode(error)}).`);
+      }
+      try {
+        // Not over a mark that could not be read.
+        if (earlier !== undefined) return await mark("failed");
+      } catch {
+        // The record takes nothing: the next connection finds no try in it.
+      }
+      return { state: "failed", ...added };
+    } finally {
+      passes.delete(pass);
+      if (!passes.size && this.#recoveries.get(botId) === passes) this.#recoveries.delete(botId);
+    }
+  }
+
+  /** Whether the session began, or took the place of a lost one, while live capture was there. */
+  async #beganLive(registro: AgentMemoryRegistro, threadId: string): Promise<boolean> {
+    for (const type of ["session_started", "session_replaced"] as const) {
+      const id = await registro.eventId(markerKey(type, threadId));
+      const [marker] = id === null ? [] : await registro.eventsByIds([id]);
+      if (marker?.origin === "live") return true;
+    }
+    return false;
+  }
+
+  /**
    * Removes an agent's record, with what was captured for it and not written yet: for a deleted
    * agent, and before a new agent uses an id. False when the record could not be removed: it is
    * then as it was, and what waited for it is still written.
@@ -1719,6 +1910,7 @@ export class AgentMemory {
       const builds = this.#jobBuilds.get(botId);
       if (builds) builds.cancelled = true;
       this.#jobBuilds.delete(botId);
+      for (const recovery of this.#recoveries.get(botId) ?? []) recovery.cancelled = true;
       for (const giveUp of this.#workSteps.get(botId) ?? []) giveUp();
       this.#workSteps.delete(botId);
     };
@@ -1797,6 +1989,10 @@ export class AgentMemory {
   /** True once it ended. Never rejects. */
   async #close(): Promise<true> {
     this.#closing = true;
+    // For good, also once the records can be opened again: the session is asked again then.
+    for (const recoveries of this.#recoveries.values()) {
+      for (const recovery of recoveries) recovery.cancelled = true;
+    }
     try {
       this.#native.endAll();
     } catch {
@@ -2271,6 +2467,8 @@ export class AgentMemory {
     for (let page = 0; lastAt === null && page < RESTART_PAGES; page += 1) {
       const read: MemoryRecentPage = await registro.recentEvents({
         kinds: ["message", "answer", "tool_call", "tool_result"],
+        // What was recovered was recorded late: its time says nothing of when Bastion was closed.
+        origins: ["live", "import", "sweep", "seed"],
         limit: 100,
         headChars: 0,
         // By the order of recording: a clock that ran ahead and was put right names no later time.

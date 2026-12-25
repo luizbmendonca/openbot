@@ -11,8 +11,8 @@
 // - an MCP server given in thread/resume `config.mcp_servers` is started for a session this process
 //   had not loaded, called over HTTP as the namespace `mcp__<server>`, shown as an `mcpToolCall`
 //   item and not remembered;
-// - thread/read gives back what each turn was sent (clock line and blocks included) and answered, never what a
-//   tool returned, with ids that are not those notified live;
+// - thread/read gives back what each turn was sent (clock line and blocks included) and answered, with ids that
+//   are not those notified live, and what its commands printed only when the file for that is there (see below);
 // - a session that is not in the state file is gone: `no rollout found for thread id <id>`;
 // - a session whose instructions begin with BASTION_MEMORY_WORK is Bastion's upkeep: one answer, with
 //   its use of tokens, logged as `e2e/upkeep`. Neither is it in the state file nor in a view.
@@ -33,7 +33,9 @@
 // and fails before its answer, as when the provider's connection drops.
 //
 // The state file: { threads: { <id>: { tools: [names], turns: [...] } } }. What a tool returned is
-// never in it. The log gets one line of its own for each call of a memory tool, `e2e/memoryAnswer`,
+// never in it. When there is a file `<state file>.tools`, it gets the commands of each turn with what
+// they printed, { "<thread> <turn>": [items] }, and thread/read gives them back in their turn, as a
+// Codex from 0.151.0 on does. The "model" never reads it. The log gets one line of its own for each call of a memory tool, `e2e/memoryAnswer`,
 // and of a notebook tool, `e2e/notebookAnswer`, with the text Bastion returned as it came: over HTTP that text is not among the messages received.
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
@@ -525,6 +527,17 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
     ? JSON.parse(fs.readFileSync(statePath, "utf8"))
     : { threads: {} };
   const save = () => fs.writeFileSync(statePath, JSON.stringify(state));
+  const toolsPath = `${statePath}.tools`;
+  const keptTools = fs.existsSync(toolsPath)
+    ? JSON.parse(fs.readFileSync(toolsPath, "utf8"))
+    : null;
+  /** A command that ended stays in the session, beside what was said. */
+  const keepTool = ({ threadId, turnId }, item) => {
+    if (!keptTools) return;
+    const turn = `${threadId} ${turnId}`;
+    keptTools[turn] = [...(keptTools[turn] ?? []), item];
+    fs.writeFileSync(toolsPath, JSON.stringify(keptTools));
+  };
   const threadOf = (threadId) => {
     state.threads[threadId] ??= { tools: [], turns: [] };
     return state.threads[threadId];
@@ -737,19 +750,14 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
     };
     write({ method: "item/started", params: { threadId, turnId, item } });
     const { output, exitCode } = execute();
-    write({
-      method: "item/completed",
-      params: {
-        threadId,
-        turnId,
-        item: {
-          ...item,
-          status: exitCode ? "failed" : "completed",
-          aggregatedOutput: output,
-          exitCode,
-        },
-      },
-    });
+    const completed = {
+      ...item,
+      status: exitCode ? "failed" : "completed",
+      aggregatedOutput: output,
+      exitCode,
+    };
+    keepTool({ threadId, turnId }, completed);
+    write({ method: "item/completed", params: { threadId, turnId, item: completed } });
     return exitCode === 0;
   }
 
@@ -934,7 +942,11 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
         let place = 0;
         const turns = threadOf(params.threadId).turns.map((turn) => ({
           ...turn,
-          items: turn.items.map((item) => ({ ...item, id: `item-${++place}` })),
+          items: turn.items.flatMap((item, index) => [
+            { ...item, id: `item-${++place}` },
+            // Between what the turn was sent and its answer.
+            ...(index === 0 ? (keptTools?.[`${params.threadId} ${turn.id}`] ?? []) : []),
+          ]),
         }));
         write({ id, result: { thread: { id: params.threadId, turns } } });
         return true;

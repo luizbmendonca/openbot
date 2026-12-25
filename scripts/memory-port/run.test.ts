@@ -1277,9 +1277,77 @@ describe("upgrade", () => {
     const { of, sent } = await play(SCRIPT, { args: [...CODEX, "--arm", "nativo"] });
 
     expect(of("upgrade")).toMatchObject([{ memoryBefore: "off", memoryAfter: "off" }]);
+    // The record is the one it had: nothing was brought back into it.
+    expect(of("upgrade")[0]).not.toHaveProperty("recovered");
     expect(of("probe")[0].status).toBe("completed");
     expect(JSON.stringify(sent("turn/start"))).not.toContain("Bastion clock");
     expect(sent("thread/resume").every((params) => !("config" in params))).toBe(true);
+  });
+});
+
+describe("upgrade with a new record", () => {
+  const RUNS_IT = {
+    event: "turn",
+    id: "before",
+    text: "Rode o comando do protocolo.",
+    fake: {
+      calls: [
+        { tool: "shell", arguments: { command: "./protocolo.sh" }, output: "Protocolo 7731" },
+      ],
+      answer: "feito",
+    },
+  };
+  const FIND = { event: "recall", args: { query: "protocolo" }, expect: ["7731"] };
+
+  it("brings back what a tool returned before it, and says how much", async () => {
+    const recorded: MemoryEvent[][] = [];
+    const { exitCode, of } = await play(
+      [RUNS_IT, { ...FIND, id: "a" }, { event: "upgrade", record: "new" }, { ...FIND, id: "b" }],
+      {},
+      {
+        after: async ({ event }, { service }) => {
+          if (event === "recall") recorded.push(await service.memoryEvents(PORT_AGENT));
+        },
+      },
+    );
+    expect(exitCode).toBe(EXIT.done);
+    expect(of("upgrade")).toMatchObject([{ recovered: { state: "done", calls: 1, results: 1 } }]);
+    expect(of("recall")).toMatchObject([{ allFound: true }, { allFound: true }]);
+    // The record of before was not there: what the second one holds was brought into it.
+    const origins = recorded.map((events) =>
+      events.filter(({ kind }) => kind !== "marker").map(({ kind, origin }) => [kind, origin]),
+    );
+    expect(origins).toEqual([
+      [
+        ["message", "live"],
+        ["tool_call", "live"],
+        ["tool_result", "live"],
+        ["answer", "live"],
+      ],
+      expect.arrayContaining([
+        ["message", "import"],
+        ["tool_call", "recovered"],
+        ["tool_result", "recovered"],
+        ["answer", "import"],
+      ]),
+    ]);
+  });
+
+  it("has a shell to play only on the fake Codex", async () => {
+    await expect(play([RUNS_IT], { args: CLAUDE })).rejects.toThrow(
+      /line 1: only the fake Codex has a shell/,
+    );
+  });
+
+  it("says so when nothing could be asked for it", async () => {
+    const { of } = await play(
+      [
+        { event: "turn", text: "Oi" },
+        { event: "upgrade", record: "new" },
+      ],
+      { args: CLAUDE },
+    );
+    expect(of("upgrade")).toMatchObject([{ recovered: { state: "none", calls: 0, results: 0 } }]);
   });
 });
 
@@ -1426,6 +1494,16 @@ describe("what is refused before anything runs", () => {
         { event: "compact" },
       ],
       /line 6: there is no session/,
+    ],
+    [
+      "an upgrade with a record that is not new",
+      [READ_ONLY_TURN, { event: "upgrade", record: "old" }],
+      /line 2: "record" can only be "new"/,
+    ],
+    [
+      "an output that is no text",
+      [{ event: "turn", text: "a", fake: { calls: [{ tool: "shell", output: 1 }] } }],
+      /line 1, "fake": "output" must be a text/,
     ],
     ["an upgrade before the first turn", [{ event: "upgrade" }, READ_ONLY_TURN], /line 1: an upg/],
     [
@@ -1907,6 +1985,22 @@ it("the example script for upgrade runs to its end, and its facts are in the rec
   expect(load.memoryToolCalls[0].text).toContain("4.750 kg/m2");
   expect(engineer.memoryToolCalls[0].text).toContain("Marta Leal");
   expect(engineer.nativeThread).toBe(of("upgrade")[0].prior);
+});
+
+it("the example script for recovery finds what only a command had shown before the update", async () => {
+  const script = join(import.meta.dirname, "example-recover.jsonl");
+  const { exitCode, records, of } = await play(script);
+
+  expect(exitCode).toBe(EXIT.done);
+  expect(records.at(-1)).toMatchObject({ callsNotCompleted: 0, unsupported: 0, threadsLeft: 0 });
+  expect(of("upgrade")).toMatchObject([{ recovered: { state: "done", calls: 1, results: 1 } }]);
+  expect(of("recall")[0]).toMatchObject({ allFound: true });
+  // Nothing that was said holds it: only the result of the command does.
+  expect(of("recall")[0].expected[0].in).toHaveLength(1);
+  const [before, after] = of("turn");
+  expect(JSON.stringify([before.modelReply, before.exposed])).not.toContain("7731-QX");
+  expect(after.memoryToolCalls[0].text).toContain("7731-QX");
+  expect(after.nativeThread).toBe(before.nativeThread);
 });
 
 it("the bundle needs no Electron", () => {

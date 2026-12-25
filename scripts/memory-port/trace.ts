@@ -1,5 +1,6 @@
 import { closeSync, mkdirSync, openSync, rmSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
+import type { ToolsRecovery } from "../../src/backend/memory/agent-memory";
 import type { MemoryEvent } from "../../src/backend/memory/events";
 import { BASTION_MEMORY_NAMESPACE } from "../../src/backend/memory/memory-tools";
 import { BASTION_NOTEBOOK_NAMESPACE } from "../../src/backend/memory/notebook-tools";
@@ -63,6 +64,12 @@ export interface TraceFields {
   notebookToolCalls?: TracedToolCall[];
   toolCalls?: TracedToolCall[];
   jobsOpened?: number[];
+  /** What an `upgrade` with a new record brought back of the tools used before it. */
+  recovered?: {
+    state: Exclude<ToolsRecovery["state"], "known"> | "none";
+    calls: number;
+    results: number;
+  };
   prior?: string | null;
   current?: string | null;
   reason?: string;

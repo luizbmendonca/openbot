@@ -82,11 +82,15 @@ export interface FakeStep {
   calls?: Array<FakeCall | FakeCompaction>;
 }
 
-/** `namespace` is `bastion_memory` when absent. */
+/**
+ * `namespace` is `bastion_memory` when absent. With `output`, the call is of the shell Codex itself
+ * has: `arguments.command` is what it runs and `output` what it prints.
+ */
 export interface FakeCall {
   namespace?: string;
   tool: string;
   arguments: unknown;
+  output?: string;
 }
 
 /** The provider compacts the context by itself at this point of the turn. */
@@ -164,7 +168,8 @@ export type ScriptEvent = { line: number; id: string | null } & (
   | { event: "compact" }
   | { event: "kill" }
   | { event: "restart" }
-  | { event: "upgrade" }
+  /** `newRecord`: the agent's record is not there after it, as before memory existed. */
+  | { event: "upgrade"; newRecord: boolean }
   | { event: "idle"; seeded: boolean; fake?: FakeWork }
   | {
       event: "recall";
@@ -322,6 +327,9 @@ function readAsked(reader: Reader): Asked {
       if (!compacts && (!isFields(call) || typeof call.tool !== "string")) {
         step.fail('each call needs "tool", or is {"compacts":true}.');
       }
+      if (isFields(call) && call.output !== undefined && typeof call.output !== "string") {
+        step.fail('"output" must be a text.');
+      }
     }
   }
   const text = reader.text("text");
@@ -444,9 +452,15 @@ export function readScript(file: string): { events: ScriptEvent[]; text: string 
       case "compact":
       case "kill":
       case "restart":
-      case "upgrade":
         reader.only("event", "id");
         return { ...common, event: name };
+      case "upgrade": {
+        const { record } = reader.only("event", "id", "record").fields;
+        if (record !== undefined && record !== "new") {
+          return reader.fail('"record" can only be "new".');
+        }
+        return { ...common, event: "upgrade", newRecord: record === "new" };
+      }
       case "idle": {
         reader.only("event", "id", "seeded", "fake");
         const { seeded = false } = value;

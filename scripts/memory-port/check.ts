@@ -2,7 +2,7 @@ import { providerLabel } from "../../src/shared/providers";
 import { PortClock, scriptTime } from "./clock";
 import type { PortOptions } from "./options";
 import { FAKE_PROVIDERS } from "./providers";
-import { PortUsageError, type ProviderId, type ScriptEvent } from "./script";
+import { type FakeStep, PortUsageError, type ProviderId, type ScriptEvent } from "./script";
 
 /*
  * What can be known of a run from its script alone, found before the first provider call: a mistake
@@ -42,6 +42,10 @@ export function unsupportedSwitch(
   }
   return arm === "contexto-cheio" ? cannotKeepWhole(provider) : null;
 }
+
+/** Whether the fake is told to use the provider's own shell. */
+const usesShell = (fake: FakeStep | undefined): boolean =>
+  Boolean(fake?.calls?.some((call) => "output" in call));
 
 /** Plays the script's clock and sessions with nothing behind them, and refuses what cannot work. */
 export function checkScenario(
@@ -83,6 +87,9 @@ export function checkScenario(
         continue;
       case "turn":
       case "action":
+        if (options.fake && provider !== "codex" && usesShell(event.fake)) {
+          mistake(line, 'only the fake Codex has a shell: a call with "output" needs it.');
+        }
         talked = true;
         open.add(provider);
         lost.delete(provider);

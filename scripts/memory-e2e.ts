@@ -12,7 +12,8 @@
 // notes in her notebook; the app is closed and opened again, and the first turn starts with the
 // notice and the note; another code is found, and the first one again; the profile and the session are turned into what a Bastion without
 // memory leaves, and after that "update" the old code is found in the imported conversation,
-// through the MCP bridge, and a value is noted through it too; Ana is deleted, and her record with her.
+// through the MCP bridge, and so is a code that only the command had shown before it, which Bastion reads
+// from the provider's own session; a value is noted through the bridge too; Ana is deleted, and her record with her.
 //
 // Every time shown must be the local time of the request it stands for, and what the memory tools
 // returned must hold each entry as often as it was said: once, unless it was said again.
@@ -184,6 +185,8 @@ function drawCode(): string {
 }
 const PROTOCOL = drawCode();
 const SEAL = drawCode();
+/** Asked for only after the "update": until then nobody says it. */
+const STAMP = drawCode();
 const CLAUSE =
   "As partes ajustam que a entrega ocorre em dias úteis, no endereço indicado, com conferência no ato.";
 const documentText = [
@@ -192,7 +195,9 @@ const documentText = [
   `Protocolo: ${PROTOCOL}`,
   ...Array.from({ length: 12 }, (_, index) => `Cláusula ${index + 13}. ${CLAUSE}`),
   `Lacre: ${SEAL}`,
-  ...Array.from({ length: 6 }, (_, index) => `Cláusula ${index + 25}. ${CLAUSE}`),
+  ...Array.from({ length: 12 }, (_, index) => `Cláusula ${index + 25}. ${CLAUSE}`),
+  `Carimbo: ${STAMP}`,
+  ...Array.from({ length: 6 }, (_, index) => `Cláusula ${index + 37}. ${CLAUSE}`),
   "",
 ].join("\n");
 
@@ -213,6 +218,8 @@ writeAsApp(
 writeAsApp(documentPath, documentText);
 writeAsApp(codexLog, "");
 writeAsApp(codexState, JSON.stringify({ threads: {} }));
+// Codex keeps what a command printed beside its session: the stand-in's model never reads it there.
+writeAsApp(`${codexState}.tools`, "{}");
 if (isRoot) {
   chmodSync(root, 0o755);
   for (const path of [userData, home]) chownSync(path, NOBODY, NOBODY);
@@ -627,6 +634,7 @@ const REMEMBER_AFTER_UPDATE = "Lembre que o prazo do contrato é sexta";
 const ASK_SEAL = "E qual era o lacre?";
 const ASK_AFTER_RESTART = "Depois de reiniciar: qual era o protocolo?";
 const ASK_AFTER_UPDATE = "Bastion atualizado. Qual era o protocolo mesmo?";
+const ASK_STAMP = "E qual era o carimbo?";
 const UPDATE_GAP_MS = 10 * 60_000;
 /** Where the log stood before the last question: what follows is that question's. */
 let logBefore = 0;
@@ -674,7 +682,7 @@ try {
     readFileSync(codexLog, "utf8"),
   ].join("\n");
   check(
-    !outside.includes(PROTOCOL) && !outside.includes(SEAL),
+    [PROTOCOL, SEAL, STAMP].every((code) => !outside.includes(code)),
     "a: the codes are not in the window, in the stand-in's session or in what Bastion sent it",
   );
   await shot(page, "01-documento-lido.png");
@@ -816,18 +824,20 @@ try {
     "f: after the update the old conversation is as it was, without a warning",
   );
   await shot(page, "08-apos-atualizacao.png");
-  // The command's output was in the record that is gone, and a Bastion without memory kept none.
-  ledger.splice(
-    ledger.findIndex(({ who }) => who === "tool"),
-    1,
-  );
+  // The command's output was in the record that is gone, and a Bastion without memory kept none. The
+  // new one reads it from the provider's session, in the background: the mark of that is its last write.
+  const recordHolds = (text: string) =>
+    [registro, `${registro}-wal`].some(
+      (path) => existsSync(path) && readFileSync(path).includes(text),
+    );
+  await waitUntil("the old tool results", async () => recordHolds("tools_recovered:codex:"));
   const saidBefore = ledger.filter(({ who, text }) => who === "agent" && text.includes(PROTOCOL));
   checkLookup(
     await ask(page, ASK_AFTER_UPDATE),
     new RegExp(
-      `^O protocolo é ${PROTOCOL}\\. Registrado em ${stampPattern(saidBefore)}, origem: agent\\.$`,
+      `^O protocolo é ${PROTOCOL}\\. Registrado em (?:${stampPattern([reading])}, origem: tool .+ result|${stampPattern(saidBefore)}, origem: agent)\\.$`,
     ),
-    `f: the old code is found in what was said before the update, with the time it was said (${stampOf(saidBefore[0].at)}, not that of the update), under "${MARK}", without a warning`,
+    `f: the old code is found in what is from before the update, with its time (${stampOf(saidBefore[0].at)}, not that of the update), under "${MARK}", without a warning`,
   );
   checkReturned(
     logBefore,
@@ -846,6 +856,23 @@ try {
       ),
     "f: the session has no memory or notebook tools of its own; Bastion gave it both at the resume",
   );
+  // What nobody ever said: only the command had shown it, before the update.
+  check(
+    !lines(await conversation(page))
+      .join("\n")
+      .includes(STAMP) && !readFileSync(codexState, "utf8").includes(STAMP),
+    "f: the stamp was never said, nor is it in what the stand-in reads",
+  );
+  logBefore = codexMessages().length;
+  checkLookup(
+    await ask(page, ASK_STAMP),
+    new RegExp(
+      `^O carimbo é ${STAMP}\\. Registrado em ${stampPattern([reading])}, origem: tool .+ result\\.$`,
+    ),
+    `f: a code that only a command had shown before the update, ${STAMP}, is found, with the time it was shown (${stampOf(reading.at)})`,
+  );
+  checkReturned(logBefore, [ASK_STAMP], "f: the search returned the old result once, at its time");
+  await shot(page, "12-carimbo-apos-atualizacao.png");
   logBefore = codexMessages().length;
   checkNoted(
     await ask(page, REMEMBER_AFTER_UPDATE),
