@@ -30,6 +30,8 @@ export type ProcessEntry = Omit<MemoryEventPart, "tail">;
 export interface ProcessExchange {
   request: ProcessEntry;
   own: ProcessEntry[];
+  /** The agent called its memory or its notebook in it: such a call is not read, and not in `own`. */
+  lookedUp?: true;
   /** What it was made of when a message to go on was last joined to it: that message's id is `by`. */
   joined?: { by: number; from: ProcessExchange[] };
 }
@@ -87,12 +89,11 @@ const HOUSEKEEPING = new Set([
   "TaskList",
 ]);
 
-function isUnread({ kind, visibility, tool }: ProcessEntry): boolean {
-  return (
-    visibility === "trace" ||
-    kind === "marker" ||
-    MEMORY_NAMESPACES.some((namespace) => (tool ?? "").startsWith(namespace))
-  );
+const isOfMemory = ({ tool }: ProcessEntry): boolean =>
+  MEMORY_NAMESPACES.some((namespace) => (tool ?? "").startsWith(namespace));
+
+function isUnread(entry: ProcessEntry): boolean {
+  return entry.visibility === "trace" || entry.kind === "marker" || isOfMemory(entry);
 }
 
 /**
@@ -203,7 +204,8 @@ function requestsIn(entries: readonly ProcessEntry[]): ProcessExchange[] {
     }
     if (isUnread(entry)) {
       // Not read, but it can be the first of its turn: a late entry of that turn is then known.
-      if (current?.request.origin === entry.origin) place(entry);
+      const exchange = current?.request.origin === entry.origin ? place(entry) : null;
+      if (exchange && entry.kind === "tool_call" && isOfMemory(entry)) exchange.lookedUp = true;
       continue;
     }
     // Planted history and what is said now are never one exchange.
@@ -292,6 +294,37 @@ function joinedPlace(recent: readonly ProcessExchange[]): number {
   return last;
 }
 
+/**
+ * Whether something the person said is a note she gave on the way ("Lembre que o teto é R$ 57 mil"),
+ * and not a request: it finished, the agent did no step for it, and called its memory or its
+ * notebook. Without such a call it is not told from a request that waits for her to say go on.
+ */
+const isNote = (exchange: ProcessExchange): boolean =>
+  exchange.lookedUp === true &&
+  exchange.request.actor === "person" &&
+  !isContinuation(exchange) &&
+  !exchange.own.some(isProcessStep) &&
+  isFinished(exchange);
+
+/**
+ * What a message that says to go on, and leads to work, finds before it: `recent` without the notes
+ * that stand nearest, up to the first exchange that is neither a note nor only a message to go on.
+ */
+function pastNotes<Exchange extends ProcessExchange>(
+  recent: readonly Exchange[],
+): readonly Exchange[] {
+  const origin = recent.at(-1)?.request.origin;
+  let from = recent.length;
+  const kept: Exchange[] = [];
+  for (; from > 0 && recent[from - 1].request.origin === origin; from -= 1) {
+    const exchange = recent[from - 1];
+    if (isNote(exchange)) continue;
+    if (!isOnlyToGoOn(exchange)) break;
+    kept.unshift(exchange);
+  }
+  return from + kept.length === recent.length ? recent : [...recent.slice(0, from), ...kept];
+}
+
 /** Whether what the person asked for did not finish, and is not too old to go on with at `at`. */
 const isWaiting = (exchange: ProcessExchange, at: number): boolean =>
   !isFinished(exchange) && at - endedAtOf(exchange) <= PROCESS_AFTER_MS;
@@ -333,36 +366,43 @@ function herPlace(recent: readonly ProcessExchange[], waiting: number): number |
  * it goes on with: when it led to work, to the nearest exchange that is more than such a message,
  * with those between them ("ok", then "sim"); else to the one before it, when that had not finished.
  * One that is no mere yes joins what she left unfinished, past what others asked for meanwhile
- * (`waitingBehind`): the entries of one exchange can then stand around another. `entries` come in
- * order of id.
+ * (`waitingBehind`), and when it led to work it passes over the notes she gave on the way
+ * (`pastNotes`): the entries of one exchange can then stand around another. `entries` come in order
+ * of id.
  */
 export function exchangesIn(entries: readonly ProcessEntry[]): ProcessExchange[] {
   // In the order in which they were last taken up: what is nearest is what she last went on with.
   const recent: ProcessExchange[] = [];
   for (const exchange of requestsIn(entries)) {
     const { request, own } = exchange;
-    if (recent.at(-1)?.request.origin === request.origin && isContinuation(exchange)) {
-      const led = own.some(isProcessStep);
-      const nearest = led ? joinedPlace(recent) : recent.length - 1;
-      const waiting = saysToGoOn(request.head) ? waitingBehind(recent, nearest, request.at) : null;
+    const led = own.some(isProcessStep);
+    const goesOn = isContinuation(exchange) && saysToGoOn(request.head);
+    const found = led && goesOn ? pastNotes(recent) : recent;
+    if (found.at(-1)?.request.origin === request.origin && isContinuation(exchange)) {
+      const nearest = led ? joinedPlace(found) : found.length - 1;
+      const waiting = goesOn ? waitingBehind(found, nearest, request.at) : null;
       // One that led to nothing does not join another that did not either.
       const hers =
-        waiting !== null && (led || !isOnlyToGoOn(recent[waiting]))
-          ? herPlace(recent, waiting)
+        waiting !== null && (led || !isOnlyToGoOn(found[waiting]))
+          ? herPlace(found, waiting)
           : null;
       const place = hers ?? nearest;
-      if (led || !isFinished(recent[place])) {
-        const joining = [...recent.splice(nearest + 1), exchange];
-        const between =
-          hers !== null && waiting !== null ? recent.splice(hers + 1, waiting - hers) : [];
-        const [target] = recent.splice(place, 1);
-        const others = [...between, ...joining];
-        recent.push({
+      const target = found[place];
+      if (led || !isFinished(target)) {
+        const between = hers !== null && waiting !== null ? found.slice(hers + 1, waiting + 1) : [];
+        const others = [...between, ...found.slice(nearest + 1), exchange];
+        // What it joins leaves its place; what it passed over stays, in the same order.
+        const from = recent.lastIndexOf(target);
+        const passed = recent
+          .splice(from)
+          .filter((other) => other !== target && !others.includes(other));
+        recent.push(...passed, {
           request: target.request,
           // By id again: a late entry of the first turn can stand after the message that joins it.
           own: [...target.own, ...others.flatMap((joined) => [joined.request, ...joined.own])].sort(
             (left, right) => left.id - right.id,
           ),
+          ...([target, ...others].some(({ lookedUp }) => lookedUp) ? { lookedUp: true } : {}),
           joined: { by: request.id, from: [target, ...others.slice(0, -1)] },
         });
         continue;
@@ -377,21 +417,28 @@ export function exchangesIn(entries: readonly ProcessEntry[]): ProcessExchange[]
  * The exchanges that what is recorded next can still belong to: `last`, those that a message to go
  * on would join as things stand, the last one among them; and `waiting`, what the person left
  * unfinished before others asked for something, whether that has finished or still may, with what
- * a message to go on would then join.
+ * a message to go on would then join, and what stands behind the notes she gave last.
  */
 export function growingIn<Exchange extends ProcessExchange>(
   exchanges: readonly Exchange[],
   now: number,
 ): { last: Exchange[]; waiting: Exchange[] } {
   const recent = [...exchanges].sort((left, right) => lastAskedOf(left) - lastAskedOf(right));
-  const nearest = joinedPlace(recent);
-  const before = recent.slice(0, nearest + 1);
+  const last = recent.slice(joinedPlace(recent));
+  const found = pastNotes(recent);
+  // Planted history and what is said now are never one exchange.
+  if (found.at(-1)?.request.origin !== recent.at(-1)?.request.origin) return { last, waiting: [] };
+  const nearest = joinedPlace(found);
+  const before = found.slice(0, nearest + 1);
   const hers = before.findLastIndex(({ request }) => request.actor === "person");
-  const isBehind = hers >= 0 && hers < nearest && isWaiting(recent[hers], now);
-  const from = isBehind ? herPlace(recent, hers) : null;
+  const isBehind = hers >= 0 && hers < nearest && isWaiting(found[hers], now);
+  const from = isBehind ? herPlace(found, hers) : null;
   return {
-    last: recent.slice(nearest),
-    waiting: from === null ? [] : recent.slice(from, hers + 1),
+    last,
+    waiting: [
+      ...(from === null ? [] : found.slice(from, hers + 1)),
+      ...(found === recent ? [] : found.slice(nearest)),
+    ],
   };
 }
 

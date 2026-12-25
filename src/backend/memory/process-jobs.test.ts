@@ -1263,6 +1263,251 @@ describe("a message to go on after a job that somebody else asked for", () => {
   });
 });
 
+describe("a message to go on after a note she gave on the way (O51)", () => {
+  /** What she asked for, in steps; the agent did the first and waits: ids 1 to 4. */
+  const inSteps = (l: Log) => {
+    const id = l.say("Faça o relatório em três passos e espere por mim depois do passo 1");
+    l.work(1);
+    l.answer("Passo 1 feito. Posso seguir?");
+    return id;
+  };
+  /** Four entries: what she said, a call that is no step with its result, and the answer. */
+  const note = (l: Log, tool = "bastion_notebook.note") => {
+    const id = l.say("Lembre que o teto do projeto é R$ 57 mil");
+    l.work(1, tool);
+    l.answer("Anotado.");
+    return id;
+  };
+  const goesOn = (l: Log, text = "continue") => {
+    l.say(text);
+    l.work();
+    l.answer("Os três passos estão feitos.");
+  };
+  const others = (l: Log) => {
+    const id = l.say("Resumo diário das notícias", { actor: "routine" });
+    l.work();
+    l.answer("Enviado.");
+    return id;
+  };
+  const inShort = (entries: ProcessEntry[]) =>
+    jobsIn(entries).map(({ request, steps, ended }) => [request.id, steps.length, ended]);
+  const own = (entries: ProcessEntry[], id: number) =>
+    exchangesIn(entries)
+      .find(({ request }) => request.id === id)
+      ?.own.map((entry) => entry.id);
+
+  it("goes on with the job she asked for, and leaves the note where it was", () => {
+    for (const tool of ["bastion_notebook.note", "bastion_memory.search"]) {
+      const l = new Log();
+      inSteps(l);
+      const noted = note(l, tool);
+      const before = own(l.entries, noted);
+      goesOn(l);
+      expect(inShort(l.entries)).toEqual([[1, 3, "finished"]]);
+      expect(exchangesIn(l.entries).map(({ request }) => request.id)).toEqual([1, noted]);
+      expect(before).toEqual([noted + 3]);
+      expect(own(l.entries, noted)).toEqual(before);
+      // The job stands around it: the note was not said after it.
+      expect(jobsIn(l.entries)[0].after).toEqual([]);
+    }
+  });
+
+  it("knows a lookup that is kept as a trace, and no other trace or mark", () => {
+    for (const [write, isNote] of [
+      [(l: Log) => l.call("bastion_memory.open", { visibility: "trace" }), true],
+      [(l: Log) => l.call("mcp__other__open", { visibility: "trace" }), false],
+      [(l: Log) => l.marker({ marker: "compaction" }), false],
+    ] as const) {
+      const l = new Log();
+      inSteps(l);
+      const id = l.say("Lembre que o teto do projeto é R$ 57 mil");
+      write(l);
+      l.answer("Anotado.");
+      goesOn(l);
+      expect(inShort(l.entries)).toEqual([isNote ? [1, 3, "finished"] : [id, 2, "finished"]]);
+    }
+  });
+
+  it("does not pass over it for a yes, nor when it leads to nothing", () => {
+    for (const yes of ["sim", "ok", "pode"]) {
+      const l = new Log();
+      inSteps(l);
+      const noted = note(l);
+      goesOn(l, yes);
+      expect(inShort(l.entries)).toEqual([[noted, 2, "finished"]]);
+    }
+    const l = new Log();
+    inSteps(l);
+    const noted = note(l);
+    const idle = l.say("continue");
+    l.answer("O que falta?");
+    expect(exchangesIn(l.entries).map(({ request }) => request.id)).toEqual([1, noted, idle]);
+    // The next one leads to work, and takes that one with it.
+    goesOn(l);
+    expect(inShort(l.entries)).toEqual([[1, 3, "finished"]]);
+    expect(own(l.entries, 1)).toEqual([2, 3, 4, ...[0, 1, 2, 3, 4, 5, 6, 7].map((n) => idle + n)]);
+    // Nor does it when what stands behind the note did not finish.
+    const stopped = new Log();
+    stopped.say("Monte o relatório");
+    stopped.work();
+    stopped.unfinished("interrupted");
+    const behind = note(stopped);
+    const alone = stopped.say("continue");
+    stopped.answer("O que falta?");
+    expect(exchangesIn(stopped.entries).map(({ request }) => request.id)).toEqual([
+      1,
+      behind,
+      alone,
+    ]);
+  });
+
+  it("passes over a note that was only finished once she said to go on with it", () => {
+    const l = new Log();
+    inSteps(l);
+    const noted = l.say("Lembre que o teto do projeto é R$ 57 mil");
+    // Bastion was closed before the answer: no mark tells of it.
+    l.work(1, "bastion_notebook.note");
+    l.say("continue");
+    l.answer("Anotado.");
+    goesOn(l);
+    expect(inShort(l.entries)).toEqual([[1, 3, "finished"]]);
+    expect(exchangesIn(l.entries).map(({ request }) => request.id)).toEqual([1, noted]);
+  });
+
+  it("passes over several in a row, also with a yes that led to nothing between them", () => {
+    const l = new Log();
+    inSteps(l);
+    const first = note(l);
+    const second = note(l);
+    const yes = l.say("ok");
+    l.answer("Certo.");
+    const third = note(l);
+    goesOn(l);
+    expect(inShort(l.entries)).toEqual([[1, 3, "finished"]]);
+    expect(own(l.entries, 1)).toContain(yes);
+    expect(exchangesIn(l.entries).map(({ request }) => request.id)).toEqual([
+      1,
+      first,
+      second,
+      third,
+    ]);
+    // What she says next to go on finds that job, and not a note.
+    l.say("sim");
+    l.work(1);
+    l.answer("Enviado.");
+    expect(inShort(l.entries)).toEqual([[1, 4, "finished"]]);
+  });
+
+  // The known limit: nothing tells such a one from a request that waits for her to say go on.
+  it("does not pass over one that the agent answered without a call", () => {
+    const l = new Log();
+    inSteps(l);
+    const noted = l.say("Lembre que o teto do projeto é R$ 57 mil");
+    l.answer("Certo, vou lembrar.");
+    goesOn(l);
+    expect(inShort(l.entries)).toEqual([[noted, 2, "finished"]]);
+  });
+
+  it("does not pass over one that led to a step, did not finish, or was not hers", () => {
+    for (const write of [
+      (l: Log) => {
+        l.work(1);
+        l.answer("Anotado, e mudei a planilha. Posso seguir?");
+      },
+      (l: Log) => l.answer("Anot", { status: "interrupted" }),
+      () => 0,
+    ]) {
+      const l = new Log();
+      inSteps(l);
+      const id = l.say("Lembre que o teto do projeto é R$ 57 mil");
+      l.work(1, "bastion_notebook.note");
+      write(l);
+      goesOn(l);
+      expect(jobsIn(l.entries).map(({ request }) => request.id)).toEqual([id]);
+    }
+    const l = new Log();
+    inSteps(l);
+    const id = l.say("Confira os prazos", { actor: "routine" });
+    l.work(1, "bastion_notebook.list");
+    l.answer("Nada vence hoje.");
+    goesOn(l);
+    expect(inShort(l.entries)).toEqual([[id, 2, "finished"]]);
+  });
+
+  it("then looks behind what others asked for, as it does without the note (O28)", () => {
+    const stopped = new Log();
+    stopped.say("Monte o relatório semanal de vendas");
+    stopped.work(1);
+    stopped.unfinished("interrupted");
+    const routine = others(stopped);
+    const noted = note(stopped);
+    goesOn(stopped);
+    expect(inShort(stopped.entries)).toEqual([
+      [1, 3, "finished"],
+      [routine, 2, "finished"],
+    ]);
+    expect(exchangesIn(stopped.entries).map(({ request }) => request.id)).toEqual([
+      1,
+      routine,
+      noted,
+    ]);
+    // Hers had finished: the nearest is the routine's, with the note as without it.
+    const finished = new Log();
+    inSteps(finished);
+    const other = others(finished);
+    note(finished);
+    goesOn(finished);
+    expect(inShort(finished.entries)).toEqual([[other, 4, "finished"]]);
+  });
+
+  it("stands alone when nothing but notes came before it, or only planted history", () => {
+    for (const planted of [false, true]) {
+      const l = new Log();
+      if (planted) {
+        l.origin = "seed";
+        inSteps(l);
+        l.origin = "live";
+      }
+      note(l);
+      const id = l.id + 1;
+      goesOn(l);
+      expect(ids(l.entries)).toEqual([]);
+      expect(exchangesIn(l.entries).at(-1)?.request.id).toBe(id);
+    }
+  });
+
+  it("changes nothing of what stood before a job, after two messages to go on", () => {
+    const l = new Log();
+    inSteps(l);
+    const noted = note(l);
+    const routine = others(l);
+    const [before] = jobsIn(l.entries);
+    expect(before.request.id).toBe(routine);
+    expect(before.before.map(({ message }) => message.id)).toEqual([1, noted]);
+    // The first takes up the routine's, which stands nearest; a new note, and she goes on again.
+    goesOn(l);
+    note(l);
+    goesOn(l);
+    const [after] = jobsIn(l.entries);
+    expect(after.steps).toHaveLength(6);
+    expect(after.before).toEqual(before.before);
+    // The same for a job after the note, once hers was taken up around that one.
+    const m = new Log();
+    m.say("Monte o relatório");
+    m.work(1);
+    m.unfinished("failed");
+    const other = others(m);
+    const [then] = jobsIn(m.entries);
+    for (let time = 0; time < 2; time += 1) {
+      note(m);
+      goesOn(m);
+    }
+    const [hers, theirs] = jobsIn(m.entries);
+    expect([hers.request.id, hers.steps.length, theirs.request.id]).toEqual([1, 5, other]);
+    expect([theirs.before, theirs.previous]).toEqual([then.before, then.previous]);
+  });
+});
+
 describe("an answer after a turn that did not complete", () => {
   const ended = (write: (l: Log) => void) => {
     const l = new Log();

@@ -541,6 +541,27 @@ describe.sequential("a memory of each job", () => {
     );
   });
 
+  it("is of what she asked for in steps, and not of the note she gave on the way (O51)", async () => {
+    const bastion = await start(await bench.provider("codex"));
+    await bastion.agent("chief");
+    const inSteps = "Faça o relatório em três passos e espere por mim depois do passo 1";
+    const ceiling = "Lembre que o teto do projeto é R$ 57 mil";
+    await bastion.turn("chief", inSteps, { calls: [SALES], answer: "Passo 1 feito." });
+    later();
+    const noted = { text: "O teto do projeto é R$ 57 mil", quote: ceiling };
+    await bastion.turn("chief", ceiling, {
+      calls: [{ namespace: "bastion_notebook", tool: "note", arguments: noted }],
+      answer: "Anotado.",
+    });
+    expect((await bastion.provider.answers()).at(-1)?.text).toContain("Noted: n1");
+    later();
+    await bastion.turn("chief", "continue", { calls: [SALES, SAVE], answer: "Está pronto." });
+    const [job, ...none] = await jobsWhen(bastion, (jobs) => jobs.length > 0);
+    expect(none).toEqual([]);
+    expect(job).toMatchObject({ request: inSteps, steps: 3, ended: "finished" });
+    expect(job?.body).toContain('"Está pronto."');
+  });
+
   it("is of the job alone when Bastion closes in the middle of it, and is made by the next turn", async () => {
     const provider = await bench.provider("claude");
     let bastion = await start(provider);

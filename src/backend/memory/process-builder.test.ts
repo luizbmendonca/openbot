@@ -62,13 +62,20 @@ class Talk {
     this.turn = `t${this.#count + 1}`;
     return this.add({ key: `msg:${this.#count + 1}`, text, ...more }).key;
   }
-  call(text = '{"a":1}', turnId = this.turn): string {
+  call(text = '{"a":1}', turnId = this.turn, tool = "scenario.x"): string {
     const callId = `c${this.#count + 1}`;
-    this.add({ kind: "tool_call", actor: "agent", tool: "scenario.x", turnId, callId, text });
+    this.add({ kind: "tool_call", actor: "agent", tool, turnId, callId, text });
     return callId;
   }
-  result(callId: string, text = "ok", turnId = this.turn): void {
-    this.add({ kind: "tool_result", actor: "tool", tool: "scenario.x", turnId, callId, text });
+  result(callId: string, text = "ok", turnId = this.turn, tool = "scenario.x"): void {
+    this.add({ kind: "tool_result", actor: "tool", tool, turnId, callId, text });
+  }
+  /** Something she asks to be remembered: a call that is no step, and an answer. */
+  note(text = "Lembre que o teto é R$ 57 mil", ends: MemoryEventInput["meta"] = {}): void {
+    this.say(text);
+    const callId = this.call("{}", this.turn, "bastion_notebook.note");
+    this.result(callId, "ok", this.turn, "bastion_notebook.note");
+    this.answer("Anotado.", ends);
   }
   work(steps = 2): void {
     for (let step = 0; step < steps; step += 1) {
@@ -153,8 +160,8 @@ class Record {
 }
 
 /**
- * What she asks for and does not get, what a routine and another agent get meanwhile, and what she
- * then says to go on: each part is a turn. `random(n)` gives a number below n.
+ * What she asks for and does not get, what a routine and another agent get meanwhile, what she wants
+ * noted, and what she then says to go on: each part is a turn. `random(n)` gives a number below n.
  */
 function goneOnWith(talk: Talk, random: (below: number) => number): Array<() => void> {
   const pause = () => {
@@ -172,6 +179,11 @@ function goneOnWith(talk: Talk, random: (below: number) => number): Array<() => 
     talk.work([0, 1, 2][random(3)]);
     talk.answer("Segui.", random(4) ? {} : { status: "interrupted" });
   };
+  const noted = () => {
+    pause();
+    talk.note(undefined, random(6) ? {} : { status: "interrupted" });
+  };
+  const notes = () => Array.from({ length: [0, 0, 1, 2][random(4)] ?? 0 }, () => noted);
   let stopped = 0;
   /** She writes a minute before the four days of what stopped are over; the turn ends after them. */
   const atTheEdge = () => {
@@ -191,8 +203,9 @@ function goneOnWith(talk: Talk, random: (below: number) => number): Array<() => 
     },
     ...Array.from({ length: 1 + random(3) }, () => other),
     ...(isAtTheEdge ? [atTheEdge] : []),
+    ...notes(),
     ...Array.from({ length: 1 + random(3) }, () => goesOn),
-    ...(random(2) ? [other, goesOn] : []),
+    ...(random(2) ? [other, ...notes(), goesOn] : []),
   ];
 }
 
@@ -203,6 +216,21 @@ const standingAround = (jobs: ReadonlyArray<Pick<ProcessRow, "id" | "sources">>)
       sources.findLast(({ role }) => role === "step" || role === "result")?.eventId ?? id;
     return jobs.some((other) => other.id > id && other.id < last);
   }).length;
+
+/** How many notes of hers have a "continue" after them that led to work, and is in a job before them. */
+const passedOver = (
+  turns: MemoryEventInput[][],
+  jobs: ReadonlyArray<Pick<ProcessRow, "id" | "sources">>,
+): number => {
+  const entries = turns.flat();
+  const saidIn = (id: number, sources: ProcessRow["sources"]) =>
+    sources.some(({ eventId, role }) => {
+      const isGoOn = role === "said" && entries[eventId - 1]?.text === "continue";
+      const isPast = entries.slice(id, eventId - 1).some(({ text }) => text.startsWith("Lembre"));
+      return isGoOn && isPast;
+    });
+  return jobs.filter(({ id, sources }) => saidIn(id, sources)).length;
+};
 
 /**
  * Records a turn, now and then with a pass in the middle of it. True when that pass ran more than a
@@ -596,7 +624,7 @@ describe("one pass or several", () => {
       seed = (seed * 48_271) % 2_147_483_647;
       return seed % below;
     };
-    let [around, edges] = [0, 0];
+    let [around, edges, notes] = [0, 0, 0];
     for (let round = 1; round <= 25; round += 1) {
       seed = round;
       const talk = new Talk();
@@ -610,6 +638,11 @@ describe("one pass or several", () => {
         }
         talk.at += [0, MINUTE, 30 * MINUTE, 3 * HOUR, 20 * HOUR][random(5)] ?? 0;
         const kind = random(10);
+        if (kind === 0) {
+          talk.note();
+          turns.push(talk.take());
+          continue;
+        }
         if (kind < 4) talk.say(`pedido ${turn}`);
         else if (kind < 6) talk.say("continue");
         else if (kind === 6) talk.say("/compact");
@@ -634,8 +667,9 @@ describe("one pass or several", () => {
       expect(expected.length, `round ${round}`).toBeGreaterThan(3);
       expect(await several.jobs(), `round ${round}`).toEqual(expected);
       around += standingAround(expected);
+      notes += passedOver(turns, expected);
     }
-    expect(Math.min(around, edges)).toBeGreaterThan(20);
+    expect(Math.min(around, edges, notes)).toBeGreaterThan(20);
   }, 60_000);
 });
 
@@ -911,6 +945,45 @@ describe("one pass or several, around what a job goes on with", () => {
     );
   });
 
+  it("take her steps past the notes she gave on the way, days after the job she asked for", async () => {
+    const talk = new Talk();
+    const jobs = await sameJobs(talk, [
+      () => answered(talk, "Faça em três passos, espere depois do 1", "Passo 1 feito.", 1),
+      () => talk.note(),
+      () => {
+        talk.at += 6 * DAY;
+        talk.note("Lembre que a loja C fechou");
+      },
+      () => answered(talk, "continue", "Os três estão feitos.", 2),
+      () => answered(talk, "obrigada", "De nada."),
+    ]);
+    expect(jobs.map(({ id, steps, ended }) => [id, steps, ended])).toEqual([[1, 3, "finished"]]);
+    expect(jobs[0]?.body).toContain('Request (#1): "Faça em três passos, espere depois do 1"');
+    expect(jobs[0]?.body).toContain('"obrigada"');
+  });
+
+  it("tell that a note was said after another job had begun, when that one became a job past it", async () => {
+    const routine = (talk: Talk, text: string, steps: number) => {
+      talk.say(text, { actor: "routine" });
+      talk.work(steps);
+      talk.answer("Enviado.");
+    };
+    const talk = new Talk();
+    const jobs = await sameJobs(talk, [
+      () => routine(talk, "Primeira rotina", 2),
+      () => routine(talk, "Segunda rotina", 0),
+      () => talk.note(),
+      () => {
+        // The first would close here, but for what the second can still become.
+        talk.at += 5 * DAY;
+        answered(talk, "continue", "Falta um passo.", 1);
+      },
+      () => answered(talk, "continue", "Feito.", 1),
+    ]);
+    expect(jobs.map(({ steps }) => steps)).toEqual([2, 2]);
+    expect(jobs[0]?.body).toMatch(/Said after another job had begun .*\n- .*"Lembre que o teto/);
+  });
+
   it("read again what stands around a job for as long as that job is open", async () => {
     // Hers never came to a job and is done: nothing but the routine's second job needs it read, or
     // her "continue" would seem to go on with that one.
@@ -951,13 +1024,14 @@ describe("one pass or several, around what a job goes on with", () => {
       seed = (seed * 48_271) % 2_147_483_647;
       return seed % below;
     };
-    let [previous, marked, inside, around, edges] = [0, 0, 0, 0, 0];
+    let [previous, marked, inside, around, edges, notes] = [0, 0, 0, 0, 0, 0];
     for (let round = 1; round <= 40; round += 1) {
       seed = 7_000 + round;
       const talk = new Talk();
       const parts = Array.from({ length: 40 }, (_, turn) => () => {
         talk.at += [0, 0, MINUTE, 30 * MINUTE, 3 * HOUR, 30 * HOUR][random(6)] ?? 0;
         const kind = random(12);
+        if (kind === 0) return talk.note();
         if (kind < 3) talk.say(`pedido ${turn}`);
         else if (kind < 8) talk.say(["ok", "sim", "continue"][random(3)] ?? "ok");
         else if (kind < 10) talk.say(`rotina ${turn}`, { actor: "routine" });
@@ -994,6 +1068,7 @@ describe("one pass or several, around what a job goes on with", () => {
       const expected = await one.jobs();
       expect(await several.jobs(), `round ${round}`).toEqual(expected);
       around += standingAround(expected);
+      notes += passedOver(turns, expected);
       for (const { body, ended } of expected) {
         if (body.includes("Request of the job before")) previous += 1;
         if (ended === "failed" || ended === "interrupted") marked += 1;
@@ -1001,7 +1076,7 @@ describe("one pass or several, around what a job goes on with", () => {
       }
     }
     // Without these the test would hold for nothing.
-    expect(Math.min(previous, marked, inside, around, edges)).toBeGreaterThan(20);
+    expect(Math.min(previous, marked, inside, around, edges, notes)).toBeGreaterThan(20);
   }, 120_000);
 });
 

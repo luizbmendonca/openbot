@@ -122,31 +122,59 @@ function groupFrom(key: string, jobs: ProcessHead[]): ProcessGroup {
 }
 
 /**
- * Whether a job is another try at the one before it in its group, and not another time. One that
- * began before the other ended is none: a routine's job can stand inside one of hers. She said the
- * words that the label quotes after the end, so a job recorded after them began after it, whatever
- * the clock says. For one recorded before them only the times tell.
+ * Whether a job began after an older one of its group had ended. She said the words that a label
+ * quotes after the end, so a job recorded after them, or with them, began after it, whatever the
+ * clock says. For one recorded before them only the times tell.
  */
-function isRedo(job: ProcessHead, previous: ProcessHead): boolean {
-  if (!isRejected(previous)) return false;
-  const quoted = (previous.label?.sources ?? []).map(({ eventId }) => eventId);
-  if (quoted.includes(job.id)) return true;
-  const since = job.startedAt - previous.endedAt;
-  const isAfter = since >= 0 || quoted.some((id) => id < job.id);
-  return isAfter && Math.abs(since) <= PROCESS_REDO_MS;
+function isAfterEnd(job: ProcessHead, older: ProcessHead): boolean {
+  if (job.startedAt >= older.endedAt) return true;
+  return older.label?.sources.some(({ eventId }) => eventId <= job.id) ?? false;
 }
 
-/** How many times the jobs of one group were done, oldest first: those with one good job in them. */
-function timesDone(jobs: readonly ProcessHead[]): number {
-  let times = 0;
-  let counted = false;
-  for (const [index, job] of jobs.entries()) {
-    if (index === 0 || !isRedo(job, jobs[index - 1])) counted = false;
-    if (counted || !isGoodJob(job)) continue;
-    counted = true;
-    times += 1;
+/**
+ * The job that ended last before the one at `index` began, or null. Not always the one just before
+ * it: a routine's job can stand inside one of hers, and hers then ended after it. `latest` holds
+ * for each place the latest end up to there: almost always the first one looked at is the one.
+ */
+function lastBefore(
+  jobs: readonly ProcessHead[],
+  index: number,
+  latest: readonly number[],
+): ProcessHead | null {
+  let last = null as ProcessHead | null;
+  for (let place = index - 1; place >= 0; place -= 1) {
+    if (last && latest[place] <= last.endedAt) break;
+    const older = jobs[place];
+    if (!isAfterEnd(jobs[index], older)) continue;
+    if (!last || (older.endedAt > last.endedAt && !isAfterEnd(last, older))) last = older;
   }
-  return times;
+  return last;
+}
+
+/** Whether a job is another try at the one that ended last before it began, and not another time. */
+function isRedo(job: ProcessHead, previous: ProcessHead): boolean {
+  if (!isRejected(previous)) return false;
+  if (previous.label?.sources.some(({ eventId }) => eventId === job.id)) return true;
+  return Math.abs(job.startedAt - previous.endedAt) <= PROCESS_REDO_MS;
+}
+
+/**
+ * How many times the jobs of one group were done, oldest first. A job and its redos are one time,
+ * also when another job stands between them: those with one good job among them count.
+ */
+function timesDone(jobs: readonly ProcessHead[]): number {
+  /** The first try, for each job that is a redo. */
+  const firsts = new Map<ProcessHead, ProcessHead>();
+  const done = new Set<ProcessHead>();
+  const latest: number[] = [];
+  for (const [index, job] of jobs.entries()) {
+    latest.push(Math.max(job.endedAt, latest[index - 1] ?? job.endedAt));
+    const previous = lastBefore(jobs, index, latest);
+    const first = previous && isRedo(job, previous) ? (firsts.get(previous) ?? previous) : job;
+    if (first !== job) firsts.set(job, first);
+    if (isGoodJob(job)) done.add(first);
+  }
+  return done.size;
 }
 
 /** What the labels of these jobs quote as corrected or refused, each entry once, oldest first. */

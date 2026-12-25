@@ -174,6 +174,40 @@ describe("times a group was done", () => {
     expect(only([hers, head(40, -3 * DAY)]).times).toBe(1);
   });
 
+  it("counts a redo with the job it redoes when a routine's job stands between them (O50)", () => {
+    const job = (id: number, from: number, to: number, more: Partial<ProcessHead> = {}) =>
+      head(id, from * MINUTE, { endedAt: START + to * MINUTE, ...more });
+    const hers = job(1, 0, 60, { label: said("corrected", 40) });
+    const routine = job(10, 30, 31);
+    expect(only([hers, routine]).times).toBe(2);
+    // The redo is her next message, or one soon after it.
+    expect(only([hers, routine, job(40, 70, 80)]).times).toBe(2);
+    expect(only([hers, routine, job(50, 75, 80)]).times).toBe(2);
+    expect(only([hers, routine, job(50, 60 + 121, 200)]).times).toBe(3);
+    // Two of them inside, and a redo of the redo, which holds one too.
+    const redone = job(40, 70, 300, { label: said("corrected", 60) });
+    const chain = [hers, routine, job(20, 35, 36), redone, job(50, 200, 201), job(60, 305, 310)];
+    expect(only(chain).times).toBe(4);
+    expect(only(chain.filter(({ id }) => ![10, 20, 50].includes(id))).times).toBe(1);
+    // Only the redo was good.
+    const refused = { ...hers, label: said("refused", 40) };
+    expect(only([refused, routine, job(40, 70, 80)]).times).toBe(2);
+    expect(only([refused, routine]).times).toBe(1);
+    // The routine's was corrected and hers was not: what follows hers is another time.
+    const accepted = job(1, 0, 60);
+    const wrong = { ...routine, label: said("corrected", 35) };
+    expect(only([accepted, wrong, job(50, 70, 80)]).times).toBe(3);
+  });
+
+  it("knows by her words which job ended last when the clock was set back (O50)", () => {
+    // The first is dated two hours ahead of what came after it; its words were said before the next.
+    const ahead = head(1, 120 * MINUTE, {
+      label: label({ verdict: "accepted", sources: [{ eventId: 5, quote: "boa" }] }),
+    });
+    const corrected = head(10, 0, { label: said("corrected", 20) });
+    expect(only([ahead, corrected, head(20, 5 * MINUTE)]).times).toBe(2);
+  });
+
   it("counts a chain of redos once, and a refused job when its redo is good", () => {
     expect(
       only([

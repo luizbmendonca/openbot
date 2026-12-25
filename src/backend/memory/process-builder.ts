@@ -327,7 +327,7 @@ function nextState(
 
   const { last, waiting } = growingIn(exchanges, now);
   const growing = exchanges.findIndex((exchange) => last.includes(exchange));
-  const canGrow = new Set([...last, ...waiting].map(({ request }) => request.id));
+  const canGrow = new Map([...last, ...waiting].map(({ request, job }) => [request.id, job]));
   const changing = new Set(
     open.filter((job) => canChange(job, canGrow, now)).map(({ request }) => request.id),
   );
@@ -359,14 +359,19 @@ function nextState(
 
 /**
  * Whether the memory of a job may still get something: a message of the person after it, or more of
- * an exchange that can go on ("continue"), its own or one that its body tells of.
+ * an exchange that can go on ("continue"), its own or one that its body tells of. So may one that
+ * somebody else asked for before a note of hers: once it is a job, the note was said after that one.
+ * `canGrow` tells of each that can go on whether it is a job already.
  */
 function canChange(
   { request, after, endedAt }: ProcessJob,
-  canGrow: ReadonlySet<number>,
+  canGrow: ReadonlyMap<number, boolean>,
   now: number,
 ): boolean {
   if (canGrow.has(request.id) || after.some(({ message }) => canGrow.has(message.id))) return true;
+  for (const [id, isJob] of canGrow) {
+    if (!isJob && id > request.id && after.some(({ message }) => message.id > id)) return true;
+  }
   return after.length < PROCESS_AFTER && now - endedAt <= PROCESS_AFTER_MS;
 }
 
