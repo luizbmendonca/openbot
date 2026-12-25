@@ -690,7 +690,7 @@ describe("the job a message asks for again", () => {
     '- group "relatório semanal de vendas": done once, on 2027-01-04, 1 correction by the person. Open -801.';
   const ONE = `[Bastion job] Bastion wrote this block; the person does not see it. The message below seems to ask for work you did before:
 ${TAUGHT}
-If it does, your first step, before any other tool, is bastion_memory.open with that number as the id, minus sign included: it shows how you did it and what the person corrected. If it asks for no such work, ignore this block.`;
+If it does, your first step, before any other tool, is bastion_memory.open with that number as the id, minus sign included: it shows how you did it and what the person corrected. If you then follow it, tell the person in one short sentence that you are doing it as before, and when that was. If it asks for no such work, ignore this block.`;
   const END = "\n[end of Bastion job]";
 
   it("is one group, word for word, with the line of the list", () => {
@@ -702,7 +702,7 @@ If it does, your first step, before any other tool, is bastion_memory.open with 
     const TWO = `[Bastion job] Bastion wrote this block; the person does not see it. The message below seems to ask for work you did before, one of these:
 ${TAUGHT}
 - not grouped yet: "Escreva a ata": done on 2027-01-03. Open -700.
-If it does, your first step, before any other tool, is bastion_memory.open with the number of the one that fits as the id, minus sign included: it shows how you did it and what the person corrected. If it asks for no such work, ignore this block.${END}`;
+If it does, your first step, before any other tool, is bastion_memory.open with the number of the one that fits as the id, minus sign included: it shows how you did it and what the person corrected. If you then follow it, tell the person in one short sentence that you are doing it as before, and when that was. If it asks for no such work, ignore this block.${END}`;
     const third = job(600, at("2027-01-02"));
     const heads = [taught, minutes, third];
     expect(block(heads, named([801, 2], [700, 2]))).toBe(TWO);
@@ -812,6 +812,24 @@ If it does, your first step, before any other tool, is bastion_memory.open with 
     );
     expect(of({ bridged: { notebook: true, memory: false } })).toBe(`${ONE}${END}`);
     expect(of({ bridged: null })).toBe(`${ONE}${END}`);
+  });
+
+  it("asks for the sentence to the person in each shape, between the advice and the way out", () => {
+    const asked =
+      "it shows how you did it and what the person corrected. If you then follow it, tell the person in one short sentence that you are doing it as before, and when that was. If it asks for no such work, ignore this block.";
+    const providers: Array<Partial<JobBlockOptions>> = [
+      {},
+      { claude: true },
+      { bridged: { notebook: true, memory: true } },
+    ];
+    for (const more of providers) {
+      for (const jobs of [named([801, 2]), named([801, 2], [700, 2])]) {
+        const text = block([taught, minutes], jobs, more);
+        expect(namesOf(text)).toHaveLength(jobs.length);
+        expect(text?.split("\n").at(-2)).toContain(asked);
+        expect(text?.match(/tell the person/g)).toHaveLength(1);
+      }
+    }
   });
 
   it("cannot be broken or closed by a request or a name", () => {

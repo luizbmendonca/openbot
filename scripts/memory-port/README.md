@@ -614,9 +614,11 @@ should have it. A new session gets the whole list. The same ten minutes hold for
 
 **The block before a message that asks for a job again.** When the words of a message name a job, Bastion puts
 one more block right before it, `[Bastion job]`: the line of that job as in the list, with its number, and the
-advice to open it before any other tool, or to ignore the block if the message asks for no such work. The agent
-gets it each time a message names a job, also in a session that was given the list long before. A `probe` never
-gets it, nor does an agent in the middle of a turn. No model decides this. The rule, to write a message by:
+advice to open it before any other tool and, if the agent follows it, to tell the person in one short sentence
+that it does the work as before, and when that was; or to ignore the block if the message asks for no such work.
+The agent gets it each time a message names a job, also in a session that was given the list long before. A
+`probe` never gets it, nor does an agent in the middle of a turn. No model decides this. The rule, to write a
+message by:
 
 - Only the words of the message that name a work count. These do not: articles, pronouns and the like; verbs of
   doing and making ("faça", "gere", "monta", "make"); words of time and of repetition ("semana", "hoje",
