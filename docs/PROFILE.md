@@ -32,7 +32,7 @@ A backup carries every item of this table that is not marked "Not in a backup".
 | `openbot-setup-v2.json` | First-launch setup: the preferred provider. |
 | `openbot-browser-state-v1.json` | Embedded browser tabs. |
 | `attachment-drafts/` | Files attached to a message you have not sent yet. |
-| `memory/` | Agent memory: one folder per agent, and per standalone thread, with `registro.sqlite`, a database with the searchable record of that agent's or thread's whole conversation, tool calls and results included, and its notebook, and its memories of the jobs it did. Of the tools used before the update that brought agent memory, it has what the provider still had of them, which may be shortened or nothing. While Bastion runs, SQLite keeps `registro.sqlite-wal` and `registro.sqlite-shm` beside it, and the latest writes are only there. |
+| `memory/` | Agent memory: one folder per agent, and per standalone thread, with `registro.sqlite`, a database with the searchable record of that agent's or thread's whole conversation, tool calls and results included, and its notebook, and its memories of the jobs it did. Of the tools used before the update that brought agent memory, it has what Bastion could read from the provider, which may be shortened or nothing: see [Privacy](../PRIVACY.md#tool-results-from-before-the-update). While Bastion runs, SQLite keeps `registro.sqlite-wal` and `registro.sqlite-shm` beside it, and the latest writes are only there. |
 | `memory-removed-<id>/` | The memory of an agent or thread you deleted, on its way out. It is there for a moment; when Bastion cannot remove all its files at once, what is left can still hold the record, the notebook and the memories of jobs, and Bastion tries again at each launch. If `memory/` is a link to another disk, this folder can be beside the folder it links to. Not in a backup. |
 | `memory.json` | The format version of the `memory/` folder. |
 | `memory-work.json` | Memory upkeep, the notes Bastion adds and the jobs it labels while an agent is idle: whether it is on, its daily limit, and today's runs with what kind each was, how it ended, how many notes or job labels were accepted and how many refused, the tokens it used and whether that is an estimate, and a random id of the run. It also holds agent ids, the agents waiting for their turn, provider and model names, times, and when upkeep was last switched on: no text and no agent's name. |
@@ -109,7 +109,8 @@ not copy, is left out and listed under `skipped`, and the rest of the backup is 
 you moved elsewhere and left a link to: Bastion does not follow the link. The **Backup saved**
 message names the agents and threads whose memory was left out, then anything else. When `memory/`
 itself is a link, it names all of them, whether or not they had memory yet. A `memory.json` that
-Bastion cannot read is left out as well; a restore works without it.
+Bastion cannot read is left out as well; a restore works without it. Old tool results that Bastion copied
+from the provider count too, and nothing limits how many: they can take a record over 1 GB.
 
 A backup larger than 3.5 GB, or with more than 65,534 files and folders, is refused before anything
 is written. Move large files or repositories out of `~/OpenBot/Bots`, `~/OpenBot/Threads` and
@@ -259,7 +260,9 @@ these folders back as described in [By hand](#by-hand).
 Agent memory joins the copy while all of `memory/` is under 200 MB, as one complete
 `registro.sqlite` per agent. Above that size the copy has `memory.json` but no `memory/` folder,
 and Bastion's console log says that memory was left out; your `memory/` folder itself is not
-touched. Use **Back up data…** to keep a copy of a larger memory.
+touched. The old tool results that Bastion copies from the provider after the update that brought agent
+memory can by themselves take `memory/` over that size. Use **Back up data…** to keep a copy of a larger
+memory.
 
 ## Agent memory in the diagnostics file
 

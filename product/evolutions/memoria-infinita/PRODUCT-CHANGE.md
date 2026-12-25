@@ -247,22 +247,42 @@ O detalhe de cada número, com as ressalvas de leitura, está em
   exibida (lido no código e nos tipos, sem conta para medir).
 - `[EVIDENCED]` (fase 01) O resultado de ferramenta é guardado como chega, sem filtro e sem cifra.
   Uma senha que um comando imprime fica no registro e nos backups feitos depois.
+- `[EVIDENCED]` (reparos, 25/12/2026) O que as ferramentas devolveram antes da atualização agora é
+  copiado para o registro, até onde cada provedor ainda entrega. Também sem filtro: uma senha que um
+  comando imprimiu naquela época passa a estar no registro e nos backups feitos daqui em diante. Não
+  há teto de tamanho, e isso pode, sozinho, levar um registro além de 1 GB ou a memória inteira além
+  de 200 MB, e então ela sai do backup ou da cópia automática. "Nada se perde" segue limitado para o
+  tempo antes da atualização: há sessões que devolvem só uma parte, ou nada. No Copilot, no Gemini e
+  no Grok uma conversa só é lida depois de aberta na tela ou por um turno, e o Bastion não abre nenhuma
+  para isso: se o agente foi movido para outro provedor, os resultados antigos da conversa anterior num
+  desses três, quando ela não foi lida antes da troca, ficam de fora até ele voltar a ela. Conferido com os
+  programas reais do Codex e um modelo de mentira; no Copilot, com o programa real e um modelo de
+  mentira; nos outros, só com imitações.
 - O que as ferramentas devolvem pode ser sensível, como e-mails e documentos. Tudo fica no
   computador. Um trecho só sai dele quando o agente o usa numa conversa com o provedor, como já
   acontece hoje com o que ele lê. A exportação de diagnóstico continua sem dados privados.
 - `[EVIDENCED]` (fase 02) O consolidador também envia trechos da conversa ao provedor do agente,
   resultados de ferramenta incluídos, com o agente ocioso. A frase acima foi escrita antes e não
   conta com isso. Corrigi-la é um ponto aberto abaixo.
-- `[EVIDENCED]` (fase 02) No Codex, o pedido do consolidador ainda tem a ferramenta de sub-agente.
-  Parte do que ela alcança depende das configurações do Codex da pessoa e das que o Codex aceita da
-  pasta compartilhada, ou do topo de um repositório Git que a contém, quando confia nela. Parte não
-  depende de configuração nenhuma: no 0.144.1 e no 0.177.4, a versão do owner, um sub-agente pode
-  mandar ao provedor uma imagem do computador, se o modelo souber o caminho. Um sub-agente também
-  pode usar outro modelo, que pode ser mais caro, e o consumo dele não entra no limite diário nem
-  na tela. Visto com os programas reais e um modelo de mentira. A base acima chama a geração avulsa
-  de "sem ferramentas". No Claude, com a conta real do owner, o pedido não tinha ferramenta nem
-  conector. O que foi visto está em [PRIVACY.md](../../../PRIVACY.md), parte "Memory upkeep", que
-  diz que a lista não é completa.
+- `[EVIDENCED]` (fase 02, achado de 25/12/2026, fechado depois: ver o item seguinte) No Codex, o
+  pedido do consolidador tinha a ferramenta de sub-agente. Parte do que ela alcançava dependia das
+  configurações do Codex da pessoa e das que o Codex aceita da pasta compartilhada, ou do topo de um
+  repositório Git que a contém, quando confia nela. Parte não dependia de configuração nenhuma: no
+  0.144.1 e no 0.177.4, a versão do owner, um sub-agente podia mandar ao provedor uma imagem do
+  computador, se o modelo soubesse o caminho. Um sub-agente também podia usar outro modelo, que pode
+  ser mais caro, e o consumo dele não entrava no limite diário nem na tela. Visto com os programas
+  reais e um modelo de mentira. No Claude, com a conta real do owner, o pedido não tinha ferramenta
+  nem conector.
+- `[EVIDENCED]` (reparos, 25/12/2026) No Codex, o pedido do consolidador agora roda numa pasta vazia
+  só dele, sem sub-agente, com todos os servidores MCP declarados desligados, e só sai depois que o
+  Codex confirma isso de cada um. Abaixo do Codex 0.150.0 nada sai. Visto com os programas reais
+  0.150.0, 0.177.4 e 0.180.0 e um modelo de mentira; com conta real, não. A base acima chama a geração
+  avulsa de "sem ferramentas". Para o consolidador no Codex isso ainda não é exato: sobram algumas
+  ferramentas do próprio Codex, que não rodam comando, e as que abrem imagem ou mudam arquivo foram
+  recusadas nos testes com o 0.177.4 e o 0.180.0. A criação guiada e a configuração de conexões só perderam o sub-agente (a
+  partir do 0.145.0) e os servidores de nome incomum. O que segue aberto, como as configurações do
+  Codex da própria pessoa, está em [PRIVACY.md](../../../PRIVACY.md), parte "Memory upkeep", que diz
+  que a lista não é completa.
 - `[EVIDENCED]` (fase 03) Com o consolidador ligado, um trabalho terminado é enviado ao provedor do
   agente, com o agente ocioso, para receber o rótulo: o pedido da pessoa, os nomes das ferramentas
   com até 100 caracteres do que cada uma recebeu, o começo da resposta e o que a pessoa disse em
@@ -313,15 +333,24 @@ O detalhe de cada número, com as ressalvas de leitura, está em
 - `[OPEN]` Se o investigador auxiliar da fase 05 é necessário. Só entra se perguntas históricas
   difíceis falharem no teste.
 - `[OPEN]` (fase 01) Se o Bastion recupera o que as ferramentas devolveram antes da atualização.
-  A conversa antiga é levada para o registro; os resultados antigos de ferramenta não, embora as
-  sessões que os provedores ainda guardam tenham parte deles. Recuperar pede mais uma fatia.
-  Decisão do owner pendente. Enquanto ela não vem, o trabalho segue a recomendação do
-  desenvolvimento: recuperar numa fatia depois da fase 03 e antes do merge.
+  Decisão do owner pendente. O resultado da fase 02 avisou que isso seria construído antes do merge,
+  a não ser que ele decidisse outra coisa, e ele ainda não respondeu. Foi construído em 25/12/2026: as
+  chamadas e os resultados que os provedores ainda entregam entram no registro, marcados como
+  recuperados. O owner pode reverter. Também são dele: se é aceitável copiar texto privado antigo
+  para o registro e os backups, e poder acabar com as cópias automáticas pelo tamanho; e se o Bastion
+  deve ler os arquivos de sessão do próprio Codex para trazer os comandos das sessões escritas pelo
+  0.150.0 ou anterior, que hoje não voltam. Isso seria um acesso novo, a um formato privado. E se,
+  mais tarde, o Bastion deve abrir em segundo plano uma conversa anterior no Copilot, no Gemini ou no
+  Grok para trazer as ferramentas dela, já que isso pode prender ou estragar um turno da pessoa.
 - `[OPEN]` (fase 02) Se o aviso de retomada pode citar uma frase antiga da pessoa. A regra 4 diz
   que o que foi substituído é filtrado antes de chegar ao modelo. O caderno filtra. O aviso cita os
   três últimos pedidos dela ao pé da letra, cortados quando longos, com a data, e um valor depois
-  corrigido pode estar numa dessas frases. As saídas são aceitar, ou marcar no aviso o pedido cuja
-  nota já não vale. Decisão do owner pendente; enquanto ela não vem, o aviso fica como está.
+  corrigido pode estar numa dessas frases. Decisão do owner pendente. Como avisado no resultado da
+  fase 02, e sem resposta dele até aqui, foi construída em 25/12/2026 a marca: ao lado de um pedido
+  citado, o aviso diz quando uma nota feita daquela mensagem foi substituída, retirada ou venceu. A
+  frase antiga continua ali. A marca é mais fraca que o filtro da regra 4, então o texto da regra
+  ainda não é cumprido pelo aviso. Um valor que nunca virou nota, ou repetido em outra mensagem, fica
+  sem marca. O owner diz se a marca basta ou se a frase antiga deve sair do aviso, e pode reverter.
 - `[OPEN]` (fase 02) Se uma sessão do Claude perdida pede reenvio automático. Hoje a mensagem que
   encontra a sessão recusada pelo provedor falha à vista, a pessoa reenvia e a conversa segue com o
   aviso de retomada. O resultado da fase diz "sem a pessoa reexplicar"; reenviar não é reexplicar,
@@ -338,11 +367,22 @@ O detalhe de cada número, com as ressalvas de leitura, está em
   decisão.
 - `[OPEN]` (fase 02) Se o pedido do consolidador no Codex é fechado em código antes do merge:
   rodar numa pasta própria em vez de `~/OpenBot/Shared`, tirar a ferramenta de sub-agente onde a
-  versão do Codex aceita, exigir uma versão mínima do Codex e conferir antes de enviar que o Codex
-  não lista servidor para o pedido. A criação guiada e a configuração de conexões usam o mesmo
-  caminho. Decisão do owner pendente. Enquanto ela não vem, o trabalho segue a recomendação do
-  desenvolvimento: uma fatia depois da fase 03 e antes do merge, junto com a recuperação dos
-  resultados antigos de ferramenta.
+  versão do Codex aceita, exigir uma versão mínima do Codex e conferir antes de enviar que nenhum
+  servidor está ligado para o pedido.
+  Decisão do owner pendente. Como avisado no resultado da fase 02, e sem resposta dele até aqui, foi
+  construído em 25/12/2026, e ele pode reverter.
+- `[ASSUMED]` (reparos) A versão mínima do Codex para o consolidador é a 0.150.0, a primeira que diz
+  de cada servidor se está desligado; a das conversas segue 0.144.1. Abaixo dela, o consolidador
+  funciona como desligado para os agentes no Codex, e o que foi dito até a atualização não é enviado
+  depois. Um pedido que não pode ser conferido espera e não perde nada. A criação guiada e a
+  configuração de conexões, que usam o mesmo caminho, só receberam o que não lhes custa nada: sem
+  versão mínima, sem pasta própria e sem conferência que as impeça. O owner pode mudar cada um.
+- `[ASSUMED]` (reparos) A marca do aviso só nasce da ligação entre uma nota e a mensagem de que ela
+  veio, nunca de comparar palavras. A recuperação só lê o que cada provedor entrega pela interface
+  pública dele e existe para os quatro tipos de provedor. A linha de busca diz que a entrada foi
+  recuperada. No Copilot, no Gemini e no Grok a recuperação não abre conversa nenhuma: lê só a que o
+  Bastion já abriu para a tela ou para um turno. Uma leitura que não termina é abandonada em dois
+  minutos nesses provedores e no Claude. O owner pode mudar cada um.
 - `[OPEN]` (fase 02) Qual modelo pequeno o consolidador usa no Claude. Com o Haiku ele guardou 1
   de 3 fatos e depois 0 de 1 nas passadas com a conta real. As saídas são manter e medir na
   campanha 1, ou usar um modelo maior e mais caro. Enquanto a decisão não vem, segue o Haiku.
@@ -385,7 +425,8 @@ O detalhe de cada número, com as ressalvas de leitura, está em
   certas antes e 2 de 5 depois: são poucas rodadas.
 - `[OPEN]` (fase 03) Um valor antigo pode voltar dentro de uma lembrança, com a data dela, e o
   caderno prevalece. A regra 4 diz que o que foi substituído é filtrado antes de chegar ao modelo.
-  É a mesma decisão do ponto do aviso de retomada, acima.
+  É a mesma regra do ponto do aviso de retomada, acima, mas o estado agora é outro: o aviso ganhou a
+  marca, e a lembrança continua sem nenhuma. Decisão do owner pendente.
 - `[OPEN]` (fase 03) Uma lembrança ou um rótulo errado não pode ser corrigido nem apagado até a
   fase 04. Um trabalho marcado "recusado" por engano deixa de ser oferecido para seguir. As saídas
   são esperar a tela da fase 04, ou permitir o conserto pela conversa antes dela.

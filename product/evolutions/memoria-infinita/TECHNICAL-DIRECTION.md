@@ -74,8 +74,16 @@ mentira). A fase 02 conta com instruções permanentes para o caderno e precisa 
   `memory/<agente>/registro.sqlite` no perfil. A tela continua lendo o registro de conversa que já
   existia. Um resultado gigante é guardado inteiro e indexado por palavra até 200 mil caracteres; o
   resto se abre pelo identificador. A conversa antiga é importada na primeira abertura e completada
-  com o que a sessão do provedor ainda devolve; resultados de ferramenta anteriores à atualização
-  não são trazidos (ponto aberto no Product Change).
+  com o que a sessão do provedor ainda devolve.
+- `[EVIDENCED]` **Construído nos reparos de 25/12/2026** (a decisão segue com o owner, no Product
+  Change): as chamadas e os resultados de ferramenta anteriores à atualização são lidos das sessões
+  que cada provedor ainda entrega, em segundo plano e uma sessão por vez, e entram no registro com a
+  origem `recovered`. São achados e abertos como os outros. O aviso de retomada, o consolidador, os
+  rótulos e as lembranças não os usam por conta própria. O que volta muda com o provedor e com a versão
+  que escreveu a sessão: no Codex, uma sessão escrita pelo 0.150.0 ou anterior não devolve o que os
+  comandos imprimiram. O Codex e o Claude são lidos sem abrir a sessão, também a de um provedor
+  anterior. No Copilot, no Gemini e no Grok só é lida a sessão que já foi aberta para um turno ou para a
+  tela: abrir uma só para isso podia prender ou estragar um turno da pessoa.
 
 ### Busca pelo agente
 
@@ -112,6 +120,10 @@ mentira). A fase 02 conta com instruções permanentes para o caderno e precisa 
   lista de ações executadas é o que evita repetir um efeito.
 - **Escolha do desenvolvimento:** o que conta como ação executada (toda chamada de ferramenta com
   efeito, com o resultado resumido), o tamanho do aviso e por onde ele entra em cada provedor.
+- `[EVIDENCED]` **Construído nos reparos de 25/12/2026** (sob o padrão anunciado ao owner, que ainda não
+  respondeu e pode reverter): um pedido citado no aviso leva uma marca
+  quando uma nota feita daquela mensagem foi substituída, retirada ou venceu. A marca vem das notas já
+  lidas para o caderno, sem consulta nova e sem modelo. A frase citada não muda.
 
 ### Caderno
 
@@ -141,6 +153,11 @@ mentira). A fase 02 conta com instruções permanentes para o caderno e precisa 
   registro guarda tudo, o consolidador nunca corre contra a compactação.
 - **Falha e degradação:** sem cota, sem resposta ou com resposta inválida, nada muda no caderno.
   A memória continua funcionando com o registro, a busca e as notas que a pessoa pediu.
+- `[EVIDENCED]` **Construído nos reparos de 25/12/2026** (sob o padrão anunciado ao owner, que ainda não
+  respondeu e pode reverter): no Codex, cada pedido é preparado antes de
+  reservar tokens: pasta vazia nova, sem sub-agente, servidores MCP desligados e conferidos na mesma
+  sessão que será usada. Sem essa certeza o pedido espera, sem contar tentativa. A conferência só é
+  possível a partir do Codex 0.150.0, que é a versão mínima do consolidador ali.
 
 ### Lembranças de processos
 

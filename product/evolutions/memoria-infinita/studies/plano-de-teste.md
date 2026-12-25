@@ -213,9 +213,14 @@ que segue é o que essas rodadas deixaram para a campanha. O desenho dos roteiro
 ### O que está pronto
 
 - O código a testar é o do commit `613408034` do ramo `claude/project-thread-e2rf5s` (PR #75), o
-  último que muda código. O ramo pode receber reparos durante a campanha, então o commit fica fixo.
-  Os documentos se leem na ponta do ramo: esse commit não traz esta parte nem o resultado da fase
-  03.
+  último que muda código antes dos reparos de 25/12/2026. O ramo pode receber reparos durante a
+  campanha, então o commit fica fixo. Os documentos se leem na ponta do ramo: esse commit não traz
+  esta parte nem o resultado da fase 03.
+- Os reparos de 25/12/2026 estão em commits posteriores (código até o `99fd9327f`). O pedido só passa
+  a apontar para eles se uma conferência curta com conta real no computador do owner der certo: um
+  `turn` e um `idle` pela porta, no Codex dele. Se o pedido fechado do consolidador sair (`outcome`
+  `done` ou `nothing`) e o owner mantiver os reparos, a campanha testa o código com eles. Se não sair,
+  por `codex_servers` ou outro motivo, o pedido continua no `613408034` até isso ser resolvido.
 - A porta é `bun run memory:port`, e o guia dela é
   [scripts/memory-port/README.md](../../../../scripts/memory-port/README.md): o comando, os eventos
   do roteiro, o rastro campo a campo, o que cada provedor não suporta e os limites conhecidos. Há
@@ -255,14 +260,17 @@ ninguém aprovar o que ele faz.
    (`toolCalls`). No Claude, `end.tokens` não traz o consumo da conversa. Uma chamada a ferramenta
    que não é do roteiro nem da memória para a campanha e vai para o relatório. Só não contam o
    `ToolSearch` do Claude e um comando que não muda nem envia nada fora da pasta da rodada.
-6. O pedido do consolidador no Codex ainda não está fechado: ele roda na pasta `OpenBot/Shared` da
-   rodada e ainda tem a ferramenta de sub-agente. O guia diz o que foi visto disso. Usar o Codex
-   0.177.4 ou 0.180.0, as versões vistas, manter a pasta temporária fora de qualquer repositório Git
-   e não pôr no roteiro o caminho de uma imagem do computador. Se a configuração do Codex tiver um
-   servidor MCP com ponto ou outro sinal no nome, falar com o owner antes. O rastro não mostra um
-   sub-agente do consolidador, e o consumo dele não entra na conta: dizer isso no relatório. A
-   recomendação, que espera o owner, é fechar esse pedido antes do merge, numa pasta própria e sem
-   sub-agente. Por isso o custo do consolidador entra no relatório em separado.
+6. O pedido do consolidador no Codex depende do commit testado. **No `613408034` ele não está
+   fechado:** roda na pasta `OpenBot/Shared` da rodada e ainda tem a ferramenta de sub-agente. Ali,
+   usar o Codex 0.177.4 ou 0.180.0, as versões vistas, e não pôr no roteiro o caminho de uma imagem do
+   computador. Se a configuração do Codex tiver um servidor MCP com ponto ou outro sinal no nome,
+   falar com o owner antes. O rastro não mostra um sub-agente do consolidador, e o consumo dele não
+   entra na conta: dizer isso no relatório. O guia desse commit diz o que foi visto. **Num commit com
+   os reparos de 25/12/2026 ele está fechado:** pasta vazia própria, sem sub-agente, servidores MCP
+   desligados e conferidos, e Codex 0.150.0 ou mais novo. O guia na ponta do ramo descreve esse caso.
+   Os reparos foram construídos sob o padrão anunciado, e o owner pode revertê-los. Nos dois casos,
+   manter a pasta temporária fora de qualquer repositório Git e pôr o custo do consolidador no
+   relatório em separado.
 7. Ler um rastro antes de publicá-lo. Ele guarda a conversa inteira, e os arquivos de instrução do
    owner chegam ao modelo em todos os braços. Dados brutos só sobem sem segredo e sem dado pessoal.
 8. Cada rodada no Claude deixa a conversa em `~/.claude/projects`, e o Codex guarda trechos do
@@ -280,8 +288,10 @@ Busca e registro (fase 01):
 - Se o agente busca quando o caderno e o aviso não bastam. Um Claude Haiku real disse não ter um
   fato que estava no registro, sem buscar.
 - Uma sessão anterior à memória (`upgrade`): no Codex ela recebe as ferramentas por uma ponte local.
-  No app, o que as ferramentas devolveram antes da atualização hoje não é recuperado, e o owner
-  decide se deve ser. A porta não mostra essa perda, porque grava o registro desde o primeiro turno.
+  No app, o que as ferramentas devolveram antes da atualização não é recuperado no commit
+  `613408034`. Os reparos de 25/12/2026 passaram a recuperar o que o provedor ainda entrega, e o owner
+  pode revertê-los. Um `upgrade` simples não mostra nem a perda nem a recuperação, porque a porta grava
+  o registro desde o primeiro turno; com os reparos, `"record": "new"` mostra.
 
 Retomada, caderno e consolidador (fase 02):
 
@@ -294,7 +304,8 @@ Retomada, caderno e consolidador (fase 02):
 - A fidelidade das notas do consolidador, por provedor e por modelo. Com o Haiku, ele guardou 1 de 3
   fatos numa rodada e 0 de 1 na seguinte.
 - Um valor corrigido que volta como atual por outro caminho: nas frases antigas da pessoa que o
-  aviso de retomada cita, e dentro de uma lembrança de trabalho.
+  aviso de retomada cita, e dentro de uma lembrança de trabalho. Com os reparos de 25/12/2026 a frase
+  citada leva uma marca quando a nota feita dela já não vale; a lembrança não leva nenhuma.
 - O consumo do consolidador contra o limite diário (`upkeep.dailyLimitTokens`, 100 mil por padrão).
   Uma rodada longa pode esbarrar nele, e o relógio do roteiro abre o orçamento de um novo dia à
   meia-noite local. Para comparar braços, dar aos dois um limite que nenhum alcance (até 500 mil) e
@@ -323,6 +334,29 @@ Lembranças de trabalhos (fase 03):
 - Os rótulos: o primeiro pedido recusado, o custo por pedido e o que acontece quando a parte deles
   no limite diário acaba.
 
+Reparos das fases 01 e 02 (25/12/2026):
+
+São sugestões, não condições, e só valem num commit que tenha os reparos. Nada deles foi visto com
+conta real. O que cada um faz e os limites estão em
+[PRODUCT-PROGRESSION.md](../PRODUCT-PROGRESSION.md#reparos-das-fases-01-e-02-25122026).
+
+- O pedido fechado, no Codex do owner: um `turn` e um `idle` curtos antes de qualquer rodada longa. No
+  registro `upkeep`, `outcome` deve ser `done` ou `nothing`, e `seal.servers` o número de servidores
+  MCP da configuração dele. Se vier o código `codex_servers` com todos os servidores desligados, a conta
+  real lista um servidor do próprio Codex, e o consolidador esperaria para sempre: parar e relatar.
+- O efeito da marca num modelo real: a mesma história com um valor anotado e depois corrigido, retirado
+  ou vencido, seguida de uma interrupção. O agente usa o valor velho da frase citada ou o do caderno? E
+  a marca faz ele desconfiar de um pedido que ainda vale? Vale comparar com um valor antigo que nunca
+  virou nota, que fica sem marca.
+- Resultados recuperados achados pela busca: `example-recover.jsonl`, com `"record": "new"`. O agente
+  procura, acha o número que só o comando mostrou e responde com a data, sem rodar o comando de novo? Ele
+  diz que a hora é aproximada quando a linha traz `[recovered, approximate time]`? O exemplo do guia é no
+  Codex; nele, só uma sessão escrita por uma versão mais nova que a 0.150.0 devolve comandos. No Claude,
+  repetir com uma compactação antes do `upgrade` mostraria o que se perde.
+- No Copilot, no Gemini ou no Grok, o mesmo com o agente movido para outro provedor antes do `upgrade` e
+  movido de volta depois. Os resultados antigos da sessão anterior só devem aparecer na busca depois que ele
+  volta e um turno abre a sessão. O que o Gemini e o Grok de verdade repetem ao abri-la nunca foi visto.
+
 ### O que os testes curtos ensinaram sobre o roteiro
 
 - Uma correção plantada precisa ler de um jeito só. "Ordene por valor", logo depois de "a coluna de
@@ -348,7 +382,7 @@ O texto abaixo é o pedido da campanha 1, para o Codex, com as fases 01 a 03 imp
 fixos são poucos, e o desenho dos roteiros é dele.
 
 ```markdown
-Codex, este é o pedido de teste da memória do Bastion. O código está na PR https://github.com/luizbmendonca/openbot/pull/75, no ramo claude/project-thread-e2rf5s. Teste o código do commit 613408034, o último que muda código, e fixe-o: o ramo pode receber reparos durante a campanha. Leia os documentos na ponta do ramo, porque esse commit ainda não traz a parte da campanha 1. O plano e as razões de cada peça estão em product/evolutions/memoria-infinita/. Comece por studies/plano-de-teste.md, na parte "O que as fases 01 a 03 deixaram para a campanha 1", e pelo guia da porta, scripts/memory-port/README.md.
+Codex, este é o pedido de teste da memória do Bastion. O código está na PR https://github.com/luizbmendonca/openbot/pull/75, no ramo claude/project-thread-e2rf5s. Teste o código do commit 613408034 e fixe-o: o ramo recebeu reparos depois dele e pode receber outros durante a campanha. Leia os documentos na ponta do ramo, porque esse commit ainda não traz a parte da campanha 1. O plano e as razões de cada peça estão em product/evolutions/memoria-infinita/. Comece por studies/plano-de-teste.md, na parte "O que as fases 01 a 03 deixaram para a campanha 1", e pelo guia da porta, scripts/memory-port/README.md.
 
 **Objetivo**
 Descobrir se a memória nova faz o agente trabalhar melhor depois que a compactação apaga o contexto, quanto isso custa e onde quebra. O resultado decide o que fica no produto.

@@ -172,13 +172,20 @@ So an `idle` on Codex can send nothing, and says why: see `codex_version`, `code
 Codex 0.150.0 or newer.** With an older one the agent talks and remembers as before, but upkeep is as switched
 off, and what was said by then is not sent later either.
 
+In the app, Bastion leaves Codex alone for five minutes after a request that could not be made ready. An `idle`
+does not wait for that. A server of yours that Codex left on can be started by each attempt; Bastion then lets
+go of the request's thread, and Codex closes the server by itself, within two minutes with 0.177.4 and 0.180.0
+and after half an hour with 0.150.0.
+
 What Bastion does not close still reaches these requests. **It is not a complete list:**
 
 - Your own `~/.codex`: the settings of `config.toml`, such as `notify` and telemetry, the text of `AGENTS.md`,
   and the hooks you have trusted.
+- An MCP server added to your `config.toml` while a request runs, if something also makes Codex read its
+  settings again. Bastion never asks it to.
 - A Git repository that Codex trusts and that contains the run's temporary folder: the `.codex/config.toml` at
-  its top is read. Codex was seen to trust a repository by itself, with 0.144.1, 0.177.4 and 0.180.0, so do not let the
-  run's temporary folder be inside one.
+  its top is read, and so are those in the folders between. Codex was seen to trust a repository by itself,
+  with 0.144.1, 0.177.4 and 0.180.0, so do not let the run's temporary folder be inside one.
 
 The one sure way is a run without upkeep: any arm but `completo` and `completo-lembrancas`. That rules it out for
 upkeep only: these reach the agent's own turns too, and so does a `.codex` folder where the agent works.
@@ -475,17 +482,37 @@ until that ended, and the `upgrade` record says in `recovered` how it went: `sta
 | --- | --- |
 | `done` | The session was read. `results` can still be 0: see below. |
 | `gone` | The provider no longer has the session. |
-| `failed` | It could not be read, or not written. Bastion's console has one line with a code. |
-| `later` | It cannot be read now without disturbing the agent: Bastion takes it once the session is open. |
+| `failed` | It could not be read, or not written. Bastion's console has one line with a code. It is tried three times in all, once for each connection of the provider. |
+| `later` | Nothing could be read now, and nothing is marked as done. See below. |
 | `none` | No session was asked for: no provider that was connected can give the tools of a stored one. |
 
 With sessions on more than one provider, the counts are of all of them, and the state is the first of
 `failed`, `gone`, `later` and `done` that one of them has.
 
+`later` can mean more than one thing. The usual ones are:
+
+- The session is with Copilot, Gemini or Grok and is not open. Bastion opens none to read its old tools. After an
+  `upgrade` the port reads the conversation, as the app does when the person opens it, and that opens the agent's
+  current session. A session with an earlier provider stays closed until the agent is back on that provider.
+- A turn of the agent was running, or a message was waiting for one.
+- Codex answered with no turns. It does so for a session that its history database lacks, until the session is
+  resumed.
+- Gemini or Grok repeated nothing of the session when it was opened, or what it repeated is no longer kept:
+  Bastion keeps it for ten minutes, and gives it once.
+
+Bastion asks for the current session again after the next turn, and for an earlier one once its provider connects
+again or the agent is back on it.
+
 What comes back is what the provider kept. **Codex keeps what a command printed only in sessions written by
 0.151.0 or newer**: from an older one come the calls to MCP servers and the changes to files, and the version
-that reads the session changes nothing. 0.177.4 and newer cut the middle out of a long output. What was
-planted with `seed` before such an `upgrade` is gone with the old record, so plant after it. The old record
+that reads the session changes nothing. 0.177.4 and 0.180.0 cut the middle out of a long output, down to 65,536
+characters. This was seen with real Codex programs and a pretend model, not with a real account.
+
+In what a `search` or a `timeline` returns, the line of such an entry begins with `[recovered]`, or with
+`[recovered, approximate time]` when the time is not the tool's own. `open` says that it came from the provider's
+copy, which may be shortened. `recall` finds such an entry like any other.
+
+What was planted with `seed` before such an `upgrade` is gone with the old record, so plant after it. The old record
 is kept beside the profile in the run's folder, as `memory-before-upgrade`, for a run with `--keep`.
 
 `example-recover.jsonl` is a whole script with one. It needs no `clock`: the provider dates what it kept

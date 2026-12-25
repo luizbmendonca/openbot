@@ -36,8 +36,9 @@ agent can search it later. The record is one database file per agent or thread:
   may hold only part of them.
 - It keeps no images, only the names of attached files, and never your answer to a question the agent
   marked as secret. No other private text is filtered out, and the file is not encrypted.
-- If a conversation began before OpenBot kept this record, what tools returned before then is not in
-  it.
+- If a conversation began before OpenBot kept this record, OpenBot also copies into it what the agent's
+  tools were given and returned before then, as far as the provider still gives it. See
+  [Tool results from before the update](#tool-results-from-before-the-update).
 - **A secret that a command prints stays in the record**, and in backups made after that. The same
   goes for a password or key you type in a message. If that happens, change the secret.
 - The file stays on your computer. Parts of it go to the agent's provider: what the agent finds when it
@@ -55,6 +56,62 @@ agent can search it later. The record is one database file per agent or thread:
   [what stays and how to remove it](docs/PROFILE.md#deleted-agents-and-older-copies).
 
 [docs/PROFILE.md](docs/PROFILE.md) lists every file and copy.
+
+### Tool results from before the update
+
+In a conversation that began before OpenBot kept a record, the agent used tools that the record did not see.
+OpenBot reads them through what each provider's own software offers for that, and copies the old tool calls
+and their results into the record. It does this in the background while the provider is connected, and asks no
+model anything for it. A session that was read is not read again, and one that gives an error, or that the
+provider no longer has, is tried three times in all. The conversation on screen stays as it was, and the app
+does not tell you how much came back. There is no switch for this copying.
+
+**Which conversations are read, and when.** OpenBot knows the agent's current session and, after a switch, the
+last one it had with each earlier provider.
+
+- **Codex and Claude:** all of these are read, without opening them.
+- **GitHub Copilot, Gemini and Grok:** a session is read only once OpenBot has it open for another reason:
+  because you opened the conversation on screen, or because the agent answered in it. **OpenBot opens no
+  conversation with these three for this.** If you moved the agent from one of them to another provider, what
+  its tools returned there is in the record only if OpenBot had that session open at some time since the update.
+  If not, it stays out until you move the agent back and the conversation is opened there. With Gemini
+  and Grok, when a message opened it and the agent works on that message for more than ten minutes, the old
+  results may come only after OpenBot opens the session again, such as after a restart.
+
+**What comes back is what the provider still gives, and that can be only part of it, or nothing.** This is what
+we know, and the list is not complete:
+
+- **Codex:** from sessions begun with Codex CLI 0.151.0 or newer, commands, calls to MCP servers and to
+  OpenBot's own tools, and changes to files. With 0.177.4 and 0.180.0 the middle of a long output was cut out.
+  From sessions begun with 0.150.0 or older, only the calls to MCP servers and the changes to files: what a
+  command printed does not come back, also from messages you sent there with a newer version. When
+  Codex's own history no longer has a session, it gives nothing until the agent answers in that session again.
+- **Claude:** calls and results in the form the model got them, so a large output can be only its beginning.
+  Nothing from before the last time Claude compacted the conversation.
+- **GitHub Copilot:** calls and results as Copilot kept them, so a large output can be only its beginning.
+- **Gemini and Grok:** what the program repeats when it opens the conversation. It gives no times, so OpenBot
+  dates these entries by the messages around them. What a sub-agent did can be among them.
+
+We ran this with the real Codex and a pretend model. For Copilot we ran the real program with a pretend model;
+for Claude we used session files that we made ourselves; for Gemini and Grok, only a stand-in for the program.
+None of it was run with a real account.
+
+- **An old secret can now be in the record.** If a command printed a password back then, and the provider still
+  has it, it is now in the record, the agent can find it, and it is in the backups made from now on. OpenBot
+  does not filter it out. If that happens, change the secret.
+- Images are left out here too, and so is your answer to a question the agent marked as secret.
+- The agent can tell such an entry apart. In a search its line starts with `[recovered]`, or with
+  `[recovered, approximate time]` when the time is not the tool's own. When the agent opens the entry, it
+  reads that it came from the provider's copy, which may be shortened.
+- What the agent finds there goes to its provider, like the rest of the record, also after a switch to another
+  one. OpenBot does not send it on its own: [memory upkeep](#memory-upkeep) leaves these entries out, no memory
+  of a [job](#jobs-the-agent-did) is made from them, and the [resume notice](#resume-notice) at most gives the
+  number of one. If the agent itself writes a note that rests on one, that note is like any other. What the
+  agent repeats of one in an answer is part of that answer: memory upkeep can send it, and a memory of a job
+  can hold it.
+- **There is no limit on how much is copied, and it can end your automatic copies.** In our tests, 5,000 results
+  of 20,000 characters took more than 100 MB. A record over 1 GB is left out of a backup, and when all memory
+  together is over 200 MB the automatic copies made before an update leave it out.
 
 ### Notebook
 
@@ -108,7 +165,8 @@ are there.
   you said of the result, with your words quoted, what you corrected or refused in other jobs of that group,
   and the numbers and dates of other jobs of it. **After a switch to another provider, the new one gets all
   this too**, with the start of what tools were given and returned under the earlier one.
-- OpenBot makes them for jobs done since the update that brought them.
+- OpenBot makes them for jobs done since the update that brought them. Old tool results that OpenBot copied from
+  the provider make none.
 
 ### Resume notice
 
@@ -124,6 +182,13 @@ When Codex or Claude compacts in the middle of a turn, OpenBot can also give the
   them, your answer to a question the agent asked, and the actions the agent already took with the start
   of their results. It also holds what was left open: the open steps of the agent's plan, a question you
   have not answered, and the end of its last answer.
+- **It quotes your earlier words as you wrote them, also when they hold something you corrected later.** When a
+  note was made from a message it quotes, and that note was since replaced, withdrawn or has expired, the
+  notice says so right after the quote, with the number of the note. The old words stay in it. If the same
+  message also holds what is true now, there is no such mark. Nor is there one for an old value that was never
+  noted or that you said again in another message, in what the notice quotes of the agent's last answer or of
+  what tools returned, or when the notebook could not be read. We have not
+  measured whether a model heeds the mark.
 - It goes to the agent's provider with the message. The conversation on screen does not show it.
 - **After a switch, the new provider gets it.** It then carries short excerpts of what the agent's tools
   were given and returned under the earlier provider, up to 110 characters of each. The open steps of the
@@ -136,7 +201,8 @@ When Codex or Claude compacts in the middle of a turn, OpenBot can also give the
   more, the newest messages go. What tools returned and what attached files hold are not in this part. The
   same goes to a new session when the provider's session was lost.
 - **After a switch, the agent can still look up what its tools returned before it.** That is in its record,
-  and what the agent finds there goes to the new provider. It can read a whole result, not only an excerpt.
+  and what the agent finds there goes to the new provider. It can read a whole result, not only an excerpt. The
+  same goes for the [results from before the update](#tool-results-from-before-the-update) that were copied.
 
 The notebook, the resume notice and the memories of jobs have no switch of their own. Deleting the agent
 does not take back what was already sent to the provider.
@@ -181,6 +247,24 @@ say something new after it, which can happen twice. That makes nine at most, not
 because a request was cut off, because OpenBot could not write down what came of one, or because you
 restored an older backup.
 
+**With Codex, upkeep needs Codex CLI 0.150.0 or newer**, because an older one cannot tell OpenBot that a tool
+server is off. With an older one the agent works and remembers as before, but upkeep sends nothing for it, and
+what is said until then is not sent later either: see **What was said while it was off**. Once OpenBot
+has connected to Codex, the agent's **Context** tab says so, with the version OpenBot is using.
+
+**With Codex, a request can also wait.** OpenBot sends it only after it has checked it: see **What the model can
+reach**. When the check does not pass, nothing leaves, nothing counts as a failure or in the daily limit, and
+the same excerpts are tried again later. OpenBot tries again after five minutes or more, and does not ask for
+any other agent on Codex in between. The **Context** tab of an agent on Codex says which of these it was:
+
+- Codex still has an MCP server on for the request, also one that failed to start.
+- Codex did not confirm within 15 seconds that your MCP servers are off.
+- OpenBot could not make the empty folder that the request runs in.
+
+A tool server of yours that Codex left on can be started by such a check. OpenBot then tells Codex that it no
+longer needs it. In our tests Codex closed the server within two minutes with 0.177.4 and 0.180.0, and after
+half an hour with 0.150.0.
+
 **What is sent.** Your messages, the agent's answers, what other agents, routines and research sent it, and
 the agent's tool calls with their results. A message is cut at 8,000 characters and anything else at 2,000,
 with about 24,000 in one request; the rest waits for another one. The notes in force and those that start
@@ -204,9 +288,8 @@ tool was given, can be in them.
 
 The provider's program adds what it adds to every request, such as your own instruction file for it
 (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) and, with GitHub Copilot and perhaps Gemini and Grok, an
-`AGENTS.md` in `~/OpenBot/Shared`, where any agent can write. With Codex, a settings file there, or at the
-top of a Git repository that contains it, can add the text of another file when Codex trusts that place: see
-**What the model can reach**.
+`AGENTS.md` in `~/OpenBot/Shared`, where any agent can write. With Codex the request does not run in that
+folder, but your own Codex settings can add the text of another file: see **What the model can reach**.
 
 **To whom.** OpenBot sends the excerpts to the agent's current provider, and to nobody else, for the model
 below. From the provider's program on your computer, they or words of them can go further: see **What the
@@ -226,92 +309,44 @@ no jobs. The excerpts are still sent, up to three times for the notes and, for a
 said above, before OpenBot leaves them out.
 
 **What the model can reach.** OpenBot sends the excerpts to the provider only, but the request runs in the
-provider's program on your computer, with your own settings for it. With Codex, OpenBot turns off your
-apps, your plugins, your MCP servers, Codex's own memory, web search and image generation for the request,
-and gives the model no command tool. Codex still offers the model a few tools of its own, such as keeping a
-plan or starting a sub-agent. None of these can run a command, and by default a sub-agent has no command
-tool, no apps and no MCP server either.
+provider's program on your computer, with your own settings for it.
 
-**With Codex, what OpenBot does not turn off is decided mostly by settings.** The request runs in the folder
-`~/OpenBot/Shared`, and Codex applies there:
+**With Codex, OpenBot closes the request before it leaves:**
 
-- your own Codex settings, in `~/.codex`;
-- when Codex trusts `~/OpenBot/Shared` or a Git repository that contains it, also the `.codex` folder in
-  `Shared` and the one at the top of that repository. Such a folder can hold a settings file
-  (`.codex/config.toml`) and agent roles (`.codex/agents`). Below, "a trusted folder" means `Shared` or the
-  top of that repository, when Codex trusts it.
+- It runs in a new, empty folder of its own, in `upkeep-requests` in OpenBot's own data folder, and OpenBot
+  removes that folder when the request ends, or at the next launch if OpenBot closed before. It does not run
+  in `~/OpenBot/Shared`, so a `.codex` folder that an agent writes there changes nothing in it.
+- The model can start no sub-agent.
+- Your apps, your plugins, Codex's own memory, web search and image generation are off, and the model has no
+  command tool.
+- OpenBot turns off every MCP server that Codex says you have, whatever its name. Then it asks Codex which
+  servers the request has, and sends the excerpts only if Codex says of each one that it is off.
 
-Any agent can write in all of these places: see [Agent access](#agent-access). **Codex can mark a repository
-as trusted by itself.** In our tests Codex CLI 0.144.1, 0.177.4 and 0.180.0 all did so when `~/OpenBot` was a
-Git repository, and nobody had told them to trust it. When it was not one and nobody had given trust, they
-used nothing from the `.codex` folder in `Shared`. What Codex trusts is in `~/.codex/config.toml`, under
-`[projects."<folder>"]`.
+Codex still offers the model a few tools of its own. None of them can run a command, and in our tests with
+0.177.4 and 0.180.0 the ones that open a picture or change a file were refused.
 
-**This is what we have seen with those three versions. The list is not complete:** these settings, and
-Codex itself, may do more. If your case is not here, more of yours can still be in reach. The one sure way to
-rule all of this out for upkeep is to turn upkeep off. The agent's own turns are not changed by that: in our
-tests, the text of a file named by a `.codex/config.toml` at the top of a trusted repository went out with
-them too.
+We saw this with the real Codex CLI 0.150.0, 0.177.4 and 0.180.0 and a pretend model, not with a real account.
 
-- **With 0.144.1 and 0.177.4, a picture on your computer can be sent.** If the model knows where the file is,
-  it can give the picture to a sub-agent: Codex then reads the file and sends the picture to the provider. The
-  excerpts can say where a file is, and you need not have set anything for this. In our tests Codex did not
-  send a text file this way, and 0.180.0 refused the picture too.
-- **An MCP server has a name with anything but letters, digits, `-` and `_`**, such as `corp.tools`, in your
-  own settings or in the settings file of a trusted folder, as above. OpenBot does not turn that one off.
-  0.144.1 gives the model none of that server's tools; 0.177.4 and 0.180.0 give them. A server with a plain
-  name in that file is turned off like your own.
-- **Codex does not tell OpenBot which servers you have**, because it answers with an error or not within
-  ten seconds. OpenBot then sends the request all the same, with none of your MCP servers turned off. By our
-  code that includes those in the settings file of a trusted folder; we have not tested that case.
-- **You have Codex CLI 0.144.1 and an agent role whose own file names an MCP server, a model provider or an
-  address of its own, a program to run (`notify`) or a file of instructions (`model_instructions_file`), or
-  turns on apps, memories, web search or image generation.** The model can start a sub-agent in that role.
-  - The sub-agent then has what the file gives it: that server, the apps of your account, Codex's own
-    memory, whose summary goes out with the sub-agent's requests, image generation, and web search, of the
-    open web too when the file says so. In our tests it had the apps and the memory only when the file turned
-    them on under their older names, `connectors` and `memory_tool`.
-  - Codex runs the program named in `notify` and gives it the words the model gave the sub-agent and the
-    sub-agent's answer. The text of the file of instructions goes out with the sub-agent's requests.
-  - **If the file names a model provider or an address of its own** (`model_provider`, `openai_base_url`),
-    **the sub-agent's requests go there and not to the agent's provider.** They carry what the model gave the
-    sub-agent, which can include words of the excerpts and a picture as above, and your `AGENTS.md`. They
-    also carry your sign-in: in our tests, with a made-up ChatGPT account, the other address got the same
-    sign-in token as the provider, whole. With `chatgpt_base_url` in the file, what the sub-agent sent to the
-    apps of your account went to the address named there.
-  - Codex finds a role in a file in `~/.codex/agents` and in a file named under `[agents.<name>]` in your
-    Codex settings. In a trusted folder, as above, it also finds the roles in `.codex/agents`, and those that
-    `.codex/config.toml` names, wherever their files are (we tested the naming in `Shared` only).
+**With Codex, these stay open. The list is not complete:** your settings, and Codex itself, may do more.
 
-  With 0.177.4 and 0.180.0, a sub-agent in such a role had none of these, and its requests stayed with the
-  provider.
-- **Codex trusts `~/OpenBot/Shared` or a Git repository that contains it, and there is a `.codex/config.toml`
-  there.** We saw this with all three versions.
-  - **It can name a text file on your computer** (`model_instructions_file`). The text of that file then goes
-    to the provider with every request of upkeep, those of its sub-agents too.
-  - It can name an MCP server, as above, and also approve its tools. It can name a role, as above.
-  - In our tests it could not send upkeep's own requests to another address, or turn on apps, memories, web
-    search or image generation for them. A program it named in `notify` did not run, and neither did a hook in
-    it that you had not trusted.
+- **Your own Codex settings, in `~/.codex`.** They apply to the request as to any other: the text of your
+  `AGENTS.md` goes with it, and so does the text of a file you name there as instructions
+  (`model_instructions_file`). If you set another address there for Codex's requests (`openai_base_url`), the
+  excerpts go to that address. A program you set as `notify`, hooks you trusted and telemetry can get the
+  excerpts: see **What your own hooks and telemetry get**. Any agent can write in `~/.codex` too: see
+  [Agent access](#agent-access).
+- **A Git repository that Codex trusts and that contains OpenBot's data folder**, for example if you keep your
+  whole home folder in Git. Codex then also reads the settings file (`.codex/config.toml`) at the top of that
+  repository and in the folders between, and such a file can add the text of another file on your computer to
+  the request. **Codex can mark a repository as trusted by itself:** in our tests 0.144.1, 0.177.4 and 0.180.0
+  did so. What Codex trusts is in `~/.codex/config.toml`, under `[projects."<folder>"]`.
+- **An MCP server added to your Codex settings while a request runs.** If something also makes Codex read its
+  settings again at that moment, the model can use that server. OpenBot never asks Codex to do that.
 
-The model or its sub-agent can then call a tool of such a server or app, or search the web, and **what it
-sends there can include words of the excerpts**. OpenBot tells Codex never to ask you for approval. Codex
-still lets them use a tool that is marked as read-only. It refuses one that needs your approval, unless your
-Codex settings, the settings file of a trusted folder or the role's file approve that server's tools
-beforehand: then they can use it too, also to change something.
-
-**What you can do about it.** The one sure way, for upkeep, is to turn upkeep off. Against what we have seen,
-this helped in our tests or follows from them:
-
-- The picture: use Codex CLI 0.180.0.
-- The MCP server: give it a plain name, also in the settings file of a trusted folder.
-- Codex not telling which servers you have: only turning upkeep off rules this out.
-- The role: use Codex CLI 0.177.4 or 0.180.0.
-- The settings file of a trusted folder: have no `.codex` folder in `~/OpenBot/Shared` or at the top of a Git
-  repository that contains it. Look again from time to time, because any agent can write one. We have not
-  tested the folders between the two.
-
-OpenBot does not tell you when any of this happens.
+The one sure way to rule all of this out for upkeep is to turn upkeep off. The agent's own turns are not
+changed by that, nor by anything above: they run with your settings and your servers, and can start
+sub-agents. In our tests, the text of a file named by a `.codex/config.toml` at the top of a trusted repository
+went out with them too.
 
 With Claude, the model gets no tools. With GitHub Copilot, OpenBot asks for a session with no tools, no MCP
 servers and no sub-agents, and refuses whatever the program asks leave for. With Gemini and Grok, OpenBot
@@ -331,9 +366,9 @@ works for these requests too, and can get the excerpts:
   need not be the provider's.
 
 **Copies the provider's program keeps.** OpenBot asks the program to keep no copy of these requests, or to
-delete it where the program offers that. A copy can stay all the same: Codex CLI 0.144.1 writes the
-requests to its log in `~/.codex`, and Gemini and Grok may keep them. Deleting the agent does not remove
-those copies.
+delete it where the program offers that. A copy can stay all the same: Gemini and Grok may keep them, and we
+saw Codex CLI 0.144.1 write such requests to its log in `~/.codex`. Upkeep no longer runs with that version, but
+what it wrote stays, and a newer one may do the same. Deleting the agent does not remove those copies.
 
 **What it costs.** Your provider counts this use like any other use of your account. **Daily limit** is one
 total for all agents and threads, counted in tokens sent and received: 100,000 a day unless you choose
@@ -342,9 +377,7 @@ of the day. One request can use more than expected, so a day can end over the li
 count in the same limit: OpenBot starts one only when what it expects them to use together fits in 40 of
 every 100 tokens of it. The count is an estimate, which can be too low, when the provider does not report
 its use: always with Gemini and Grok, and with the others when a request is cut off. The screen then says
-"about". With Codex, what a sub-agent uses is not counted at all, and the screen does not say so. A
-sub-agent can also use another model of your provider, which may cost more. The limit does not cover the
-notebook, the jobs and the resume notice in the agent's turns.
+"about". The limit does not cover the notebook, the jobs and the resume notice in the agent's turns.
 
 **How to turn it off.** Open an agent's **Context** tab and, under **Memory upkeep**, switch off **Keep
 notes up to date in the background**. The switch is for all your agents and threads. Turning it off also
@@ -353,7 +386,9 @@ without a name or a group.
 
 **What was said while it was off** is not sent later, when you turn it on again; neither is what was said
 before OpenBot had memory upkeep. A job that was asked for or done while it was off, even in part, is never
-sent to be named. There are exceptions:
+sent to be named. The same goes for an agent on Codex while Codex CLI is older than 0.150.0: what was said to
+it by then is not sent after you update, nor after you switch that agent to another provider. There are
+exceptions:
 
 - Notes made in the meantime are part of the notebook and go with the next request.
 - What an agent writes after you turned it on again can be sent, also when it repeats something said while
@@ -362,6 +397,9 @@ sent to be named. There are exceptions:
   the notes.
 - OpenBot goes by your computer's clock: if it was set back in between, something said while it was off can
   be sent.
+- With Codex too old, OpenBot marks how far the conversation has come each time the agent has been quiet for
+  five minutes. What was said after the last mark, for example right before you closed OpenBot to update
+  Codex, can be sent afterwards. So can what was said earlier, if you restore a backup from before the marks.
 - OpenBot keeps the switch, and when it was last turned on, in `memory-work.json`. If you remove that file,
   upkeep is on again and what was said while it was off can be sent. The same can happen if you put an
   older copy of the file in its place yourself.
