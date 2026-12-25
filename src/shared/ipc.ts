@@ -818,7 +818,9 @@ export interface MemoryUpkeepView {
   /** The part of it of the agent or thread asked about; 0 when none was named. */
   agentTokens: number;
   agentEstimated: boolean;
-  /** The last run did not fit in what is left of today: the next one is tomorrow's. */
+  /**
+   * The last request for notes did not fit in what is left of today: the next run is tomorrow's.
+   */
   limitReached: boolean;
   /** Whose notes are being kept up to date at this moment. */
   working: { botId: string; name: string } | null;

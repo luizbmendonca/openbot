@@ -1044,6 +1044,7 @@ async function openJob(
         group: read.group,
         latestOnly: heads.length >= PROCESS_HEADS_MAX,
         bodies: new Map(rows.map((row) => [row.id, row.body])),
+        read: new Map(rows.map(({ id, ended, label }) => [id, { ended, label }])),
         times: await timesOf(read.entries, environment),
         zone,
         notes: [clockNote(environment), ...(ignored ? [ignored] : [])],

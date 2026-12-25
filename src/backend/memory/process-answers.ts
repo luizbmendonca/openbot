@@ -171,6 +171,8 @@ export interface JobsToShow {
   group: ProcessGroup;
   /** By job. */
   bodies: ReadonlyMap<number, string>;
+  /** The same jobs as they were when their bodies were read: how each ended, and its label. */
+  read?: ReadonlyMap<number, Pick<ProcessHead, "ended" | "label">>;
   /** The groups were made of the newest PROCESS_HEADS_MAX jobs, and there may be older ones. */
   latestOnly: boolean;
   /** When each corrected entry was said. One that is missing is told without its date. */
@@ -219,8 +221,8 @@ function write(opened: JobsToShow, selection: ProcessSelection, corrections: num
     "",
     ...shown.flatMap((job, index) => [
       `=== ${jobName(job.id)} (${index + 1} of ${shown.length}) ===`,
-      ...warningLines(job),
-      labelLine(job.label),
+      ...warningLines({ ...job, ...opened.read?.get(job.id) }),
+      labelLine((opened.read?.get(job.id) ?? job).label),
       bodies.get(job.id) ?? "",
     ]),
     "=== end of the jobs ===",

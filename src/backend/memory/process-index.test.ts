@@ -191,6 +191,15 @@ describe("the lines of the list", () => {
       `- not grouped yet: "${long}…": done on 2027-01-19. Open -20.`,
       `- group "${"b".repeat(59)}…": done once, on 2027-01-18. Open -10.`,
     ]);
+    // Cut first, then marked: a mark at the cut keeps its backslash.
+    const marks = [
+      job(20, at("2027-01-19"), { request: `${"a".repeat(98)}"xx`, askedBy: "routine" }),
+      job(10, at("2027-01-18"), { label: label(`${"b".repeat(58)}"xx`) }),
+    ];
+    expect(linesOf(marks)).toEqual([
+      `- not grouped yet: "${"a".repeat(98)}\\"…" (asked by a routine): done on 2027-01-19. Open -20.`,
+      `- group "${"b".repeat(58)}\\"…": done once, on 2027-01-18. Open -10.`,
+    ]);
   });
 
   it("cannot be broken by a request or a name", () => {
