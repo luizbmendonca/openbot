@@ -3,10 +3,20 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CopilotClient, RuntimeConnection, type SessionConfig } from "@github/copilot-sdk";
-import { afterEach, describe, expect, it } from "vitest";
-import { providerUpdateCommand } from "../shared/providers";
 import {
+  CopilotClient,
+  RuntimeConnection,
+  type SessionConfig,
+  type SessionEvent,
+} from "@github/copilot-sdk";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { providerUpdateCommand } from "../shared/providers";
+import { isMissingSession } from "./agent-service";
+import { OPENBOT_BROWSER_NAMESPACE } from "./browser-tools";
+import { BASTION_CONNECTIONS_NAMESPACE } from "./connections/connections-service";
+import { BASTION_SETUP_NAMESPACE } from "./connections/setup-session";
+import {
+  COPILOT_OWN_NAMESPACES,
   COPILOT_RESEARCH_CHILD_EXCLUDED_TOOLS,
   CopilotAccessError,
   CopilotAgentClient,
@@ -16,13 +26,18 @@ import {
   copilotUsage,
   isConnectionClosed,
   isCopilotNoAccess,
+  isMissingCopilotSession,
 } from "./copilot-client";
+import { BASTION_MEMORY_NAMESPACE } from "./memory/memory-tools";
+import { BASTION_NOTEBOOK_NAMESPACE } from "./memory/notebook-tools";
+import { recoveredEvents, type StoredTurn } from "./memory/recovered-tools";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
+import { OPENBOT_RESEARCH_NAMESPACE } from "./research-bridge";
 import {
   copilotCompaction as compaction,
   copilotEvent as event,
   FakeCopilotSdk as FakeSdk,
-  type FakeCopilotSession as FakeSession,
+  FakeCopilotSession as FakeSession,
   copilotModelCall as modelCall,
   copilotToolComplete as toolComplete,
   copilotToolStart as toolStart,
@@ -1613,6 +1628,458 @@ describe("CopilotAgentClient compaction", () => {
     expect(compactions(notifications)).toEqual([]);
   });
 });
+
+/** An event as a stored session has it, with its time. */
+function storedAt(at: number, stored: SessionEvent): SessionEvent {
+  return { ...stored, timestamp: new Date(at).toISOString() };
+}
+
+const T0 = Date.UTC(2026, 10, 3, 12, 0, 0);
+
+describe("CopilotAgentClient stored tools", () => {
+  it("reads the calls and results of a stored session with their turn and time", async () => {
+    const { client, sdk } = await createHarness();
+    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ".repeat(60);
+    sdk.history = [
+      event("session.start", {}),
+      storedAt(T0, event("user.message", { content: "First", clientTurnId: "d1" })),
+      storedAt(T0 + 1, toolStart("c1", "bash", { command: "git status" })),
+      storedAt(T0 + 2, toolStart("c2", "bastion_connections__list_connections", {})),
+      storedAt(
+        T0 + 3,
+        toolComplete(
+          "c2",
+          { content: "" },
+          {
+            result: {
+              content: "None.",
+              binaryResultsForLlm: [{ type: "image", mimeType: "image/png", data }],
+            },
+          },
+        ),
+      ),
+      storedAt(T0 + 4, toolComplete("c1", { error: "not a repository" })),
+      storedAt(T0 + 5, event("user.message", { content: "Second", clientTurnId: "d2" })),
+      event("assistant.message", { messageId: "m", content: "Nothing to do." }),
+      storedAt(T0 + 6, event("user.message", { content: "Third", clientTurnId: "d3" })),
+      { ...toolStart("c3", "ask_user", { question: "Which?" }), timestamp: "not a time" },
+    ] as SessionEvent[];
+
+    const own = { namespace: "bastion_connections", tool: "list_connections" };
+    const name = "bastion_connections__list_connections";
+    const reading = await client.readStoredTools("old", { current: false });
+    expect(reading).toEqual({
+      state: "read",
+      turns: [
+        {
+          turnId: "d1",
+          at: T0,
+          running: false,
+          tools: [
+            {
+              at: T0 + 1,
+              item: { type: "toolCall", id: "c1", name: "bash", input: { command: "git status" } },
+            },
+            { at: T0 + 2, own, item: { type: "toolCall", id: "c2", name, input: {} } },
+            {
+              at: T0 + 3,
+              own,
+              item: {
+                type: "toolResult",
+                id: "c2:result",
+                callId: "c2",
+                name,
+                output: "None.\n[image image/png]",
+                isError: false,
+              },
+            },
+            {
+              at: T0 + 4,
+              item: {
+                type: "toolResult",
+                id: "c1:result",
+                callId: "c1",
+                name: "bash",
+                output: "not a repository",
+                isError: true,
+              },
+            },
+          ],
+        },
+        { turnId: "d2", at: T0 + 5, running: false, tools: [] },
+        {
+          turnId: "d3",
+          at: T0 + 6,
+          running: false,
+          // Interrupted: only the call.
+          tools: [
+            {
+              at: null,
+              own: { namespace: null, tool: "ask_user" },
+              item: {
+                type: "toolCall",
+                id: "c3",
+                name: "ask_user",
+                input: { question: "Which?" },
+              },
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("gives Copilot's own tools the turn and the items live capture gave them", async () => {
+    const { client, sdk, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    const events = [
+      toolStart("late", "bash", { command: "sleep 9" }),
+      toolStart("late", "bash", { command: "sleep 9" }),
+      // A skill or a sub-agent that speaks does not end the turn.
+      event("user.message", { content: "How to", source: "skill-pdf" }),
+      event("user.message", { content: "Go on", isAutopilotContinuation: true }),
+      toolStart("task", "task", { prompt: "look" }),
+      toolStart("child", "bash", {}, { parentToolCallId: "task" }),
+      toolComplete("task", { content: "a child's end" }, { parentToolCallId: "task" }),
+      event("tool.execution_start", { toolCallId: "agent", toolName: "bash" }, "sub-1"),
+      event("tool.execution_complete", { toolCallId: "late", success: true }, "sub-1"),
+      toolStart("program", "bash", {}, { programToolCallId: "late" }),
+      toolComplete("program", { content: "for the program" }),
+      toolComplete("child", { content: "for the task" }, { parentToolCallId: "task" }),
+      toolComplete("task", { content: "Looked." }),
+      toolComplete("task", { content: "Told twice." }),
+      toolComplete("never-started", { content: "whose?" }),
+    ];
+    for (const one of events) session().emit(one);
+    session().emit(event("session.idle", {}));
+    await client.request("turn/start", { threadId, clientUserMessageId: "t2", input: [] });
+    // The end of a call of the turn before.
+    session().emit(toolComplete("late", { content: "too late" }));
+    session().emit(event("session.idle", {}));
+
+    sdk.history = [
+      event("user.message", { content: "", clientTurnId: "t1" }),
+      ...events,
+      event("user.message", { content: "", clientTurnId: "t2" }),
+      toolComplete("late", { content: "too late" }),
+    ];
+    const live = completedItems(notifications)
+      .filter(({ item }) => item.type === "toolCall" || item.type === "toolResult")
+      .map(({ turnId, item }) => ({ turnId, item }));
+    expect(live.map(({ item }) => item.id)).toEqual(["late", "task", "task:result"]);
+    const turns = await storedTurns(client, threadId, true);
+    expect(
+      turns.flatMap(({ turnId, tools }) => tools.map(({ item }) => ({ turnId, item }))),
+    ).toEqual(live);
+  });
+
+  it("opens a turn for a message sent outside Bastion, as the conversation does", async () => {
+    const { client, sdk } = await createHarness();
+    sdk.history = [
+      toolStart("c0", "bash", {}),
+      event("user.message", { content: "First", clientTurnId: "d1" }),
+      event("user.message", { content: "In a terminal", source: "user" }),
+      toolStart("c1", "bash", {}),
+      event("user.message", { content: "Older runtime" }),
+      toolStart("c2", "bash", {}),
+    ];
+    const turns = await storedTurns(client, "old");
+    const { thread } = await client.request<{ thread: { turns: Array<{ id: string }> } }>(
+      "thread/read",
+      { threadId: "old" },
+    );
+    expect(turns.map(({ turnId }) => turnId)).toEqual(thread.turns.map(({ id }) => id));
+    expect(turns.map(({ tools }) => tools.map(({ item }) => item.id))).toEqual([
+      [],
+      ["c1"],
+      ["c2"],
+    ]);
+  });
+
+  it("gives what the record needs: Bastion's names, no lookups, no answer it cannot judge", async () => {
+    const { client, sdk } = await createHarness();
+    sdk.history = [
+      storedAt(T0, event("user.message", { content: "First", clientTurnId: "d1" })),
+      storedAt(T0 + 1, toolStart("c1", "openbot_browser__open", { url: "https://a.example" })),
+      storedAt(T0 + 2, toolComplete("c1", { content: "Opened." })),
+      storedAt(T0 + 3, toolStart("c2", "bastion_memory__search", { query: "x" })),
+      storedAt(T0 + 4, toolComplete("c2", { content: "found" })),
+      storedAt(T0 + 5, toolStart("c3", "ask_user", { question: "Which?", choices: ["a", "b"] })),
+      storedAt(T0 + 6, toolComplete("c3", { content: "User selected: a" })),
+      storedAt(T0 + 7, toolStart("c4", "ask_user", { message: "Key?", requestedSchema: {} })),
+      storedAt(T0 + 8, toolComplete("c4", { content: "hunter2" })),
+      storedAt(T0 + 9, toolStart("c5", "bash", { command: "date" })),
+      storedAt(T0 + 10, toolComplete("c5", { content: "Tuesday" })),
+    ];
+    const events = recoveredEvents(await storedTurns(client, "old"), {
+      provider: client.provider,
+      recorded: [],
+      now: T0 + 1_000,
+      firstLiveAt: null,
+    });
+    expect(events.map(({ key, at, tool, text }) => [key, at - T0, tool, text])).toEqual([
+      ["tc:d1:c1", 1, "openbot_browser.open", '{"url":"https://a.example"}'],
+      ["tr:d1:c1", 2, "openbot_browser.open", "Opened."],
+      ["tc:d1:c3", 5, "ask_user", expect.stringContaining('"question":"Which?"')],
+      ["tr:d1:c3", 6, "ask_user", "User selected: a"],
+      ["tc:d1:c4", 7, "ask_user", expect.stringContaining("Key?")],
+      ["tr:d1:c4", 8, "ask_user", "[secret]"],
+      ["tc:d1:c5", 9, "bash", '{"command":"date"}'],
+      ["tr:d1:c5", 10, "bash", "Tuesday"],
+    ]);
+  });
+
+  it("opens an earlier session only to read it, sends nothing and closes it", async () => {
+    const { client, sdk, notifications, requests } = await createHarness();
+    sdk.history = [
+      event("user.message", { content: "First", clientTurnId: "d1" }),
+      toolStart("c1", "bash", {}),
+      toolComplete("c1", { content: "out" }),
+      event("assistant.message", { messageId: "m1", content: "Done" }),
+    ];
+    const screen = await client.request("thread/read", { threadId: "other" });
+    const turns = await storedTurns(client, "old");
+    expect(turns[0]?.tools).toHaveLength(2);
+    expect(sdk.resumed).toHaveLength(2);
+    expect(sdk.resumed[1]).toMatchObject({
+      id: "old",
+      config: { continuePendingWork: false, suppressResumeEvent: true, memory: { enabled: false } },
+    });
+    expect(sdk.resumed[1]?.config).not.toHaveProperty("tools");
+    await vi.waitFor(() => expect(sdk.sessions[1]?.disconnected).toBe(true));
+    // What is on screen is as before, and its session stays open.
+    expect(await client.request("thread/read", { threadId: "other" })).toEqual(screen);
+    expect(sdk.sessions[0]?.disconnected).toBe(false);
+    expect(sdk.sessions.flatMap(({ sent }) => sent)).toEqual([]);
+    expect(sdk.created).toEqual([]);
+    expect(sdk.deleted).toEqual([]);
+    expect([...notifications, ...requests]).toEqual([]);
+  });
+
+  it("never opens the agent's current session, nor waits for its opening", async () => {
+    const { client, sdk } = await createHarness();
+    const later = { state: "later" };
+    await expect(client.readStoredTools("now", { current: true })).resolves.toEqual(later);
+    expect(sdk.resumed).toEqual([]);
+
+    const opening = deferred<void>();
+    const resume = sdk.resumeSession.bind(sdk);
+    sdk.resumeSession = async (id, config) => {
+      await opening.promise;
+      return resume(id, config);
+    };
+    const resumed = client.request("thread/resume", { threadId: "now", cwd: "/w" });
+    await expect(client.readStoredTools("now", { current: true })).resolves.toEqual(later);
+    opening.resolve();
+    await resumed;
+
+    await expect(client.readStoredTools("now", { current: true })).resolves.toMatchObject({
+      state: "read",
+    });
+    expect(sdk.resumed).toHaveLength(1);
+    // The session was not opened by the read: it stays open.
+    await client.request("turn/start", { threadId: "now", clientUserMessageId: "t1", input: [] });
+    expect(sdk.sessions[0]?.disconnected).toBe(false);
+    sdk.history = [
+      event("user.message", { content: "", clientTurnId: "t0" }),
+      event("user.message", { content: "", clientTurnId: "t1" }),
+      toolStart("c1", "bash", {}),
+    ];
+    const turns = await storedTurns(client, "now", true);
+    expect(turns.map(({ running }) => running)).toEqual([false, true]);
+  });
+
+  it("says a session is gone only when the runtime says so, and passes on any other error", async () => {
+    const { client, sdk } = await createHarness();
+    const refuse = (message: string) => {
+      sdk.resumeSession = async () => {
+        throw new Error(message);
+      };
+      return client.readStoredTools("old", { current: false });
+    };
+    const prefix = "Request session.resume failed with message: ";
+    await expect(refuse(`${prefix}Session not found: old`)).resolves.toEqual({ state: "gone" });
+    await expect(refuse(`${prefix}MCP server: Session not found`)).rejects.toThrow("MCP server");
+    expect(client.running).toBe(true);
+  });
+
+  it("knows a missing session by the sentences the service knows", () => {
+    const id = "0b6f9a52-7c1e-4d0c-9b61-3f1d2c5e8a47";
+    const verdicts = [
+      "Session not found",
+      "Session not found.",
+      `Session not found: ${id}`,
+      `Session not found: ${id}. Try again`,
+      `Session not found: ${id}-2`,
+      "Session not found: another",
+      `Request session.getMessages failed with message: Session not found: ${id}`,
+      `Request session.send failed with message: Session not found for sessionId: ${id}`,
+      `Request session.resume failed with message: Failed to load session events: Session not found: ${id}`,
+      `MCP server: Session not found: ${id}`,
+      "Session not found on the server",
+      "Session file is corrupted or incompatible",
+      "Connection is closed.",
+    ].map((message) => {
+      const isMissing = isMissingCopilotSession(new Error(message), id);
+      expect(isMissing, message).toBe(isMissingSession("copilot", new Error(message), id));
+      return isMissing;
+    });
+    expect(verdicts.filter(Boolean)).toHaveLength(7);
+  });
+
+  it("fails when the runtime dies during the read, and the client exits", async () => {
+    const { client, sdk } = await createHarness();
+    const exits: Error[] = [];
+    client.on("exit", (error) => exits.push(error));
+    const read = heldRead(sdk);
+    const reading = client.readStoredTools("old", { current: false });
+    reading.catch(() => undefined);
+    await read.started;
+    read.reject(rpcError(-32097, "Pending response rejected since connection got disposed"));
+    await expect(reading).rejects.toThrow("disposed");
+    expect(exits).toHaveLength(1);
+    // Until it runs again there is nothing to read from.
+    await expect(client.readStoredTools("old", { current: false })).resolves.toEqual({
+      state: "later",
+    });
+  });
+
+  it("fails too when the death was reported, and the client stopped, before the read ended", async () => {
+    const { client, sdk } = await createHarness();
+    const read = heldRead(sdk);
+    const reading = client.readStoredTools("old", { current: false });
+    reading.catch(() => undefined);
+    await read.started;
+    sdk.exit();
+    await client.stop();
+    read.reject(new Error("Connection is disposed."));
+    // Not "later": a session that kills the runtime would be read again at every connection.
+    await expect(reading).rejects.toThrow("disposed");
+  });
+
+  it("is told later when the client stops or the session is opened again during the read", async () => {
+    for (const interrupt of [
+      (client: CopilotAgentClient) => client.stop(),
+      (client: CopilotAgentClient) =>
+        client.request("thread/resume", { threadId: "old", cwd: "/w" }),
+    ]) {
+      const { client, sdk } = await createHarness();
+      const read = heldRead(sdk);
+      const reading = client.readStoredTools("old", { current: false });
+      await read.started;
+      await interrupt(client);
+      read.reject(
+        new Error("Request session.getMessages failed with message: Session not found: old"),
+      );
+      await expect(reading).resolves.toEqual({ state: "later" });
+      // The session that took its place is not closed.
+      expect(sdk.sessions[1]?.disconnected ?? false).toBe(false);
+    }
+  });
+
+  it("leaves the session open for a read of the conversation that is under way", async () => {
+    const { client, sdk } = await createHarness();
+    const read = heldRead(sdk);
+    const reading = client.readStoredTools("old", { current: false });
+    await read.started;
+    const screen = heldRead(sdk);
+    const shown = client.request("thread/read", { threadId: "old" });
+    await screen.started;
+    read.resolve([]);
+    await expect(reading).resolves.toEqual({ state: "read", turns: [] });
+    expect(sdk.sessions[0]?.disconnected).toBe(false);
+    screen.resolve([]);
+    await shown;
+    expect(sdk.sessions).toHaveLength(1);
+    expect(sdk.sessions[0]?.disconnected).toBe(false);
+  });
+
+  it("opens the session again only after the read has closed it", async () => {
+    const { client, sdk } = await createHarness();
+    const closed = deferred<void>();
+    const closing = deferred<void>();
+    const disconnect = vi
+      .spyOn(FakeSession.prototype, "disconnect")
+      .mockImplementationOnce(async () => {
+        closing.resolve();
+        await closed.promise;
+      });
+    try {
+      await storedTurns(client, "old");
+      await closing.promise;
+      const resumed = client.request("thread/resume", { threadId: "old", cwd: "/w" });
+      // Only to see that it does not open meanwhile.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(sdk.resumed).toHaveLength(1);
+      closed.resolve();
+      await resumed;
+      expect(sdk.resumed).toHaveLength(2);
+      await client.request("turn/start", { threadId: "old", clientUserMessageId: "t", input: [] });
+      expect(sdk.sessions[1]?.sent).toHaveLength(1);
+    } finally {
+      closed.resolve();
+      disconnect.mockRestore();
+    }
+  });
+
+  it("knows every namespace of Bastion's tools", () => {
+    expect([...COPILOT_OWN_NAMESPACES].sort()).toEqual(
+      [
+        "openbot",
+        OPENBOT_BROWSER_NAMESPACE,
+        OPENBOT_RESEARCH_NAMESPACE,
+        BASTION_CONNECTIONS_NAMESPACE,
+        BASTION_MEMORY_NAMESPACE,
+        BASTION_NOTEBOOK_NAMESPACE,
+        BASTION_SETUP_NAMESPACE,
+      ].sort(),
+    );
+  });
+});
+
+async function storedTurns(
+  client: CopilotAgentClient,
+  threadId: string,
+  current = false,
+): Promise<StoredTurn[]> {
+  const reading = await client.readStoredTools(threadId, { current });
+  if (reading.state !== "read") throw new Error(`The session was not read: ${reading.state}`);
+  return reading.turns;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Holds the next read of a session's history until the test settles it. */
+function heldRead(sdk: FakeSdk) {
+  const started = deferred<void>();
+  const answer = deferred<SessionEvent[]>();
+  let isHeld = false;
+  const hold = (session: FakeSession) => {
+    const getEvents = session.getEvents.bind(session);
+    session.getEvents = () => {
+      if (isHeld) return getEvents();
+      isHeld = true;
+      started.resolve();
+      return answer.promise;
+    };
+  };
+  for (const session of sdk.sessions) hold(session);
+  const resume = sdk.resumeSession.bind(sdk);
+  sdk.resumeSession = async (id, config) => {
+    const session = await resume(id, config);
+    hold(session as FakeSession);
+    return session;
+  };
+  return { started: started.promise, resolve: answer.resolve, reject: answer.reject };
+}
 
 async function createHarness() {
   const sdk = new FakeSdk();
