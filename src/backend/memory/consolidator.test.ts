@@ -1834,12 +1834,20 @@ describe("a request that is made ready first", () => {
 });
 
 describe("from when on something may be sent", () => {
-  it("is the later of the switch and of the mark, by each clock", async () => {
+  it("is the later of the switch and of the mark, by each clock, and past what was there", async () => {
     const early = { at: 1_000, systemAt: 2_000 };
-    expect(await sentFrom(registro, null)).toBeNull();
-    expect(await sentFrom(registro, early)).toEqual(early);
+    const now = { at: 5_000, systemAt: 5_000 };
+    expect(await sentFrom(registro, null, now)).toBeNull();
+    expect(await sentFrom(registro, early, now)).toEqual(early);
+    await entry("O fornecedor é a Acme.");
+    const through = await registro.lastEventId();
+    expect(through).toBeGreaterThan(0);
     await markUnsupported(registro, { at: 3_000, systemAt: 1_500 });
-    expect(await sentFrom(registro, null)).toEqual({ at: 3_000, systemAt: 1_500 });
-    expect(await sentFrom(registro, early)).toEqual({ at: 3_000, systemAt: 2_000 });
+    expect(await sentFrom(registro, null, now)).toEqual({ at: 3_000, systemAt: 1_500, through });
+    expect(await sentFrom(registro, early, now)).toEqual({ at: 3_000, systemAt: 2_000, through });
+    // A mark from the future tells of a clock that was wrong: only what was there counts.
+    const before = { at: 2_999, systemAt: 1_499 };
+    expect(await sentFrom(registro, null, before)).toEqual({ at: 0, systemAt: 0, through });
+    expect(await sentFrom(registro, early, before)).toEqual({ ...early, through });
   });
 });

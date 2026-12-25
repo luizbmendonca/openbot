@@ -5375,7 +5375,11 @@ describe("MemoryUpkeep and the labels of jobs", () => {
       later(5);
       await look();
       expect(attempts).toEqual([]);
-      expect(await mark()).toEqual({ at: clock, systemAt: expect.any(Number) });
+      expect(await mark()).toEqual({
+        at: clock,
+        systemAt: expect.any(Number),
+        through: await registro.lastEventId(),
+      });
       expect(await waiting()).toEqual([]);
       const codes: unknown[] = [];
       expect(await upkeep.run("chief", { ended: (code) => codes.push(code) })).toEqual([]);
@@ -5398,6 +5402,78 @@ describe("MemoryUpkeep and the labels of jobs", () => {
       expect(await runsToday()).toHaveLength(2);
       expect(forget).not.toHaveBeenCalled();
       expect(logged).toEqual([]);
+    });
+
+    it("too old, goes on once it is not, also when the clock was a year ahead by then", async () => {
+      const YEAR = 365 * 24 * 60;
+      version = "codex_version";
+      later(YEAR);
+      await turn("Segredo de antes", { steps: 0 });
+      later(5);
+      await look();
+      expect(await mark()).not.toBeNull();
+
+      // The clock was put right, Codex was updated, and Bastion opened again.
+      later(-YEAR);
+      version = null;
+      await reopen();
+      await passed(1);
+      await turn("Agora o prazo é sexta", { steps: 0 });
+      later(5);
+      await look();
+      const sent = asked.map(({ prompt }) => prompt).join("\n");
+      expect(sent).toContain("Agora o prazo é sexta");
+      expect(sent).not.toContain("Segredo de antes");
+    });
+
+    it("too old, never sends what was said while the clock was ahead, put right by then", async () => {
+      const YEAR = 365 * 24 * 60;
+      version = "codex_version";
+      later(YEAR);
+      // The mailbox dates it with the system's clock, which is the one that was wrong.
+      const wrong = new Date(Date.now() + YEAR * 60_000).toISOString();
+      const dated = vi.spyOn(Date.prototype, "toISOString").mockReturnValue(wrong);
+      await turn("Segredo de antes", { steps: 0 });
+      dated.mockRestore();
+      later(-YEAR);
+      later(5);
+      await upkeep.run("chief");
+      expect(await mark()).not.toBeNull();
+      version = null;
+      await reopen();
+      await passed(1);
+      await turn("Agora o prazo é sexta", { steps: 0 });
+      await upkeep.run("chief");
+      const sent = asked.map(({ prompt }) => prompt).join("\n");
+      expect(sent).toContain("Agora o prazo é sexta");
+      expect(sent).not.toContain("Segredo de antes");
+    });
+
+    it("too old, keeps what was said from going to the next provider too", async () => {
+      version = "codex_version";
+      await turn("Segredo de antes", { steps: 0 });
+      later(5);
+      await look();
+      providers.set("chief", "claude");
+      await passed(1);
+      await turn("Agora o prazo é sexta", { steps: 0 });
+      // As after a restore, which can bring an older place of the reading: the mark still holds.
+      await (await store.registro("chief")).setMeta("work.cursor", "0");
+      await upkeep.run("chief");
+      const sent = asked.map(({ prompt }) => prompt).join("\n");
+      expect(sent).toContain("Agora o prazo é sexta");
+      expect(sent).not.toContain("Segredo de antes");
+    });
+
+    it("releases a request for labels that the store refuses", async () => {
+      await turn("Monte o relatório");
+      const reserve = work.reserve.bind(work);
+      vi.spyOn(work, "reserve").mockImplementation(async (request) =>
+        request.work === "labels" ? { ok: false, reason: "limit" } : reserve(request),
+      );
+      await upkeep.run("chief");
+      expect(attempts.map(({ labels }) => labels)).toEqual([false, true]);
+      expect(released).toBe(2);
     });
 
     it("too old, costs the other agents nothing, and is marked also on a day without budget", async () => {

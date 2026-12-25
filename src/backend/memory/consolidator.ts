@@ -84,7 +84,10 @@ const READ_KINDS: readonly MemoryEventKind[] = ["message", "answer", "tool_call"
 export const MEMORY_WORK_CURSOR = "work.cursor";
 /** The failed tries of the material after the cursor: see Tries. */
 export const MEMORY_WORK_TRIES_KEY = "work.tries";
-/** When a pass last found a provider that upkeep never asks: a MemorySwitchOn. */
+/**
+ * When a pass last found a provider that upkeep never asks: a MemorySwitchOn, and `through`, the
+ * newest event of the record by then.
+ */
 export const MEMORY_WORK_UNSUPPORTED_KEY = "memory_work_unsupported";
 
 export const MEMORY_WORK_SYSTEM = [
@@ -233,35 +236,44 @@ export async function skipUnread(
 
 // --- What was said while upkeep was off ----------------------------------------------------------
 
+/** From when on what was said may be sent; and nothing up to the event `through`, when there is one. */
+export interface MemorySentFrom extends MemorySwitchOn {
+  through?: number;
+}
+
 /**
  * Keeps that the agent's provider cannot be asked at this instant, which works as upkeep being off:
  * what was said until then is never sent later. Rejects as the record does.
  */
 export async function markUnsupported(
-  registro: Pick<Registro, "setMeta">,
+  registro: Pick<Registro, "setMeta" | "lastEventId">,
   instant: MemorySwitchOn,
 ): Promise<void> {
-  await registro.setMeta(MEMORY_WORK_UNSUPPORTED_KEY, JSON.stringify(instant));
+  const mark = { ...instant, through: await registro.lastEventId() };
+  await registro.setMeta(MEMORY_WORK_UNSUPPORTED_KEY, JSON.stringify(mark));
 }
 
 /**
  * From when on what was said to this agent may be sent: since upkeep was last switched on, or since
  * its provider was last found to be one that is never asked, whichever is later. By each of the two
- * clocks by itself, which a test can set apart. Null when neither ever was. Rejects as the record
- * does: without the answer nothing may be sent.
+ * clocks by itself, which a test can set apart. The clock could have been wrong by then, so nothing
+ * the record held is sent whatever its date, and a mark from the future, which would keep all that
+ * is said from now on from being sent, counts by that alone. Null when neither ever was. Rejects as
+ * the record does: without the answer nothing may be sent.
  */
 export async function sentFrom(
   registro: Pick<Registro, "getMeta">,
   switchedOn: MemorySwitchOn | null,
-): Promise<MemorySwitchOn | null> {
-  const stored = await registro.getMeta(MEMORY_WORK_UNSUPPORTED_KEY);
-  const mark = parsedObject(stored ?? "");
-  const { at, systemAt } = mark ?? {};
+  now: MemorySwitchOn,
+): Promise<MemorySentFrom | null> {
+  const mark = parsedObject((await registro.getMeta(MEMORY_WORK_UNSUPPORTED_KEY)) ?? "");
+  const { at, systemAt, through } = mark ?? {};
   if (typeof at !== "number" || typeof systemAt !== "number") return switchedOn;
-  if (!switchedOn) return { at, systemAt };
+  const on = switchedOn ?? { at: 0, systemAt: 0 };
   return {
-    at: Math.max(at, switchedOn.at),
-    systemAt: Math.max(systemAt, switchedOn.systemAt),
+    at: at > now.at ? on.at : Math.max(at, on.at),
+    systemAt: systemAt > now.systemAt ? on.systemAt : Math.max(systemAt, on.systemAt),
+    through: typeof through === "number" ? through : 0,
   };
 }
 
@@ -279,12 +291,13 @@ function isDelivered({ kind, key }: Pick<MemoryEventHead, "kind" | "key">): bool
  */
 export function saidEarly(
   registro: Pick<MemoryWorkRegistro, "events" | "recentEvents">,
-  switchedOn: MemorySwitchOn | null | undefined,
+  switchedOn: MemorySentFrom | null | undefined,
 ): (entry: Told) => Promise<boolean> {
   if (!switchedOn) return async () => false;
   const turns = new Map<string, Promise<boolean>>();
 
   const itself = (entry: Told): boolean => {
+    if (entry.id <= (switchedOn.through ?? 0)) return true;
     const { sentAt } = entry.meta;
     const own = typeof sentAt === "number" ? sentAt : null;
     if (!isDelivered(entry)) return (own ?? entry.at) < switchedOn.at;
@@ -873,7 +886,7 @@ export interface MemoryWorkPass {
    * When upkeep was last switched on; null when it never was, since it exists. What was said before
    * is never sent, whenever it was recorded: not an entry, nor the quotation of a note.
    */
-  switchedOn?: MemorySwitchOn | null;
+  switchedOn?: MemorySentFrom | null;
   /** Test tools only: planted events are material too. */
   includeSeeds?: boolean;
   /** Test tools only: does not wait the 30 minutes after a failure. */

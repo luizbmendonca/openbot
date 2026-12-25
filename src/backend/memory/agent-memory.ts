@@ -17,6 +17,7 @@ import { CLOCK_LINE_PREFIX, isTimeZone, systemTimeZone } from "./clock";
 import {
   generated,
   MEMORY_WORK_RETRY_MS,
+  type MemorySentFrom,
   type MemoryWorkCode,
   MemoryWorkFailure,
   type MemoryWorkGenerator,
@@ -3484,19 +3485,19 @@ export class MemoryUpkeep {
     registro: UpkeepRegistro,
     view: MemoryWorkView,
     opened: boolean,
-  ): Promise<{ switchedOn: MemorySwitchOn | null; code: MemoryWorkCode | null; marked: boolean }> {
+  ): Promise<{ switchedOn: MemorySentFrom | null; code: MemoryWorkCode | null; marked: boolean }> {
     const switchedOn = view.usable ? (view.switchedOn ?? null) : null;
     const code = this.#options.unsupported?.(provider) ?? null;
+    const instant = { at: Math.floor(this.#options.now()), systemAt: Date.now() };
     if (code) {
       if (!opened) return { switchedOn, code: "record_unavailable", marked: false };
-      const instant = { at: Math.floor(this.#options.now()), systemAt: Date.now() };
       const marked = await markUnsupported(registro, instant).then(
         () => true,
         () => false,
       );
       return { switchedOn, code, marked };
     }
-    return sentFrom(registro, switchedOn).then(
+    return sentFrom(registro, switchedOn, instant).then(
       (from) => ({ switchedOn: from, code: null, marked: false }),
       // Nobody knows what may be sent.
       () => ({ switchedOn, code: "record_unavailable", marked: false }),
@@ -3639,7 +3640,7 @@ interface LabelPass
   > {
   registro: LabelRegistro;
   signal: AbortSignal;
-  switchedOn: MemorySwitchOn | null;
+  switchedOn: MemorySentFrom | null;
   includeSeeds: boolean;
   /** Neither the hour nor the wait after a failure holds a job back. */
   ignoreWaits: boolean;

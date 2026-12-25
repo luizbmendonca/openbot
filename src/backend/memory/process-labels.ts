@@ -7,6 +7,7 @@ import {
   MEMORY_WORK_MARKER,
   MEMORY_WORK_OVERHEAD_TOKENS,
   MEMORY_WORK_RETRY_MS,
+  type MemorySentFrom,
   objectWithin,
   parsedObject,
   saidEarly,
@@ -35,7 +36,6 @@ import type {
   ProcessVerdict,
 } from "./process-types";
 import type { ProcessLabelWrite, Registro } from "./registro";
-import type { MemorySwitchOn } from "./work-store";
 
 /**
  * Labels: upkeep's small model gives each job a title, a group, keywords and what the person said
@@ -286,7 +286,7 @@ export interface LabelRequestOptions {
   now: number;
   timeZone: string;
   /** When upkeep was last switched on; null when it never was, since it exists. */
-  switchedOn: MemorySwitchOn | null;
+  switchedOn: MemorySentFrom | null;
   /** Test tools only: planted jobs go too. */
   includeSeeds?: boolean;
   /** Aborted when the agent has something else to do: the reading ends, with what it has. */
