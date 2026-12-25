@@ -149,29 +149,47 @@ tools, but for the exceptions below; with Gemini and Grok, Bastion refuses them 
 or `memories` turned on in `--config`, the agent on Codex has them and upkeep does not. Bastion also turns
 Codex's web search and image generation off for upkeep.
 
-One exception, seen with Codex 0.177.4 and 0.180.0: an MCP server in your `config.toml` whose name has
-anything but letters, digits, `-` and `_`, such as `corp.tools`. Bastion does not turn that one off for
-upkeep, which then has its tools. Give it another name before the run. 0.144.1 does not start such a server.
-The same happens with every MCP server in your `config.toml`, on 0.144.1 too, when Codex does not tell
-Bastion which servers it has.
+The exceptions are what was seen with Codex 0.144.1, 0.177.4 and 0.180.0. **They are not a complete list.**
+Upkeep's requests run in the run's `OpenBot/Shared`. What Bastion does not turn off there is decided by your
+own Codex settings and, when Codex trusts that folder or a Git repository that contains it, also by the
+`.codex` folder in it and the one at the top of that repository. The agent of the run can write in all of
+these. The one sure way is a run without upkeep: any arm but `completo`.
 
-Another exception, seen with Codex 0.144.1 only: an agent role whose own file names an MCP server, a model
-provider or an address of its own, or turns on `apps`, `memories`, web search or image generation. The role is
-a file in `~/.codex/agents`, or one named under `[agents.<name>]` in your `config.toml`. Upkeep's model can
-start a sub-agent in that role, which then has them (`apps` and `memories` only when the file also turned them
-on under their older names, `connectors` and `memory_tool`). With a model provider or an address
-(`model_provider`, `openai_base_url`), the sub-agent's requests go there and not to the provider of the run,
-with the words upkeep's model gave it, your `AGENTS.md` and your sign-in token (seen with a pretend account).
-Take these out of the role's file before the run. A role file in `.codex/agents` of the folder upkeep runs in,
-the run's `OpenBot/Shared`, is found too when your `config.toml` trusts that folder or a Git repository that
-contains it. That folder is a new one in each run, and Codex was not seen to trust it by itself.
+One exception, seen with 0.177.4 and 0.180.0: an MCP server whose name has anything but letters, digits, `-`
+and `_`, such as `corp.tools`, in your `config.toml` or in the `.codex/config.toml` of such a trusted folder.
+Bastion does not turn that one off for upkeep, which then has its tools. Give it another name before the run.
+0.144.1 does not start such a server. The same happens with every MCP server in your `config.toml`, on 0.144.1
+too, when Codex does not tell Bastion which servers it has.
 
-One more, seen with Codex 0.144.1 and 0.177.4, with no setting of yours: upkeep's model can give a sub-agent a
+Another exception, seen with 0.144.1 only: an agent role whose own file names an MCP server, a model provider
+or an address of its own, a program to run (`notify`) or a file of instructions (`model_instructions_file`),
+or turns on `apps`, `memories`, web search or image generation. The role is a file in `~/.codex/agents`, or one
+named under `[agents.<name>]` in your `config.toml`. Upkeep's model can start a sub-agent in that role, which
+then has them (`apps` and `memories` only when the file turned them on under their older names, `connectors`
+and `memory_tool`). The `notify` program runs and gets the words upkeep's model gave the sub-agent and its
+answer; the text of the file of instructions goes out with the sub-agent's requests. With a model provider or
+an address (`model_provider`, `openai_base_url`), the sub-agent's requests go there and not to the provider of
+the run, with the words upkeep's model gave it, your `AGENTS.md` and your sign-in token (seen with a pretend
+account). With `chatgpt_base_url`, what it sends to the apps goes to the address named there. Use 0.177.4 or
+0.180.0, where a sub-agent in such a role had none of this. A role in `.codex/agents` of the folder upkeep
+runs in, the run's `OpenBot/Shared`, or named in a `.codex/config.toml` there, is found too when Codex trusts
+that folder or a Git repository that contains it. So is one in `.codex/agents` at the top of that repository.
+Codex was seen to trust such a repository by itself, with all three versions, so do not let the run's
+temporary folder be inside one.
+
+One more, seen with all three versions: a `.codex/config.toml` in such a trusted folder can name a text file
+on your computer (`model_instructions_file`), whose text then goes to the provider with every request of
+upkeep and of its sub-agents. It can also name an MCP server as above and approve its tools. It could not send
+upkeep's own requests to another address or turn on `apps`, `memories`, web search or image generation for
+them, and neither its `notify` program nor a hook in it that nobody had trusted ran.
+
+One more, seen with 0.144.1 and 0.177.4, with no setting of yours: upkeep's model can give a sub-agent a
 picture on your computer by its path, and Codex reads the file and sends it to the provider, or on 0.144.1 to
 the address of such a role. A text file was not sent. 0.180.0 refuses it. So keep the paths of private
 pictures out of the script.
 
-What a role gives and the picture were seen without the port's own settings for Codex, as in the app.
+What a role gives, the settings file of a trusted folder and the picture were seen without the port's own
+settings for Codex, as in the app.
 
 **Look before the first run with a real provider.** The trace does not list what your own settings
 bring. To see it:

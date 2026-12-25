@@ -144,7 +144,8 @@ text from the excerpts**: a password you typed in a message can be in them.
 
 The provider's program adds what it adds to every request, such as your own instruction file for it
 (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) and, with GitHub Copilot and perhaps Gemini and Grok, an
-`AGENTS.md` in `~/OpenBot/Shared`, where any agent can write.
+`AGENTS.md` in `~/OpenBot/Shared`, where any agent can write. With Codex, a settings file in that folder can
+add the text of another file: see **What the model can reach**.
 
 **To whom.** OpenBot sends the excerpts to the agent's current provider, and to nobody else, for the model
 below. From the provider's program on your computer, they or words of them can go further: see **What the
@@ -169,48 +170,84 @@ and gives the model no command tool. Codex still offers the model a few tools of
 plan or starting a sub-agent. None of these can run a command, and by default a sub-agent has no command
 tool, no apps and no MCP server either.
 
-**With Codex CLI 0.144.1 and 0.177.4, a picture on your computer can be sent.** If the model knows where the
-file is, it can give the picture to a sub-agent: Codex then reads the file and sends the picture to the
-provider. The excerpts can say where a file is, and you need not have set anything for this. In our tests
-Codex did not send a text file this way, and 0.180.0 refused the picture too.
+**With Codex, what OpenBot does not turn off is decided by settings.** The request runs in the folder
+`~/OpenBot/Shared`, and Codex applies there:
 
-We also know of three cases in which more of yours stays in reach:
+- your own Codex settings, in `~/.codex`;
+- when Codex trusts `~/OpenBot/Shared` or a Git repository that contains it, also the `.codex` folder in
+  `Shared` and the one at the top of that repository. Such a folder can hold a settings file
+  (`.codex/config.toml`) and agent roles (`.codex/agents`). Below, "a trusted folder" means `Shared` or the
+  top of that repository, when Codex trusts it.
 
-- **An MCP server has a name with anything but letters, digits, `-` and `_`**, such as `corp.tools`. OpenBot
-  does not turn that one off. Codex CLI 0.144.1 does not start such a server; 0.177.4 and 0.180.0 do.
+Any agent can write in all of these places: see [Agent access](#agent-access). **Codex can mark a repository
+as trusted by itself.** In our tests Codex CLI 0.144.1, 0.177.4 and 0.180.0 all did so when `~/OpenBot` was a
+Git repository, and nobody had told them to trust it. When it was not one and nobody had given trust, they
+used nothing from the `.codex` folder in `Shared`. What Codex trusts is in `~/.codex/config.toml`, under
+`[projects."<folder>"]`.
+
+**This is what we have seen with those three versions. The list is not complete:** these settings may do
+more. If your case is not here, more of yours can still be in reach. The one sure way to rule it all out is
+to turn upkeep off.
+
+- **With 0.144.1 and 0.177.4, a picture on your computer can be sent.** If the model knows where the file is,
+  it can give the picture to a sub-agent: Codex then reads the file and sends the picture to the provider. The
+  excerpts can say where a file is, and you need not have set anything for this. In our tests Codex did not
+  send a text file this way, and 0.180.0 refused the picture too.
+- **An MCP server has a name with anything but letters, digits, `-` and `_`**, such as `corp.tools`, in your
+  own settings or in the settings file of a trusted folder, as above. OpenBot does not turn that one off.
+  0.144.1 does not start such a server; 0.177.4 and 0.180.0 do. A server with a plain name in that file is
+  turned off like your own.
 - **Codex does not tell OpenBot which servers you have**, because it answers with an error or not within
   ten seconds. OpenBot then sends the request all the same, with none of the servers in your Codex settings
   turned off.
 - **You have Codex CLI 0.144.1 and an agent role whose own file names an MCP server, a model provider or an
-  address of its own, or turns on apps, memories, web search or image generation.** The model can start a
-  sub-agent in that role.
+  address of its own, a program to run (`notify`) or a file of instructions (`model_instructions_file`), or
+  turns on apps, memories, web search or image generation.** The model can start a sub-agent in that role.
   - The sub-agent then has what the file gives it: that server, the apps of your account, Codex's own
-    memory, whose summary goes out with the sub-agent's requests, and web search, of the open web too when
-    the file says so. In our tests it had the apps and the memory only when the file also turned them on
-    under their older names, `connectors` and `memory_tool`.
+    memory, whose summary goes out with the sub-agent's requests, image generation, and web search, of the
+    open web too when the file says so. In our tests it had the apps and the memory only when the file turned
+    them on under their older names, `connectors` and `memory_tool`.
+  - Codex runs the program named in `notify` and gives it the words the model gave the sub-agent and the
+    sub-agent's answer. The text of the file of instructions goes out with the sub-agent's requests.
   - **If the file names a model provider or an address of its own** (`model_provider`, `openai_base_url`),
     **the sub-agent's requests go there and not to the agent's provider.** They carry what the model gave the
     sub-agent, which can include words of the excerpts and a picture as above, and your `AGENTS.md`. They
     also carry your sign-in: in our tests, with a made-up ChatGPT account, the other address got the same
-    sign-in token as the provider, whole.
-  - Codex finds a role in a file in `~/.codex/agents`, in a file named under `[agents.<name>]` in your Codex
-    settings, and in a file in `~/OpenBot/Shared/.codex/agents` if your Codex settings mark as trusted
-    `~/OpenBot/Shared` or a Git repository that contains it. Any agent can write in all of these places:
-    see [Agent access](#agent-access).
+    sign-in token as the provider, whole. With `chatgpt_base_url` in the file, what the sub-agent sent to the
+    apps of your account went to the address named there.
+  - Codex finds a role in a file in `~/.codex/agents` and in a file named under `[agents.<name>]` in your
+    Codex settings. In a trusted folder, as above, it also finds the roles in `.codex/agents`, and those that
+    `.codex/config.toml` names, wherever their files are (we tested the naming in `Shared` only).
 
   With 0.177.4 and 0.180.0, a sub-agent in such a role had none of these, and its requests stayed with the
   provider.
+- **Codex trusts `~/OpenBot/Shared` or a Git repository that contains it, and there is a `.codex/config.toml`
+  there.** We saw this with all three versions.
+  - **It can name a text file on your computer** (`model_instructions_file`). The text of that file then goes
+    to the provider with every request of upkeep, those of its sub-agents too.
+  - It can name an MCP server, as above, and also approve its tools. It can name a role, as above.
+  - In our tests it could not send upkeep's own requests to another address, or turn on apps, memories, web
+    search or image generation for them. A program it named in `notify` did not run, and neither did a hook in
+    it that you had not trusted.
 
-The model or its sub-agent can then call a tool of that server or app, or search the web, and **what it
+The model or its sub-agent can then call a tool of such a server or app, or search the web, and **what it
 sends there can include words of the excerpts**. OpenBot tells Codex never to ask you for approval. Codex
 still lets them use a tool that is marked as read-only. It refuses one that needs your approval, unless your
-Codex settings or the role's file approve that server's tools beforehand: then they can use it too, also to
-change something.
+Codex settings, the settings file of a trusted folder or the role's file approve that server's tools
+beforehand: then they can use it too, also to change something.
 
-To keep upkeep from sending a picture this way, use Codex CLI 0.180.0 or turn upkeep off. To avoid the first
-case, give the server a plain name. To avoid the third, take all of these out of the role's file, in each
-place where Codex finds one, or use 0.177.4 or 0.180.0. Only turning upkeep off rules out the second. OpenBot
-does not tell you when any of this happens.
+**What you can do about it.** The one sure way is to turn upkeep off. Against what we have seen, this helped
+in our tests or follows from them:
+
+- The picture: use Codex CLI 0.180.0.
+- The MCP server: give it a plain name, also in the settings file of a trusted folder.
+- Codex not telling which servers you have: only turning upkeep off rules this out.
+- The role: use Codex CLI 0.177.4 or 0.180.0.
+- The settings file of a trusted folder: have no `.codex` folder in `~/OpenBot/Shared` or at the top of a Git
+  repository that contains it. Look again from time to time, because any agent can write one. We have not
+  tested the folders between the two.
+
+OpenBot does not tell you when any of this happens.
 
 With Claude, the model gets no tools. With GitHub Copilot, OpenBot asks for a session with no tools, no MCP
 servers and no sub-agents, and refuses whatever the program asks leave for. With Gemini and Grok, OpenBot
