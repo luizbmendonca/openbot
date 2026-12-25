@@ -324,7 +324,7 @@ export function jobBlock(
     `Bastion wrote this block; the person does not see it. The message below seems to ask for work you did before${several ? ", one of these" : ""}:`,
     [
       ...lines,
-      `If it does, your first step, before any other tool, is bastion_memory.open with ${several ? "the number of the one that fits" : "that number"} as the id, minus sign included: it shows how you did it and what the person corrected. If you then follow it, tell the person in one short sentence that you are doing it as before, and when that was. If it asks for no such work, ignore this block.${tools ? ` ${tools}` : ""}`,
+      `If it does, your first step, before any other tool, is bastion_memory.open with ${several ? "the number of the one that fits" : "that number"} as the id, minus sign included: it shows how you did it and what the person corrected. If you then follow it, say in your final answer, in one short sentence, that you did it as before, and on which date. If it asks for no such work, ignore this block.${tools ? ` ${tools}` : ""}`,
     ],
   );
 }

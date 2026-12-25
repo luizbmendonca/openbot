@@ -4390,7 +4390,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         if (!stillStarting()) return;
         // Read once the session is there: one that was lost has just been told to memory.
-        head = await this.#nextTurnHead(bot.id, delivery, threadId, command);
+        head = await this.#nextTurnHead(bot, delivery, threadId, command);
         if (!stillStarting()) return;
         const present = this.#store.find(bot.id);
         if (!present || present.threadId === threadId || attempt >= START_ATTEMPTS) break;
@@ -4605,11 +4605,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    * `command`. The first turn of a run marks a restart in memory whatever it carries.
    */
   async #nextTurnHead(
-    botId: string,
+    bot: BotSummary,
     { id: deliveryId, text: message }: Pick<DeliveryContext["delivery"], "id" | "text">,
     threadId: string,
     command: boolean,
   ): Promise<TurnHead | null> {
+    const botId = bot.id;
     this.#upkeep.interrupt(botId);
     this.#memory.turnComing(botId);
     if (!this.#turnHeads || command) return null;
@@ -4618,6 +4619,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       return await this.#memory.turnHead(botId, {
         ...this.#turnHeadRequest(botId, threadId, deliveryId),
         message,
+        // The name of a standalone thread is a title, made of its first message: words of the work.
+        agentName: isThread(bot) ? undefined : bot.name,
       });
     } finally {
       this.#readingHead.delete(deliveryId);

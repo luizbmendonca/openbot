@@ -2487,6 +2487,97 @@ describe("the jobs a message names", () => {
     });
   });
 
+  describe("and the agent's own name", () => {
+    const CALLED = "Ana, monte o relatório de vendas da semana";
+
+    it("does not count, wherever it stands", async () => {
+      const registro = await opened();
+      const [report] = await did(registro, CALLED);
+      const alone = await registro.processesNamed("faz o relatório da semana");
+      expect(alone).toEqual([{ id: report, held: 1 }]);
+      for (const message of [
+        "Ana, faz o relatório da semana",
+        "faz o relatório da semana, ANA!",
+        'faz, "Ana", o relatório da semana',
+      ]) {
+        expect(await registro.processesNamed(message, "Ana"), message).toEqual(alone);
+      }
+      for (const message of ["bom dia, Ana", "Ana, obrigada", '"bom dia, Ana"', "Ana"]) {
+        expect(await registro.processesNamed(message, "Ana"), message).toEqual([]);
+      }
+      // A search knows no name.
+      expect(await found(registro, "Ana")).toEqual([report]);
+      // Without the name, a greeting names every job that was asked for by it.
+      for (const message of ["bom dia, Ana", "Ana, obrigada"]) {
+        for (const none of [undefined, "", " ", "?!"]) {
+          expect(await registro.processesNamed(message, none), message).toEqual(alone);
+        }
+      }
+    });
+
+    it("leaves the job of a request without it to be named", async () => {
+      const registro = await opened();
+      const [report] = await did(registro, REPORT);
+      for (const [message, name] of [
+        ["Ana, faz o relatório", "Ana"],
+        ["Chief, faz o relatório", "Chief of Staff"],
+        ["faz o relatório, chief of staff", "Chief of Staff"],
+        ["João, faz o relatório", "joao"],
+        ["joao, faz o relatório", "JOÃO"],
+        ["Ana-Lu, faz o relatório", "Ana-Lu"],
+        ["Lu, faz o relatório", "Ana-Lu"],
+      ]) {
+        expect(await registro.processesNamed(message), message).toEqual([]);
+        expect(await registro.processesNamed(message, name), message).toEqual([
+          { id: report, held: 1 },
+        ]);
+      }
+    });
+
+    it("is lost to the work when it is a word of it: known", async () => {
+      const registro = await opened();
+      const [report] = await did(registro, REPORT);
+      expect(await registro.processesNamed("relatório de vendas", "Vendas")).toEqual([
+        { id: report, held: 1 },
+      ]);
+      expect(await named(registro, "o de vendas de novo")).toEqual([report]);
+      expect(await registro.processesNamed("o de vendas de novo", "Vendas")).toEqual([]);
+    });
+  });
+
+  it("are named by a request however it opens", async () => {
+    const registro = await opened();
+    const [report] = await did(registro, REPORT);
+    for (const message of [
+      "escreve o relatório desta semana",
+      "vamos fazer o relatório da semana?",
+      "por gentileza, faça o relatório da semana",
+      "consegue fazer o relatório hoje?",
+      "gostaria do relatório de sempre",
+    ]) {
+      expect(await named(registro, message), message).toEqual([report]);
+    }
+  });
+
+  it("are named by an English request with a contraction", async () => {
+    const registro = await opened();
+    const [report] = await did(registro, "Write the weekly sales report for the stores");
+    for (const message of [
+      "I'd like the report",
+      "I\u2019ll need this week's report again",
+      "let's do the report",
+      "can't you do the report like last time?",
+      "we're missing the report",
+    ]) {
+      const names = message.startsWith("we") ? [] : [report];
+      expect(await named(registro, message), message).toEqual(names);
+    }
+    // Nothing is left of these but words that name no job.
+    for (const message of ["I'm", "don't!", "we won't", "you've"]) {
+      expect(await registro.processesNamed(message), message).toEqual([]);
+    }
+  });
+
   it("are none for a message without such a word, and in a record without a job", async () => {
     const registro = await opened();
     expect(await registro.processesNamed(REPORT)).toEqual([]);

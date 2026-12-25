@@ -1389,11 +1389,12 @@ export interface Registro {
    * before: those whose request (as a head gives it) or label holds more than half of the message's
    * terms that name a work, or three of them, however many the message has. Its terms are read as
    * `searchProcesses` reads a query, except that words of courtesy ("bom dia", "obrigada"), verbs of
-   * making ("gere", "monta") and words for the usual ("sempre") are no terms here, nor is a phrase
-   * of nothing but these, common words and words of time. Never by what she said after a job nor by
-   * its steps. The most terms first, then the newest.
+   * making ("gere", "monta"), words for the usual ("sempre") and the words of `agentName`, by which
+   * the person calls the agent, are no terms here, nor is a phrase of nothing but these, common
+   * words and words of time. Never by what she said after a job nor by its steps. The most terms
+   * first, then the newest.
    */
-  processesNamed(message: string): Promise<ProcessNamed[]>;
+  processesNamed(message: string, agentName?: string): Promise<ProcessNamed[]>;
   /**
    * Writes the jobs of a build pass and its state in one transaction. False, with nothing written,
    * when the state is no longer the expected one. Never touches a label, its sources or its tries.
@@ -1901,6 +1902,10 @@ function plainTerm({ text, prefix }: SearchTerm): string {
   return `${words.join(" ")}${prefix ? "*" : ""}`;
 }
 
+/** The words of a text, each as the lists below hold theirs. */
+const wordsOf = (text: string): string[] =>
+  plainTerm({ text, prefix: false }).split(" ").filter(Boolean);
+
 function wordList(words: string): ReadonlySet<string> {
   return new Set(
     words
@@ -1958,6 +1963,7 @@ const COURTESY_WORDS = wordList(
   obrigado obrigada obrigados obrigadas brigado brigada valeu grato grata agradeço
   ok okay certo certinho beleza blz perfeito perfeita ótimo ótima excelente maravilha legal show top
   combinado combinada entendi entendido claro exato exatamente tchau abraço abraços beijo beijos bem
+  gentileza gostaria
 
   hi hello hey thanks thank thx good morning afternoon evening night
   great perfect excellent nice awesome cool fine sure right exactly understood
@@ -1974,6 +1980,8 @@ const COURTESY_WORDS = wordList(
  * The verbs of sending and showing ("manda", "envia", "mostra") are not here on purpose: to send the
  * report to somebody is another work than to make it.
  *
+ * "ca" and "wo" are what `withoutContraction` leaves of "can't" and "won't".
+ *
  * Known costs: "manda o relatório" names no job of a report that was only made, and a message that
  * asks to make another thing with the same word names the job by that word, as with "faça".
  */
@@ -1983,9 +1991,12 @@ const MAKING_WORDS = wordList(
   criar crie cria criem elaborar elabore elabora elaborem produzir produza produz produzam
   emitir emita emite emitam refazer refaça refaz refaçam rodar rode roda rodem
   puxar puxe puxa puxem atualizar atualize atualiza atualizem sempre costume
+  escrever escreva escreve escrevam vamos consegue
 
   generate create build prepare produce write draft run pull redo rerun update
-  need want usual always
+  need want usual always let
+
+  ca wo
   `,
 );
 
@@ -2034,6 +2045,16 @@ const NAMING_NO_JOB: ReadonlySet<string> = new Set([
 
 /** The English possessive that ends a term: "month's" is the word "month". */
 const POSSESSIVE = /['\u2019]s(?=[^\p{L}\p{N}]*$)/iu;
+
+/**
+ * The English ending that joins a verb to the word before it: "I'd" says "I", and "don't" says "do".
+ * Only `processesNamed` takes it off, so that "I'd like the report" asks for the report.
+ */
+const CONTRACTION = /(?:n['\u2019]t|['\u2019](?:m|d|ll|re|ve))(?=[^\p{L}\p{N}]*$)/iu;
+
+function withoutContraction(term: SearchTerm): SearchTerm {
+  return term.quoted ? term : { ...term, text: term.text.replace(CONTRACTION, "") };
+}
 
 /** Whether every word of a term is in a list. A beginning the person wrote herself never is. */
 const isMadeOf = (term: SearchTerm, list: ReadonlySet<string>): boolean =>
@@ -2762,11 +2783,14 @@ class SqliteRegistro implements Registro {
     });
   }
 
-  processesNamed(message: string): Promise<ProcessNamed[]> {
+  processesNamed(message: string, agentName = ""): Promise<ProcessNamed[]> {
     return this.#run(() => {
       this.#useProcesses();
+      const namingNone = new Set([...NAMING_NO_JOB, ...wordsOf(agentName)]);
       // Before the first terms of the work are taken: a greeting takes the place of none.
-      const read = jobTerms(searchTerms(message)).filter((term) => !isMadeOf(term, NAMING_NO_JOB));
+      const read = jobTerms(searchTerms(message))
+        .map(withoutContraction)
+        .filter((term) => !isMadeOf(term, namingNone));
       const terms = differentForms(workTerms(read).map(formsOf));
       if (!terms.length) return [];
       const isNamed = (held: number) => held * 2 > terms.length || held >= PROCESS_NAMED_TERMS;

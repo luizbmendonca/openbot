@@ -295,6 +295,37 @@ describe.sequential("a memory of each job", () => {
       expect(warned).toEqual([]);
     });
 
+    it("is named before a message that calls the agent by its name, in a thread by its words alone", async () => {
+      const heads: MemoryHeadObservation[] = [];
+      const provider = await bench.provider(name);
+      const bastion = await start(provider, {
+        observeMemory: (event) => {
+          if (event.kind === "head") heads.push(event);
+        },
+      });
+      /** What is told before each message, once a job was done at the request. */
+      const told = async (botId: string, request: string, ...messages: string[]) => {
+        await bastion.turn(botId, request, { calls: [SALES, SAVE] });
+        const [made] = await jobsWhen(bastion, (jobs) => jobs.length > 0, botId);
+        later(15);
+        const blocks = [];
+        for (const text of messages) {
+          await bastion.turn(botId, text);
+          blocks.push(heads.at(-1)?.job?.includes(`Open ${made?.number}.`) ?? null);
+        }
+        return blocks;
+      };
+      await bastion.agent("chief", "Ana Lúcia");
+      expect(
+        await told("chief", `Ana, m${REQUEST.slice(1)}`, "ana lucia, faz o relatório", "Oi, Ana!"),
+      ).toEqual([true, null]);
+      // A thread is titled with its first message: those words are of its work, and no name.
+      const thread = await bastion.thread();
+      expect(await told(thread, REQUEST, "faz o relatório")).toEqual([true]);
+      expect(bastion.store.find(thread)?.name).toContain("relatório");
+      expect(warned).toEqual([]);
+    });
+
     it("says how the turn ended when it failed", async () => {
       const provider = await bench.provider(name);
       const bastion = await start(provider);

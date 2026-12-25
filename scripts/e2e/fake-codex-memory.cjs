@@ -262,7 +262,7 @@ const ASKS_TO_OPEN =
   "Before you start something like one of these, read it: bastion_memory.open with its number as the id";
 const HOW_TO_USE = {
   corrections: "with every correction the person made in any of them",
-  tell: "Tell the person in one short sentence that you are doing it as before, and when that was",
+  tell: "Say in your final answer, in one short sentence, that you did it as before, and on which date",
   todaysData: "take today's data",
   notebook: "where your notebook says otherwise, the notebook is right",
   exception: "say what differs and ask before you start",

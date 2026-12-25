@@ -438,6 +438,8 @@ export interface TurnHeadRequest {
    * anything else that Bastion puts around it. A job that it names is told of right before it.
    */
   message?: string;
+  /** The agent's name as the app shows it: to call the agent by it in the message names no job. */
+  agentName?: string;
   /** For a turn that is thrown away: nothing is recorded, and there is nothing to settle. */
   probe?: boolean;
   /**
@@ -2424,7 +2426,7 @@ export class AgentMemory {
     }
     if (!message) return;
     try {
-      const named = await registro.processesNamed(message);
+      const named = await registro.processesNamed(message, request.agentName);
       if (stop()) return;
       head.job = jobBlock(heads, named, {
         now: this.#now(),

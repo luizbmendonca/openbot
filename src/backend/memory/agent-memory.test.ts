@@ -128,7 +128,7 @@ function withAppend(
     processes: (ids) => registro.processes(ids),
     writeProcesses: (write) => registro.writeProcesses(write),
     searchProcesses: (query) => registro.searchProcesses(query),
-    processesNamed: (message) => registro.processesNamed(message),
+    processesNamed: (...args) => registro.processesNamed(...args),
     processProblem: () => registro.processProblem(),
     changeLabels: (ids, decide) => registro.changeLabels(ids, decide),
   };
@@ -5841,6 +5841,23 @@ describe("AgentMemory memories of jobs", () => {
       expect(head?.notebook).toBeNull();
       expect(lines(head?.job)).toEqual([LINE]);
       expect(logged()).toEqual(["Notebook not read (io)."]);
+    });
+
+    it("is looked for with the agent's name, when the request gives one", async () => {
+      turn("d-1", "Ana, monte o relatório de vendas da semana");
+      await jobs.buildJobs("chief");
+      clock += 11 * MINUTE;
+      const named = vi.spyOn(await store.registro("chief"), "processesNamed");
+      const of = async (message: string, agentName?: string) =>
+        (await jobs.turnHead("chief", { ...HEAD, message, agentName }))?.job ?? null;
+      const called = await of("Ana, manda o relatório de vendas", "Ana");
+      expect(lines(called)).toHaveLength(1);
+      expect(named).toHaveBeenLastCalledWith("Ana, manda o relatório de vendas", "Ana");
+      expect(await of("bom dia, Ana", "Ana")).toBeNull();
+      // Without a name the head is as before: the message alone tells.
+      expect(await of("bom dia, Ana")).toBe(called);
+      expect(named).toHaveBeenLastCalledWith("bom dia, Ana", undefined);
+      expect(logged()).toEqual([]);
     });
 
     it("is not looked for with the memories of jobs off", async () => {

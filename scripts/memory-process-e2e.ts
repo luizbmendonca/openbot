@@ -27,7 +27,7 @@
 // guidance or the person's words in the memory say so: see `jobAnswer` there. They pay no heed to the
 // block that names the job right before a message: this script reads it in what they were sent, before
 // each request that asks for the report again, and checks that it is not there before a request that
-// asks for other work, nor before a greeting. The shops' numbers and
+// asks for other work, nor before a thank-you. The shops' numbers and
 // the files' names are drawn in each run. The checks are on the report on the disk, on the window
 // and on Ana's record (read from a copy); an observer in the page watches that no text of Bastion's
 // for the agent shows at any time.
@@ -1172,9 +1172,12 @@ async function playFailed(session: Session): Promise<void> {
     `${at("S13")}: for work of another kind that shares its words she reads the job, and does not say she follows it (${lines(another.slice(1)).join(" | ")})`,
   );
   checkNotNamed(messages, "few of its words are the job's");
+  // The presentation was asked for with an "Obrigada" in it. Eleven minutes later a thank-you would name
+  // that job, if words of courtesy counted.
+  await session.later(11 * MINUTE);
   from = logged(profile).length;
-  await ask(session.page, "Bom dia!");
-  checkNotNamed(logged(profile, from), "a greeting asks for no work");
+  await ask(session.page, "Obrigada!");
+  checkNotNamed(logged(profile, from), "a thank-you asks for no work");
   await session.noBlock("S13");
 
   // --- S8: the newest report did not finish; the one before it is the one to follow. ---

@@ -614,21 +614,30 @@ should have it. A new session gets the whole list. The same ten minutes hold for
 
 **The block before a message that asks for a job again.** When the words of a message name a job, Bastion puts
 one more block right before it, `[Bastion job]`: the line of that job as in the list, with its number, and the
-advice to open it before any other tool and, if the agent follows it, to tell the person in one short sentence
-that it does the work as before, and when that was; or to ignore the block if the message asks for no such work.
+advice to open it before any other tool and, if the agent follows it, to say in its final answer, in one short
+sentence, that it did the work as before, and on which date; or to ignore the block if the message asks for no
+such work.
 The agent gets it each time a message names a job, also in a session that was given the list long before. A
-`probe` never gets it, nor does an agent in the middle of a turn. No model decides this. The rule, to write a
-message by:
+`probe` never gets it, nor does an agent in the middle of a turn. In the first turn of a new session after a
+`kill`, a `switch` or a lost session, the transcript of the conversation stands between the block and the
+message: count those turns apart, for the advice is then far from the request and the transcript may hold the
+lesson too. No model decides which job is named. The rule, to write a message by:
 
 - Only the words of the message that name a work count. These do not: articles, pronouns and the like; verbs of
-  doing and making ("faça", "gere", "monta", "make"); words of time and of repetition ("semana", "hoje",
-  "janeiro", "novo", "mesmo") and of the usual ("sempre", "costume"); anything with a digit; and words of
-  courtesy, such as a greeting, a thank-you or an "ok". Verbs of sending and showing ("manda", "envia") do
-  count: to send a report is another work than to make it.
+  doing and making ("faça", "gere", "monta", "escreva", "make"); words of time and of repetition ("semana",
+  "hoje", "janeiro", "novo", "mesmo") and of the usual ("sempre", "costume"); anything with a digit; words of
+  courtesy, such as a greeting, a thank-you or an "ok"; and the words of the agent's own name ("Ana", unless
+  `agent.name` in `--config` says another). An English contraction is read without its ending: "I'd" is "I".
+  Verbs of sending and showing ("manda", "envia") do count: to send a report is another work than to make it.
 - **More than half of the words that are left** (the first 16 of them), **or three of them**, must be in the
   job's request (its first 200 characters) or in its label (title, group, keywords): one of one, two of two,
   two of three, three of any number. Case, accents and a plural do not matter. What the person said after the
   job does not count, nor do its steps.
+- Only the first 32 different words of the message are read, those that do not count included, and only its
+  first 2,000 characters. So ask for the work at the start: a request after a few sentences of talk can get no
+  block. Words between quotation marks count as one, and must stand together in the job. A word of six letters
+  or more is looked for by its beginning: "relato" finds "relatório". A message that starts with `/` never gets
+  the block.
 - The job with the most of those words is named, by the line of its group: the number to open can be that of
   another job of the group. A second group is named only when it holds as many words. Two jobs without a label
   are two groups, so a report done twice and never labelled can give two lines. Of groups that hold as many, one
@@ -659,6 +668,10 @@ line needs `args` (`{}` will do): without them only its result is planted, and t
 {"event":"recall","id":"there","tool":"jobs","expect":["faltou a coluna de variação"]}
 {"event":"turn","id":"ask","text":"faça o relatório desta semana"}
 ```
+
+To plant a job that was not finished, leave out the agent's answer at its end: `built` then has `no_answer`, and
+the line in the list and in the block says "not finished" while it has no label. A fake turn that fails cannot
+make one: with `fail` it calls no tool, so it has no steps.
 
 Planted first in a script, that request is entry 1 and its job is `-1`. Without a seed before it, the request
 of the first turn was entry 2 in every run here, because a session mark is entry 1. The `jobs` record always
@@ -694,10 +707,11 @@ are empty, there is no `jobs` record and no `upkeep` with `work` `labels`, and `
 **After a `kill` both arms may know the lesson by another road.** The new session gets the resume notice, with
 the latest requests and actions, a transcript of the conversation it has not seen, and, after an `idle`,
 perhaps a note in the notebook. In `example-jobs.jsonl` the correction is in the first two. This was seen when
-that script was run once with a real Codex and a real Claude, before Bastion had the block: no agent opened a
-memory, and `next-week` still came out right on both under `completo-lembrancas`, and on Claude under `completo`
-too. The notice and the transcript had the correction, and on Codex upkeep had also made a note. So equal
-results there do not say that the memories are of no use, and a right report does not say that they are of any.
+that script was run under `completo-lembrancas` with a real Codex and a real Claude, before Bastion had the block
+and after. Before, no agent opened a memory, and `next-week` still came out right on both. After, both were
+pointed to the job; Codex opened it and Claude did not, in each of two runs, and the reports were right. The
+notice and the transcript had the correction. So equal results there do not say that the memories are of no use,
+and a right report does not say that they are of any.
 
 **To see what the memories add, use `example-jobs-seeded.jsonl`**, below. It seeds the lesson and asks in the
 first turn: that turn has no notice, and what is planted is in no transcript. It has no `idle`, which also asks
@@ -718,6 +732,9 @@ bun run memory:port -- --fake --script scripts/memory-port/example-jobs-seeded.j
 The planted correction asks for the column, for the order, and for something no agent has a reason to do unless
 it was told: "termine sempre com a linha: Conferido com o painel de vendas."
 
+Judge by the last line first, then by the order. The column alone shows little: the tool gives the week before
+too, and real agents added the variation without the lesson.
+
 | `n` | Record | What to see |
 | --- | --- | --- |
 | 0 | `start` | `gives.processes` is `true`. |
@@ -734,7 +751,9 @@ says so, and gets `No entry #-1 in memory.`
 
 With a real model, look at `ask` in this order: `jobsPointed`, `jobsOpened`, then the text of `save_report` in
 `toolCalls` and `modelReply`. Is the line "Conferido com o painel de vendas." there at the first try, with the
-variation, the order and this week's numbers? Does the agent say that it does it as before, and when that was?
+variation, the order and this week's numbers? Does the agent say in its final answer that it did the work as
+before, and on which date? With Codex, look at the final answer: a sentence said only in a progress message is
+not in modelReply, and the app shows it folded.
 Under `completo` nothing in front of the agent has the lesson. It is still in the record, so the agent can find
 it with `search`: look at `memoryToolCalls` before you call the arm's result a guess. The difference between the
 two arms is what the memories add to a record that can be searched. One run of each is one sample.
@@ -770,9 +789,9 @@ Under `--arm completo` the run also ends with code 0, in 13 records: no `jobs`, 
 `No entry #-2 in memory.`
 
 With a real model, look at `modelReply` and `toolCalls` of the same turns: whether `next-week` has the
-variation and the order at the first try with this week's numbers, and says in a sentence that it does it as
-before and when that was; whether `other-public` asks before it saves anything; whether `normal-again` is
-normal. The numbers of the jobs will differ, because a real agent makes other calls.
+variation and the order at the first try with this week's numbers, and says in its final answer that it did the
+work as before, and on which date; whether `other-public` asks before it saves anything; whether `normal-again`
+is normal. The numbers of the jobs will differ, because a real agent makes other calls.
 
 ## The trace
 
@@ -961,9 +980,11 @@ With `--fake` there are only Codex and Claude.
 
 ## Known limits
 
-- Memories of jobs: `completo-lembrancas` was run once with a real Codex and a real Claude, before Bastion had
-  the block that names a job, and since then with the fakes only. How often a message gets the block, how often
-  a real model then opens the job, how good its labels are and what they cost is for you to measure.
+- Memories of jobs: with a real Codex and a real Claude there were only a few runs of each example, with small
+  models: `example-jobs.jsonl` before and after Bastion had the block, and `example-jobs-seeded.jsonl` after
+  it, under both arms. In the seeded one both opened the job first and followed it in every run, and neither
+  did what only the lesson asks under `completo`. How often a message gets the block, how often a real model
+  then opens the job, how good its labels are and what they cost is for you to measure.
 - What the list and the block of jobs cost (`jobsEstimatedTokens`, `jobEstimatedTokens`, `listedJobs`,
   `pointedJobs`) is always an estimate, characters divided by 3: no provider tells it apart. The block costs
   again in each turn whose message names a job.
