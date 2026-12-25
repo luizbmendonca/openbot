@@ -140,6 +140,9 @@ interface Told {
   after?: string;
   body?: string;
   at?: number;
+  /** The arguments of its one step, and the agent's last answer. */
+  step?: string;
+  answer?: string;
 }
 
 /** Records a job of one step and returns what a build would write of it. */
@@ -152,8 +155,11 @@ async function recorded(registro: Registro, told: Told): Promise<ProcessBuilt> {
         ] as [ProcessSourceRole, MemoryEventInput][])
       : []),
     ["request", event("message", told.request)],
-    ["step", event("tool_call", '{"text":"loja A"}', { tool: "scenario.save_report" })],
-    ["result", event("answer", "Pronto.")],
+    [
+      "step",
+      event("tool_call", told.step ?? '{"text":"loja A"}', { tool: "scenario.save_report" }),
+    ],
+    ["result", event("answer", told.answer ?? "Pronto.")],
     ...(told.after
       ? ([["after", event("message", told.after)]] as [ProcessSourceRole, MemoryEventInput][])
       : []),
@@ -530,8 +536,14 @@ describe("writing jobs", () => {
 
   it("replaces a job whole: row, sources and what a search finds", async () => {
     const registro = await opened();
-    const job = await recorded(registro, { request: "Monte o relatório", body: "primeiro corpo" });
+    const job = await recorded(registro, {
+      request: "Monte o relatório",
+      body: "primeiro corpo",
+      step: "primeiro passo",
+    });
     await build(registro, job);
+    expect(await found(registro, "primeiro")).toEqual([job.id]);
+    const { id: step } = await registro.append(event("tool_call", "segundo passo"));
     const { id: said } = await registro.append(event("message", "faltou a variação"));
     const again: ProcessBuilt = {
       ...job,
@@ -540,6 +552,7 @@ describe("writing jobs", () => {
       lastSaidAt: NOON + HOUR,
       sources: [
         ...job.sources.filter(({ role }) => role !== "step"),
+        { eventId: step, role: "step" },
         { eventId: said, role: "after" },
       ],
     };
@@ -653,7 +666,9 @@ describe("writing jobs", () => {
       expect(await copy.processes([job.id])).toEqual(rows);
       expect(await copy.processState()).toEqual(await registro.processState());
       expect(await found(copy, "faturamento")).toEqual([job.id]);
-      await build(copy, { ...job, body: "na cópia" });
+      const { id: step } = await copy.append(event("tool_call", "na cópia"));
+      const sources: ProcessSource[] = [...job.sources, { eventId: step, role: "step" }];
+      await build(copy, { ...job, body: "na cópia", sources });
       expect(await found(copy, "cópia")).toEqual([job.id]);
     }
 
@@ -734,7 +749,12 @@ describe("labels", () => {
       ],
     }));
     const before = stored();
-    await build(registro, { ...job, body: "corpo refeito" });
+    const { id: step } = await registro.append(event("tool_call", "passo refeito"));
+    await build(registro, {
+      ...job,
+      body: "corpo refeito",
+      sources: [...job.sources, { eventId: step, role: "step" }],
+    });
     const after = stored();
     for (const table of ["process_labels", "process_label_sources", "process_tries"]) {
       expect(after[table]).toEqual(before[table]);
@@ -831,7 +851,7 @@ describe("searching jobs", () => {
     expect(await found(registro, "relatório RELATORIO, inexistente")).toEqual([]);
     // Only short words, and not in one job together: they tell nothing.
     expect(await found(registro, "o da xyz")).toEqual([]);
-    // Digits are no letters: every body holds the year.
+    // Digits are no letters.
     expect(await found(registro, "relatório 2027 xyz")).toEqual([report]);
     for (const nothing of ["", "  ", "!!!", '"']) {
       expect(await registro.searchProcesses({ query: nothing })).toMatchObject({
@@ -850,7 +870,7 @@ describe("searching jobs", () => {
     expect(await found(registro, "NOT body:x) OR (")).toEqual([]);
     const job = await recorded(registro, {
       request: "Exporte",
-      body: '1. save {"text":"linha\\nLicita\\u00e7\\u00e3o"}',
+      step: '1. save {"text":"linha\\nLicita\\u00e7\\u00e3o"}',
     });
     await build(registro, job);
     expect(await found(registro, "licitação")).toEqual([job.id]);
@@ -882,12 +902,12 @@ describe("searching jobs", () => {
     expect(await found(registro, "resposta anterior")).toEqual([]);
   });
 
-  it("puts a word of the label first, then one that was said, then one of the body", async () => {
+  it("puts a word of the label first, then one that was said, then one of the work", async () => {
     const registro = await opened();
-    const told = { request: "Um pedido qualquer", body: "um corpo qualquer" };
+    const told = { request: "Um pedido qualquer", step: "um passo qualquer" };
     const byLabel = await recorded(registro, told);
     const bySaid = await recorded(registro, { ...told, request: "Um pedido zebra" });
-    const byBody = await recorded(registro, { ...told, body: "um corpo zebra" });
+    const byBody = await recorded(registro, { ...told, step: "um passo zebra" });
     // Enough others that the word is a rare one.
     const others = [];
     for (let index = 0; index < 8; index += 1) others.push(await recorded(registro, told));
@@ -923,6 +943,142 @@ describe("searching jobs", () => {
     expect(await found(registro, both, { from: null, to: null })).toEqual([report]);
     expect(await found(registro, both, { from: NOON + DAY })).toEqual([]);
     await expect(found(registro, query, { from: Number.NaN })).rejects.toBeInstanceOf(TypeError);
+  });
+
+  const WEEKLY = {
+    request: "Monte o relatório semanal de vendas da loja",
+    step: '{"text":"loja A 120, loja B 340"}',
+    answer: "Pronto, o relatório está em report.md.",
+  };
+
+  it("finds the owner's weekly report by other forms of its words", async () => {
+    const registro = await opened();
+    const report = await recorded(registro, WEEKLY);
+    const closing = await recorded(registro, { request: "Faça o fechamento mensal de novembro" });
+    await build(registro, report, closing);
+    const query = "faça o relatório desta semana";
+    expect(await registro.searchProcesses({ query })).toMatchObject({
+      matched: "any",
+      total: 1,
+      hits: [{ id: report.id }],
+      terms: ["faça", "o", "relatório", "desta", "semana"],
+    });
+    for (const same of [
+      "relatórios semanais",
+      "RELATORIOS SEMANAIS!",
+      "relato\u0301rios semanais",
+      "venda semana",
+      "semanas",
+      "relat* semanas",
+    ]) {
+      expect(await found(registro, same), same).toEqual([report.id]);
+    }
+    // Every term as written comes first: no beginning is tried when a job holds them all.
+    expect(await registro.searchProcesses({ query: "relatório semanal" })).toMatchObject({
+      matched: "all",
+      total: 1,
+    });
+  });
+
+  it("takes only a single word of five letters or more as a beginning", async () => {
+    const registro = await opened();
+    const job = await recorded(registro, {
+      request: "Emita as notas do pedido1234 na segunda feira cheia",
+    });
+    await build(registro, job);
+    for (const query of ["nota", "pedido12", '"segunda fei"', '"feira segunda"', "chei"]) {
+      expect(await found(registro, query), query).toEqual([]);
+    }
+    for (const query of ["pedido1234", '"segunda feira"', "segundas", "chei*"]) {
+      expect(await found(registro, query), query).toEqual([job.id]);
+    }
+  });
+
+  it("counts two forms of one word as one term", async () => {
+    const registro = await opened();
+    const report = await recorded(registro, WEEKLY);
+    await build(registro, report);
+    expect(await found(registro, "semana semanais inexistente")).toEqual([]);
+    expect(await found(registro, "relatórios relatório inexistente")).toEqual([]);
+    expect(await found(registro, "semanas semanais")).toEqual([report.id]);
+    expect(await found(registro, "semanas vendas inexistente")).toEqual([report.id]);
+  });
+
+  it("finds a job by the words of its entries, never by those Bastion puts around them", async () => {
+    const registro = await opened();
+    const job = await recorded(registro, {
+      ...WEEKLY,
+      step: `{"path":"${"x".repeat(500)} planilha"}`,
+      answer: `${"Pronto. ".repeat(100)} Falta a variação.`,
+      after: "perfeito, obrigada",
+      body: [
+        "When: 2027-01-04 09:00 Mon to 09:01 (America/Sao_Paulo), on codex. Asked by the person.",
+        "How it ended: the agent finished and answered.",
+        'Request (#1): "Monte o relatório"',
+        "Steps: 1",
+        'Result, your last answer (#3): "Pronto"',
+        "What the person said after it, oldest first:",
+      ].join("\n"),
+    });
+    await build(registro, job);
+    for (const query of [
+      "what the person said about the result",
+      "result steps",
+      "request",
+      "how it ended",
+      "codex",
+    ]) {
+      expect(await found(registro, query), query).toEqual([]);
+    }
+    // The tool, its arguments and the last answer, also where the body cut them.
+    for (const query of ["save_report", "planilha", "variação"]) {
+      expect(await found(registro, query), query).toEqual([job.id]);
+    }
+    // A label written later indexes the job from the same entries.
+    await label(registro, job.id);
+    expect(await found(registro, "result steps")).toEqual([]);
+    expect(await found(registro, "planilha faturamento")).toEqual([job.id]);
+    // The word is found once an entry holds it.
+    const spoken = await recorded(registro, { request: "Exporte", answer: "The result steps" });
+    await build(registro, spoken);
+    expect(await found(registro, "result steps")).toEqual([spoken.id]);
+  });
+
+  it("indexes the last answer and both ends of a job too long to index whole", async () => {
+    const registro = await opened();
+    const job = async (texts: string[]) => {
+      const written = await registro.appendMany([
+        event("message", "Monte tudo"),
+        ...texts.map((text) => event("tool_result", text)),
+        event("answer", "encerrado"),
+      ]);
+      const role = (at: number) =>
+        at === 0 ? "request" : at === written.length - 1 ? "result" : "step";
+      const sources = written.map(({ id }, at) => ({ eventId: id, role: role(at) }) as const);
+      const row = { ...(await recorded(registro, { request: "x" })), id: written[0].id, sources };
+      await build(registro, row);
+      return row.id;
+    };
+    const long = (word: string) => `${word} ${"y ".repeat(1_000)} fundo`;
+    // By size: 101 long texts.
+    const bySize = await job([
+      long("primeiro"),
+      ...Array.from({ length: 99 }, (_, at) => long(at === 49 ? "miolo" : "outro")),
+      long("ultimo"),
+    ]);
+    // By number: 1,001 short ones.
+    const byCount = await job([
+      "abertura",
+      ...Array.from({ length: 999 }, (_, at) => (at === 499 ? "centro" : "nada")),
+      "final",
+    ]);
+    for (const word of ["primeiro", "ultimo"])
+      expect(await found(registro, word)).toEqual([bySize]);
+    for (const word of ["abertura", "final"])
+      expect(await found(registro, word)).toEqual([byCount]);
+    expect(await found(registro, "encerrado")).toEqual([byCount, bySize]);
+    for (const word of ["miolo", "fundo", "centro"])
+      expect(await found(registro, word)).toEqual([]);
   });
 
   it("counts the jobs beyond its limit", async () => {
@@ -1070,6 +1226,16 @@ describe("reading jobs", () => {
       )
     ).map(({ id }) => id);
 
+    const [asked] = await registro.appendMany([event("message", "Monte os longos")]);
+    const longTexts: ProcessBuilt = {
+      ...huge,
+      id: asked.id,
+      sources: [asked.id, ...heavy].map((eventId, at) => ({
+        eventId,
+        role: at ? "step" : "request",
+      })),
+    };
+
     const times: Record<string, number[]> = {};
     const timed = async <T>(name: string, work: () => Promise<T>): Promise<T> => {
       const started = performance.now();
@@ -1114,6 +1280,9 @@ describe("reading jobs", () => {
           }),
         ),
       ).toMatchObject({ matched: "any" });
+      await timed("search, the owner's example", () =>
+        open.searchProcesses({ query: "faça o relatório desta semana" }),
+      );
       await writing(open, "writeProcesses (1 of 10 entries)", [rows[1]]);
       await writing(open, "writeProcesses (10)", rows.slice(0, 10));
       await timed("changeLabels (5)", () =>
@@ -1129,13 +1298,15 @@ describe("reading jobs", () => {
     const last = await store.registro("chief");
     for (let round = 0; round < 7; round += 1) {
       await writing(last, "writeProcesses (1 of 3,001 entries)", [huge]);
+      await writing(last, "writeProcesses (1 with 50 texts of 200,000 characters)", [longTexts]);
     }
-    // One job more than the list holds: the oldest is the one left out.
+    // Two jobs more than the list holds: the oldest are the ones left out.
     const listed = (await last.processHeads()).map(({ id }) => id);
     expect(listed).toEqual([
+      longTexts.id,
       huge.id,
       ...rows
-        .slice(1)
+        .slice(2)
         .map(({ id }) => id)
         .reverse(),
     ]);

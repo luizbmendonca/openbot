@@ -151,10 +151,23 @@ export const PROCESS_SEARCH_LIMIT = 50;
 export const PROCESS_SEARCH_LIMIT_MAX = 200;
 /** Only this many characters of each message of a job are indexed with it. */
 export const PROCESS_INDEXED_SAID_CHARS = 4_000;
+/**
+ * What is indexed of the work itself: so much of the last answer, so much of each call and result,
+ * so much in all, and so many entries. SQLite reads a text whole to cut its beginning, so these
+ * also bound what a write reads: a job may have thousands of entries, and some are long.
+ */
+const PROCESS_INDEXED_ANSWER_CHARS = 4_000;
+const PROCESS_INDEXED_STEP_CHARS = 1_000;
+const PROCESS_INDEXED_WORK_CHARS = 40_000;
+const PROCESS_INDEXED_ENTRIES = 400;
 /** A term of fewer letters says little of a job: "o", "de", "da". */
 const PROCESS_TERM_LETTERS = 4;
 /** How many different terms of that size a job must hold when no job holds every term. */
 const PROCESS_TERMS_HELD = 2;
+/** The least letters of a term that also matches as the beginning of a word, and of that beginning. */
+const PROCESS_BEGINNING_LETTERS = 5;
+/** How many letters an ending takes: "semana", "semanal" and "semanais" begin alike. */
+const PROCESS_ENDING_LETTERS = 2;
 
 // --- Failure -------------------------------------------------------------------------------------
 
@@ -660,6 +673,8 @@ const PROCESS_SAID =
   "SELECT substr(e.text, 1, ?) AS text FROM process_sources s CROSS JOIN events e " +
   "ON e.seq = s.event_id WHERE s.process_id = ? AND s.role IN ('request', 'before', 'after') " +
   "AND e.kind = 'message' ORDER BY s.event_id";
+/** What the work of a job is indexed from, one entry at a time: the tool and the beginning of the text. */
+const PROCESS_WORK = "SELECT tool, substr(text, 1, ?) AS text FROM events WHERE seq = ?";
 const COUNT_EVENTS = `SELECT count(*) AS found FROM events WHERE seq IN ${GIVEN_IDS}`;
 const REPLACE_PROCESS =
   `INSERT OR REPLACE INTO processes (${PROCESS_COLUMNS}, body) ` +
@@ -1194,7 +1209,10 @@ export interface ProcessSearchResult {
   hits: ProcessHead[];
   /** How many jobs match, those beyond the limit included. */
   total: number;
-  /** `any`: no job has every term, so the hits hold some of them, chosen as `searchProcesses` says. */
+  /**
+   * `any`: no job has every term as written, so the hits hold some of them, or words that begin
+   * like them, chosen as `searchProcesses` says.
+   */
   matched: "all" | "any";
   /** The terms searched for, as read from the query; a prefix term ends in `*`. */
   terms: string[];
@@ -1304,9 +1322,11 @@ export interface Registro {
    */
   processes(ids: readonly number[]): Promise<ProcessRow[]>;
   /**
-   * Search by words over the labels, the messages and the bodies of the jobs. The terms are read
-   * as `search` reads them. When no job holds them all, a job must hold two different terms of four
-   * letters or more, or the only one the query has: common words alone find nothing.
+   * Search by words over the labels, the messages, the tool calls and results and the last answers
+   * of the jobs. The terms are read as `search` reads them. When no job holds them all, a word of
+   * five letters or more also matches words that begin like it ("semana" finds "semanal"), and a
+   * job must hold two different terms of four letters or more, or the only one the query has:
+   * common words alone find nothing.
    */
   searchProcesses(query: ProcessSearchQuery): Promise<ProcessSearchResult>;
   /**
@@ -1538,6 +1558,8 @@ const WORD = "\\p{L}\\p{N}";
 const ACCENT = "\\u0300-\\u0344\\u0346-\\u036f";
 const ACCENTS = new RegExp(`[${ACCENT}]+`, "gu");
 const NOT_IN_A_WORD = new RegExp(`[^${WORD}${ACCENT}]+`, "u");
+/** A letter with the accents written after it. */
+const WHOLE_LETTER = new RegExp(`\\p{L}[${ACCENT}]*`, "gu");
 
 /** The letter without its accents, in lower case. */
 function plainLetter(letter: string): string {
@@ -1810,15 +1832,55 @@ function plainTerm({ text, prefix }: SearchTerm): string {
   return `${words.join(" ")}${prefix ? "*" : ""}`;
 }
 
-/** The different terms of a query that are long enough to tell one job from another. */
+/**
+ * The term as the beginning of a word, without its last letters: plain inflection must not hide a
+ * job. A short word, a phrase, a word with digits (a number, a code) and a beginning the person
+ * wrote herself stay as they are.
+ */
+function wordBeginning(term: SearchTerm): SearchTerm {
+  const words = term.text.split(NOT_IN_A_WORD).filter(Boolean);
+  const letters = words[0]?.match(WHOLE_LETTER) ?? [];
+  if (
+    term.prefix ||
+    words.length !== 1 ||
+    letters.length < PROCESS_BEGINNING_LETTERS ||
+    letters.join("") !== words[0]
+  ) {
+    return term;
+  }
+  const kept = Math.max(PROCESS_BEGINNING_LETTERS, letters.length - PROCESS_ENDING_LETTERS);
+  return { text: letters.slice(0, kept).join(""), prefix: true };
+}
+
+/**
+ * The different terms of a query that are long enough to tell one job from another, as they are
+ * searched for when no job holds every term. Two words of which one begins like the other ("semana
+ * semanal") are one term, the shorter beginning: a single word of a job would hold both.
+ */
 function tellingTerms(terms: readonly SearchTerm[]): SearchTerm[] {
-  const telling = new Map<string, SearchTerm>();
+  const asWritten = new Map<string, SearchTerm>();
+  const beginnings = new Map<string, SearchTerm>();
   for (const term of terms) {
     if ((term.text.match(/\p{L}/gu)?.length ?? 0) < PROCESS_TERM_LETTERS) continue;
-    const plain = plainTerm(term);
-    if (!telling.has(plain)) telling.set(plain, term);
+    const searched = wordBeginning(term);
+    const kept = searched === term ? asWritten : beginnings;
+    const plain = plainTerm(searched);
+    if (!kept.has(plain)) kept.set(plain, searched);
   }
-  return [...telling.values()];
+  const plains = [...beginnings.keys()].map((plain) => plain.slice(0, -1));
+  for (const plain of plains) {
+    if (plains.some((other) => other !== plain && plain.startsWith(other))) {
+      beginnings.delete(`${plain}*`);
+    }
+  }
+  return [...asWritten.values(), ...beginnings.values()];
+}
+
+/** The items from both ends inwards: the first, the last, the second, the last but one… */
+function endsFirst<T>(items: readonly T[]): T[] {
+  return items.map((_, index) =>
+    index % 2 ? items[items.length - (index + 1) / 2] : items[index / 2],
+  );
 }
 
 /** Opens the database at `path`, which must have passed inspectRegistroFile. */
@@ -2319,9 +2381,10 @@ class SqliteRegistro implements Registro {
       let matched: ProcessSearchResult["matched"] = "all";
       let ids = terms.length ? this.#rankProcesses(matchExpression(terms, "AND"), filter) : [];
       const telling = tellingTerms(terms);
-      if (!ids.length && terms.length > 1 && telling.length) {
+      // Also for a single term: it was searched for as written, not yet as the beginning of a word.
+      if (!ids.length && telling.length) {
         ids = this.#rankProcesses(
-          matchExpression(terms, "OR"),
+          matchExpression(terms.map(wordBeginning), "OR"),
           filter,
           telling.map((term) => matchExpression([term], "OR")),
         );
@@ -2695,22 +2758,46 @@ class SqliteRegistro implements Registro {
   }
 
   /**
-   * Indexes a job again from what the tables hold now: its label, what was said, its body. What was
-   * said comes from the events, since the body may have cut it. Call inside a transaction.
+   * Indexes a job again from what the tables hold now: its label, what was said, the work. The last
+   * two come from the events and not from the body, which cuts them and puts words of Bastion's own
+   * around them ("Request", "Steps"): those would find every job. Call inside a transaction.
    */
   #indexProcess(id: number): void {
     const label = this.#processHeads([id])[0]?.label;
     const said = this.#statement(PROCESS_SAID)
       .all(PROCESS_INDEXED_SAID_CHARS, id)
       .map((row) => String(row.text));
-    const body = String(this.#statement(PROCESS_BODY).get(id)?.body ?? "");
     this.#statement(UNINDEX_PROCESS).run(id);
     this.#statement(INDEX_PROCESS).run(
       id,
       label ? [label.title, label.family, ...label.keywords].join("\n") : "",
       indexedBody(said.join("\n")),
-      indexedBody(body),
+      indexedBody(this.#processWork(id)),
     );
+  }
+
+  /**
+   * The words of the work of a job: the tools it used, each once, its last answer, and the beginning
+   * of its calls and results, within the limits above. A job too long for them is read from both
+   * ends, as its body is: what is left out is in the middle.
+   */
+  #processWork(id: number): string {
+    const sources = this.#statement(PROCESS_SOURCE_ROWS).all(id);
+    const withRole = (role: ProcessSourceRole) => sources.filter((source) => source.role === role);
+    const entries = [...withRole("result"), ...endsFirst(withRole("step"))];
+    const tools = new Set<string>();
+    const texts: string[] = [];
+    let left = PROCESS_INDEXED_WORK_CHARS;
+    for (const { event_id, role } of entries.slice(0, PROCESS_INDEXED_ENTRIES)) {
+      if (left <= 0) break;
+      const most = role === "result" ? PROCESS_INDEXED_ANSWER_CHARS : PROCESS_INDEXED_STEP_CHARS;
+      const row = this.#statement(PROCESS_WORK).get(Math.min(most, left), event_id);
+      const text = String(row?.text ?? "");
+      if (row?.tool) tools.add(String(row.tool));
+      texts.push(text);
+      left -= text.length;
+    }
+    return [...tools, ...texts].join("\n");
   }
 
   /**
