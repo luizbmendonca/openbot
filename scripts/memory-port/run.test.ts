@@ -1335,6 +1335,55 @@ describe("upgrade with a new record", () => {
     ]);
   });
 
+  it("tells the compactions and reads the planted entries of the record it began", async () => {
+    // The new record counts its entries from 1 again: what was marked in the old one had higher
+    // numbers than what comes first in the new one.
+    const compact = (id: string) => ({ event: "compact", id });
+    const seed = (id: string, text: string) => ({
+      event: "seed",
+      id,
+      events: [{ at: "2026-01-12T10:05", who: "person", text }],
+    });
+    const recorded: MemoryEvent[][] = [];
+    const { exitCode, of } = await play(
+      [
+        { event: "clock", set: "2026-03-09T09:00" },
+        seed("s1", "O portão é o 14."),
+        RUNS_IT,
+        ...["c1", "c2", "c3", "c4", "c5", "c6"].map(compact),
+        { event: "upgrade", record: "new" },
+        seed("s2", "O portão é o 15."),
+        compact("c7"),
+        { event: "idle", id: "idle", seeded: true },
+      ],
+      { args: [...CODEX, "--arm", "completo"] },
+      {
+        before: async ({ event }, { service }) => {
+          if (event === "upgrade" || event === "idle") {
+            recorded.push(await service.memoryEvents(PORT_AGENT));
+          }
+        },
+      },
+    );
+    expect(exitCode).toBe(EXIT.done);
+    const compactions = of("compact-request").map(({ id, compactions }) => [
+      id,
+      compactions?.length,
+    ]);
+    expect(compactions).toEqual(["c1", "c2", "c3", "c4", "c5", "c6", "c7"].map((id) => [id, 1]));
+    const marked = recorded.map((events) =>
+      events.filter(({ meta }) => meta.marker === "compaction").map(({ id }) => id),
+    );
+    expect(marked.map(({ length }) => length)).toEqual([6, 1]);
+    expect(marked[1][0]).toBeLessThan(marked[0].at(-1) as number);
+    // Only the entry planted after it is there, and upkeep reads it.
+    const planted = recorded.map((events) =>
+      events.filter(({ origin }) => origin === "seed").map(({ text }) => text),
+    );
+    expect(planted).toEqual([["O portão é o 14."], ["O portão é o 15."]]);
+    expect(of("upkeep")).toMatchObject([{ id: "idle", seeded: true, outcome: "nothing" }]);
+  });
+
   it("has a shell to play only on the fake Codex", async () => {
     await expect(play([RUNS_IT], { args: CLAUDE })).rejects.toThrow(
       /line 1: only the fake Codex has a shell/,

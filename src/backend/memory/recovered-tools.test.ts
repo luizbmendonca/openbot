@@ -447,6 +447,44 @@ describe("the time", () => {
     ]);
   });
 
+  it("is that of a message that names no turn: its key holds the id of the turn it opened", () => {
+    // As a delivered message is recorded, on a provider that dates nothing (Gemini, Grok).
+    const undated = (id: string) => turn(id, pair(`c-${id}`), { at: null });
+    const message = (id: string, at: number, more: Partial<RecordedEvent> = {}) =>
+      held(messageKey(id), null, "message", { origin: "import", provider: "gemini", at, ...more });
+    const said = [
+      message("d1", AT + 1_000),
+      message("d2", AT + 2_000),
+      // The key of a message only: an answer's says nothing of when its turn began.
+      held("ans:d3", null, "answer", { origin: "import", provider: "gemini", at: AT + 9_000 }),
+    ];
+    const context = { provider: "gemini", recorded: said };
+    expect(times(recover([undated("d1"), undated("d2")], context))).toEqual([
+      ["c-d1", 1_000, true],
+      ["c-d1", 1_000, true],
+      ["c-d2", 2_000, true],
+      ["c-d2", 2_000, true],
+    ]);
+    // Where the record lacks the message of every turn, nothing dates a tool.
+    expect(recover([undated("d3")], context)).toEqual([]);
+    // A live one tells that live capture saw the turn.
+    const seen = [said[0], message("d2", AT + 2_000, { origin: "live" })];
+    expect(keys(recover([undated("d1"), undated("d2")], { ...context, recorded: seen }))).toEqual(
+      both("d1", "c-d1"),
+    );
+    // On Codex a turn has another id than its message: a record with one gives what it gave.
+    const codex = [message("d1", AT + 1_000, { provider: "codex", origin: "live" })];
+    expect(recover([undated("t1")], { recorded: codex })).toEqual([]);
+    const dated = [turn("t1", [...pair("a", AT + 5), ...pair("b")])];
+    expect(recover(dated, { recorded: codex })).toEqual(recover(dated));
+    expect(times(recover(dated, { recorded: codex }))).toEqual([
+      ["a", 5, false],
+      ["a", 5, false],
+      ["b", 5, true],
+      ["b", 5, true],
+    ]);
+  });
+
   it("is none when no turn has one: nothing is invented", () => {
     expect(recover([turn("t1", pair("a"), { at: null })])).toEqual([]);
     expect(recover([turn("t1", pair("a", Number.NaN), { at: 0 })])).toEqual([]);

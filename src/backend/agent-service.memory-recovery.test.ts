@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationSnapshot } from "../shared/ipc";
 import type { AgentServiceOptions, MemoryRecoveryObservation } from "./agent-service";
 import { CodexAppServerClient } from "./app-server-client";
-import type { MemoryEvent } from "./memory";
+import { type MemoryEvent, MemoryStore } from "./memory";
+import { AgentMemory } from "./memory/agent-memory";
 import { messageKey } from "./memory/events";
 import { nativeToolCall, nativeToolResult } from "./memory/native-tools";
 import type { StoredToolsReading } from "./memory/recovered-tools";
@@ -155,8 +156,9 @@ async function claudeWithTools(
   read: (threadId: string, options: { current: boolean }) => Promise<StoredToolsReading>,
 ) {
   const fake = fakeClaudeRuntime(bench.root);
-  fake.onTurn = async (turnId) => {
-    const { client, threadId } = fake;
+  fake.onTurn = async (turnId, params) => {
+    const { client } = fake;
+    const { threadId } = params as { threadId: string };
     const item = { id: `${turnId}:assistant`, type: "agentMessage", text: "Visto." };
     client?.emit("notification", { method: "item/completed", params: { threadId, turnId, item } });
     client?.emit("notification", {
@@ -478,6 +480,292 @@ describe.sequential("AgentService: tool results from before the memory record", 
   });
 });
 
+/** As the service has it: how long the session of an adapter may take to be read. */
+const READ_LIMIT = 2 * 60_000;
+
+describe.sequential("AgentService: when a stored session is read, and when again", () => {
+  type Claude = Awaited<ReturnType<typeof claudeWithTools>>;
+
+  /** These agents talked on Claude, each once, and have no record of it. */
+  async function talkedOnClaude({ fake, provider, calls }: Claude, ...botIds: string[]) {
+    // Each agent has a session of its own.
+    fake.ownThreads = true;
+    const before = await start(provider);
+    for (const botId of botIds) {
+      await before.agent(botId);
+      await before.turn(botId, "Oi");
+    }
+    await before.agents.stop();
+    await forgetRecords();
+    recoveries = [];
+    calls.length = 0;
+  }
+
+  const states = () => recoveries.map(({ state }) => state);
+  const texts = async (botId: string) =>
+    recovered(await bench.record(botId)).map(({ text }) => text);
+
+  /** The conversation is read, which asks for what is left to recover, and that is over. */
+  async function askedAgain(bastion: Bastion, botId = "chief") {
+    await bastion.agents.readConversation(botId);
+    await bastion.agents.toolsRecovered();
+  }
+
+  /** Claude exits, and Bastion connects it again in the same run. */
+  async function claudeConnectsAgain({ fake }: Claude) {
+    const clients = fake.clients.length;
+    fake.client?.emit("exit", new Error("It crashed."));
+    await waitFor(() => fake.clients.length > clients);
+  }
+
+  const silent = () => vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+  it("keeps nothing of a reading during which a turn began, and reads again when it ended", async () => {
+    const reading = gate();
+    const turn = gate();
+    const claude = await claudeWithTools(async () => {
+      await reading.held;
+      return storedProtocol("old-claude");
+    });
+    await talkedOnClaude(claude, "chief");
+    const { fake, calls } = claude;
+    const play = fake.onTurn;
+    fake.onTurn = async (...given) => {
+      await turn.held;
+      await play?.(...given);
+    };
+    const bastion = await start(claude.provider);
+    await waitFor(() => calls.length === 1);
+    const { deliveries } = await bastion.agents.sendMessage({ botId: "chief", text: "E agora?" });
+    reading.release();
+    await bastion.agents.toolsRecovered();
+    expect(states()).toEqual(["later"]);
+    expect(await texts("chief")).toEqual([]);
+
+    turn.release();
+    await bastion.ended("chief", deliveries[0]?.id);
+    await waitFor(() => recoveries.length > 1);
+    expect(states()).toEqual(["later", "done"]);
+    expect(calls).toHaveLength(2);
+    expect(await texts("chief")).toContain("Protocolo 4410-CL");
+  });
+
+  it("recovers what is later than the first live entry of a memory with a clock of its own", async () => {
+    let old: StoredToolsReading | null = null;
+    const claude = await claudeWithTools(async () => old ?? { state: "later" });
+    await talkedOnClaude(claude, "chief");
+    // After every message of the old conversation, so that none of them says that it is old.
+    const usedAt = Date.now();
+    // Years behind the real date, on purpose: by this clock the tools were used after all of it.
+    const bastion = await start(claude.provider, { clock: () => Date.now() - 5 * 365 * DAY });
+    await bastion.turn("chief", "E agora?");
+    await bastion.agents.toolsRecovered();
+    const lived = (await bench.record("chief")).filter(({ origin }) => origin === "live");
+    expect(lived.length).toBeGreaterThan(0);
+    for (const { at } of lived) expect(at).toBeLessThan(usedAt - DAY);
+    expect(await texts("chief")).toEqual([]);
+
+    const reading = storedProtocol("old-claude");
+    if (reading.state !== "read") throw new Error("Nothing is stored.");
+    old = {
+      state: "read",
+      turns: reading.turns.map((turn) => ({
+        ...turn,
+        at: usedAt,
+        tools: turn.tools.map((tool) => ({ ...tool, at: usedAt })),
+      })),
+    };
+    await askedAgain(bastion);
+    expect(recoveries.at(-1)).toMatchObject({ state: "done", calls: 1, results: 1 });
+    expect(await texts("chief")).toContain("Protocolo 4410-CL");
+  });
+
+  it("tries a failed reading again when the provider connects again in the same run", async () => {
+    let fails = true;
+    const claude = await claudeWithTools(async () => {
+      if (fails) throw new Error("No.");
+      return storedProtocol("old-claude");
+    });
+    await talkedOnClaude(claude, "chief");
+    silent();
+    const bastion = await start(claude.provider);
+    await bastion.agents.toolsRecovered();
+    expect(states()).toEqual(["failed"]);
+    fails = false;
+    await claudeConnectsAgain(claude);
+    await waitFor(() => recoveries.length > 1);
+    expect(states()).toEqual(["failed", "done"]);
+    expect(claude.calls).toHaveLength(2);
+    expect(await texts("chief")).toContain("Protocolo 4410-CL");
+  });
+
+  it("tries a failed reading once, whatever turns follow it", async () => {
+    const claude = await claudeWithTools(async () => {
+      throw new Error("No.");
+    });
+    await talkedOnClaude(claude, "chief");
+    silent();
+    const bastion = await start(claude.provider);
+    await bastion.agents.toolsRecovered();
+    for (const text of ["Um", "Dois"]) {
+      await bastion.turn("chief", text);
+      await askedAgain(bastion);
+    }
+    expect(states()).toEqual(["failed"]);
+    expect(claude.calls).toHaveLength(1);
+  });
+
+  it("does not read an agent in guided creation, nor when that ends while the queue waits", async () => {
+    const reading = gate();
+    const claude = await claudeWithTools(async () => {
+      await reading.held;
+      return storedProtocol("old-claude");
+    });
+    await talkedOnClaude(claude, "chief", "scout");
+    const [chief, scout] = [await threadOf("chief"), await threadOf("scout")];
+    const path = join(bench.userData, "bots.json");
+    const saved = JSON.parse(await readFile(path, "utf8")) as { bots: Array<{ id: string }> };
+    const setup = { stage: "review", name: "Scout", purpose: "Protocols", proposal: "Help." };
+    const bots = saved.bots.map((bot) =>
+      bot.id === "scout"
+        ? { ...bot, setup: { ...setup, updatedAt: new Date().toISOString() } }
+        : bot,
+    );
+    await writeFile(path, JSON.stringify({ ...saved, bots }));
+
+    const bastion = await start(claude.provider);
+    expect(bastion.store.find("scout")?.setup).toMatchObject({ stage: "review" });
+    // The queue has reached the other agent, and what is asked for now would wait behind it.
+    await waitFor(() => claude.calls.length === 1);
+    await bastion.agents.confirmSetup({ botId: "scout", prompt: "Help." });
+    reading.release();
+    await bastion.agents.toolsRecovered();
+    expect(claude.calls.map(({ threadId }) => threadId)).toEqual([chief]);
+    expect(await texts("scout")).toEqual([]);
+
+    // Its creation is over: the next reading of its conversation asks.
+    await askedAgain(bastion, "scout");
+    expect(claude.calls.map(({ threadId }) => threadId)).toEqual([chief, scout]);
+    expect(await texts("scout")).toContain("Protocolo 4410-CL");
+  });
+
+  it("does not read a session that the agent lost while it waited", async () => {
+    const reading = gate();
+    const claude = await claudeWithTools(async () => {
+      await reading.held;
+      return storedProtocol("old-claude");
+    });
+    await talkedOnClaude(claude, "chief", "scout");
+    const threads = { chief: await threadOf("chief"), scout: await threadOf("scout") };
+    const bastion = await start(claude.provider);
+    await waitFor(() => claude.calls.length === 1);
+    const first = claude.calls[0]?.threadId;
+    const waiting = first === threads.chief ? "scout" : "chief";
+    expect(await bastion.agents.dropSession(waiting)).toBe(threads[waiting]);
+    reading.release();
+    await bastion.agents.toolsRecovered();
+    expect(claude.calls.map(({ threadId }) => threadId)).toEqual([first]);
+    expect(await texts(waiting)).toEqual([]);
+  });
+
+  /** An agent that left Claude for Codex before it had a record. */
+  async function leftClaude(claude: Claude) {
+    const codex = await bench.provider("codex");
+    await talkedOnClaude(claude, "chief");
+    const threadId = await threadOf("chief");
+    const moved = await start(claude.provider);
+    await moved.agents.updateBot({ botId: "chief", model: codex.model });
+    await moved.turn("chief", "Agora no Codex", { answer: "Aqui." }, codex);
+    await moved.agents.stop();
+    await forgetRecords();
+    recoveries = [];
+    claude.calls.length = 0;
+    return { codex, threadId };
+  }
+
+  const ofClaude = () =>
+    recoveries.filter(({ provider }) => provider === "claude").map(({ state }) => state);
+
+  it("tells the adapter that a session is an earlier one", async () => {
+    const claude = await claudeWithTools(async () => storedProtocol("old-claude"));
+    const { threadId } = await leftClaude(claude);
+    const bastion = await start(claude.provider);
+    await bastion.agents.toolsRecovered();
+    expect(claude.calls).toEqual([{ threadId, current: false }]);
+    expect(ofClaude()).toEqual(["done"]);
+    expect(await texts("chief")).toContain("Protocolo 4410-CL");
+  });
+
+  it("asks for an earlier session that cannot be read yet once per connection, not per turn", async () => {
+    const claude = await claudeWithTools(async () => ({ state: "later" }));
+    const { codex, threadId } = await leftClaude(claude);
+    const bastion = await start(claude.provider);
+    await bastion.agents.toolsRecovered();
+    expect(ofClaude()).toEqual(["later"]);
+    for (const text of ["Um", "Dois"]) {
+      await bastion.turn("chief", text, { answer: "Certo." }, codex);
+      await askedAgain(bastion);
+    }
+    expect(claude.calls).toEqual([{ threadId, current: false }]);
+
+    await claudeConnectsAgain(claude);
+    await waitFor(() => ofClaude().length > 1);
+    expect(claude.calls).toHaveLength(2);
+  });
+
+  it("gives up a reading that never ends after two minutes, and goes on to the next session", async () => {
+    const asked = gate();
+    let isOpen = false;
+    let hanging: string | null = null;
+    const claude = await claudeWithTools(async (threadId) => {
+      if (!isOpen) return { state: "later" };
+      if (hanging !== null) return storedProtocol("old-claude");
+      hanging = threadId;
+      // From here on, before the service sets the limit of this reading: only that is waited for.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      asked.release();
+      return new Promise<never>(() => undefined);
+    });
+    await talkedOnClaude(claude, "chief", "scout");
+    const chief = await threadOf("chief");
+    silent();
+    try {
+      const bastion = await start(claude.provider);
+      await bastion.agents.toolsRecovered();
+      isOpen = true;
+      recoveries = [];
+      claude.calls.length = 0;
+      await Promise.all(["chief", "scout"].map((botId) => bastion.agents.readConversation(botId)));
+      await asked.held;
+      await vi.advanceTimersByTimeAsync(READ_LIMIT - 1_000);
+      expect(claude.calls).toHaveLength(1);
+      expect(recoveries).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      vi.useRealTimers();
+      await waitFor(() => recoveries.length > 1);
+      await bastion.agents.toolsRecovered();
+      await bastion.agents.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+    const [hung, next] = hanging === chief ? ["chief", "scout"] : ["scout", "chief"];
+    expect(recoveries.map(({ botId, state }) => [botId, state])).toEqual([
+      [hung, "failed"],
+      [next, "done"],
+    ]);
+    expect(await texts(hung)).toEqual([]);
+    expect(await texts(next)).toContain("Protocolo 4410-CL");
+    // It counts as one of the three tries.
+    const store = new MemoryStore(bench.userData);
+    try {
+      const mark = await (await store.registro(hung)).getMeta(`tools_recovered:claude:${hanging}`);
+      expect(JSON.parse(String(mark))).toMatchObject({ state: "failed", tries: 1 });
+    } finally {
+      await store.close();
+    }
+  });
+});
+
 /**
  * The same with the other providers, each through its real adapter: from its stored session, or what
  * its agent replays, to the search of the agent's memory. Gemini and Grok are one adapter with two
@@ -703,6 +991,39 @@ describe.sequential("AgentService: old tool results through each provider's adap
       expect(failures(bastion)).toEqual([]);
     },
   );
+
+  it("does not take what an opening replayed when a message comes just before it is read", async () => {
+    const provider = await storing("gemini");
+    await oldAgentOn(provider);
+    const bastion = await start(provider);
+    await bastion.agents.toolsRecovered();
+    const readBefore = provider.stored.reads();
+    // The queue found no turn, and memory is about to read: here the next message comes.
+    const { recoverTools } = AgentMemory.prototype;
+    let isSent = false;
+    vi.spyOn(AgentMemory.prototype, "recoverTools").mockImplementation(function (
+      this: AgentMemory,
+      botId,
+      session,
+      read,
+    ) {
+      return recoverTools.call(this, botId, session, async () => {
+        if (!isSent) {
+          isSent = true;
+          await bastion.agents.sendMessage({ botId, text: "Mais uma" });
+        }
+        return read();
+      });
+    });
+    // This turn opens the session, which replays its tools once.
+    await bastion.turn("chief", "E agora?", { answer: "Agora sim." });
+    // Not read then, and all of it is still there when the turn of that message ended.
+    await waitFor(() => recoveries.length > 2);
+    expect(recoveries.map(({ state }) => state)).toEqual(["later", "later", "done"]);
+    expect(recoveries.at(-1)).toEqual(doneFor("gemini"));
+    expect(tools(await bench.record("chief"))).toEqual(oldTools("Shell"));
+    expect(provider.stored.reads()).toBe(readBefore + 1);
+  });
 
   it.each(UNDATED)(
     "answers a turn on Codex while an earlier session on $name is loaded",
