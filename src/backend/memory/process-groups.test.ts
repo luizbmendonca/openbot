@@ -270,13 +270,37 @@ describe("the jobs an answer shows", () => {
         [3, "not finished"],
       ],
       others: [18, 17, 16, 15, 14],
-      older: 6,
+      older: 4,
       corrections: [100, 101, 102, 103, 104, 105, 106, 107, 108],
     });
     const more = [...heads, ...[30, 31, 32].map((id) => head(id, id * DAY))];
     expect(select(more, 32).corrections).toEqual([
       102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
     ]);
+  });
+
+  it("count apart those not to follow past three, and give the corrections past ten", () => {
+    const pick = (heads: ProcessHead[]) => {
+      const group = groupOf(heads, 90);
+      const selection = group && selectJobs(group, 90, 1);
+      if (!selection) throw new Error("not in the group");
+      return { ...selection, corrections: selection.corrections.map(({ eventId }) => eventId) };
+    };
+    const jobs = (bad: number, corrected: number) => [
+      ...Array.from({ length: bad }, (_, index) =>
+        head(index + 1, index * DAY, { ended: "failed" }),
+      ),
+      ...Array.from({ length: corrected }, (_, index) =>
+        head(index + 20, (index + 20) * DAY, { label: said("corrected", 100 + index) }),
+      ),
+      head(90, 90 * DAY),
+    ];
+    expect(pick(jobs(3, 10))).toMatchObject({ avoidMore: 0, older: 5, correctionsLeft: [] });
+    const past = pick(jobs(5, 13));
+    expect(past).toMatchObject({ avoidMore: 2, older: 8, correctionsLeft: [100, 101, 102] });
+    expect(past.avoid).toHaveLength(3);
+    expect(past.others).toHaveLength(5);
+    expect(past.corrections).toEqual([103, 104, 105, 106, 107, 108, 109, 110, 111, 112]);
   });
 
   it("do not tell a sentence again that a shown job is corrected by", () => {

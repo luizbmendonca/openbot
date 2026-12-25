@@ -164,10 +164,14 @@ export interface ProcessSelection {
   avoid: Array<{ job: ProcessHead; reason: "not finished" | "refused by the person" }>;
   /** The newest of the good ones that are not shown, newest first, at most PROCESS_OPEN_OTHERS. */
   others: ProcessHead[];
-  /** How many jobs of the group are in none of the three. */
+  /** How many more should not be followed, past those in `avoid`. */
+  avoidMore: number;
+  /** How many more good ones are not shown, past those in `others`. */
   older: number;
   /** What she corrected in jobs that are not shown, oldest first: the newest of them. */
   corrections: ProcessCorrection[];
+  /** The entries of those left out of `corrections`, oldest first: all are older. */
+  correctionsLeft: number[];
 }
 
 /**
@@ -188,24 +192,27 @@ export function selectJobs(
     .slice(0, Math.max(0, most - 1));
   const shown = [asked, ...more].sort(byId);
   const hidden = newestFirst.filter((job) => !shown.includes(job));
-  const avoid = hidden
-    .filter((job) => !isGoodJob(job))
-    .slice(0, PROCESS_OPEN_AVOID)
-    .map((job) => ({
-      job,
-      reason:
-        job.ended === "finished" ? ("refused by the person" as const) : ("not finished" as const),
-    }));
-  const others = hidden.filter(isGoodJob).slice(0, PROCESS_OPEN_OTHERS);
+  const bad = hidden.filter((job) => !isGoodJob(job));
+  const good = hidden.filter(isGoodJob);
+  const avoid = bad.slice(0, PROCESS_OPEN_AVOID).map((job) => ({
+    job,
+    reason:
+      job.ended === "finished" ? ("refused by the person" as const) : ("not finished" as const),
+  }));
+  const others = good.slice(0, PROCESS_OPEN_OTHERS);
   // One sentence can be quoted for two jobs: it is told here only when neither of them is shown.
   const told = new Set(correctionsOf(shown).map(({ eventId }) => eventId));
+  const corrections = correctionsOf(hidden.toReversed()).filter(
+    ({ eventId }) => !told.has(eventId),
+  );
+  const left = Math.max(0, corrections.length - PROCESS_OPEN_CORRECTIONS);
   return {
     shown,
     avoid,
+    avoidMore: bad.length - avoid.length,
     others,
-    older: hidden.length - avoid.length - others.length,
-    corrections: correctionsOf(hidden.toReversed())
-      .filter(({ eventId }) => !told.has(eventId))
-      .slice(-PROCESS_OPEN_CORRECTIONS),
+    older: good.length - others.length,
+    corrections: corrections.slice(left),
+    correctionsLeft: corrections.slice(0, left).map(({ eventId }) => eventId),
   };
 }

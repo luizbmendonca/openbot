@@ -17,7 +17,6 @@ import {
   toolResultKey,
 } from "./events";
 import {
-  BASTION_MEMORY_DYNAMIC_TOOLS,
   BASTION_MEMORY_NAMESPACE,
   isMemoryToolCall,
   MEMORY_OUTPUT_MAX_CHARS,
@@ -27,6 +26,7 @@ import {
   type MemoryToolContext,
   type MemoryToolOutcome,
   type MemoryToolRegistro,
+  memoryDynamicTools,
   runMemoryTool,
 } from "./memory-tools";
 import {
@@ -248,7 +248,133 @@ async function conversation(botId = "ana"): Promise<Registro> {
 
 // --- Declarations --------------------------------------------------------------------------------
 
+/** The tools as they were before Bastion kept memories of jobs (`86a2c9f58`), word for word. */
+const BEFORE_JOBS = {
+  type: "namespace",
+  name: "bastion_memory",
+  description:
+    "Bastion's dated record of this agent's own conversation: every message, answer, tool call and tool result, including what is no longer in your context. Find entries with search (by words) or timeline (by period), then read one in full with open.",
+  tools: [
+    {
+      type: "function",
+      name: "search",
+      description:
+        "Search the dated record Bastion keeps of this conversation: every message, answer, tool call and tool result of this agent, including what is no longer in your context. Use it before saying you do not remember, or when something from earlier is missing: a number, a name, a decision, what a tool returned. It reads this agent's own conversation only; no argument reaches another agent's. Returns the best matches, most relevant first, one line each: #<id> [YYYY-MM-DD HH:mm Ddd] <who>: <excerpt>. <who> is person, agent (you), agent <name> (another agent), routine, research, tool <name> call, tool <name> result, or bastion (a session mark). Excerpts are cut short: call open with the id before you quote or rely on an entry. For what happened in a period rather than for a word, use timeline. If nothing is found, say so and do not guess.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description:
+              'Words to look for. Case and accents do not matter: licitacao finds Licitação. An entry must hold every word; when none does, entries with any of the words are returned and the result says so. Put an exact phrase in double quotes ("valor global") and end a word with * to match its beginning (licit*). Nothing else is syntax: AND, OR, NOT, -word and a:b are searched as plain words. A code with punctuation, such as 2026/001.234-5, is found as written.',
+          },
+          from: {
+            type: "string",
+            description:
+              "Only entries from this day or minute on, as YYYY-MM-DD or YYYY-MM-DDTHH:mm. Local time, in the time zone of the [Bastion clock] line, which every result also names.",
+          },
+          to: {
+            type: "string",
+            description:
+              "Only entries up to this day or minute, included, as YYYY-MM-DD or YYYY-MM-DDTHH:mm in the same local time. A day covers that whole day, a minute that whole minute.",
+          },
+          types: {
+            type: "array",
+            items: {
+              type: "string",
+              enum: ["person", "agent", "tool", "other"],
+            },
+            description:
+              "Only these kinds of entry: person (what the person wrote), agent (what you answered), tool (tool calls and their results), other (messages from other agents, routines and research results). Omit it for every kind.",
+          },
+          limit: {
+            type: "integer",
+            description: "How many matches to return: 8 when omitted, 20 at most.",
+          },
+        },
+        required: ["query"],
+        additionalProperties: false,
+      },
+    },
+    {
+      type: "function",
+      name: "open",
+      description:
+        "Read one entry of this agent's conversation record in full, with the entries just before and after it as one-line excerpts. Use it after search or timeline, which show excerpts only, before you quote or rely on an entry. The id is the number after # in a search or timeline line. A long entry comes in parts of 16000 characters: the last line of the result says how to get the next part.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: {
+            type: "integer",
+            description:
+              "The entry to read: the number after # in a search or timeline line (#123 is 123).",
+          },
+          before: {
+            type: "integer",
+            description:
+              "How many entries before it to list: 2 when omitted, 5 at most, 0 for none.",
+          },
+          after: {
+            type: "integer",
+            description:
+              "How many entries after it to list: 2 when omitted, 5 at most, 0 for none.",
+          },
+          offset: {
+            type: "integer",
+            description:
+              "Where to start reading the entry's text, in characters: 0 when omitted. To read on, pass the offset that the last line of the previous result gave.",
+          },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      },
+    },
+    {
+      type: "function",
+      name: "timeline",
+      description:
+        "List what happened in this agent's own conversation in a period, oldest first, one line per entry: #<id> [YYYY-MM-DD HH:mm Ddd] <who>: <excerpt>. <who> is person, agent (you), agent <name> (another agent), routine, research, tool <name> call, tool <name> result, or bastion (a session mark). Use it for questions about a day or a period (what was asked the day before yesterday, what happened on a date) rather than about a word. It also lists the session marks Bastion writes (context compaction, session started, resumed or replaced, provider switch), but only when types is omitted. The last line says how many entries remain and how to list them. Excerpts are cut short: read an entry in full with open.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          from: {
+            type: "string",
+            description:
+              "First day or minute of the period, as YYYY-MM-DD or YYYY-MM-DDTHH:mm. Local time, in the time zone of the [Bastion clock] line, which every result also names.",
+          },
+          to: {
+            type: "string",
+            description:
+              "Last day or minute of the period, included, as YYYY-MM-DD or YYYY-MM-DDTHH:mm in the same local time. A day covers that whole day, so for one day pass the same date as from. Omit it to list up to the newest entry.",
+          },
+          types: {
+            type: "array",
+            items: {
+              type: "string",
+              enum: ["person", "agent", "tool", "other"],
+            },
+            description:
+              "Only these kinds of entry: person (what the person wrote), agent (what you answered), tool (tool calls and their results), other (messages from other agents, routines and research results). Omit it for every kind. Session marks are listed only when types is omitted.",
+          },
+          limit: {
+            type: "integer",
+            description: "How many entries to list: 40 when omitted, 80 at most.",
+          },
+          after: {
+            type: "integer",
+            description:
+              "The id of the last entry already listed: the list goes on after it. Pass it with the same from and to when a result says that entries remain.",
+          },
+        },
+        required: ["from"],
+        additionalProperties: false,
+      },
+    },
+  ],
+};
+
 describe("declarations", () => {
+  const BASTION_MEMORY_DYNAMIC_TOOLS = memoryDynamicTools({ processes: true });
   const tools = BASTION_MEMORY_DYNAMIC_TOOLS.tools;
   const toolNamed = (name: string) => {
     const tool = tools.find((candidate) => candidate.name === name);
@@ -393,6 +519,21 @@ describe("declarations", () => {
     expect(z.fromJSONSchema(schema).safeParse({ id: -801 }).success).toBe(true);
   });
 
+  it("are those of before the jobs when no memories of them are kept, schemas included", () => {
+    const off = memoryDynamicTools({ processes: false });
+    expect(off).toEqual(BEFORE_JOBS);
+    expect(JSON.stringify(off)).toBe(JSON.stringify(BEFORE_JOBS));
+    // With them, the rest is the same: three texts say more.
+    const on = JSON.stringify(BASTION_MEMORY_DYNAMIC_TOOLS)
+      .replace(" It also lists jobs you did before that match: open one by its number.", "")
+      .replace(
+        " With the number of a job (negative, as in job -12) it returns how that job was done, with the latest ones like it.",
+        "",
+      )
+      .replace(", or the number of a job, minus sign included", "");
+    expect(on).toBe(JSON.stringify(BEFORE_JOBS));
+  });
+
   it("converts to the shape Claude's adapter builds its tools from", () => {
     const examples: Record<string, unknown> = {
       search: { query: "licitação", from: "2026-12-01", types: ["tool", "person"], limit: 5 },
@@ -500,9 +641,16 @@ describe("purity", () => {
         "src/backend/memory/clock.ts",
         "src/backend/memory/events.ts",
         "src/backend/memory/memory-tools.ts",
+        "src/backend/memory/notebook-block.ts",
+        "src/backend/memory/notebook.ts",
         "src/backend/memory/process-answers.ts",
+        "src/backend/memory/process-body.ts",
         "src/backend/memory/process-groups.ts",
+        "src/backend/memory/process-jobs.ts",
+        "src/backend/memory/resume-notice.ts",
+        "src/backend/memory/turn-head.ts",
         "src/backend/protocol.ts",
+        "src/shared/providers.ts",
       ],
       packages: [],
     });

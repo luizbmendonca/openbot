@@ -171,10 +171,10 @@ import {
 } from "./memory/history-import";
 import { memoryLookupMessage, memoryLookupTime } from "./memory/lookup-mark";
 import {
-  BASTION_MEMORY_DYNAMIC_TOOLS,
   BASTION_MEMORY_NAMESPACE,
   isMemoryToolCall,
   MEMORY_TOOL_UNAVAILABLE_TEXT,
+  memoryDynamicTools,
 } from "./memory/memory-tools";
 import type { BridgedTools } from "./memory/notebook-block";
 import {
@@ -364,8 +364,8 @@ const EXTERNAL_EFFECT_TOOLS = new Set([
 const TOOL_JOURNAL_LIMIT = 200;
 
 /** The namespaces Bastion serves to a Codex session that was started without them, and to no other. */
-const ROUTED_TOOLS = [BASTION_MEMORY_DYNAMIC_TOOLS, BASTION_NOTEBOOK_DYNAMIC_TOOLS] as const;
-type RoutedNamespace = (typeof ROUTED_TOOLS)[number]["name"];
+const ROUTED_NAMESPACES = [BASTION_MEMORY_NAMESPACE, BASTION_NOTEBOOK_NAMESPACE] as const;
+type RoutedNamespace = (typeof ROUTED_NAMESPACES)[number];
 const routeKey = (namespace: RoutedNamespace, threadId: string) => `${namespace} ${threadId}`;
 /**
  * How long Bastion waits to say that a session has no notebook, when Codex is still to say whether
@@ -804,6 +804,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #upkeep: MemoryUpkeep;
   /** Agents and standalone threads have the memory tools: false in mode `off`. */
   readonly #memorySearch: boolean;
+  /** Those tools, which tell of the agent's jobs only when memories of them are made. */
+  readonly #memoryDefinitions: ReturnType<typeof memoryDynamicTools>;
   /** After an interruption the agent's next turn starts with a notice of it. */
   readonly #resumeNotice: boolean;
   /** Agents and standalone threads have a notebook. */
@@ -961,6 +963,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#clockGiven = options.clock !== undefined;
     this.#timeZone = isTimeZone(options.timeZone) ? options.timeZone : systemTimeZone();
     const upkeep = this.#notebook && options.memory?.consolidator !== false;
+    const processes = this.#notebook && options.memory?.processes !== false;
+    this.#memoryDefinitions = memoryDynamicTools({ processes });
     this.#memory = new AgentMemory(new MemoryStore(store.userDataPath), {
       providerOf: (botId) => {
         const bot = this.#store.find(botId);
@@ -979,7 +983,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       notice: this.#resumeNotice,
       notebook: this.#notebook,
       upkeep,
-      processes: this.#notebook && options.memory?.processes !== false,
+      processes,
       onJobsBuilt: (botId, jobs) => this.#observeMemory?.({ kind: "jobs", botId, jobs }),
     });
     this.#upkeep = new MemoryUpkeep({
@@ -3090,7 +3094,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    */
   #memoryTools(): unknown[] {
     return [
-      ...(this.#memorySearch ? [BASTION_MEMORY_DYNAMIC_TOOLS] : []),
+      ...(this.#memorySearch ? [this.#memoryDefinitions] : []),
       ...(this.#notebook ? [BASTION_NOTEBOOK_DYNAMIC_TOOLS] : []),
     ];
   }
@@ -3677,7 +3681,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const { threadId } = bot;
     if (client.provider !== "codex" || !threadId) return null;
     const kept = this.#store.find(bot.id);
-    const lacking = ROUTED_TOOLS.filter(({ name }) =>
+    const lacking = [this.#memoryDefinitions, BASTION_NOTEBOOK_DYNAMIC_TOOLS].filter(({ name }) =>
       name === BASTION_MEMORY_NAMESPACE
         ? this.#memorySearch && !kept?.memoryToolThreads?.includes(threadId)
         : this.#notebook && !kept?.notebookToolThreads?.includes(threadId),
@@ -3814,20 +3818,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** The session is no longer any agent's: nothing of its routes stays. */
   #forgetMemoryRoutes(threadId: string): void {
     this.#closeMemoryRoutes(threadId);
-    for (const { name } of ROUTED_TOOLS) this.#memoryRoutesFailed.delete(routeKey(name, threadId));
+    for (const name of ROUTED_NAMESPACES) this.#memoryRoutesFailed.delete(routeKey(name, threadId));
   }
 
   /** The namespaces the session has a route for. */
   #routedNamespaces(threadId: string): RoutedNamespace[] {
-    return ROUTED_TOOLS.map(({ name }) => name).filter((name) =>
-      this.#memoryRoutes.has(routeKey(name, threadId)),
-    );
+    return ROUTED_NAMESPACES.filter((name) => this.#memoryRoutes.has(routeKey(name, threadId)));
   }
 
   /** Nothing answers on the session's routes any more. */
   #closeMemoryRoutes(threadId: string): void {
     this.#forgetNotebookWarning(threadId);
-    for (const { name } of ROUTED_TOOLS) {
+    for (const name of ROUTED_NAMESPACES) {
       const key = routeKey(name, threadId);
       void this.#memoryRoutes
         .get(key)
@@ -5442,10 +5444,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         return;
       }
       case "mcpServer/startupStatus/updated": {
-        const served = ROUTED_TOOLS.find(({ name }) => name === getString(params, "name"));
+        const served = ROUTED_NAMESPACES.find((name) => name === getString(params, "name"));
         if (threadId && botId && served) {
           // The session goes on without the tools of a server that Codex could not reach.
-          this.#memoryServerStatus(botId, threadId, served.name, getString(params, "status"));
+          this.#memoryServerStatus(botId, threadId, served, getString(params, "status"));
           return;
         }
         if (getString(params, "name") !== "computer-use") return;

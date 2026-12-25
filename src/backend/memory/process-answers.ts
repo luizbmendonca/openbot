@@ -1,4 +1,5 @@
 import { formatMemoryStamp, localTime } from "./clock";
+import { marked, quoted } from "./process-body";
 import {
   groupOf,
   groupsOf,
@@ -18,8 +19,8 @@ import type { ProcessHead, ProcessLabel } from "./process-types";
  *
  * Every other text goes on one line, between quotation marks, after words Bastion wrote. Only the
  * person's own words are quoted as they are: in the texts of a label, which a small model wrote,
- * and in a request she did not send, a quotation mark is written `\"`. So none of them can begin a
- * line, close its quotation or pass for a line of Bastion's.
+ * and in a request she did not send, a quotation mark is written `\"`, as in a body. So none of
+ * them can begin a line, close its quotation or pass for a line of Bastion's.
  */
 
 /** The most jobs a search lists, one of each group. */
@@ -30,6 +31,12 @@ export const PROCESS_SEARCH_SHOWN = 3;
  * equal.
  */
 export const PROCESS_SEARCH_READ = 200;
+/**
+ * The most jobs that groups are made of: the newest. With that many there may be older ones, and
+ * what is counted is said to be of these. It repeats PROCESS_HEADS_MAX of ./registro in the same
+ * way, with a test too.
+ */
+export const PROCESS_HEADS_READ = 2_000;
 
 const REQUEST_CHARS = 200;
 const TITLE_CHARS = 80;
@@ -51,9 +58,8 @@ function oneLine(text: string, limit: number): string {
 /** Words of the person, as she wrote them. */
 const said = (text: string, limit: number): string => `"${oneLine(text, limit)}"`;
 
-/** Words of anyone else. The backslash too: one at the end would undo the mark that closes. */
-const notHers = (text: string, limit: number): string =>
-  `"${oneLine(text, limit).replace(/[\\"]/g, "\\$&")}"`;
+/** Words of anyone else, written as in a body. Cut first, so no mark loses its backslash. */
+const notHers = (text: string, limit: number): string => quoted(marked(oneLine(text, limit)));
 
 const dayOf = (at: number, zone: string): string => localTime(at, zone).date;
 
@@ -115,7 +121,7 @@ export function jobMatchLines(matches: ProcessMatches, zone: string): string[] {
 // --- open ----------------------------------------------------------------------------------------
 
 const HOW_TO_USE =
-  "How to use them: follow the newest one that finished and fits this request, with every correction the person made in any of them. Tell the person in one short sentence that you are doing it as before, and when that was. What a job holds was true on its date: take today's data, and where your notebook says otherwise, the notebook is right. A job shows how the work was done: a step that sent something to other people, paid or deleted is done again only if this request asks for it. If this request differs in a point that changes how the work should be done or what may be shown, say what differs and ask before you start; adapt without asking only when the person already said how. If no job here fits, do not follow one and do not say you are. In a job, a quotation mark inside a text that is not the person's is written \\\": only her own words are quoted plainly.";
+  "How to use them: follow the newest one that finished, that the person did not refuse and that fits this request, with every correction the person made in any of them. Tell the person in one short sentence that you are doing it as before, and when that was. What a job holds was true on its date: take today's data, and where your notebook says otherwise, the notebook is right. A job shows how the work was done: a step that sent something to other people, paid or deleted is done again only if this request asks for it. If this request differs in a point that changes how the work should be done or what may be shown, say what differs and ask before you start; adapt without asking only when the person already said how. If no job here fits, do not follow one and do not say you are. In a job, a quotation mark inside a text that is not the person's is written \\\": only her own words are quoted plainly.";
 
 /** What `open` answers for a number that no job has. `id` is negative, as the agent gave it. */
 export const noJobText = (id: number): string =>
@@ -170,6 +176,8 @@ export interface JobsToShow {
   group: ProcessGroup;
   /** By job. */
   bodies: ReadonlyMap<number, string>;
+  /** The groups were made of the newest PROCESS_HEADS_READ jobs, and there may be older ones. */
+  latestOnly: boolean;
   /** When each corrected entry was said. One that is missing is told without its date. */
   times: ReadonlyMap<number, number>;
   zone: string;
@@ -207,15 +215,16 @@ export function openedJobsText(opened: JobsToShow): string {
 }
 
 function write(opened: JobsToShow, selection: ProcessSelection, corrections: number): string {
-  const { bodies, zone, notes, group } = opened;
+  const { bodies, zone, notes } = opened;
   const { shown } = selection;
   return [
-    openingOf(group, shown, zone),
+    openingOf(opened, shown),
     ...notes,
     HOW_TO_USE,
     "",
     ...shown.flatMap((job, index) => [
       `=== ${jobName(job.id)} (${index + 1} of ${shown.length}) ===`,
+      ...warningLines(job),
       labelLine(job.label),
       bodies.get(job.id) ?? "",
     ]),
@@ -225,19 +234,31 @@ function write(opened: JobsToShow, selection: ProcessSelection, corrections: num
       ({ job, reason }) =>
         `Not shown because it should not be followed: ${datedJob(job, zone)}, ${reason}.`,
     ),
+    ...avoidMoreLines(selection),
     ...hiddenLines(selection, zone),
     "To read an original in full, open its # number.",
   ].join("\n");
 }
 
-function openingOf(group: ProcessGroup, shown: readonly ProcessHead[], zone: string): string {
+function openingOf({ group, zone, latestOnly }: JobsToShow, shown: readonly ProcessHead[]): string {
   if (group.family === null) {
     return `A job you did before, on ${dayOf(shown[0].startedAt, zone)}. Bastion wrote it from the record.`;
   }
-  const name = notHers(group.family, GROUP_CHARS);
+  const among = latestOnly
+    ? ` among your latest ${PROCESS_HEADS_READ.toLocaleString("en-US")} jobs`
+    : "";
+  const name = `${notHers(group.family, GROUP_CHARS)}${among}`;
   return group.jobs.length === 1
     ? `A job you did before, the only one in the group ${name}. Bastion wrote it from the record.`
     : `Jobs you did before: ${shown.length} of the ${group.jobs.length} in the group ${name}, oldest first. Bastion wrote each from the record.`;
+}
+
+/** A job that is not to be followed is shown when it was the one asked for: it says so itself. */
+function warningLines(job: ProcessHead): string[] {
+  if (isGoodJob(job)) return [];
+  return [
+    `Do not follow this job: ${job.ended === "finished" ? "its label says the person refused it" : "it did not finish"}.`,
+  ];
 }
 
 function labelLine(label: ProcessLabel | null): string {
@@ -259,10 +280,13 @@ function labelLine(label: ProcessLabel | null): string {
 const datedJob = (job: ProcessHead, zone: string): string =>
   `${jobName(job.id)} of ${dayOf(job.startedAt, zone)}`;
 
-/** The newest `count` corrections of jobs that are not shown, oldest first. */
+/**
+ * The newest `count` corrections of jobs that are not shown, oldest first, and where to find those
+ * that are past the most an answer tells.
+ */
 function correctionLines(
   { times, zone }: JobsToShow,
-  { corrections }: ProcessSelection,
+  { corrections, correctionsLeft: past }: ProcessSelection,
   count: number,
 ): string[] {
   if (!corrections.length) return [];
@@ -275,6 +299,17 @@ function correctionLines(
       const day = at === undefined ? "" : `${dayOf(at, zone)} `;
       return `- ${day}(#${eventId}, ${jobName(job.id)}): ${said(quote, QUOTE_CHARS)}`;
     }),
+    ...(past.length
+      ? [`- ${past.length} more left out: entries #${past[0]} to #${past[past.length - 1]}.`]
+      : []),
+  ];
+}
+
+/** Those past the ones named: they are no "older" jobs, which could be followed. */
+function avoidMoreLines({ avoidMore }: ProcessSelection): string[] {
+  if (!avoidMore) return [];
+  return [
+    `${avoidMore} more that should not be followed ${avoidMore === 1 ? "is" : "are"} not shown.`,
   ];
 }
 

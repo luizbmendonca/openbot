@@ -7,8 +7,13 @@ import { INSTRUCTIONS_UPDATED_ITEM_TYPE } from "../shared/ipc";
 import type { ExtraTools } from "./agent-service";
 import { MEMORY_UNAVAILABLE_CODE, MEMORY_UNAVAILABLE_TEXT } from "./memory/agent-memory";
 import { formatMemoryStamp, localTime } from "./memory/clock";
-import { MEMORY_OUTPUT_MAX_CHARS, MEMORY_TOOL_UNAVAILABLE_TEXT } from "./memory/memory-tools";
-import { waitFor } from "./testing/agent-service-fakes";
+import {
+  BASTION_MEMORY_NAMESPACE,
+  MEMORY_OUTPUT_MAX_CHARS,
+  MEMORY_TOOL_UNAVAILABLE_TEXT,
+  memoryDynamicTools,
+} from "./memory/memory-tools";
+import { protocolMessages, waitFor } from "./testing/agent-service-fakes";
 import {
   attachHelpers,
   type Bastion,
@@ -509,6 +514,61 @@ describe.sequential("AgentService memory tools", () => {
     expect((await provider.sessions())[0]?.instructions).not.toContain("bastion_memory");
     expect((await provider.turnTexts())[0]).not.toContain("[Bastion clock]");
   });
+
+  // Memories of jobs are kept only with a notebook: without one the tools say nothing of them.
+  it.each([
+    [{}, true],
+    [{ processes: false }, false],
+    [{ notebook: false }, false],
+  ])(
+    "tells of the jobs in the tools it hands over as the options say: %j (Codex)",
+    async (memory, processes) => {
+      const provider = await bench.provider("codex");
+      // One session older than the tools, which gets them over the bridge, and one that starts now.
+      const before = await bench.start(provider, { ...fixed, memory: { mode: "off" } });
+      await before.agent("chief");
+      await before.turn("chief", "Good morning");
+      await before.agents.stop();
+      const bastion = await bench.start(provider, { ...fixed, memory });
+      await bastion.turn("chief", "Good afternoon", { calls: [] });
+      await bastion.agent("sales");
+      await bastion.turn("sales", "Good evening");
+
+      const expected = JSON.parse(JSON.stringify(memoryDynamicTools({ processes })));
+      const requests = await protocolMessages(process.env.OPENBOT_FAKE_CODEX_LOG as string);
+      const paramsOf = (method: string) =>
+        requests.filter((request) => request.method === method).at(-1)?.params as {
+          dynamicTools?: Array<{ name: string }>;
+          config?: {
+            mcp_servers?: Record<string, { url: string; http_headers: Record<string, string> }>;
+          };
+        };
+      expect(
+        paramsOf("thread/start").dynamicTools?.find(
+          ({ name }) => name === BASTION_MEMORY_NAMESPACE,
+        ),
+      ).toEqual(expected);
+
+      const server = paramsOf("thread/resume").config?.mcp_servers?.[BASTION_MEMORY_NAMESPACE];
+      if (!server) throw new Error("No bridge.");
+      const listed = await fetch(server.url, {
+        method: "POST",
+        headers: { ...server.http_headers, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      const { result } = (await listed.json()) as {
+        result: { tools: Array<{ name: string; description: string; inputSchema: unknown }> };
+      };
+      expect(
+        result.tools.map(({ name, description, inputSchema }) => ({
+          type: "function",
+          name,
+          description,
+          inputSchema,
+        })),
+      ).toEqual(expected.tools);
+    },
+  );
 
   it("shows the line while a turn is still running, and refuses to invent one for others (Codex)", async () => {
     const provider = await bench.provider("codex");
