@@ -75,19 +75,24 @@ Each agent and each standalone thread also has a small notebook of decisions, fa
 ### Jobs the agent did
 
 When an agent ends a job of two or more steps, OpenBot writes a short memory of how it was done, on your
-computer and without a model. It holds what you or another asked, the steps with the start of what each
-tool was given and returned, the errors, the end result, and what you said just before and in the four days
-after it. What does not fit in 4,500 characters is cut or only counted, such as the middle steps of a long
-job; of what you said after it, only the first messages are there.
+computer and without a model. It holds who asked and what, the request of the job just before it, the steps
+with the start of what each tool was given and returned, the errors, the end result, what you said just
+before it, while it was being done and in the four days after it, with the agent's answers, and the dates
+and the provider. It also holds what other agents and research runs sent while it was being done, and what
+the agent then did with what you said after it. What does not fit in 4,500 characters is cut or only
+counted, such as the middle steps of a long job; of what you said after it, only the first messages are
+there.
 
 - It is in the same file as the record, so what is said above about backups, copies and encryption holds
   for it too. It is made of text the record already has: a password that a tool printed can be in it.
   Deleting the agent or the thread removes it.
 - The app has no list of these memories yet, and one of them cannot be deleted by itself. If one is wrong,
   tell the agent.
-- They go to the agent's provider as part of its turns. A list of the jobs, with the start of what was asked
-  or a group name, the dates and how often you corrected them, goes with the notebook. A whole memory goes
-  when the agent opens it, up to three at a time, also after a switch to another provider.
+- They go to the agent's provider as part of its turns. A list of the jobs goes with the notebook: the start
+  of what was asked or a group name, who asked when it was not you, the dates, how often it was done and how
+  often you corrected it, and whether it was not finished or you refused it. A whole memory goes when the
+  agent opens it, up to three at a time, with its name and group and with your corrections from other jobs
+  of that group, also after a switch to another provider.
 - OpenBot makes them for jobs done since the update that brought them.
 
 ### Resume notice
@@ -151,12 +156,13 @@ small one, in a request of its own, outside the conversation. **It is on by defa
 
 **When.** After you wrote something new and nothing was recorded for the agent for five minutes, with no
 work under way or waiting for it. If a message comes for the agent during a request, OpenBot cuts the
-request off and takes no notes from it; the same excerpts can be sent again later. A request that fails is
-tried again too, and after three failures OpenBot leaves those excerpts out.
+request off and takes no notes from it and names no jobs; the same excerpts can be sent again later. A
+request for notes that fails is tried again too, and after three failures OpenBot leaves those excerpts out.
 
 Jobs are sent when an hour passed since the last word on them, or when three wait. That needs the same five
-quiet minutes, but nothing new from you: a job that a routine or another agent asked for is sent too. When
-you say something new after a job, it can be sent again.
+quiet minutes, but nothing new from you: a job that a routine or another agent asked for is sent too. A job
+can be sent more than once: up to three times until a name for it can be used, up to three more after you
+say something new, and again when a request was cut off.
 
 **What is sent.** Your messages, the agent's answers, what other agents, routines and research sent it, and
 the agent's tool calls with their results. A message is cut at 8,000 characters and anything else at 2,000,
@@ -164,11 +170,13 @@ with about 24,000 in one request; the rest waits for another one. The notes in f
 later go with them, as many as fit in 6,000 characters. Tool calls and results recorded under another
 provider are left out, but the text of a note made from one still goes.
 
-For the jobs, in a request of its own: what was asked, the name of each tool with the start of what it was
-given, up to 100 characters, for the first 15 steps, the start of the agent's answer, what you said before
-and after it, and the group names in use. What the tools returned is not sent in this request, only whether
-a step failed; the agent's answer can repeat some of it. Part of it may have been sent already for the
-notes.
+For the jobs, in a request of its own: who asked and what, how the job ended, the name of each tool with the
+start of what it was given, up to 100 characters, for the first 15 steps, and how many more there were, the
+start of the agent's answer, what you said before it and, once it had ended, after it, and the group names
+in use. Both kinds of request also carry your local date, time and time zone. For a job, the names of files
+you attached can be in what was asked and in what you said before it, but are left out of what you said
+after it. What the tools returned is not sent in this request, only whether a step failed; the agent's
+answer can repeat some of it. Part of it may have been sent already for the notes.
 
 **OpenBot does not remove private text from the excerpts**: a password you typed in a message, or one that a
 tool was given, can be in them.
@@ -193,7 +201,8 @@ model can reach** and **What your own hooks and telemetry get**.
 
 When Gemini or Grok lists no such model, OpenBot uses the agent's own, which may cost more. With Codex and
 Claude it always asks for the model above: if your account does not have it, upkeep makes no notes and names
-no jobs. The excerpts are still sent, up to three times, before OpenBot leaves them out.
+no jobs. The excerpts are still sent, up to three times for the notes and, for a job, as many times again as
+said above, before OpenBot leaves them out.
 
 **What the model can reach.** OpenBot sends the excerpts to the provider only, but the request runs in the
 provider's program on your computer, with your own settings for it. With Codex, OpenBot turns off your

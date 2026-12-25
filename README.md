@@ -27,10 +27,10 @@ messaging in one desktop app.
 - A persistent embedded browser that agents can open, inspect, and control.
 - Optional Computer Use integration for macOS through a locally installed Codex plugin.
 - Agent memory on your computer: a searchable record of each conversation, a notebook of decisions,
-  facts and commitments, and a notice that tells the agent where it was after an interruption. While an
-  agent is idle, memory upkeep can add notes to its notebook, usually with a small model of the agent's own
-  provider. It is on by default, has a daily limit, and can be turned off. See
-  [Privacy](PRIVACY.md#agent-memory).
+  facts and commitments, a short memory of how each job of several steps was done, and a notice that
+  tells the agent where it was after an interruption. While an agent is idle, memory upkeep can add
+  notes to its notebook and name those jobs, usually with a small model of the agent's own provider. It
+  is on by default, has a daily limit, and can be turned off. See [Privacy](PRIVACY.md#agent-memory).
 - Per-agent model, reasoning, profile, notification, browser, and panel state.
 - Complete local backup and restore from the account menu.
 - No OpenBot cloud backend, account system, telemetry service, or copied CLI credentials.
@@ -178,8 +178,8 @@ SolidJS renderer
 - `~/OpenBot/Downloads` — embedded-browser downloads.
 - Electron `userData` (`~/Library/Application Support/OpenBot`) — bot metadata, queues, drafts,
   routines, workflows, research, email sends, attachment indexes, and agent memory: a record of each
-  conversation with the agent's notebook, and the settings and daily use of memory upkeep. See
-  [docs/PROFILE.md](docs/PROFILE.md).
+  conversation with the agent's notebook and its memories of jobs, and the settings and daily use of
+  memory upkeep. See [docs/PROFILE.md](docs/PROFILE.md).
 - `~/.codex` — login and thread history managed exclusively by Codex CLI.
 - `~/.claude` — login and session history managed exclusively by Claude CLI.
 
