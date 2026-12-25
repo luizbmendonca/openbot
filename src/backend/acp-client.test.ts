@@ -15,12 +15,24 @@ import {
   unwrapJsonMessage,
 } from "./acp-client";
 import { LoopbackMcpBridge } from "./acp-mcp-bridge";
+import { OPENBOT_BROWSER_NAMESPACE } from "./browser-tools";
+import { BASTION_CONNECTIONS_NAMESPACE } from "./connections/connections-service";
+import { BASTION_SETUP_NAMESPACE } from "./connections/setup-session";
 import { GEMINI_ACP_PROFILE } from "./gemini-agent";
 import { GROK_ACP_PROFILE } from "./grok-agent";
+import { BASTION_MEMORY_NAMESPACE } from "./memory/memory-tools";
+import { BASTION_NOTEBOOK_NAMESPACE } from "./memory/notebook-tools";
+import {
+  recoveredEvents,
+  type StoredToolsReading,
+  type StoredTurn,
+} from "./memory/recovered-tools";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
+import { OPENBOT_RESEARCH_NAMESPACE } from "./research-bridge";
 import {
   contextUse,
   FakeAcpAgent,
+  type FakeSession,
   textChunk,
   toolCallChanged,
   toolCallStarted,
@@ -2041,6 +2053,432 @@ describe("AcpAgentClient native tools", () => {
       { id: "turn-1:assistant", type: "agentMessage", text: "Fine." },
     ]);
     expect(completion(h, "turn-1")?.params).toMatchObject({ turn: { status: "completed" } });
+  });
+});
+
+describe("AcpAgentClient stored tools", () => {
+  const LS = "run_shell_command-1765700000000-1";
+  const EARLIER = { current: false };
+  const CURRENT = { current: true };
+
+  /** An agent that has a session from before this process, with this history. */
+  function agentWith(history: FakeSession["history"]) {
+    const agent = new FakeAcpAgent();
+    agent.sessions.set("old", {
+      id: "old",
+      cwd: root,
+      mcpServers: [],
+      systemPrompt: null,
+      history,
+      model: "auto",
+    });
+    return agent;
+  }
+
+  const small = () =>
+    agentWith([
+      userChunk("List the files"),
+      toolCallStarted(LS, { title: "ls", kind: "execute", rawInput: { command: "ls" } }),
+      toolCallChanged(LS, { status: "completed", content: [toolCallText("file-a")] }),
+      textChunk("One file."),
+      userChunk("Thanks"),
+      textChunk("You are welcome."),
+    ]);
+
+  const SMALL: StoredTurn[] = [
+    {
+      turnId: "old:turn:0",
+      at: null,
+      running: false,
+      tools: [
+        {
+          item: {
+            type: "toolCall",
+            id: LS,
+            name: "ls",
+            nameIsTitle: true,
+            input: { command: "ls" },
+            kind: "execute",
+          },
+          at: null,
+        },
+        {
+          item: {
+            type: "toolResult",
+            id: `${LS}:result`,
+            callId: LS,
+            name: "ls",
+            output: "file-a",
+            isError: false,
+          },
+          at: null,
+        },
+      ],
+    },
+    { turnId: "old:turn:1", at: null, running: false, tools: [] },
+  ];
+
+  function turnsOf(reading: StoredToolsReading): StoredTurn[] {
+    if (reading.state !== "read") throw new Error(`Not read: ${reading.state}`);
+    return reading.turns;
+  }
+
+  const methods = (agent: FakeAcpAgent) => agent.requests.map((request) => request.method);
+
+  it("reads an earlier session without tools, a config, a prompt or a word to anyone", async () => {
+    const agent = small();
+    const h = await harness({ agent });
+    const models = await h.client.request("model/list", {});
+    await expect(h.client.readStoredTools("old", EARLIER)).resolves.toEqual({
+      state: "read",
+      turns: SMALL,
+    });
+    expect(methods(agent)).toEqual(["initialize", "session/load"]);
+    expect(agent.requests.at(-1)?.params).toEqual({
+      sessionId: "old",
+      cwd: homedir(),
+      mcpServers: [],
+    });
+    expect(h.notifications).toEqual([]);
+    expect(h.requests).toEqual([]);
+    expect(await h.client.request("model/list", {})).toEqual(models);
+    // It left no open thread behind: a read of the conversation loads it as it always did.
+    await h.client.request("thread/read", { threadId: "old" });
+    expect(methods(agent).filter((method) => method === "session/load")).toHaveLength(2);
+  });
+
+  it("gives of the current session only what an opening replayed, once", async () => {
+    const agent = small();
+    const h = await harness({ agent });
+    await expect(h.client.readStoredTools("old", CURRENT)).resolves.toEqual({ state: "later" });
+    expect(methods(agent)).toEqual(["initialize"]);
+
+    await h.client.request("thread/resume", { threadId: "old", ...startParams() });
+    await expect(h.client.readStoredTools("old", CURRENT)).resolves.toEqual({
+      state: "read",
+      turns: SMALL,
+    });
+    await expect(h.client.readStoredTools("old", CURRENT)).resolves.toEqual({ state: "later" });
+    // Nor is an open session loaded again as an earlier one: it would lose its tools.
+    await expect(h.client.readStoredTools("old", EARLIER)).resolves.toEqual({ state: "later" });
+    expect(methods(agent).filter((method) => method === "session/load")).toHaveLength(1);
+  });
+
+  it("leaves the conversation on screen as it is without the tools", async () => {
+    const agent = small();
+    const h = await harness({ agent });
+    const read = await h.client.request("thread/read", { threadId: "old" });
+    expect(read).toEqual({
+      thread: {
+        id: "old",
+        turns: [
+          ["old:turn:0", "List the files", "One file."],
+          ["old:turn:1", "Thanks", "You are welcome."],
+        ].map(([id, asked, answered]) => ({
+          id,
+          status: "completed",
+          items: [
+            { id, type: "userMessage", clientId: null, content: [{ type: "text", text: asked }] },
+            { id: `${id}:assistant`, type: "agentMessage", text: answered },
+          ],
+        })),
+      },
+    });
+    // The reading was an opening too, and gives its tools.
+    expect(turnsOf(await h.client.readStoredTools("old", CURRENT))).toEqual(SMALL);
+    expect(await h.client.request("thread/read", { threadId: "old" })).toEqual(read);
+  });
+
+  it("lets go of what nobody read after ten minutes", async () => {
+    const h = await harness({ agent: small() });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await h.client.request("thread/read", { threadId: "old" });
+      vi.advanceTimersByTime(10 * 60_000 - 1);
+      expect((await h.client.readStoredTools("old", CURRENT)).state).toBe("read");
+      await h.client.request("thread/resume", { threadId: "old", ...startParams() });
+      vi.advanceTimersByTime(10 * 60_000);
+      expect(await h.client.readStoredTools("old", CURRENT)).toEqual({ state: "later" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives nothing of a thread that was forgotten, nor of a step's session", async () => {
+    const h = await harness({ agent: small() });
+    await h.client.request("thread/read", { threadId: "old" });
+    await h.client.forgetThread("old");
+    await expect(h.client.readStoredTools("old", CURRENT)).resolves.toEqual({ state: "later" });
+    await h.client.request("thread/resume", {
+      threadId: "old",
+      ...startParams({ toolProfile: "workflow-step" }),
+    });
+    await expect(h.client.readStoredTools("old", CURRENT)).resolves.toEqual({ state: "later" });
+  });
+
+  it("answers later for an agent that replays nothing", async () => {
+    const agent = small();
+    agent.initialize = {
+      agentCapabilities: { loadSession: false, sessionCapabilities: { resume: {} } },
+    };
+    const h = await harness({ agent });
+    await expect(h.client.readStoredTools("old", EARLIER)).resolves.toEqual({ state: "later" });
+    await h.client.request("thread/resume", { threadId: "old", ...startParams() });
+    await expect(h.client.readStoredTools("old", CURRENT)).resolves.toEqual({ state: "later" });
+    expect(methods(agent)).toContain("session/resume");
+    expect(methods(agent)).not.toContain("session/load");
+
+    const silent = await harness({ agent: agentWith([]) });
+    await expect(silent.client.readStoredTools("old", EARLIER)).resolves.toEqual({
+      state: "later",
+    });
+    await silent.client.stop();
+    await expect(silent.client.readStoredTools("old", EARLIER)).resolves.toEqual({
+      state: "later",
+    });
+  });
+
+  it("tells a session that is gone from an error, and reports neither to the person", async () => {
+    const agent = new FakeAcpAgent();
+    const h = await harness({ agent });
+    await expect(h.client.readStoredTools("old", EARLIER)).resolves.toEqual({ state: "gone" });
+    agent.missingSession = { code: -32000, message: "Authentication required" };
+    await expect(h.client.readStoredTools("old", EARLIER)).rejects.toThrow(
+      "Authentication required",
+    );
+    expect(h.notifications).toEqual([]);
+    // Nothing is left under way that an opening would wait for.
+    agent.sessions.set("old", small().sessions.get("old") as FakeSession);
+    expect(turnsOf(await h.client.readStoredTools("old", EARLIER))).toEqual(SMALL);
+  });
+
+  it("names each turn as live capture does, and keeps a call the turn cut off without a result", async () => {
+    const agent = new FakeAcpAgent();
+    const first = await harness({ agent });
+    agent.onPrompt = async (context) => {
+      await context.update(toolCallStarted(LS, { title: "sleep 600", kind: "execute" }));
+      await context.update(
+        toolCallStarted("read_file-2", { title: "Read a.md", kind: "read", status: "pending" }),
+      );
+      if (!context.text.endsWith("One")) return "end_turn";
+      await context.cancelled;
+      return "cancelled";
+    };
+    const threadId = await startThread(first);
+    await first.client.request("turn/start", turnStart(threadId, "One", "delivery-1"));
+    await waitFor(() => toolItems(first).length === 1);
+    await first.client.request("turn/interrupt", { threadId, turnId: "delivery-1" });
+    await waitFor(() => Boolean(completion(first, "delivery-1")));
+    // The agent gives the same ids again in its next turn.
+    await first.client.request("turn/start", turnStart(threadId, "Two", "delivery-2"));
+    await waitFor(() => Boolean(completion(first, "delivery-2")));
+    const live = completedItems(first).filter(({ item }) => item.type === "toolCall");
+    expect(live).toHaveLength(4);
+    await first.client.stop();
+
+    const second = await harness({ agent });
+    const turns = turnsOf(await second.client.readStoredTools(threadId, EARLIER));
+    expect(turns.map(({ turnId }) => turnId)).toEqual(["delivery-1", "delivery-2"]);
+    expect(
+      turns.flatMap(({ turnId, tools }) => tools.map(({ item }) => ({ threadId, turnId, item }))),
+    ).toEqual(live);
+    expect(agent.requests.at(-1)).toMatchObject({ method: "session/load", params: { cwd: root } });
+  });
+
+  it("keeps a late end with the call it belongs to, and no update that does not say what ran", async () => {
+    const h = await harness({
+      agent: agentWith([
+        toolCallStarted("before", { title: "No turn yet" }),
+        userChunk("Start"),
+        toolCallStarted(LS, { title: "sleep 600", kind: "execute" }),
+        toolCallChanged("unknown", { status: "completed", content: [toolCallText("orphan")] }),
+        { sessionUpdate: "tool_call_update", toolCallId: 7 } as never,
+        userChunk("Next"),
+        toolCallChanged(LS, { status: "failed", content: [toolCallText("killed")] }),
+        toolCallChanged(LS, { status: "completed", content: [toolCallText("again")] }),
+      ]),
+    });
+    const [first, second] = turnsOf(await h.client.readStoredTools("old", EARLIER));
+    expect(first.tools.map(({ item }) => item)).toMatchObject([
+      { type: "toolCall", id: LS },
+      { type: "toolResult", callId: LS, output: "killed", isError: true },
+    ]);
+    expect(second.tools).toEqual([]);
+  });
+
+  it("keeps a placeholder of an image and a long output whole", async () => {
+    const data = Buffer.alloc(3_000, 7).toString("base64");
+    const long = "x".repeat(300_000);
+    const h = await harness({
+      agent: agentWith([
+        userChunk("Look"),
+        toolCallStarted("shot", {
+          title: "screenshot",
+          status: "completed",
+          content: [{ type: "content", content: { type: "image", mimeType: "image/png", data } }],
+        }),
+        toolCallStarted("cat", {
+          title: "cat",
+          status: "completed",
+          content: [toolCallText(long)],
+        }),
+      ]),
+    });
+    const [{ tools }] = turnsOf(await h.client.readStoredTools("old", EARLIER));
+    const outputs = tools.flatMap(({ item }) => (item.type === "toolResult" ? [item.output] : []));
+    expect(outputs[0]).toMatch(/image/);
+    expect(outputs[0]).not.toContain(data.slice(0, 50));
+    expect(outputs[1]).toBe(long);
+  });
+
+  it("names Bastion's own tools in every form an agent gives them, and no other tool", async () => {
+    const ask = { namespace: null, tool: "ask_user" };
+    const send = { namespace: "openbot", tool: "send_message" };
+    const cases = [
+      ["mcp_bastion_openbot__send_message-1765700000000-1", { title: "{}", kind: "other" }, send],
+      ["mcp_bastion-app_openbot__send_message-1765700000000-2", { title: "{}" }, send],
+      ["mcp_bastion-app-2_ask_user-1765700000000-3", { title: "Which one?" }, ask],
+      ["c4", { title: "bastion__openbot__send_message" }, send],
+      ["c5", { title: "openbot__send_message (bastion MCP Server)" }, send],
+      ["c6", { title: "ask_user (bastion-app MCP Server)", kind: "other" }, ask],
+      ["c7", { name: "mcp__bastion__ask_user", title: "Which one?" }, ask],
+      ["c8", { title: "ask_user: which one?" }, ask],
+      ...[
+        OPENBOT_BROWSER_NAMESPACE,
+        OPENBOT_RESEARCH_NAMESPACE,
+        BASTION_CONNECTIONS_NAMESPACE,
+        BASTION_MEMORY_NAMESPACE,
+        BASTION_NOTEBOOK_NAMESPACE,
+        BASTION_SETUP_NAMESPACE,
+      ].map(
+        (namespace) =>
+          [
+            `mcp_bastion_${namespace}__do_it-1-1`,
+            { title: "{}" },
+            { namespace, tool: "do_it" },
+          ] as const,
+      ),
+      ["mcp_helpdesk_ask_user-1765700000000-5", { title: "{}", kind: "other" }, undefined],
+      ["c10", { title: "grep -rn openbot__send_message src", kind: "execute" }, undefined],
+      ["c11", { title: "openbot__send_message.md", kind: "read" }, undefined],
+      ["c12", { title: "lookup (bastion MCP Server)" }, undefined],
+      ["c13", { name: "mcp_bastion_tools_lookup", title: "openbot__send_message" }, undefined],
+    ] as const;
+    for (const profile of [PROFILE, { ...PROFILE, mcpToolName: GROK_ACP_PROFILE.mcpToolName }]) {
+      const h = await harness({
+        profile,
+        agent: agentWith([
+          userChunk("Go"),
+          ...cases.flatMap(([id, fields]) => [
+            toolCallStarted(id, { ...fields, status: "pending" }),
+            toolCallChanged(id, { status: "completed", content: [toolCallText("ok")] }),
+          ]),
+        ]),
+      });
+      const [{ tools }] = turnsOf(await h.client.readStoredTools("old", EARLIER));
+      const geminiOnly = /^mcp_bastion(?:-app(?:-2)?)?_/;
+      for (const [id, , own] of cases) {
+        // Grok never writes Gemini's prefix.
+        if (profile !== PROFILE && geminiOnly.test(id)) continue;
+        const both = tools.filter(({ item }) => item.id === id || item.id === `${id}:result`);
+        expect(both.map((tool) => [id, tool.own])).toEqual([
+          [id, own],
+          [id, own],
+        ]);
+      }
+    }
+  });
+
+  it("never lets an answer that may be secret into the record, however late the tool is named", async () => {
+    const h = await harness({
+      agent: agentWith([
+        userChunk("Go"),
+        toolCallStarted("mcp_bastion_ask_user-1-1", { title: "Your password?" }),
+        toolCallChanged("mcp_bastion_ask_user-1-1", {
+          status: "completed",
+          content: [toolCallText("hunter2")],
+        }),
+        toolCallStarted("c2", { title: "Asking" }),
+        toolCallChanged("c2", {
+          name: "bastion__ask_user",
+          status: "completed",
+          content: [toolCallText("hunter3")],
+        }),
+        toolCallStarted("c3", { title: "bastion_memory__search", status: "completed" }),
+        toolCallStarted("c4", { title: "ls", kind: "execute", status: "completed" }),
+      ]),
+    });
+    const events = recoveredEvents(turnsOf(await h.client.readStoredTools("old", EARLIER)), {
+      provider: "gemini",
+      recorded: [
+        { key: "m", kind: "message", at: 1_000, turnId: "old:turn:0", origin: "import" } as never,
+      ],
+      now: 5_000,
+      firstLiveAt: null,
+    });
+    expect(events.map(({ tool, kind }) => [tool, kind])).toEqual([
+      ["ask_user", "tool_call"],
+      ["ask_user", "tool_result"],
+      ["ask_user", "tool_call"],
+      ["ask_user", "tool_result"],
+      ["ls", "tool_call"],
+      ["ls", "tool_result"],
+    ]);
+    expect(events.filter(({ text }) => text === "[secret]")).toHaveLength(2);
+    expect(JSON.stringify(events)).not.toMatch(/hunter/);
+    expect(events.every(({ at, meta }) => at === 1_000 && meta?.approximateTime)).toBe(true);
+  });
+
+  it("lets the person go back to a session while it is read, each opening on its own", async () => {
+    const agent = small();
+    // What the agent says can be held on its way.
+    let held: Promise<void> | null = null;
+    const connect = agent.transport.bind(agent);
+    agent.transport = () => {
+      const transport = connect();
+      const gate = new TransformStream<Uint8Array, Uint8Array>({
+        transform: async (chunk, controller) => {
+          await held;
+          controller.enqueue(chunk);
+        },
+      });
+      return { ...transport, readable: transport.readable.pipeThrough(gate) };
+    };
+    const h = await harness({ agent });
+    const loads = () => agent.requests.filter((request) => request.method === "session/load");
+    let release: () => void = () => undefined;
+    held = new Promise((resolve) => {
+      release = resolve;
+    });
+    const reading = h.client.readStoredTools("old", EARLIER);
+    // The turn's opening is first in line, and the screen reads the same conversation.
+    const resumed = h.client.request("thread/resume", { threadId: "old", ...startParams() });
+    const screen = h.client.request<{ thread: { turns: Array<{ id: string; items: unknown[] }> } }>(
+      "thread/read",
+      {
+        threadId: "old",
+      },
+    );
+    await waitFor(() => loads().length === 1);
+    // A pause only to see that no second load starts: its updates would mix with the first one's.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(loads()).toHaveLength(1);
+    release();
+    expect(turnsOf(await reading)).toEqual(SMALL);
+    await resumed;
+    const { turns } = (await screen).thread;
+    expect(turns.map(({ id }) => id)).toEqual(["old:turn:0", "old:turn:1"]);
+    // Read, then opened with its tools; reading it for the screen did not take them away.
+    expect(
+      loads().map(({ params }) => (params as { mcpServers: unknown[] }).mcpServers.length),
+    ).toEqual([0, 1]);
+    agent.onPrompt = async (context) => {
+      await context.listTools();
+      return "end_turn";
+    };
+    await h.client.request("turn/start", turnStart("old", "Go on", "delivery-9"));
+    await waitFor(() => Boolean(completion(h, "delivery-9")));
+    expect(completion(h, "delivery-9")?.params).toMatchObject({ turn: { status: "completed" } });
   });
 });
 
