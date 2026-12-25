@@ -103,8 +103,9 @@ on another one, Bastion chooses. It runs with the lowest effort it has. The agen
   under `out/`.
 - Real providers use the sign-in that is already on the computer, and spend from that account. The
   port does not copy, read or print it. The person's own provider configuration applies too, such as
-  `~/.codex/config.toml`: keep it the same for every run you compare. An older Codex (seen with
-  0.144.1, not with 0.180.0) adds an entry there that trusts the run's temporary folder.
+  `~/.codex/config.toml`: keep it the same for every run you compare. Codex can add an entry there by
+  itself: 0.144.1 one that trusts the agent's folder in the run, and all three versions one that trusts a
+  Git repository that contains it.
 - **Your own instruction files reach the model too, under every arm.** Seen with Codex 0.144.1, 0.177.4
   and 0.180.0, by what the model receives: the text of `~/.codex/AGENTS.md` is in it, also with Codex's
   own memory turned off (see the next part). With 0.144.1, so are the descriptions of your skills
@@ -150,16 +151,17 @@ or `memories` turned on in `--config`, the agent on Codex has them and upkeep do
 Codex's web search and image generation off for upkeep.
 
 The exceptions are what was seen with Codex 0.144.1, 0.177.4 and 0.180.0. **They are not a complete list.**
-Upkeep's requests run in the run's `OpenBot/Shared`. What Bastion does not turn off there is decided by your
-own Codex settings and, when Codex trusts that folder or a Git repository that contains it, also by the
+Upkeep's requests run in the run's `OpenBot/Shared`. What Bastion does not turn off there is decided mostly by
+your own Codex settings and, when Codex trusts that folder or a Git repository that contains it, also by the
 `.codex` folder in it and the one at the top of that repository. The agent of the run can write in all of
-these. The one sure way is a run without upkeep: any arm but `completo`.
+these. The one sure way is a run without upkeep: any arm but `completo`. That rules it out for upkeep only: a
+settings file at the top of the repository reached the agent's own turns too.
 
 One exception, seen with 0.177.4 and 0.180.0: an MCP server whose name has anything but letters, digits, `-`
 and `_`, such as `corp.tools`, in your `config.toml` or in the `.codex/config.toml` of such a trusted folder.
 Bastion does not turn that one off for upkeep, which then has its tools. Give it another name before the run.
-0.144.1 does not start such a server. The same happens with every MCP server in your `config.toml`, on 0.144.1
-too, when Codex does not tell Bastion which servers it has.
+0.144.1 gives upkeep none of that server's tools. The same happens with every MCP server, in your
+`config.toml` or in that folder's file, on 0.144.1 too, when Codex does not tell Bastion which servers it has.
 
 Another exception, seen with 0.144.1 only: an agent role whose own file names an MCP server, a model provider
 or an address of its own, a program to run (`notify`) or a file of instructions (`model_instructions_file`),

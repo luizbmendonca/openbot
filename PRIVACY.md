@@ -144,8 +144,9 @@ text from the excerpts**: a password you typed in a message can be in them.
 
 The provider's program adds what it adds to every request, such as your own instruction file for it
 (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) and, with GitHub Copilot and perhaps Gemini and Grok, an
-`AGENTS.md` in `~/OpenBot/Shared`, where any agent can write. With Codex, a settings file in that folder can
-add the text of another file: see **What the model can reach**.
+`AGENTS.md` in `~/OpenBot/Shared`, where any agent can write. With Codex, a settings file there, or at the
+top of a Git repository that contains it, can add the text of another file when Codex trusts that place: see
+**What the model can reach**.
 
 **To whom.** OpenBot sends the excerpts to the agent's current provider, and to nobody else, for the model
 below. From the provider's program on your computer, they or words of them can go further: see **What the
@@ -170,7 +171,7 @@ and gives the model no command tool. Codex still offers the model a few tools of
 plan or starting a sub-agent. None of these can run a command, and by default a sub-agent has no command
 tool, no apps and no MCP server either.
 
-**With Codex, what OpenBot does not turn off is decided by settings.** The request runs in the folder
+**With Codex, what OpenBot does not turn off is decided mostly by settings.** The request runs in the folder
 `~/OpenBot/Shared`, and Codex applies there:
 
 - your own Codex settings, in `~/.codex`;
@@ -185,9 +186,11 @@ Git repository, and nobody had told them to trust it. When it was not one and no
 used nothing from the `.codex` folder in `Shared`. What Codex trusts is in `~/.codex/config.toml`, under
 `[projects."<folder>"]`.
 
-**This is what we have seen with those three versions. The list is not complete:** these settings may do
-more. If your case is not here, more of yours can still be in reach. The one sure way to rule it all out is
-to turn upkeep off.
+**This is what we have seen with those three versions. The list is not complete:** these settings, and
+Codex itself, may do more. If your case is not here, more of yours can still be in reach. The one sure way to
+rule all of this out for upkeep is to turn upkeep off. The agent's own turns are not changed by that: in our
+tests, the text of a file named by a `.codex/config.toml` at the top of a trusted repository went out with
+them too.
 
 - **With 0.144.1 and 0.177.4, a picture on your computer can be sent.** If the model knows where the file is,
   it can give the picture to a sub-agent: Codex then reads the file and sends the picture to the provider. The
@@ -195,11 +198,11 @@ to turn upkeep off.
   send a text file this way, and 0.180.0 refused the picture too.
 - **An MCP server has a name with anything but letters, digits, `-` and `_`**, such as `corp.tools`, in your
   own settings or in the settings file of a trusted folder, as above. OpenBot does not turn that one off.
-  0.144.1 does not start such a server; 0.177.4 and 0.180.0 do. A server with a plain name in that file is
-  turned off like your own.
+  0.144.1 gives the model none of that server's tools; 0.177.4 and 0.180.0 give them. A server with a plain
+  name in that file is turned off like your own.
 - **Codex does not tell OpenBot which servers you have**, because it answers with an error or not within
-  ten seconds. OpenBot then sends the request all the same, with none of the servers in your Codex settings
-  turned off.
+  ten seconds. OpenBot then sends the request all the same, with none of your MCP servers turned off, those
+  in the settings file of a trusted folder included.
 - **You have Codex CLI 0.144.1 and an agent role whose own file names an MCP server, a model provider or an
   address of its own, a program to run (`notify`) or a file of instructions (`model_instructions_file`), or
   turns on apps, memories, web search or image generation.** The model can start a sub-agent in that role.
@@ -236,8 +239,8 @@ still lets them use a tool that is marked as read-only. It refuses one that need
 Codex settings, the settings file of a trusted folder or the role's file approve that server's tools
 beforehand: then they can use it too, also to change something.
 
-**What you can do about it.** The one sure way is to turn upkeep off. Against what we have seen, this helped
-in our tests or follows from them:
+**What you can do about it.** The one sure way, for upkeep, is to turn upkeep off. Against what we have seen,
+this helped in our tests or follows from them:
 
 - The picture: use Codex CLI 0.180.0.
 - The MCP server: give it a plain name, also in the settings file of a trusted folder.
