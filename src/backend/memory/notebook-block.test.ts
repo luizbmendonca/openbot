@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type MemoryEventInput, messageKey, toolCallKey, toolResultKey } from "./events";
 import { BASTION_MEMORY_NAMESPACE, MEMORY_TOOL_NAMES } from "./memory-tools";
-import type { NoteCreation, NoteWrite } from "./notebook";
+import type { MemoryNote, NoteCreation, NoteWrite } from "./notebook";
 import {
   type BridgedTools,
   commitmentsBlock,
@@ -623,6 +623,67 @@ describe("the notes of a message that no longer hold", () => {
     const newer = await entry("agora o teto é 42 mil");
     await noteFrom(newer, { replaces: [2] });
     expect(await endings()).toEqual({ [both]: ["n1 replaced by n2", "n2 replaced by n3"] });
+  });
+
+  it("leave out every earlier value of a message that holds the last one", async () => {
+    const words = "o teto da campanha é R$ 35 mil";
+    await noted(words); // #1, n1
+    // The agent words its note better, twice, from the same sentence.
+    await tool("replace", { note: "n1", text: "O teto do verão é R$ 35 mil", quote: words });
+    await tool("replace", { note: "n2", text: "O teto do verão é R$ 35 mil/mês", quote: words });
+    expect(await endings()).toEqual({});
+    await corrected("n3", "o teto da campanha agora é R$ 40 mil"); // #5, n4
+    expect(await endings()).toEqual({
+      1: ["n1 replaced by n2", "n2 replaced by n3", "n3 replaced by n4"],
+    });
+    // The value comes back, and the first message holds it again: only the other one is marked.
+    const back = "volta para o valor que eu disse primeiro";
+    await entry(back); // #7
+    const again = { refers_to_id: 1, refers_to_quote: words };
+    await tool("replace", { note: "n4", text: words, quote: back, ...again }); // n5
+    expect(await endings()).toEqual({ 5: ["n4 replaced by n5"] });
+    const forget = "esquece o teto da campanha";
+    await entry(forget);
+    await tool("withdraw", { note: "n5", quote: forget });
+    expect(Object.keys(await endings())).toEqual(["1", "5", "7"]);
+  });
+
+  it("leave out a date corrected in the message that gave it, also once the thing was done", async () => {
+    const words = "me lembre do relatório dia 26, não, dia 27";
+    await noted(words, { kind: "commitment", due: "2026-12-26" });
+    const text = "Enviar o relatório";
+    await tool("replace", { note: "n1", text, quote: words, due: "2026-12-27" });
+    expect(await endings()).toEqual({});
+    await tool("done", { note: "n2" });
+    expect(await endings()).toEqual({});
+  });
+
+  it("follow a value that was to start later, and end where the links go round", async () => {
+    const both = await entry("o teto agora é 38 mil, e 40 mil a partir de janeiro");
+    const first = await entry("o teto é 35 mil");
+    await noteFrom(first);
+    await noteFrom(both, { replaces: [1], validFrom: "2027-01-01" });
+    await noteFrom(both, { replaces: [1] });
+    expect(await endings()).toEqual({ [first]: ["n1 replaced by n3"] });
+    now = at("2027-01-01", "00:00");
+    expect(await endings()).toEqual({ [first]: ["n1 replaced by n3"] });
+    // Three values side by side, noted while the clock was set back: each is later than another.
+    const [note] = await registro.notes();
+    const value = (id: number, hours: number, validFrom: string | null = null) => ({
+      ...(note as MemoryNote),
+      id,
+      knownAt: at("2026-12-24", "09:00") + hours * 60 * MINUTE,
+      validFrom,
+      replaces: id === 1 ? [] : [1],
+    });
+    const round = [value(1, -1), value(2, 4), value(3, 0), value(4, 0, "2026-12-24T11:00")];
+    const ended = quotedEndings(round, at("2026-12-24", "14:00"), ZONE).get(first);
+    expect(ended?.map(({ id, ending }) => `n${id} ${ending}`)).toEqual([
+      "n1 replaced by n3",
+      "n2 replaced by n3",
+      "n3 replaced by n4",
+      "n4 replaced by n2",
+    ]);
   });
 
   it("name one replaced from another message, though a note of this one holds", async () => {

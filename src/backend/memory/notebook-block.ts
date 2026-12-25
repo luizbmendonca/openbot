@@ -298,6 +298,9 @@ const NO_LONGER_HOLDS: ReadonlySet<NoteStatus["state"]> = new Set([
   "expired",
 ]);
 
+/** The last value of a thing, or a commitment that was kept: neither was wrong. */
+const HOLDS_OR_HELD: ReadonlySet<NoteStatus["state"]> = new Set(["in_force", "done"]);
+
 /** The entries a note was made from. What closed it later is not what it rests on. */
 function restsOn(note: MemoryNote): Set<number> {
   return new Set(note.sources.flatMap(({ act, eventId }) => (act === "create" ? [eventId] : [])));
@@ -305,9 +308,9 @@ function restsOn(note: MemoryNote): Set<number> {
 
 /**
  * By the id of the entry a note rests on, its notes that were replaced, were withdrawn or expired,
- * in the order of their ids. A note is left out of an entry that its replacement rests on as well,
- * while that one is in force: the entry then holds the value of now too ("35, no, 40"), and a mark
- * would send the agent away from it.
+ * in the order of their ids. A note is left out of an entry that the last of its replacements rests
+ * on as well, while that one is in force or once it was done: the entry then holds the value of now
+ * too ("35, no, 40, no, 42"), and a mark would send the agent away from it.
  */
 export function quotedEndings(
   notes: readonly MemoryNote[],
@@ -317,12 +320,25 @@ export function quotedEndings(
   const view = settled(now, zone);
   const statuses = noteStatuses(notes, view.now, view.zone);
   const byId = new Map(notes.map((note) => [note.id, note]));
+  /** Where the replacements of a note end; null when they lead nowhere, or round in a circle. */
+  const lastOf = (first: number): { note: MemoryNote; state: NoteStatus["state"] } | null => {
+    const passed = new Set<number>();
+    for (let id: number | null = first; id !== null && !passed.has(id); ) {
+      passed.add(id);
+      const note = byId.get(id);
+      const status: NoteStatus | undefined = statuses.get(id);
+      if (!note || !status) return null;
+      if (status.state !== "replaced") return { note, state: status.state };
+      id = status.replacedBy;
+    }
+    return null;
+  };
   const endings = new Map<number, QuotedEnding[]>();
   for (const note of [...notes].sort((left, right) => left.id - right.id)) {
     const status = statuses.get(note.id);
     if (!status || !NO_LONGER_HOLDS.has(status.state)) continue;
-    const by = status.state === "replaced" ? byId.get(status.replacedBy ?? 0) : undefined;
-    const current = by && statuses.get(by.id)?.state === "in_force" ? restsOn(by) : null;
+    const last = lastOf(note.id);
+    const current = last && HOLDS_OR_HELD.has(last.state) ? restsOn(last.note) : null;
     for (const eventId of restsOn(note)) {
       if (current?.has(eventId)) continue;
       const ended = { id: note.id, ending: noteEnding(status) };

@@ -524,6 +524,8 @@ describe.sequential("the resume notice", () => {
       await bastion.turn("chief", CEILING, { calls: [note(CEILING)] });
       await bastion.turn("chief", ROOM, { calls: [note(ROOM)] });
       await bastion.turn("chief", CODE, { calls: [note(CODE, { until: "2026-12-24" })] });
+      // Already the next day in UTC, and not yet where the person is.
+      later(7 * 60 + 30);
       bastion = await restarted(bastion, withNotebook);
       await bastion.turn("chief", "continue");
       const before = await lastNotice(provider);
