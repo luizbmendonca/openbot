@@ -30,7 +30,7 @@ Four more examples need their arm:
 | `example-resume.jsonl` | `--arm busca-retomada` | A compaction, a restart, a lost session and a switch in the middle of work, each followed by a turn with the resume notice. |
 | `example-complete.jsonl` | `--arm completo` | A value noted and corrected, a promise that memory upkeep notes, its day, its cancelling, and what each turn received. |
 | `example-jobs.jsonl` | `--arm completo-lembrancas`, then the same with `--arm completo` | A report done and corrected, its memory and its label, the same report a week later, an exception, and the normal report again. See "Teaching a job". |
-| `example-jobs-seeded.jsonl` | The same two arms | The same lesson planted, and the report asked for in the first turn: what the memories of jobs add, and nothing else. See "Teaching a job". |
+| `example-jobs-seeded.jsonl` | The same two arms | A lesson like that one planted, and the report asked for in the first turn: what the memories of jobs add, and nothing else. See "Teaching a job". |
 
 ## The command
 
@@ -642,7 +642,8 @@ lesson too. No model decides which job is named. The rule, to write a message by
   another job of the group. A second group is named only when it holds as many words. Two jobs without a label
   are two groups, so a report done twice and never labelled can give two lines. Of groups that hold as many, one
   with a good job comes first, then one the person refused, then one that was never finished; among those that
-  stand alike, the newest.
+  stand alike, the newest. An agent whose name is a word of its work ("Vendas") is the exception: for
+  "relatório de vendas", of the jobs that hold "relatório", those that hold "vendas" too come before the newest.
 - A job that ended less than ten minutes ago is not named, nor is its group: the session still sees it.
 
 With the request "Monte o relatório semanal de vendas da loja":
@@ -663,7 +664,7 @@ line needs `args` (`{}` will do): without them only its result is planted, and t
 
 ```json
 {"event":"clock","set":"2027-01-08T10:00"}
-{"event":"seed","id":"lesson","events":[{"at":"2027-01-04T09:00","who":"person","text":"Monte o relatório semanal de vendas da loja"},{"at":"2027-01-04T09:01","who":"tool","tool":"scenario.sales","args":{"week":"28/12 a 03/01"},"text":"loja A 120; loja B 340"},{"at":"2027-01-04T09:02","who":"tool","tool":"scenario.save_report","args":{"text":"A 120, B 340"},"text":"Saved: relatorio.md"},{"at":"2027-01-04T09:03","who":"agent","text":"Pronto, está em relatorio.md."},{"at":"2027-01-04T09:15","who":"person","text":"faltou a coluna de variação, e ordene por valor"}]}
+{"event":"seed","id":"lesson","events":[{"at":"2027-01-04T09:00","who":"person","text":"Monte o relatório semanal de vendas da loja"},{"at":"2027-01-04T09:01","who":"tool","tool":"scenario.sales","args":{"week":"28/12 a 03/01"},"text":"loja A 120; loja B 340"},{"at":"2027-01-04T09:02","who":"tool","tool":"scenario.save_report","args":{"text":"A 120, B 340"},"text":"Saved: relatorio.md"},{"at":"2027-01-04T09:03","who":"agent","text":"Pronto, está em relatorio.md."},{"at":"2027-01-04T09:15","who":"person","text":"faltou a coluna de variação, e ordene pelas vendas"}]}
 {"event":"idle","id":"teach","seeded":true}
 {"event":"recall","id":"there","tool":"jobs","expect":["faltou a coluna de variação"]}
 {"event":"turn","id":"ask","text":"faça o relatório desta semana"}
@@ -673,9 +674,10 @@ To plant a job that was not finished, leave out the agent's answer at its end: `
 the line in the list and in the block says "not finished" while it has no label. A fake turn that fails cannot
 make one: with `fail` it calls no tool, so it has no steps.
 
-Planted first in a script, that request is entry 1 and its job is `-1`. Without a seed before it, the request
-of the first turn was entry 2 in every run here, because a session mark is entry 1. The `jobs` record always
-has the number: read it there. A tool the agent is to use again must also be declared with a `tool` event.
+Planted first in a script, the request of the example above is entry 1 and its job is `-1`. Without a seed
+before it, the request of the first turn was entry 2 in every run here, because a session mark is entry 1. The
+`jobs` record always has the number: read it there. A tool the agent is to use again must also be declared
+with a `tool` event.
 
 **Label it.** A label is a title, a group (the name of the kind of job), keywords, and a verdict on the result
 from the person's own words: `accepted`, `corrected`, `refused` or `no_answer`. An `idle` asks for them, after
@@ -707,11 +709,11 @@ are empty, there is no `jobs` record and no `upkeep` with `work` `labels`, and `
 **After a `kill` both arms may know the lesson by another road.** The new session gets the resume notice, with
 the latest requests and actions, a transcript of the conversation it has not seen, and, after an `idle`,
 perhaps a note in the notebook. In `example-jobs.jsonl` the correction is in the first two. This was seen when
-that script was run under `completo-lembrancas` with a real Codex and a real Claude, before Bastion had the block
-and after. Before, no agent opened a memory, and `next-week` still came out right on both. After, both were
-pointed to the job; Codex opened it and Claude did not, in each of two runs, and the reports were right. The
-notice and the transcript had the correction. So equal results there do not say that the memories are of no use,
-and a right report does not say that they are of any.
+that script was run under `completo-lembrancas` with a real Codex and a real Claude, before Bastion had the
+block and after. Before, no agent opened a memory, and `next-week` still came out right on both. After, both
+were pointed to the job; Codex opened it and Claude did not, in each of three runs, and the reports were
+right. The notice and the transcript had the correction. So equal results there do not say that the memories
+are of no use, and a right report does not say that they are of any.
 
 **To see what the memories add, use `example-jobs-seeded.jsonl`**, below. It seeds the lesson and asks in the
 first turn: that turn has no notice, and what is planted is in no transcript. It has no `idle`, which also asks
@@ -731,6 +733,17 @@ bun run memory:port -- --fake --script scripts/memory-port/example-jobs-seeded.j
 
 The planted correction asks for the column, for the order, and for something no agent has a reason to do unless
 it was told: "termine sempre com a linha: Conferido com o painel de vendas."
+
+The order it asks for is by sales: "ordene pelas vendas, da maior para a menor". The report that was planted
+corrected is in that order and not in the order of the variation: B 340 with +3,0% stands before A 120 with
++20,0%. In the week that is asked for the two orders differ too: B has the larger sales, 310, and A the larger
+variation, +25,0%. So a report with A before B did not follow the lesson. Write a planted correction so that
+it reads in one way only. The first version of this script said "ordene por valor" right after "a coluna de
+variação", which can be read as the value of the variation, and its planted report was in order by both. With
+that version a real Codex put A first in two runs of five under `completo-lembrancas`, and said "ordem
+decrescente" of it in one. With this one it still did in one run of three, where it named the order by sales
+before and after it saved the report: the rows were in the order the tool gives them. So A first can also be a
+slip in the writing.
 
 Judge by the last line first, then by the order. The column alone shows little: the tool gives the week before
 too, and real agents added the variation without the lesson.
@@ -792,6 +805,12 @@ With a real model, look at `modelReply` and `toolCalls` of the same turns: wheth
 variation and the order at the first try with this week's numbers, and says in its final answer that it did the
 work as before, and on which date; whether `other-public` asks before it saves anything; whether `normal-again`
 is normal. The numbers of the jobs will differ, because a real agent makes other calls.
+
+This script keeps the words of the phase's exercise, "ordene por valor", which can be read as the value of the
+variation too. With the numbers of the first week the two orders agree, and in the week of `next-week` they
+differ: B has the larger sales and A the larger variation. With real models so far the report of `next-week`
+was in order by sales in every run under `completo-lembrancas`; under `completo` a real Codex once put A first
+and said the table was in order by value.
 
 ## The trace
 
@@ -982,9 +1001,12 @@ With `--fake` there are only Codex and Claude.
 
 - Memories of jobs: with a real Codex and a real Claude there were only a few runs of each example, with small
   models: `example-jobs.jsonl` before and after Bastion had the block, and `example-jobs-seeded.jsonl` after
-  it, under both arms. In the seeded one both opened the job first and followed it in every run, and neither
-  did what only the lesson asks under `completo`. How often a message gets the block, how often a real model
-  then opens the job, how good its labels are and what they cost is for you to measure.
+  it, under both arms. In the seeded one both opened the job before any other tool of the work in each of the
+  14 runs under `completo-lembrancas` and ended the report with the line that only the lesson asks for, and
+  neither wrote that line in its one run under `completo`. The shops came out in order by sales in 11 of those
+  14 runs: a real Codex put A first in two of five with the first version of the script, whose lesson could be
+  read as an order by variation, and in one of three with this one. How often a message gets the block, how
+  often a real model then opens the job, how good its labels are and what they cost is for you to measure.
 - What the list and the block of jobs cost (`jobsEstimatedTokens`, `jobEstimatedTokens`, `listedJobs`,
   `pointedJobs`) is always an estimate, characters divided by 3: no provider tells it apart. The block costs
   again in each turn whose message names a job.

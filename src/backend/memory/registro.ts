@@ -1392,7 +1392,8 @@ export interface Registro {
    * making ("gere", "monta"), words for the usual ("sempre") and the words of `agentName`, by which
    * the person calls the agent, are no terms here, nor is a phrase of nothing but these, common
    * words and words of time. Never by what she said after a job nor by its steps. The most terms
-   * first, then the newest.
+   * first, then those that hold a word of the name that stands with other words of the work, then
+   * the newest.
    */
   processesNamed(message: string, agentName?: string): Promise<ProcessNamed[]>;
   /**
@@ -2788,11 +2789,24 @@ class SqliteRegistro implements Registro {
       this.#useProcesses();
       const namingNone = new Set([...NAMING_NO_JOB, ...wordsOf(agentName)]);
       // Before the first terms of the work are taken: a greeting takes the place of none.
-      const read = jobTerms(searchTerms(message))
-        .map(withoutContraction)
-        .filter((term) => !isMadeOf(term, namingNone));
-      const terms = differentForms(workTerms(read).map(formsOf));
+      const termsOf = (text: string, isRead: (term: SearchTerm) => boolean) =>
+        differentForms(
+          workTerms(jobTerms(searchTerms(text)).map(withoutContraction).filter(isRead)).map(
+            formsOf,
+          ),
+        );
+      const terms = termsOf(message, (term) => !isMadeOf(term, namingNone));
       if (!terms.length) return [];
+      // The name may be a word of the work too ("Vendas"). It names no job, but of jobs that hold as
+      // many terms, those that hold it come first. Not where it only calls the agent: "Ana, faz…".
+      const clauses = message
+        .slice(0, MEMORY_QUERY_CHARS)
+        .split(/[,.:;!?\n]+/u)
+        .filter((clause) => wordsOf(clause).some((word) => !namingNone.has(word)));
+      const nameTerms = termsOf(
+        clauses.join("\n"),
+        (term) => isMadeOf(term, namingNone) && !isMadeOf(term, NAMING_NO_JOB),
+      );
       const isNamed = (held: number) => held * 2 > terms.length || held >= PROCESS_NAMED_TERMS;
       // The index keeps the request with all that was said around the job, so it only tells which
       // jobs may be named: the request and the label themselves decide.
@@ -2806,7 +2820,9 @@ class SqliteRegistro implements Registro {
         .sort((left, right) => right - left)
         .slice(0, PROCESS_HEADS_MAX);
       if (!ids.length) return [];
-      const sought = terms.map((forms) => forms.map(soughtIn));
+      const [sought, soughtNames] = [terms, nameTerms].map((some) =>
+        some.map((forms) => forms.map(soughtIn)),
+      );
       return this.#statement(PROCESS_NAMES)
         .all(JSON.stringify(ids))
         .map((row) => {
@@ -2814,10 +2830,17 @@ class SqliteRegistro implements Registro {
           const texts = [indexedBody(String(row.request)), label.join("\n")].map(wordRow);
           const isHeld = (forms: string[]) =>
             forms.some((form) => texts.some((text) => text.includes(form)));
-          return { id: Number(row.id), held: sought.filter(isHeld).length };
+          return {
+            id: Number(row.id),
+            held: sought.filter(isHeld).length,
+            names: soughtNames.filter(isHeld).length,
+          };
         })
         .filter(({ held }) => isNamed(held))
-        .sort((left, right) => right.held - left.held || right.id - left.id);
+        .sort(
+          (left, right) => right.held - left.held || right.names - left.names || right.id - left.id,
+        )
+        .map(({ id, held }) => ({ id, held }));
     });
   }
 

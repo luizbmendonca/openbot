@@ -2543,6 +2543,36 @@ describe("the jobs a message names", () => {
       expect(await named(registro, "o de vendas de novo")).toEqual([report]);
       expect(await registro.processesNamed("o de vendas de novo", "Vendas")).toEqual([]);
     });
+
+    it("still puts first, of jobs that hold as many words, those that hold it", async () => {
+      const registro = await opened();
+      const [sales, stock, fees] = await did(
+        registro,
+        "Monte o relatório de vendas da semana",
+        "Monte o relatório de estoque",
+        "Monte o relatório de comissões",
+      );
+      const one = (id: number) => ({ id, held: 1 });
+      for (const message of ["relatório de vendas", "Vendas, faz o relatório de vendas"]) {
+        expect(await registro.processesNamed(message, "Vendas"), message).toEqual(
+          [sales, fees, stock].map(one),
+        );
+      }
+      expect(await registro.processesNamed("faz o relatório", "Vendas")).toEqual(
+        [fees, stock, sales].map(one),
+      );
+      // It names nothing by itself, and does not outweigh a word of the work.
+      expect(await registro.processesNamed("Vendas, bom dia", "Vendas")).toEqual([]);
+      expect(await registro.processesNamed("relatório de estoque de vendas", "Vendas")).toEqual([
+        { id: stock, held: 2 },
+      ]);
+      // Where it only calls the agent it changes no order: the newest first.
+      for (const message of ["Vendas, faz o relatório", "faz o relatório, Vendas!"]) {
+        expect(await registro.processesNamed(message, "Vendas"), message).toEqual(
+          [fees, stock, sales].map(one),
+        );
+      }
+    });
   });
 
   it("are named by a request however it opens", async () => {
