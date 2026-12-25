@@ -2,7 +2,7 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "ready_for_deploy"
-updated_at: "2026-12-25T19:20:00Z"
+updated_at: "2026-12-25T20:27:00Z"
 ---
 
 # Product Progression — Memória infinita
@@ -16,7 +16,8 @@ updated_at: "2026-12-25T19:20:00Z"
 > anunciou como a fatia de antes do merge, a não ser que ele decida outra coisa: fechar o pedido do
 > consolidador no Codex, marcar no aviso de retomada o pedido cuja nota já não vale e recuperar os
 > resultados de ferramenta anteriores à atualização. Os três estão construídos, testados e validados por
-> agentes independentes no mesmo ramo (código até o commit `99fd9327f`), e a linha está de novo
+> agentes independentes no mesmo ramo (código até o commit `22a6247a7`; os últimos consertos são os que os validadores ditaram, sem nova
+> leitura independente), e a linha está de novo
 > `ready_for_deploy`. O owner ainda não respondeu: os reparos valem sob o padrão anunciado, e ele pode
 > mudar ou reverter cada um. Nada deles rodou com conta real. As três fases seguem `delivered`. No plano
 > aprovado, o que vem depois das três fases é a campanha 1 do teste, com o Codex, que não é fase deste
@@ -273,7 +274,7 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
 ## Reparos das fases 01 e 02 (25/12/2026)
 
 - O que é: uma fatia de três reparos, no mesmo ramo e na mesma PR em rascunho
-  (o último commit que muda código é o `99fd9327f`; o último que muda testes, o `da68909e1`). O resultado da fase 02 avisou o owner de que ela seria
+  (o último commit que muda código e testes é o `22a6247a7`). O resultado da fase 02 avisou o owner de que ela seria
   construída antes do merge, a não ser que ele decidisse outra coisa. Ele ainda não respondeu. Os três
   estão construídos sob esse padrão anunciado, não decididos, e ele pode reverter cada um.
 - O que cada reparo faz agora:
@@ -299,12 +300,17 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
     nenhuma para isso.
 - Como foi conferido:
   - Testes automáticos de cada parte, em Node 22 e em Node 24, e os que dão um relógio à memória também
-    com a data vinte anos à frente. A bateria inteira no fim da fatia, no commit `da68909e1`: 4.888
+    com a data vinte anos à frente. A bateria inteira no fim da fatia, no commit `22a6247a7`: 4.889
     testes passam em Node 22 e em Node 24, com 4 pulados e 1 falha conhecida, que só existe porque o
     contêiner roda como root (`mailbox-store.test.ts`). O conjunto da memória com a data vinte anos à
-    frente rodou dois commits antes, no `c2f69ec11`: 3.031 testes passam. Depois dele mudaram
-    quatro linhas de código e um arquivo de teste; só esse arquivo rodou de novo assim (41 testes). Os três roteiros no app compilado, com o código final: 55,
-    75 e 131 conferências, todas passam. A CI: verde no commit `da68909e1`. Os dois trabalhos em macOS (15 e 26) rodam a conferência inteira do repositório, com a bateria toda; o do Windows roda só o lint, os tipos, um arquivo de teste e a montagem do aplicativo.
+    frente rodou antes, no `c2f69ec11`: 3.031 testes passam. Depois dele mudaram as quatro linhas do
+    `99fd9327f`, uma condição no `22a6247a7` e um arquivo de teste; só esse arquivo rodou de novo assim
+    (42 testes). Os três roteiros no app compilado, com o código final: 55, 75 e 131 conferências, todas passam. A CI: verde no
+    `da68909e1`. No commit seguinte, que só muda documentos, o trabalho do macOS 26 falhou uma vez num
+    teste novo da recuperação, que olhava cedo demais (abaixo). Com o teste corrigido e o conserto que
+    veio dele, a CI ficou verde nos três trabalhos, no commit `22a6247a7`. Os dois trabalhos em macOS (15 e 26) rodam a conferência inteira do repositório,
+    com a bateria toda; o do Windows roda só o lint, os tipos, um arquivo de teste e a montagem do
+    aplicativo.
   - Quatro validadores independentes: um de A, um de B, um do núcleo de C e um das leituras por
     provedor. Três aceitaram com mudanças. O quarto aceitou o Claude, aceitou o Copilot com uma correção
     e recusou Gemini e Grok como estavam. As correções foram aplicadas como eles as ditaram. As de A e de
@@ -325,6 +331,32 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
     elas. Em rodadas sorteadas com as imitações (240 por versão do código no Gemini e Grok, 400 no
     Copilot), o código novo nunca teve duas aberturas da mesma sessão ao mesmo tempo; o de antes da fatia
     teve até 3 no Gemini e Grok e até 4 no Copilot.
+  - Depois do registro, a CI ficou vermelha uma vez, no macOS 26, num commit que só muda documentos. Um
+    teste novo da recuperação esperava "mais um estado" e comparava o último com `done`. O fim de um
+    turno no Codex pede a recuperação um pouco depois de a entrega dizer que terminou. Esse pedido pode
+    cair depois de o agente voltar ao outro provedor e antes de o turno seguinte abrir a sessão: não acha
+    nada à mão e diz `later` de novo. O serviço não perde nada nessa ordem. Um validador próprio, que não
+    escreveu o teste, pôs um pedido a mais em pontos escolhidos do caminho de volta, no Copilot, no Gemini e no
+    Grok, com as imitações: os 21 casos terminaram num `done` só, com todas as ferramentas no registro e
+    uma abertura. O teste passou a esperar o `done`, sem perder nenhuma conferência. Com dois
+    atrasos postos de propósito, o teste antigo falhou em 24 de 24 execuções (8 em cada provedor), na mesma linha que na CI, e o novo
+    passou em 24 de 24. Que a CI tenha encontrado exatamente essa ordem é inferência: o log dela só
+    mostra o último estado.
+  - Esse validador mostrou um defeito de verdade, que o agente do teste tinha levantado lendo o código.
+    Uma leitura de uma sessão anterior que terminava em `later` marcava a sessão como já pedida, mesmo
+    quando o agente tinha voltado a ela durante a leitura. Com uma mensagem esperando ali, a leitura
+    pronta não é aproveitada. Se o agente saía de novo antes de um turno terminar ali, as ferramentas
+    antigas ficavam fora do registro até ele voltar àquela sessão ou, só no Claude, até o
+    provedor reconectar. Nada era apagado. Não era preciso um turno recusado: bastava a mensagem esperar
+    numa fila pausada. Foi reproduzido de duas formas, com a leitura segurada de propósito: a fila
+    pausada, com uma imitação do Claude, e um turno recusado, com o adaptador real do Claude e a leitura
+    de arquivo do próprio kit. Medida à parte, essa leitura levou 20 ms para 4 MB e 616 ms para 172 MB:
+    no Claude a janela é curta. No Copilot, no Gemini e no Grok a falha só foi vista lendo o código, e
+    quanto a janela dura ali não foi medido. O conserto é uma
+    condição, com um teste que, sem ela, espera até o limite de tempo e falha. Os dois são os que o validador ditou, e não
+    tiveram nova leitura independente. Fica de fora o caso em que o agente volta e sai de novo com o
+    turno que começou ali ainda rodando quando a leitura termina: esse agente já cai no defeito antigo de
+    "Fora da fatia", abaixo.
   - Os comportamentos mais importantes que os validadores viram sem teste ganharam um, que falha quando o
     comportamento é tirado do código. Dois não puderam ser fixados assim: a segunda conferência que deixa
     de fora um agente em criação guiada, porque a primeira já o barra; e, na porta de teste, o zerar do
@@ -339,7 +371,8 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
     - C: no Gemini e no Grok nada era recuperado, e a sessão ficava marcada como pronta para sempre. O
       mesmo acontecia quando o Codex respondia sem turnos, e quando o relógio do computador tinha estado
       muito atrasado. No Copilot, um turno podia rodar sem as ferramentas do Bastion. A busca não dizia
-      que uma entrada foi recuperada.
+      que uma entrada foi recuperada. Uma sessão anterior a que o agente voltava durante a leitura podia
+      ficar marcada como já pedida sem as ferramentas dela no registro.
     - C, a espera de um turno: no Copilot, no Gemini e no Grok a recuperação abria a sessão anterior só para
       ler as ferramentas. Se a pessoa voltasse àquele provedor nesse momento, o turno dela podia esperar sem
       limite. O validador ditou limites, 5 segundos no Copilot e 30 nos outros dois. A segunda leitura e o
@@ -478,12 +511,22 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
     para o registro e os backups, e que possa acabar com as cópias automáticas pelo tamanho. Um item
     sozinho só pode ser apagado a partir da fase 04.
   - Se algo do que ainda alcança o pedido fechado deve ser fechado também.
+  - Se o defeito antigo do agente movido durante um turno ("Fora da fatia", abaixo) ganha um conserto,
+    e onde. A sugestão do validador é tratá-lo à parte destes reparos.
   - Continuam esperando, e esta fatia não os toca: o consolidador ligado por padrão, a frase do Product
     Change sobre quando um trecho sai do computador, a ordem entre a campanha e o merge, e o merge.
-- Fora da fatia, visto de passagem pelo último validador e não seguido: se a pessoa troca de provedor no
-  mesmo passo em que um turno começa, o id do turno antigo pode ficar como turno em andamento da conversa
-  nova. Apareceu com as imitações do Gemini e do Grok. O código que faz isso não foi mudado pela fatia, e
-  o caso não foi rodado na versão anterior a ela.
+- Fora da fatia, e mais antigo que ela: um agente movido para outro provedor enquanto um turno dele roda
+  fica com a entrega presa em `running`, e as mensagens seguintes esperam. Na troca, o Bastion
+  deixa de ligar aquela conversa ao agente, e o aviso de que o turno terminou é ignorado. O validador da correção do teste mostrou isso com as
+  imitações do Copilot e do Gemini: cinco segundos depois de o turno terminar, a entrega seguia `running`
+  e a mensagem seguinte, já no Codex, seguia na fila. A linha que faz isso já está na `main`
+  e é anterior a esta evolução (na forma atual, de 14/12/2026). Que o defeito seja tão antigo quanto ela
+  é inferência: ninguém rodou o caso numa versão anterior à fatia. Na tela, a escolha de modelo fica desligada enquanto o agente trabalha, então, pela
+  leitura do código, a pessoa só chega a isso se trocar no instante em que o turno começa, antes de a
+  tela mostrar que ele trabalha; o serviço não tem trava própria. Ninguém conferiu se Parar ou
+  reiniciar o Bastion desfaz. O validador da decisão de não abrir sessões tinha visto algo próximo com as
+  imitações do Gemini e do Grok, e ninguém conferiu se é o mesmo defeito: trocando de provedor no mesmo passo em que um turno começa, o id do turno antigo
+  pode ficar como turno em andamento da conversa nova. Nada disso foi consertado aqui.
 
 ## Cobertura da mudança
 

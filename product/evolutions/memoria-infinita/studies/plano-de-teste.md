@@ -216,7 +216,7 @@ que segue é o que essas rodadas deixaram para a campanha. O desenho dos roteiro
   último que muda código antes dos reparos de 25/12/2026. O ramo pode receber reparos durante a
   campanha, então o commit fica fixo. Os documentos se leem na ponta do ramo: esse commit não traz
   esta parte nem o resultado da fase 03.
-- Os reparos de 25/12/2026 estão em commits posteriores (código até o `99fd9327f`). O pedido só passa
+- Os reparos de 25/12/2026 estão em commits posteriores (código até o `22a6247a7`). O pedido só passa
   a apontar para eles se uma conferência curta com conta real no computador do owner der certo: um
   `turn` e um `idle` pela porta, no Codex dele. Se o pedido fechado do consolidador sair (`outcome`
   `done` ou `nothing`) e o owner mantiver os reparos, a campanha testa o código com eles. Se não sair,
