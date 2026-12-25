@@ -1,8 +1,8 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "ready_for_deploy"
-updated_at: "2026-12-25T14:45:00Z"
+status: "in_development"
+updated_at: "2026-12-25T15:12:00Z"
 ---
 
 # Product Progression — Memória infinita
@@ -11,11 +11,15 @@ updated_at: "2026-12-25T14:45:00Z"
 >
 > As três fases que o owner mandou construir em 19/12/2026 estão entregues no ramo
 > `claude/project-thread-e2rf5s` (PR #75 em rascunho, commit `613408034`): a 01 em 24/12/2026, a 02
-> e a 03 em 25/12/2026. O merge não foi autorizado: a linha está `ready_for_deploy` e nada chegou à
-> `main`. No plano aprovado, o que vem agora é a campanha 1 do teste, com o Codex, que não é fase
-> deste mapa. Seguem recomendados, antes do merge, o fechamento do pedido do consolidador no Codex e
-> a recuperação dos resultados antigos de ferramenta; se vêm antes da campanha é do owner. A fase
-> seguinte no mapa é
+> e a 03 em 25/12/2026. O merge não foi autorizado e nada chegou à `main`. A linha voltou a
+> `in_development` em 25/12/2026 para três reparos das fases 01 e 02, que o resultado da fase 02
+> devolvido ao owner anunciou como a fatia de antes do merge, a não ser que ele decida outra coisa:
+> fechar o pedido do consolidador no Codex, marcar no aviso de retomada o pedido cuja nota já não
+> vale e recuperar os resultados de ferramenta anteriores à atualização. As três fases seguem
+> `delivered`, e o owner pode mudar ou parar a fatia. No plano aprovado, o que vem depois das três
+> fases é a campanha 1 do teste, com o Codex, que não é fase deste mapa: o pedido está escrito em
+> [studies/plano-de-teste.md](studies/plano-de-teste.md) e ainda não foi enviado. A ordem entre a
+> campanha e os reparos segue com o owner. A fase seguinte no mapa é
 > [A pessoa vê, corrige e apaga](progression/a-pessoa-ve-corrige-e-apaga.md): segue `planned`, como
 > a 05 e a 06, e nenhuma começa sem o owner pedir. Os resultados das três fases, com o que fica em
 > aberto e o que cabe ao owner decidir, estão abaixo. As outras evoluções têm lifecycle e alvo
