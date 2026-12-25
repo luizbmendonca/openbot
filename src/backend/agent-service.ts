@@ -705,6 +705,8 @@ interface StoredSession {
 }
 
 const storedSessionKey = ({ botId, threadId }: StoredSession): string => `${botId} ${threadId}`;
+/** What says that it has nothing to give while the agent is on another session. */
+const earlierSessionKey = (key: string): string => `${key} earlier`;
 
 /** The states of a message that is still to be answered. */
 const WAITING_DELIVERIES: ReadonlySet<string> = new Set(["queued", "starting", "running"]);
@@ -1970,7 +1972,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     for (const session of this.#storedSessions(bot)) {
       if (provider && session.provider !== provider) continue;
       const key = storedSessionKey(session);
-      if (this.#recoverySettled.get(session.provider)?.has(key)) continue;
+      const settled = this.#recoverySettled.get(session.provider);
+      if (settled?.has(key)) continue;
+      if (settled?.has(earlierSessionKey(key)) && !this.#isCurrentSession(session)) continue;
       if (this.#storedToolsClient(session.provider)) queued.push([key, session]);
     }
     // An agent nobody talked to yet has nothing to recover, and no record.
@@ -2029,12 +2033,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // The end of that turn asks again.
     if (this.#isCurrentSession(session) && this.#hasTurn(botId)) return;
     let isAsked = false;
+    const isCurrent = this.#isCurrentSession(session);
     const recovery = await this.#memory.recoverTools(botId, { provider, threadId }, () => {
       isAsked = true;
       return this.#readStoredTools(client, session);
     });
-    // A turn or a reading may open the current session; nothing here opens an earlier one.
-    if (recovery.state !== "later" || !this.#isCurrentSession(session)) settled.add(key);
+    // A turn or a reading may open the current session; nothing opens an earlier one, unless the
+    // agent moves back to it.
+    if (recovery.state !== "later") settled.add(key);
+    else if (!isCurrent) settled.add(earlierSessionKey(key));
     // Its record says that there is nothing to ask for: that is so at every start.
     if (!isAsked && recovery.state !== "failed") return;
     try {
