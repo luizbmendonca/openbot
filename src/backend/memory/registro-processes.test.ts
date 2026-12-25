@@ -1,0 +1,1153 @@
+// @vitest-environment node
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { breakProcessIndex } from "../testing/damaged-record";
+import {
+  type MemoryEventInput,
+  messageKey,
+  toolCallKey,
+  toolResultKey,
+  visibilityFor,
+} from "./events";
+import type { NoteWrite } from "./notebook";
+import type { ProcessBuilt, ProcessLabel, ProcessSource, ProcessSourceRole } from "./process-types";
+import {
+  copyRegistro,
+  MemoryStore,
+  MemoryUnavailableError,
+  PROCESS_CHANGE_MAX,
+  PROCESS_HEADS_MAX,
+  PROCESS_PARTS_MAX,
+  PROCESS_ROWS_MAX,
+  ProcessesUnavailableError,
+  type Registro,
+  registroPath,
+} from "./registro";
+
+/** The memories of jobs inside a record: what a build writes, what upkeep labels, what is read. */
+
+const ZONE = "America/Sao_Paulo";
+const NOON = Date.UTC(2027, 0, 4, 15);
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const PROCESSES_TABLES = [
+  "process_label_sources",
+  "process_labels",
+  "process_sources",
+  "process_tries",
+  "processes",
+  "processes_fts",
+];
+const NOTEBOOK_TABLES = ["note_closures", "note_replaces", "note_sources", "notes"];
+
+let root: string;
+let stores: MemoryStore[];
+let sequence: number;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "openbot-registro-processes-"));
+  stores = [];
+  sequence = 0;
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await Promise.all(stores.map((store) => store.close()));
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+});
+
+function openStore(userData = root): MemoryStore {
+  const store = new MemoryStore(userData);
+  stores.push(store);
+  return store;
+}
+
+function direct<T>(work: (db: DatabaseSync) => T, path = registroPath(root, "chief")): T {
+  const db = new DatabaseSync(path);
+  try {
+    return work(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** Every row of the tables of the jobs, the words of their index included. */
+function stored(path?: string): Record<string, unknown[]> {
+  return direct(
+    (db) =>
+      Object.fromEntries(
+        PROCESSES_TABLES.map((table) => [
+          table,
+          db.prepare(`SELECT rowid AS row, * FROM ${table} ORDER BY rowid`).all(),
+        ]),
+      ),
+    path,
+  );
+}
+
+function tables(like: string): string[] {
+  return direct((db) =>
+    db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE ? ORDER BY name")
+      .all(like)
+      .map((row) => String(row.name)),
+  );
+}
+
+/** Takes from a closed record what phase 02's build did not make; with `notebook`, phase 01's. */
+function asBefore({ notebook = false } = {}): void {
+  direct((db) => {
+    for (const table of PROCESSES_TABLES) db.exec(`DROP TABLE ${table}`);
+    db.exec("DELETE FROM meta WHERE key LIKE 'processes%'");
+    if (!notebook) return;
+    for (const table of NOTEBOOK_TABLES) db.exec(`DROP TABLE ${table}`);
+    db.exec("DELETE FROM meta WHERE key = 'notebook_version'");
+  });
+}
+
+function event(
+  kind: MemoryEventInput["kind"],
+  text: string,
+  overrides: Partial<MemoryEventInput> = {},
+): MemoryEventInput {
+  sequence += 1;
+  const turnId = "t1";
+  const callId = `c${sequence}`;
+  const key =
+    kind === "tool_call"
+      ? toolCallKey(turnId, callId)
+      : kind === "tool_result"
+        ? toolResultKey(turnId, callId)
+        : messageKey(`m${sequence}`);
+  return {
+    key,
+    at: NOON + sequence * 1_000,
+    kind,
+    actor: kind === "message" ? "person" : kind === "tool_result" ? "tool" : "agent",
+    visibility: visibilityFor(kind),
+    text,
+    turnId,
+    ...overrides,
+  };
+}
+
+interface Told {
+  request: string;
+  before?: string;
+  after?: string;
+  body?: string;
+  at?: number;
+}
+
+/** Records a job of one step and returns what a build would write of it. */
+async function recorded(registro: Registro, told: Told): Promise<ProcessBuilt> {
+  const parts: [ProcessSourceRole, MemoryEventInput][] = [
+    ...(told.before
+      ? ([
+          ["before", event("message", told.before)],
+          ["before", event("answer", "resposta anterior do agente")],
+        ] as [ProcessSourceRole, MemoryEventInput][])
+      : []),
+    ["request", event("message", told.request)],
+    ["step", event("tool_call", '{"text":"loja A"}', { tool: "scenario.save_report" })],
+    ["result", event("answer", "Pronto.")],
+    ...(told.after
+      ? ([["after", event("message", told.after)]] as [ProcessSourceRole, MemoryEventInput][])
+      : []),
+  ];
+  const ids = await registro.appendMany(parts.map(([, input]) => input));
+  const sources: ProcessSource[] = parts.map(([role], index) => ({ eventId: ids[index].id, role }));
+  const idOf = (role: ProcessSourceRole) =>
+    sources.find((source) => source.role === role)?.eventId ?? 0;
+  const at = told.at ?? NOON;
+  return {
+    id: idOf("request"),
+    startedAt: at,
+    endedAt: at + 60_000,
+    askedBy: "person",
+    origin: "live",
+    provider: "codex",
+    ended: "finished",
+    steps: 1,
+    failedSteps: 0,
+    request: told.request.slice(0, 200),
+    body: told.body ?? `Request: "${told.request}"`,
+    zone: ZONE,
+    bodyVersion: 1,
+    lastSaid: idOf("after"),
+    lastSaidAt: told.after ? at + 120_000 : 0,
+    sources,
+  };
+}
+
+function labelled(fields: Partial<ProcessLabel> = {}): ProcessLabel {
+  return {
+    title: "Relatório semanal de vendas",
+    family: "relatório semanal de vendas",
+    familyKey: "relatorio semanal de vendas",
+    keywords: ["faturamento", "lojas"],
+    verdict: "no_answer",
+    saidTo: 0,
+    relabelled: false,
+    labelledAt: NOON + HOUR,
+    runId: "run-1",
+    sources: [],
+    ...fields,
+  };
+}
+
+/** Writes the jobs from the state the record has now, which moves on by one. */
+async function build(registro: Registro, ...rows: ProcessBuilt[]): Promise<void> {
+  const { state } = await registro.processState();
+  const next = String(Number(state ?? 0) + 1);
+  expect(
+    await registro.writeProcesses({ rows, builtAt: NOON + DAY, state: next, expected: state }),
+  ).toBe(true);
+}
+
+const label = (registro: Registro, id: number, value = labelled()) =>
+  registro.changeLabels([id], () => ({
+    value: null,
+    writes: [{ type: "label", id, label: value }],
+  }));
+
+async function opened(store = openStore()): Promise<Registro> {
+  return store.registro("chief");
+}
+
+const found = async (registro: Registro, query: string, period = {}) =>
+  (await registro.searchProcesses({ query, ...period })).hits.map(({ id }) => id);
+
+/** What works on a record whatever becomes of its jobs. */
+async function expectTheRestToWork(registro: Registro): Promise<void> {
+  const { id } = await registro.append(event("message", "segue o teto"));
+  expect((await registro.search({ query: "teto" })).hits[0].id).toBe(id);
+  expect(await registro.notebookProblem()).toBeNull();
+  const { written } = await registro.changeNotes(() => ({
+    value: null,
+    writes: [note(id)],
+  }));
+  expect(written[0].added).toBe(true);
+  expect(await registro.eventParts([id])).toHaveLength(1);
+}
+
+function note(eventId: number): NoteWrite {
+  sequence += 1;
+  return {
+    type: "create",
+    key: `tool:t1:${sequence}`,
+    kind: "decision",
+    text: "O teto",
+    basis: "person",
+    origin: "agent",
+    validFrom: null,
+    validUntil: null,
+    due: null,
+    knownAt: NOON,
+    turnId: "t1",
+    runId: null,
+    sources: [{ role: "statement", eventId, quote: "o teto" }],
+    replaces: [],
+  };
+}
+
+describe("a record made before the memories of jobs", () => {
+  it.each([
+    ["phase 01", true],
+    ["phase 02", false],
+  ])("opens with everything it had and gains the tables (%s)", async (_, notebook) => {
+    const store = openStore();
+    const before = await opened(store);
+    await before.appendMany([event("message", "O teto é R$ 35 mil"), event("answer", "Certo.")]);
+    if (!notebook) await before.changeNotes(() => ({ value: null, writes: [note(1)] }));
+    const events = await before.events();
+    await store.close();
+    asBefore({ notebook });
+    expect(tables("process%")).toEqual([]);
+
+    const registro = await store.registro("chief");
+    expect(tables("process%")).toEqual(expect.arrayContaining(PROCESSES_TABLES));
+    expect(await registro.events()).toEqual(events);
+    expect(await registro.notes()).toHaveLength(notebook ? 0 : 1);
+    expect(await registro.processProblem()).toBeNull();
+    expect(await registro.getMeta("processes_version")).toBe("1");
+    expect(await registro.getMeta("notebook_version")).toBe("1");
+    expect(direct((db) => db.prepare("PRAGMA user_version").get())).toEqual({ user_version: 1 });
+    expect(await registro.processState()).toEqual({ state: null, lastEventId: 2 });
+    expect(await registro.processHeads()).toEqual([]);
+    const job = await recorded(registro, { request: "Monte o relatório" });
+    await build(registro, job);
+    // Opening again changes nothing.
+    await store.close();
+    expect(await (await store.registro("chief")).processHeads()).toHaveLength(1);
+    await expectTheRestToWork(await store.registro("chief"));
+  });
+
+  it("keeps working while a lock keeps the tables from it, and gains them afterwards", async () => {
+    const store = openStore();
+    await (await opened(store)).append(event("message", "O teto"));
+    await store.close();
+    asBefore();
+    const holder = new DatabaseSync(registroPath(root, "chief"));
+    try {
+      holder.exec("BEGIN IMMEDIATE");
+      const registro = await store.registro("chief");
+      expect(await registro.events()).toHaveLength(1);
+      await expect(registro.processProblem()).rejects.toMatchObject({
+        name: "MemoryUnavailableError",
+        code: "io",
+      });
+      holder.exec("COMMIT");
+      expect(await registro.processHeads()).toEqual([]);
+    } finally {
+      holder.close();
+    }
+  });
+
+  it("writes the tables as the map gives them", async () => {
+    await opened();
+    const columns = (table: string) =>
+      direct((db) => db.prepare(`PRAGMA table_info(${table})`).all()).map((column) =>
+        [column.name, column.type, column.notnull ? "not null" : "", column.pk ? "key" : ""]
+          .filter(Boolean)
+          .join(" "),
+      );
+    expect(columns("processes")).toEqual([
+      "id INTEGER key",
+      "started_at INTEGER not null",
+      "ended_at INTEGER not null",
+      "asked_by TEXT not null",
+      "origin TEXT not null",
+      "provider TEXT",
+      "ended TEXT not null",
+      "steps INTEGER not null",
+      "failed_steps INTEGER not null",
+      "request TEXT not null",
+      "body TEXT not null",
+      "zone TEXT not null",
+      "body_version INTEGER not null",
+      "last_said INTEGER not null",
+      "last_said_at INTEGER not null",
+      "built_at INTEGER not null",
+    ]);
+    expect(columns("processes_fts").map((name) => name.trim())).toEqual(["label", "said", "body"]);
+    const indexed = (name: string) =>
+      direct((db) => db.prepare(`PRAGMA index_info(${name})`).all()).map((row) => row.name);
+    expect(indexed("process_sources_event")).toEqual(["event_id"]);
+    expect(indexed("process_label_sources_event")).toEqual(["event_id"]);
+  });
+});
+
+describe("memories of jobs that cannot be used", () => {
+  /** Every method of the jobs, and the callbacks none of them may reach. */
+  function attempts(registro: Registro) {
+    const decide = vi.fn(() => ({ value: null, writes: [] }));
+    const first = vi.fn(() => "1");
+    return {
+      calls: () => [
+        registro.processState(),
+        registro.startProcesses(first),
+        registro.processHeads(),
+        registro.processes([1]),
+        registro.searchProcesses({ query: "relatório" }),
+        registro.writeProcesses({ rows: [], builtAt: NOON, state: "2", expected: "1" }),
+        registro.changeLabels([1], decide),
+      ],
+      callbacks: [decide, first],
+    };
+  }
+
+  it.each([
+    ["2", "newer_version"],
+    ["1.5", "corrupt"],
+    ["um", "corrupt"],
+    ["0", "corrupt"],
+  ])("leave the rest of the record working (version %s)", async (version, problem) => {
+    const store = openStore();
+    const before = await opened(store);
+    await build(before, await recorded(before, { request: "Monte o relatório" }));
+    await store.close();
+    direct((db) =>
+      db.prepare("UPDATE meta SET value = ? WHERE key = 'processes_version'").run(version),
+    );
+    const rows = stored();
+
+    const registro = await store.registro("chief");
+    expect(await registro.processProblem()).toBe(problem);
+    const { calls, callbacks } = attempts(registro);
+    for (const call of calls()) {
+      const error = await call.catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(ProcessesUnavailableError);
+      expect(error).toBeInstanceOf(MemoryUnavailableError);
+      expect(error).toMatchObject({ name: "ProcessesUnavailableError", code: problem, problem });
+    }
+    for (const callback of callbacks) expect(callback).not.toHaveBeenCalled();
+    await expectTheRestToWork(registro);
+    expect(await registro.getMeta("processes_version")).toBe(version);
+    await store.close();
+    expect(stored()).toEqual(rows);
+  });
+
+  it.each(PROCESSES_TABLES)("are not made again when %s is gone", async (table) => {
+    const store = openStore();
+    const before = await opened(store);
+    await build(before, await recorded(before, { request: "Monte o relatório" }));
+    await store.close();
+    direct((db) => db.exec(`DROP TABLE ${table}`));
+    const registro = await store.registro("chief");
+    expect(await registro.processProblem()).toBe("corrupt");
+    await expect(registro.processHeads()).rejects.toMatchObject({ problem: "corrupt" });
+    await expectTheRestToWork(registro);
+    expect(tables(table)).toEqual([]);
+  });
+
+  it("are apart from a notebook that cannot be used", async () => {
+    const store = openStore();
+    const before = await opened(store);
+    await store.close();
+    direct((db) => db.exec("UPDATE meta SET value = '2' WHERE key = 'notebook_version'"));
+    expect(await before.eventId("x").catch(() => "closed")).toBe("closed");
+    const registro = await store.registro("chief");
+    expect(await registro.notebookProblem()).toBe("newer_version");
+    expect(await registro.processProblem()).toBeNull();
+    await build(registro, await recorded(registro, { request: "Monte o relatório" }));
+    expect(await found(registro, "relatório")).toEqual([1]);
+  });
+
+  it("gain their tables beside a notebook that is damaged", async () => {
+    const store = openStore();
+    await opened(store);
+    await store.close();
+    asBefore();
+    direct((db) => db.exec("DROP TABLE notes"));
+    const registro = await store.registro("chief");
+    expect(await registro.notebookProblem()).toBe("corrupt");
+    expect(await registro.processHeads()).toEqual([]);
+  });
+
+  it("say so when their search index is damaged, write nothing and are still read", async () => {
+    const store = openStore();
+    const before = await opened(store);
+    const job = await recorded(before, { request: "Monte o relatório" });
+    await build(before, job);
+    await store.close();
+    breakProcessIndex(registroPath(root, "chief"));
+
+    const registro = await store.registro("chief");
+    expect(await registro.processProblem()).toBeNull();
+    const next = await recorded(registro, { request: "Monte a ata" });
+    const failures = [
+      registro.searchProcesses({ query: "relatório" }),
+      registro.writeProcesses({ rows: [next], builtAt: NOON, state: "2", expected: "1" }),
+      label(registro, job.id),
+    ];
+    for (const failure of failures) {
+      const error = await failure.catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(MemoryUnavailableError);
+      expect(error).not.toBeInstanceOf(ProcessesUnavailableError);
+      expect(error).toMatchObject({
+        code: "corrupt",
+        message: "The memory record is damaged.",
+      });
+    }
+    expect((await registro.processState()).state).toBe("1");
+    expect((await registro.processHeads()).map(({ id, label }) => [id, label])).toEqual([
+      [job.id, null],
+    ]);
+    expect((await registro.processes([job.id]))[0].body).toBe(job.body);
+    await expectTheRestToWork(registro);
+  });
+});
+
+describe("the state of the building", () => {
+  it("is started once, from the last event, and read with it", async () => {
+    const registro = await opened();
+    await registro.appendMany([event("message", "um"), event("message", "dois")]);
+    const first = vi.fn((last: number) => JSON.stringify({ read: last, open: last + 1 }));
+    const started = { state: '{"read":2,"open":3}', lastEventId: 2 };
+    expect(await registro.startProcesses(first)).toEqual(started);
+    await registro.append(event("message", "três"));
+    expect(await registro.startProcesses(first)).toEqual({ ...started, lastEventId: 3 });
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(await registro.processState()).toEqual({ ...started, lastEventId: 3 });
+    expect(await registro.getMeta("processes.state")).toBe(started.state);
+  });
+
+  it("keeps a write from a pass that another one overtook", async () => {
+    const registro = await opened();
+    const other = await openStore().registro("chief");
+    const job = await recorded(registro, { request: "Monte o relatório" });
+    const pass = { rows: [job], builtAt: NOON, expected: null };
+    expect(await registro.writeProcesses({ ...pass, state: "a" })).toBe(true);
+    const rows = stored();
+    const late = { ...pass, rows: [{ ...job, body: "outro" }], state: "b" };
+    expect(await registro.writeProcesses(late)).toBe(false);
+    expect(await other.writeProcesses({ ...late, expected: "z" })).toBe(false);
+    expect(stored()).toEqual(rows);
+    expect((await registro.processState()).state).toBe("a");
+    // A pass with nothing to write moves the state alone.
+    expect(await other.writeProcesses({ rows: [], builtAt: NOON, state: "b", expected: "a" })).toBe(
+      true,
+    );
+    expect((await registro.processState()).state).toBe("b");
+    expect(await registro.processHeads()).toHaveLength(1);
+  });
+});
+
+describe("writing jobs", () => {
+  it("keeps every column and every source, and gives them back", async () => {
+    const registro = await opened();
+    const job: ProcessBuilt = {
+      ...(await recorded(registro, {
+        before: "Bom dia",
+        request: "Monte o relatório",
+        after: "faltou a coluna",
+      })),
+      askedBy: "routine",
+      origin: "seed",
+      provider: null,
+      ended: "interrupted",
+      steps: 7,
+      failedSteps: 2,
+    };
+    await build(registro, job);
+    const { body, sources, ...columns } = job;
+    const head = { ...columns, builtAt: NOON + DAY, label: null, tries: null };
+    expect(await registro.processHeads()).toEqual([head]);
+    expect(await registro.processes([job.id])).toEqual([{ ...head, body, sources }]);
+    expect(sources.map(({ role }) => role)).toEqual([
+      "before",
+      "before",
+      "request",
+      "step",
+      "result",
+      "after",
+    ]);
+  });
+
+  it("replaces a job whole: row, sources and what a search finds", async () => {
+    const registro = await opened();
+    const job = await recorded(registro, { request: "Monte o relatório", body: "primeiro corpo" });
+    await build(registro, job);
+    const { id: said } = await registro.append(event("message", "faltou a variação"));
+    const again: ProcessBuilt = {
+      ...job,
+      body: "segundo texto",
+      lastSaid: said,
+      lastSaidAt: NOON + HOUR,
+      sources: [
+        ...job.sources.filter(({ role }) => role !== "step"),
+        { eventId: said, role: "after" },
+      ],
+    };
+    await build(registro, again);
+    const [row] = await registro.processes([job.id]);
+    expect(row).toMatchObject({ body: "segundo texto", lastSaid: said, sources: again.sources });
+    expect(await registro.processHeads()).toHaveLength(1);
+    expect(await found(registro, "primeiro")).toEqual([]);
+    expect(await found(registro, "segundo")).toEqual([job.id]);
+    expect(await found(registro, "variação")).toEqual([job.id]);
+    expect(stored().processes_fts).toHaveLength(1);
+  });
+
+  it("takes a request without a word, as a message with only an attachment is", async () => {
+    const registro = await opened();
+    const job = await recorded(registro, { request: "", body: "corpo" });
+    await build(registro, job);
+    expect((await registro.processHeads())[0].request).toBe("");
+  });
+
+  it("stores a NUL and half a surrogate pair as the record does", async () => {
+    const registro = await opened();
+    const job = await recorded(registro, { request: "a\u0000b", body: "x\u0000y \ud83d fim" });
+    await build(registro, job);
+    expect((await registro.processes([job.id]))[0]).toMatchObject({
+      request: "a\uFFFDb",
+      body: "x\uFFFDy \uFFFD fim",
+    });
+  });
+
+  it("leaves nothing of a write that fails in the middle", async () => {
+    const registro = await opened();
+    const kept = await recorded(registro, { request: "Monte o relatório" });
+    await build(registro, kept);
+    await label(registro, kept.id);
+    const before = stored();
+    const changed = { ...kept, body: "outro corpo" };
+    const next = await recorded(registro, { request: "Monte a ata" });
+    const [source, ...others] = next.sources;
+    const bad: ProcessBuilt[] = [
+      { ...next, sources: others },
+      { ...next, sources: [] },
+      { ...next, sources: [...next.sources, { eventId: 99, role: "step" }] },
+      { ...next, sources: [...next.sources, { ...source, role: "before" }] },
+      { ...next, sources: [source, { ...others[0], role: "x" as ProcessSourceRole }] },
+      { ...next, id: 99 },
+      { ...next, id: -next.id },
+      { ...next, ended: "x" as ProcessBuilt["ended"] },
+      { ...next, origin: "import" as ProcessBuilt["origin"] },
+      { ...next, askedBy: "x" as ProcessBuilt["askedBy"] },
+      { ...next, steps: 1.5 },
+      { ...next, startedAt: Number.NaN },
+      { ...next, body: "" },
+    ];
+    const attempt = (...rows: ProcessBuilt[]) =>
+      registro.writeProcesses({ rows, builtAt: NOON, state: "2", expected: "1" });
+    for (const failing of bad) {
+      const error = await attempt(changed, failing).catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(TypeError);
+      expect(String(error)).not.toMatch(/ata|relatório/);
+    }
+    // The database itself fails after the row and its first source were written.
+    direct((db) =>
+      db.exec(`CREATE TRIGGER fails BEFORE INSERT ON process_sources WHEN NEW.role = 'result'
+        BEGIN SELECT RAISE(ABORT, 'no room'); END`),
+    );
+    await expect(attempt(changed, next)).rejects.toMatchObject({
+      name: "MemoryUnavailableError",
+      code: "io",
+    });
+    direct((db) => db.exec("DROP TRIGGER fails"));
+    expect(stored()).toEqual(before);
+    expect((await registro.processState()).state).toBe("1");
+    expect(await attempt(changed, next)).toBe(true);
+    expect(await registro.processHeads()).toHaveLength(2);
+  });
+
+  it("is refused while another connection holds the file, and works afterwards", async () => {
+    const registro = await opened();
+    const job = await recorded(registro, { request: "Monte o relatório" });
+    const holder = new DatabaseSync(registroPath(root, "chief"));
+    try {
+      holder.exec("BEGIN IMMEDIATE");
+      const attempt = { rows: [job], builtAt: NOON, state: "1", expected: null };
+      await expect(registro.writeProcesses(attempt)).rejects.toMatchObject({ code: "io" });
+      expect(await registro.processHeads()).toEqual([]);
+      holder.exec("COMMIT");
+      expect(await registro.writeProcesses(attempt)).toBe(true);
+    } finally {
+      holder.close();
+    }
+  });
+
+  it("goes with a copy, and with a deleted agent; no agent sees another's", async () => {
+    const store = openStore();
+    const registro = await opened(store);
+    const job = await recorded(registro, { request: "Monte o relatório" });
+    await build(registro, job);
+    await label(registro, job.id);
+    const rows = await registro.processes([job.id]);
+    const other = await store.registro("other");
+    expect(await other.processHeads()).toEqual([]);
+    expect(await found(other, "relatório")).toEqual([]);
+
+    for (const method of ["backup", "vacuum"] as const) {
+      const home = join(root, method);
+      const target = registroPath(home, "chief");
+      await mkdir(dirname(target), { recursive: true });
+      await copyRegistro(registroPath(root, "chief"), target, method);
+      const copy = await openStore(home).registro("chief");
+      expect(await copy.processes([job.id])).toEqual(rows);
+      expect(await copy.processState()).toEqual(await registro.processState());
+      expect(await found(copy, "faturamento")).toEqual([job.id]);
+      await build(copy, { ...job, body: "na cópia" });
+      expect(await found(copy, "cópia")).toEqual([job.id]);
+    }
+
+    await store.delete("chief");
+    expect(await readdir(join(root, "memory"))).toEqual(["other"]);
+    const fresh = await store.registro("chief");
+    expect(await fresh.processHeads()).toEqual([]);
+    expect(await fresh.processState()).toEqual({ state: null, lastEventId: 0 });
+  });
+});
+
+describe("labels", () => {
+  it("are kept with their sources and tries, and never change what was built", async () => {
+    const registro = await opened();
+    const job = await recorded(registro, {
+      request: "Monte o relatório",
+      after: "faltou a coluna",
+    });
+    const plain = await recorded(registro, { request: "Monte a ata" });
+    await build(registro, job, plain);
+    const before = stored();
+    const value = labelled({
+      verdict: "corrected",
+      saidTo: job.lastSaid,
+      runId: null,
+      sources: [{ eventId: job.lastSaid, quote: "faltou a coluna" }],
+    });
+    const tries = { count: 2, at: NOON, code: "quote_not_found" };
+    const seen = await registro.changeLabels([plain.id, 77, job.id], (jobs) => ({
+      value: jobs.map(({ id, label: now, lastSaid }) => [id, now, lastSaid]),
+      writes: [
+        { type: "label", id: job.id, label: value },
+        { type: "tries", id: plain.id, tries },
+      ],
+    }));
+    expect(seen).toEqual([
+      [plain.id, null, 0],
+      [job.id, null, job.lastSaid],
+    ]);
+    const heads = await registro.processHeads();
+    expect(heads.map(({ id, label: now, tries: tried }) => [id, now, tried])).toEqual([
+      [plain.id, null, tries],
+      [job.id, value, null],
+    ]);
+    expect(await registro.processes([job.id])).toMatchObject([{ label: value, body: job.body }]);
+    const after = stored();
+    expect(after.processes).toEqual(before.processes);
+    expect(after.process_sources).toEqual(before.process_sources);
+
+    // A relabel takes the place of the label, its sources too; the tries go when they are given back.
+    await registro.changeLabels([job.id, plain.id], () => ({
+      value: null,
+      writes: [
+        { type: "label", id: job.id, label: { ...value, relabelled: true, sources: [] } },
+        { type: "tries", id: plain.id, tries: null },
+      ],
+    }));
+    const [ata, report] = await registro.processHeads();
+    expect(ata.tries).toBeNull();
+    expect(report.label).toEqual({ ...value, relabelled: true, sources: [] });
+    expect(stored().processes_fts).toHaveLength(2);
+  });
+
+  it("stay, and are still searched, when the job is built again", async () => {
+    const registro = await opened();
+    const job = await recorded(registro, { request: "Monte o relatório" });
+    await build(registro, job);
+    const tries = { count: 1, at: NOON, code: "label_invalid" };
+    await registro.changeLabels([job.id], () => ({
+      value: null,
+      writes: [
+        {
+          type: "label",
+          id: job.id,
+          label: labelled({ sources: [{ eventId: job.id, quote: "Monte" }] }),
+        },
+        { type: "tries", id: job.id, tries },
+      ],
+    }));
+    const before = stored();
+    await build(registro, { ...job, body: "corpo refeito" });
+    const after = stored();
+    for (const table of ["process_labels", "process_label_sources", "process_tries"]) {
+      expect(after[table]).toEqual(before[table]);
+    }
+    expect((await registro.processHeads())[0].tries).toEqual(tries);
+    expect(await found(registro, "faturamento refeito")).toEqual([job.id]);
+  });
+
+  it("leave nothing of a change that fails in the middle", async () => {
+    const registro = await opened();
+    const job = await recorded(registro, { request: "Monte o relatório" });
+    const outside = await recorded(registro, { request: "Monte a ata" });
+    await build(registro, job, outside);
+    const before = stored();
+    const quoted = { eventId: job.id, quote: "Monte" };
+    const bad = [
+      labelled({ title: "" }),
+      labelled({ family: "" }),
+      labelled({ keywords: [""] }),
+      labelled({ verdict: "x" as ProcessLabel["verdict"] }),
+      labelled({ sources: [{ eventId: 99, quote: "x" }] }),
+      // One line for one entry: two quotations of the same entry are the caller's to join.
+      labelled({ sources: [quoted, { ...quoted, quote: "relatório" }] }),
+    ];
+    for (const failing of bad) {
+      const change = registro.changeLabels([job.id], () => ({
+        value: null,
+        writes: [
+          { type: "label", id: job.id, label: labelled() },
+          { type: "label", id: job.id, label: failing },
+        ],
+      }));
+      await expect(change).rejects.toBeInstanceOf(TypeError);
+    }
+    await expect(
+      registro.changeLabels([job.id], () => ({
+        value: null,
+        writes: [{ type: "tries", id: outside.id, tries: null }],
+      })),
+    ).rejects.toBeInstanceOf(TypeError);
+    await expect(
+      registro.changeLabels([job.id], () => {
+        throw new Error("a bug");
+      }),
+    ).rejects.toMatchObject({ code: "io" });
+    direct((db) =>
+      db.exec(`CREATE TRIGGER fails BEFORE INSERT ON process_label_sources
+        BEGIN SELECT RAISE(ABORT, 'no room'); END`),
+    );
+    await expect(label(registro, job.id, labelled({ sources: [quoted] }))).rejects.toMatchObject({
+      name: "MemoryUnavailableError",
+      code: "io",
+    });
+    expect(stored()).toEqual(before);
+    direct((db) => db.exec("DROP TRIGGER fails"));
+    await label(registro, job.id, labelled({ sources: [quoted] }));
+    expect((await registro.processHeads())[1].label?.sources).toEqual([quoted]);
+  });
+});
+
+describe("searching jobs", () => {
+  /** The weekly report, the monthly closing and the minutes: ids in this order. */
+  async function three(registro: Registro): Promise<number[]> {
+    const jobs = [
+      await recorded(registro, { request: "Faça o relatório semanal de vendas", at: NOON }),
+      await recorded(registro, { request: "Faça o fechamento mensal", at: NOON + DAY }),
+      await recorded(registro, { request: "Escreva a ata da reunião", at: NOON + 2 * DAY }),
+    ];
+    await build(registro, ...jobs);
+    return jobs.map(({ id }) => id);
+  }
+
+  it("finds the weekly report and not another job that shares only common words", async () => {
+    const registro = await opened();
+    const [report, closing] = await three(registro);
+    const query = "faça o relatório desta semana";
+    const result = await registro.searchProcesses({ query });
+    expect(result).toMatchObject({ matched: "any", total: 1 });
+    expect(result.terms).toEqual(["faça", "o", "relatório", "desta", "semana"]);
+    expect(result.hits).toEqual((await registro.processHeads()).filter(({ id }) => id === report));
+    // Every term: the two jobs that hold it.
+    const all = await registro.searchProcesses({ query: "FACA" });
+    expect(all).toMatchObject({ matched: "all", total: 2 });
+    expect(all.hits.map(({ id }) => id).sort()).toEqual([report, closing]);
+  });
+
+  it("asks for two different long terms, or for the only one the query has", async () => {
+    const registro = await opened();
+    const [report] = await three(registro);
+    expect(await found(registro, "o relatório da xyz")).toEqual([report]);
+    // The same word twice, whatever its case and accents, is one term.
+    expect(await found(registro, "relatório RELATORIO, xyz")).toEqual([report]);
+    expect(await found(registro, "relatório inexistente")).toEqual([]);
+    expect(await found(registro, "relatório RELATORIO, inexistente")).toEqual([]);
+    // Only short words, and not in one job together: they tell nothing.
+    expect(await found(registro, "o da xyz")).toEqual([]);
+    // Digits are no letters: every body holds the year.
+    expect(await found(registro, "relatório 2027 xyz")).toEqual([report]);
+    for (const nothing of ["", "  ", "!!!", '"']) {
+      expect(await registro.searchProcesses({ query: nothing })).toMatchObject({
+        hits: [],
+        total: 0,
+      });
+    }
+  });
+
+  it("reads terms as the search over events does", async () => {
+    const registro = await opened();
+    const [report, closing] = await three(registro);
+    expect(await found(registro, "relat*")).toEqual([report]);
+    expect(await found(registro, '"fechamento mensal"')).toEqual([closing]);
+    expect(await found(registro, '"mensal fechamento"')).toEqual([]);
+    expect(await found(registro, "NOT body:x) OR (")).toEqual([]);
+    const job = await recorded(registro, {
+      request: "Exporte",
+      body: '1. save {"text":"linha\\nLicita\\u00e7\\u00e3o"}',
+    });
+    await build(registro, job);
+    expect(await found(registro, "licitação")).toEqual([job.id]);
+  });
+
+  it("finds a job by a keyword of its label that is nowhere in its body", async () => {
+    const registro = await opened();
+    const [report] = await three(registro);
+    expect(await found(registro, "faturamento")).toEqual([]);
+    await label(registro, report);
+    expect(await found(registro, "faturamento")).toEqual([report]);
+    await label(registro, report, labelled({ keywords: ["receita"] }));
+    expect(await found(registro, "faturamento")).toEqual([]);
+  });
+
+  it("finds a job by what the person said before and after it, cut from the body or not", async () => {
+    const registro = await opened();
+    const job = await recorded(registro, {
+      before: "segue a planilha",
+      request: "Monte o relatório",
+      after: "ordene por valor",
+      body: "corpo",
+    });
+    await build(registro, job);
+    for (const query of ["planilha", "monte", "ordene"]) {
+      expect(await found(registro, query)).toEqual([job.id]);
+    }
+    // What the agent answered before it is not what was said.
+    expect(await found(registro, "resposta anterior")).toEqual([]);
+  });
+
+  it("puts a word of the label first, then one that was said, then one of the body", async () => {
+    const registro = await opened();
+    const told = { request: "Um pedido qualquer", body: "um corpo qualquer" };
+    const byLabel = await recorded(registro, told);
+    const bySaid = await recorded(registro, { ...told, request: "Um pedido zebra" });
+    const byBody = await recorded(registro, { ...told, body: "um corpo zebra" });
+    // Enough others that the word is a rare one.
+    const others = [];
+    for (let index = 0; index < 8; index += 1) others.push(await recorded(registro, told));
+    await build(registro, byLabel, bySaid, byBody, ...others);
+    await label(
+      registro,
+      byLabel.id,
+      labelled({ title: "zebra", family: "um", familyKey: "um", keywords: ["dois"] }),
+    );
+    expect(await found(registro, "zebra")).toEqual([byLabel.id, bySaid.id, byBody.id]);
+    // Newest first among equals.
+    const equal = await found(registro, "qualquer", { limit: 200 });
+    const same = others.map(({ id }) => id).reverse();
+    expect(equal.filter((id) => same.includes(id))).toEqual(same);
+  });
+
+  it("keeps the jobs that overlap a period", async () => {
+    const registro = await opened();
+    const [report, closing] = await three(registro);
+    const query = "faça";
+    const from = NOON + 60_000;
+    expect(await found(registro, query, { from, to: from + 1 })).toEqual([report]);
+    expect(await found(registro, query, { from: from + 1, to: NOON + DAY })).toEqual([]);
+    expect(await found(registro, query, { from: from + 1, to: NOON + DAY + 1 })).toEqual([closing]);
+    expect(await found(registro, query, { to: NOON })).toEqual([]);
+    expect(await found(registro, query, { to: NOON + 0.5 })).toEqual([report]);
+    // A clock put back while a job ran: it still was under way between its two times.
+    const back = await recorded(registro, { request: "Exporte", at: NOON + 9 * DAY });
+    await build(registro, { ...back, endedAt: NOON + 8 * DAY });
+    const between = { from: NOON + 8.5 * DAY, to: NOON + 8.6 * DAY };
+    expect(await found(registro, "exporte", between)).toEqual([back.id]);
+    const both = "faça o relatório desta semana";
+    expect(await found(registro, both, { from: null, to: null })).toEqual([report]);
+    expect(await found(registro, both, { from: NOON + DAY })).toEqual([]);
+    await expect(found(registro, query, { from: Number.NaN })).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it("counts the jobs beyond its limit", async () => {
+    const registro = await opened();
+    await three(registro);
+    const result = await registro.searchProcesses({ query: "faça", limit: 1 });
+    expect(result).toMatchObject({ total: 2, matched: "all" });
+    expect(result.hits).toHaveLength(1);
+  });
+});
+
+describe("reading jobs", () => {
+  it("returns parts of entries and whole jobs in the order asked for, within their limits", async () => {
+    const registro = await opened();
+    const first = await recorded(registro, { request: "Monte o relatório" });
+    const second = await recorded(registro, { request: "Monte a ata" });
+    await build(registro, first, second);
+    const parts = await registro.eventParts([second.id, 99, first.id], {
+      headChars: 5,
+      tailChars: 3,
+    });
+    expect(parts.map(({ id, head, tail, length }) => [id, head, tail, length])).toEqual([
+      [second.id, "Monte", "ata", 11],
+      [first.id, "Monte", "rio", 17],
+    ]);
+    expect(await registro.eventParts([])).toEqual([]);
+    expect((await registro.processes([second.id, 99, first.id])).map(({ id }) => id)).toEqual([
+      second.id,
+      first.id,
+    ]);
+    const many = (count: number) => Array.from({ length: count }, (_, index) => index + 1);
+    expect(await registro.eventParts(many(PROCESS_PARTS_MAX))).toHaveLength(6);
+    expect(await registro.processes(many(PROCESS_ROWS_MAX))).toHaveLength(2);
+    const decide = () => ({ value: null, writes: [] });
+    for (const refused of [
+      registro.eventParts(many(PROCESS_PARTS_MAX + 1)),
+      registro.eventParts([1.5]),
+      registro.processes(many(PROCESS_ROWS_MAX + 1)),
+      registro.processes([Number.NaN]),
+      registro.changeLabels(many(PROCESS_CHANGE_MAX + 1), decide),
+    ]) {
+      await expect(refused).rejects.toBeInstanceOf(TypeError);
+    }
+  });
+
+  it("is served by an index, never by a pass over the events", async () => {
+    const prepared = vi.spyOn(DatabaseSync.prototype, "prepare");
+    const registro = await opened();
+    const job = await recorded(registro, { request: "Monte o relatório", after: "faltou" });
+    prepared.mockClear();
+    await build(registro, job);
+    await label(registro, job.id, labelled({ sources: [{ eventId: job.id, quote: "Monte" }] }));
+    await registro.processes([job.id]);
+    await registro.processHeads();
+    await registro.searchProcesses({ query: "relatório nenhum desses", from: 0 });
+    await registro.eventParts([1]);
+    const statements = [...new Set(prepared.mock.calls.map(([sql]) => sql))].filter(
+      (sql) => /^SELECT/.test(sql) && /process|events/.test(sql),
+    );
+    prepared.mockRestore();
+    const plans = direct((db) =>
+      statements.map((sql) =>
+        db
+          .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+          .all(...Array(sql.split("?").length - 1).fill("1"))
+          .map((step) => String(step.detail))
+          .join("; "),
+      ),
+    );
+    expect(plans.length).toBeGreaterThanOrEqual(11);
+    for (const [index, plan] of plans.entries()) {
+      expect(plan, statements[index]).not.toMatch(/SCAN (e|events|s|process_\w+)\b/);
+      // The list of the newest walks the jobs from the last one, up to its limit.
+      if (/^SCAN processes$/.test(plan))
+        expect(statements[index]).toMatch(/ORDER BY id DESC LIMIT/);
+      else expect(plan, statements[index]).toMatch(/SEARCH|VIRTUAL TABLE INDEX/);
+    }
+    const planOf = (part: string) => plans[statements.findIndex((sql) => sql.includes(part))];
+    expect(planOf("CROSS JOIN events")).toMatch(
+      /^SEARCH s USING INDEX sqlite_autoindex_process_sources_1.*SEARCH e USING INTEGER PRIMARY KEY/,
+    );
+    expect(planOf("CROSS JOIN events")).not.toMatch(/TEMP B-TREE/);
+  });
+
+  it("stays quick with 20,000 entries and 2,000 jobs", async () => {
+    const store = openStore();
+    const registro = await opened(store);
+    const filler = "palavra do registro ".repeat(100);
+    const batch = Array.from({ length: 20_000 }, (_, index) =>
+      index % 10 === 0
+        ? event("message", `Monte o relatório número ${index} da loja`)
+        : event("tool_result", filler),
+    );
+    const ids = (await registro.appendMany(batch)).map(({ id }) => id);
+    const rows: ProcessBuilt[] = [];
+    for (let index = 0; index < ids.length; index += 10) {
+      const request = batch[index].text;
+      rows.push({
+        id: ids[index],
+        startedAt: NOON + index * 1_000,
+        endedAt: NOON + index * 1_000 + 500,
+        askedBy: "person",
+        origin: "live",
+        provider: "codex",
+        ended: "finished",
+        steps: 9,
+        failedSteps: 0,
+        request,
+        body: `${request} ${filler}${filler}${filler}`.slice(0, 4_500),
+        zone: ZONE,
+        bodyVersion: 1,
+        lastSaid: 0,
+        lastSaidAt: 0,
+        sources: ids
+          .slice(index, index + 10)
+          .map((eventId, at) => ({ eventId, role: at ? "step" : "request" })),
+      });
+    }
+    expect(rows).toHaveLength(PROCESS_HEADS_MAX);
+    await build(registro, ...rows);
+    for (let index = 0; index < rows.length; index += PROCESS_CHANGE_MAX) {
+      const some = rows.slice(index, index + PROCESS_CHANGE_MAX).map(({ id }) => id);
+      await registro.changeLabels(some, () => ({
+        value: null,
+        writes: some.map((id) => ({
+          type: "label",
+          id,
+          label: labelled({ verdict: "accepted", sources: [{ eventId: id, quote: "Monte" }] }),
+        })),
+      }));
+    }
+    // A job of 3,000 entries, and long results.
+    const long = await registro.appendMany([
+      event("message", "Monte tudo"),
+      ...Array.from({ length: 3_000 }, () => event("tool_result", "curto")),
+    ]);
+    const huge: ProcessBuilt = {
+      ...rows[0],
+      id: long[0].id,
+      sources: long.map(({ id }, at) => ({ eventId: id, role: at ? "step" : "request" })),
+    };
+    const heavy = (
+      await registro.appendMany(
+        Array.from({ length: 50 }, () => event("tool_result", "x".repeat(200_000))),
+      )
+    ).map(({ id }) => id);
+
+    const times: Record<string, number[]> = {};
+    const timed = async <T>(name: string, work: () => Promise<T>): Promise<T> => {
+      const started = performance.now();
+      const value = await work();
+      times[name] = [...(times[name] ?? []), performance.now() - started];
+      return value;
+    };
+    const writing = async (open: Registro, name: string, written: ProcessBuilt[]) => {
+      const { state } = await open.processState();
+      const write = { rows: written, builtAt: NOON, state: `${state}+`, expected: state };
+      expect(await timed(name, () => open.writeProcesses(write))).toBe(true);
+    };
+    for (let round = 0; round < 7; round += 1) {
+      // The first round reads a record just opened.
+      if (round === 0) await store.close();
+      const open = await store.registro("chief");
+      await timed("processState", () => open.processState());
+      expect(await timed("processHeads (2,000)", () => open.processHeads())).toHaveLength(
+        PROCESS_HEADS_MAX,
+      );
+      await timed("processes (10)", () =>
+        open.processes(ids.slice(0, 100).filter((_, at) => at % 10 === 0)),
+      );
+      await timed("eventParts (500 of 2,000 characters)", () =>
+        open.eventParts(ids.slice(5_000, 5_500), { headChars: 240, tailChars: 240 }),
+      );
+      await timed("eventParts (50 of 200,000 characters)", () =>
+        open.eventParts(heavy, { headChars: 240, tailChars: 240 }),
+      );
+      await timed("search, one job", () =>
+        open.searchProcesses({ query: "relatório número 5000" }),
+      );
+      expect(
+        (await timed("search, every job", () => open.searchProcesses({ query: "relatório" })))
+          .total,
+      ).toBeGreaterThanOrEqual(2_000);
+      expect(
+        await timed("search, any of 12 terms in every job", () =>
+          open.searchProcesses({
+            query:
+              "monte relatório número loja palavra registro semanal vendas faturamento lojas da nada",
+          }),
+        ),
+      ).toMatchObject({ matched: "any" });
+      await writing(open, "writeProcesses (1 of 10 entries)", [rows[1]]);
+      await writing(open, "writeProcesses (10)", rows.slice(0, 10));
+      await timed("changeLabels (5)", () =>
+        open.changeLabels(
+          rows.slice(0, 5).map(({ id }) => id),
+          (jobs) => ({
+            value: null,
+            writes: jobs.map(({ id }) => ({ type: "label", id, label: labelled() })),
+          }),
+        ),
+      );
+    }
+    const last = await store.registro("chief");
+    for (let round = 0; round < 7; round += 1) {
+      await writing(last, "writeProcesses (1 of 3,001 entries)", [huge]);
+    }
+    // One job more than the list holds: the oldest is the one left out.
+    const listed = (await last.processHeads()).map(({ id }) => id);
+    expect(listed).toEqual([
+      huge.id,
+      ...rows
+        .slice(1)
+        .map(({ id }) => id)
+        .reverse(),
+    ]);
+    if (process.env.OPENBOT_SHOW_READ_TIMES) {
+      for (const [name, values] of Object.entries(times)) {
+        const sorted = values.slice(1).sort((left, right) => left - right);
+        console.log(`${name}: first ${values[0].toFixed(2)} ms, median ${sorted[3].toFixed(2)} ms`);
+      }
+    }
+    // The best round: the others also hold what else the machine was doing.
+    expect(Math.min(...times["processHeads (2,000)"])).toBeLessThan(100);
+    expect(Math.min(...times["search, every job"])).toBeLessThan(100);
+    expect(Math.min(...times["writeProcesses (10)"])).toBeLessThan(100);
+  }, 120_000);
+});

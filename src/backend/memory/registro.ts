@@ -66,6 +66,16 @@ import {
   type NoteSourceRole,
   type NoteWrite,
 } from "./notebook";
+import type {
+  ProcessBuilt,
+  ProcessEnded,
+  ProcessHead,
+  ProcessLabel,
+  ProcessRow,
+  ProcessSourceRole,
+  ProcessTries,
+  ProcessVerdict,
+} from "./process-types";
 
 /**
  * The storage of agent memory: one append-only SQLite database per agent, in
@@ -124,6 +134,28 @@ export const MEMORY_READ_BYTES = 1_000_000;
 export const NOTEBOOK_VERSION = 1;
 export const NOTEBOOK_VERSION_KEY = "notebook_version";
 
+/** Version of the tables of the memories of jobs, kept under this key of `meta`. */
+export const PROCESSES_VERSION = 1;
+export const PROCESSES_VERSION_KEY = "processes_version";
+/** The key of `meta` that holds how far the building of these memories got. */
+export const PROCESSES_STATE_KEY = "processes.state";
+/** Jobs `processHeads` lists at most. */
+export const PROCESS_HEADS_MAX = 2_000;
+/** Whole jobs one read returns at most. */
+export const PROCESS_ROWS_MAX = 10;
+/** Entries `eventParts` reads at most in one call. */
+export const PROCESS_PARTS_MAX = 500;
+/** Jobs one `changeLabels` reads and writes at most. */
+export const PROCESS_CHANGE_MAX = 500;
+export const PROCESS_SEARCH_LIMIT = 50;
+export const PROCESS_SEARCH_LIMIT_MAX = 200;
+/** Only this many characters of each message of a job are indexed with it. */
+export const PROCESS_INDEXED_SAID_CHARS = 4_000;
+/** A term of fewer letters says little of a job: "o", "de", "da". */
+const PROCESS_TERM_LETTERS = 4;
+/** How many different terms of that size a job must hold when no job holds every term. */
+const PROCESS_TERMS_HELD = 2;
+
 // --- Failure -------------------------------------------------------------------------------------
 
 export type MemoryUnavailableCode =
@@ -180,6 +212,25 @@ export class NotebookUnavailableError extends MemoryUnavailableError {
     super(problem);
     this.name = "NotebookUnavailableError";
     this.message = NOTEBOOK_TEXT[problem];
+  }
+}
+
+export type ProcessesProblem = "newer_version" | "corrupt";
+
+const PROCESSES_TEXT: Record<ProcessesProblem, string> = {
+  newer_version: "The memories of jobs were written by a newer version.",
+  corrupt: "The memories of jobs are damaged.",
+};
+
+/**
+ * Only the memories of jobs of a record cannot be used: its events and its notebook work as
+ * always. Their tables are left as they are.
+ */
+export class ProcessesUnavailableError extends MemoryUnavailableError {
+  constructor(readonly problem: ProcessesProblem) {
+    super(problem);
+    this.name = "ProcessesUnavailableError";
+    this.message = PROCESSES_TEXT[problem];
   }
 }
 
@@ -436,6 +487,79 @@ INSERT INTO meta (key, value) VALUES ('${NOTEBOOK_VERSION_KEY}', '${NOTEBOOK_VER
 `;
 const NOTEBOOK_TABLES = ["notes", "note_sources", "note_replaces", "note_closures"] as const;
 
+/**
+ * The memories of jobs, added as the notebook was: a version of their own, unknown to an older
+ * build, which leaves them alone. The id of a job is the id of the event of its request.
+ *
+ * What a program built from the record (`processes`, `process_sources`) is apart from what a model
+ * called it (`process_labels`, `process_label_sources`, `process_tries`): no write touches both.
+ * The index holds its own content, unlike that of the events, because its rows are replaced.
+ */
+const PROCESSES_SCHEMA = `
+CREATE TABLE IF NOT EXISTS processes (
+  id INTEGER PRIMARY KEY,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL,
+  asked_by TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  provider TEXT,
+  ended TEXT NOT NULL,
+  steps INTEGER NOT NULL,
+  failed_steps INTEGER NOT NULL,
+  request TEXT NOT NULL,
+  body TEXT NOT NULL,
+  zone TEXT NOT NULL,
+  body_version INTEGER NOT NULL,
+  last_said INTEGER NOT NULL,
+  last_said_at INTEGER NOT NULL,
+  built_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS process_sources (
+  process_id INTEGER NOT NULL,
+  event_id INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  PRIMARY KEY (process_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS process_sources_event ON process_sources (event_id);
+CREATE TABLE IF NOT EXISTS process_labels (
+  process_id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  family TEXT NOT NULL,
+  family_key TEXT NOT NULL,
+  keywords TEXT NOT NULL,
+  verdict TEXT NOT NULL,
+  said_to INTEGER NOT NULL,
+  relabelled INTEGER NOT NULL,
+  labelled_at INTEGER NOT NULL,
+  run_id TEXT
+);
+CREATE TABLE IF NOT EXISTS process_label_sources (
+  process_id INTEGER NOT NULL,
+  event_id INTEGER NOT NULL,
+  quote TEXT NOT NULL,
+  PRIMARY KEY (process_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS process_label_sources_event ON process_label_sources (event_id);
+CREATE TABLE IF NOT EXISTS process_tries (
+  process_id INTEGER PRIMARY KEY,
+  count INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  code TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS processes_fts USING fts5(label, said, body,
+  tokenize="unicode61 remove_diacritics 2");
+INSERT INTO meta (key, value) VALUES ('${PROCESSES_VERSION_KEY}', '${PROCESSES_VERSION}')
+  ON CONFLICT (key) DO NOTHING;
+`;
+const PROCESSES_TABLES = [
+  "processes",
+  "process_sources",
+  "process_labels",
+  "process_label_sources",
+  "process_tries",
+  "processes_fts",
+] as const;
+
 /** Events a memory tool may show: all but the traces of the memory tools themselves. */
 const SHOWN = "e.visibility <> 'trace'";
 
@@ -513,6 +637,50 @@ const INSERT_NOTE_CLOSURE =
   "INSERT INTO note_closures (note_id, how, by, at, turn_id, run_id) VALUES (?, ?, ?, ?, ?, ?)";
 const DELETE_NOTE_CLOSURE = "DELETE FROM note_closures WHERE note_id = ?";
 const DELETE_CLOSING_SOURCES = "DELETE FROM note_sources WHERE note_id = ? AND act = 'close'";
+
+/** Ids given as one JSON array: a statement takes a bounded number of parameters. */
+const GIVEN_IDS = "(SELECT value FROM json_each(?))";
+const NEWEST_PROCESSES = "SELECT id FROM processes ORDER BY id DESC LIMIT ?";
+const PROCESS_COLUMNS =
+  "id, started_at, ended_at, asked_by, origin, provider, ended, steps, failed_steps, request, " +
+  "zone, body_version, last_said, last_said_at, built_at";
+const PROCESS_HEAD_ROWS = `SELECT ${PROCESS_COLUMNS} FROM processes WHERE id IN ${GIVEN_IDS}`;
+const PROCESS_LABEL_ROWS =
+  "SELECT process_id, title, family, family_key, keywords, verdict, said_to, relabelled, " +
+  `labelled_at, run_id FROM process_labels WHERE process_id IN ${GIVEN_IDS}`;
+const PROCESS_LABEL_SOURCE_ROWS =
+  "SELECT process_id, event_id, quote FROM process_label_sources " +
+  `WHERE process_id IN ${GIVEN_IDS} ORDER BY process_id, event_id`;
+const PROCESS_TRIES_ROWS = `SELECT process_id, count, at, code FROM process_tries WHERE process_id IN ${GIVEN_IDS}`;
+const PROCESS_BODY = "SELECT body FROM processes WHERE id = ?";
+const PROCESS_SOURCE_ROWS =
+  "SELECT event_id, role FROM process_sources WHERE process_id = ? ORDER BY event_id";
+/** The messages of a job, of whoever asked for it and of the person before and after it. */
+const PROCESS_SAID =
+  "SELECT substr(e.text, 1, ?) AS text FROM process_sources s CROSS JOIN events e " +
+  "ON e.seq = s.event_id WHERE s.process_id = ? AND s.role IN ('request', 'before', 'after') " +
+  "AND e.kind = 'message' ORDER BY s.event_id";
+const COUNT_EVENTS = `SELECT count(*) AS found FROM events WHERE seq IN ${GIVEN_IDS}`;
+const REPLACE_PROCESS =
+  `INSERT OR REPLACE INTO processes (${PROCESS_COLUMNS}, body) ` +
+  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+const DELETE_PROCESS_SOURCES = "DELETE FROM process_sources WHERE process_id = ?";
+const INSERT_PROCESS_SOURCE =
+  "INSERT INTO process_sources (process_id, event_id, role) VALUES (?, ?, ?)";
+const REPLACE_PROCESS_LABEL =
+  "INSERT OR REPLACE INTO process_labels (process_id, title, family, family_key, keywords, " +
+  "verdict, said_to, relabelled, labelled_at, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+const DELETE_PROCESS_LABEL_SOURCES = "DELETE FROM process_label_sources WHERE process_id = ?";
+const INSERT_PROCESS_LABEL_SOURCE =
+  "INSERT INTO process_label_sources (process_id, event_id, quote) VALUES (?, ?, ?)";
+const REPLACE_PROCESS_TRIES =
+  "INSERT OR REPLACE INTO process_tries (process_id, count, at, code) VALUES (?, ?, ?, ?)";
+const DELETE_PROCESS_TRIES = "DELETE FROM process_tries WHERE process_id = ?";
+const UNINDEX_PROCESS = "DELETE FROM processes_fts WHERE rowid = CAST(? AS INTEGER)";
+const INDEX_PROCESS = "INSERT INTO processes_fts (rowid, label, said, body) VALUES (?, ?, ?, ?)";
+/** The order of matching jobs: a word of the label counts 6, one that was said 3, any other 1. */
+const PROCESS_RANK = "bm25(processes_fts, 6.0, 3.0, 1.0)";
+
 const META_GET = "SELECT value FROM meta WHERE key = ?";
 const META_SET =
   "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value";
@@ -553,38 +721,64 @@ function prepareDatabase(db: sqlite.DatabaseSync): void {
   // Sorting stays in memory: no conversation text in a temporary file outside the profile.
   db.exec("PRAGMA temp_store = MEMORY");
   if (fresh) {
-    db.exec(`BEGIN IMMEDIATE;${SCHEMA}${NOTEBOOK_SCHEMA}COMMIT;`);
+    db.exec(`BEGIN IMMEDIATE;${SCHEMA}${NOTEBOOK_SCHEMA}${PROCESSES_SCHEMA}COMMIT;`);
     return;
   }
-  try {
-    if (notebookState(db) === "absent") addNotebook(db);
-  } catch {
-    // The events can be used without a notebook. A lock or a full disk may be gone when the
-    // notebook is used, which tries again; damage is reported by the read that meets it.
+  for (const part of [NOTEBOOK, PROCESSES]) {
+    try {
+      if (partState(db, part) === "absent") addPart(db, part);
+    } catch {
+      // The events can be used without it, and so can the other part. A lock or a full disk may be
+      // gone when the part is used, which tries again; damage is reported by the read that meets it.
+    }
   }
 }
 
-/** Whether a registro has the notebook's tables, and whether this build can use them. Only reads. */
-function notebookState(db: sqlite.DatabaseSync): "ready" | "absent" | NotebookProblem {
-  const version = db.prepare(META_GET).get(NOTEBOOK_VERSION_KEY)?.value;
-  if (version === undefined) return "absent";
-  if (typeof version !== "string" || !/^[1-9]\d*$/.test(version)) return "corrupt";
-  if (Number(version) > NOTEBOOK_VERSION) return "newer_version";
-  const { found } = db
-    .prepare(
-      `SELECT count(*) AS found FROM sqlite_master WHERE type = 'table' AND name IN (${marks(NOTEBOOK_TABLES.length)})`,
-    )
-    .get(...NOTEBOOK_TABLES) ?? { found: 0 };
-  // The tables and the version were written together. A table that is gone took its notes with it:
-  // made again, its ids would start over and old sources would point at new notes.
-  return Number(found) === NOTEBOOK_TABLES.length ? "ready" : "corrupt";
+/** Tables that came after the first registro, all together, with a version of their own. */
+interface RecordPart {
+  schema: string;
+  tables: readonly string[];
+  versionKey: string;
+  version: number;
 }
 
-/** Gives a registro made before the notebook its tables, all of them or none. */
-function addNotebook(db: sqlite.DatabaseSync): void {
+const NOTEBOOK: RecordPart = {
+  schema: NOTEBOOK_SCHEMA,
+  tables: NOTEBOOK_TABLES,
+  versionKey: NOTEBOOK_VERSION_KEY,
+  version: NOTEBOOK_VERSION,
+};
+const PROCESSES: RecordPart = {
+  schema: PROCESSES_SCHEMA,
+  tables: PROCESSES_TABLES,
+  versionKey: PROCESSES_VERSION_KEY,
+  version: PROCESSES_VERSION,
+};
+
+/** Whether a registro has the tables of a part, and whether this build can use them. Only reads. */
+function partState(
+  db: sqlite.DatabaseSync,
+  { tables, versionKey, version: known }: RecordPart,
+): "ready" | "absent" | "newer_version" | "corrupt" {
+  const version = db.prepare(META_GET).get(versionKey)?.value;
+  if (version === undefined) return "absent";
+  if (typeof version !== "string" || !/^[1-9]\d*$/.test(version)) return "corrupt";
+  if (Number(version) > known) return "newer_version";
+  const { found } = db
+    .prepare(
+      `SELECT count(*) AS found FROM sqlite_master WHERE type = 'table' AND name IN (${marks(tables.length)})`,
+    )
+    .get(...tables) ?? { found: 0 };
+  // The tables and the version were written together. A table that is gone took its rows with it:
+  // made again, the ids of notes would start over and old sources would point at new notes.
+  return Number(found) === tables.length ? "ready" : "corrupt";
+}
+
+/** Gives a registro made before a part its tables, all of them or none. */
+function addPart(db: sqlite.DatabaseSync, { schema }: RecordPart): void {
   db.exec("BEGIN IMMEDIATE");
   try {
-    db.exec(`${NOTEBOOK_SCHEMA}COMMIT;`);
+    db.exec(`${schema}COMMIT;`);
   } catch (error) {
     try {
       if (db.isTransaction) db.exec("ROLLBACK");
@@ -593,6 +787,16 @@ function addNotebook(db: sqlite.DatabaseSync): void {
     }
     throw error;
   }
+}
+
+/** Why a part cannot be used. One that could not be added when the record opened is now. */
+function partProblem(
+  db: sqlite.DatabaseSync,
+  part: RecordPart,
+): "newer_version" | "corrupt" | null {
+  const state = partState(db, part);
+  if (state === "absent") addPart(db, part);
+  return state === "ready" || state === "absent" ? null : state;
 }
 
 // --- Rows ----------------------------------------------------------------------------------------
@@ -632,6 +836,52 @@ function entryOf(row: Row): Omit<MemoryEventHead, "length"> {
     provider: textOrNull(row.provider),
     meta: metaOf(row.meta),
   };
+}
+
+function processHeadOf(row: Row): ProcessHead {
+  return {
+    id: Number(row.id),
+    startedAt: Number(row.started_at),
+    endedAt: Number(row.ended_at),
+    askedBy: String(row.asked_by) as MemoryActor,
+    origin: String(row.origin) as ProcessBuilt["origin"],
+    provider: textOrNull(row.provider),
+    ended: String(row.ended) as ProcessEnded,
+    steps: Number(row.steps),
+    failedSteps: Number(row.failed_steps),
+    request: String(row.request),
+    zone: String(row.zone),
+    bodyVersion: Number(row.body_version),
+    lastSaid: Number(row.last_said),
+    lastSaidAt: Number(row.last_said_at),
+    builtAt: Number(row.built_at),
+    label: null,
+    tries: null,
+  };
+}
+
+function processLabelOf(row: Row): ProcessLabel {
+  return {
+    title: String(row.title),
+    family: String(row.family),
+    familyKey: String(row.family_key),
+    keywords: keywordsOf(row.keywords),
+    verdict: String(row.verdict) as ProcessVerdict,
+    saidTo: Number(row.said_to),
+    relabelled: Number(row.relabelled) !== 0,
+    labelledAt: Number(row.labelled_at),
+    runId: textOrNull(row.run_id),
+    sources: [],
+  };
+}
+
+function keywordsOf(value: sqlite.SQLOutputValue | undefined): string[] {
+  try {
+    const parsed: unknown = JSON.parse(String(value));
+    return Array.isArray(parsed) ? parsed.filter((word) => typeof word === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 // --- Excerpts ------------------------------------------------------------------------------------
@@ -899,6 +1149,57 @@ export interface NoteWritten {
   added: boolean;
 }
 
+/** What a build pass wrote and how far it got. */
+export interface ProcessesWrite {
+  /** Each takes the place of the job with its id, or is a new one. May be empty. */
+  rows: readonly ProcessBuilt[];
+  /** The time of the build. */
+  builtAt: number;
+  /** The state of the building after this write. */
+  state: string;
+  /** The state the pass began from, as `processState` gave it. */
+  expected: string | null;
+}
+
+export interface ProcessState {
+  /** What the last build pass left, or null when none was ever started. */
+  state: string | null;
+  /** The highest id recorded; 0 when nothing is. */
+  lastEventId: number;
+}
+
+/** What upkeep writes of one job. A label takes the place of the one before, its sources included. */
+export type ProcessLabelWrite =
+  | { type: "label"; id: number; label: ProcessLabel }
+  /** Null: the job has no failed try any more. */
+  | { type: "tries"; id: number; tries: ProcessTries | null };
+
+/** What a caller of `changeLabels` decided, with the jobs in front of it. */
+export interface ProcessLabelChange<T> {
+  /** Handed back to the caller. */
+  value: T;
+  /** Written in this order, all or none. Only jobs that `decide` was given. */
+  writes: readonly ProcessLabelWrite[];
+}
+
+/** A search over jobs. A period keeps the jobs under way at any moment of it. */
+export interface ProcessSearchQuery extends MemoryPeriod {
+  query: string;
+  /** Jobs to return: PROCESS_SEARCH_LIMIT by default, at most PROCESS_SEARCH_LIMIT_MAX. */
+  limit?: number | null;
+}
+
+export interface ProcessSearchResult {
+  /** The best first; the newest first among equals. */
+  hits: ProcessHead[];
+  /** How many jobs match, those beyond the limit included. */
+  total: number;
+  /** `any`: no job has every term, so the hits hold some of them, chosen as `searchProcesses` says. */
+  matched: "all" | "any";
+  /** The terms searched for, as read from the query; a prefix term ends in `*`. */
+  terms: string[];
+}
+
 export interface MemorySummary {
   /** Events a memory tool can show (traces are not counted). */
   entries: number;
@@ -973,6 +1274,56 @@ export interface Registro {
   changeNotes<T>(
     decide: (notes: MemoryNote[]) => NoteChange<T>,
   ): Promise<{ value: T; written: NoteWritten[] }>;
+  /**
+   * The two ends of the texts of events by id, in the order asked for, without the ids that no
+   * event has. At most PROCESS_PARTS_MAX ids. A long text is read whole, however little of it is
+   * asked for: keep the lengths of the texts of one call within about MEMORY_READ_BYTES. Needs no table of the jobs, so it works whatever their state.
+   */
+  eventParts(
+    ids: readonly number[],
+    ends?: { headChars?: number | null; tailChars?: number | null },
+  ): Promise<MemoryEventPart[]>;
+  /**
+   * Why the memories of jobs of this record cannot be used, or null when they can. The methods
+   * below, down to `changeLabels`, reject with a ProcessesUnavailableError for as long as there is
+   * a problem; all others work.
+   */
+  processProblem(): Promise<ProcessesProblem | null>;
+  /** The state of the building and the last event, read in one step. */
+  processState(): Promise<ProcessState>;
+  /**
+   * Sets the state of a record that has none to what `first` makes of its highest event id, and
+   * leaves any other as it is. Returns the state as it is now.
+   */
+  startProcesses(first: (lastEventId: number) => string): Promise<ProcessState & { state: string }>;
+  /** The newest PROCESS_HEADS_MAX jobs, by the order in which they were asked for, newest first. */
+  processHeads(): Promise<ProcessHead[]>;
+  /**
+   * Whole jobs by id (positive), in the order asked for, without the ids that no job has. Their
+   * sources are in the order of recording. At most PROCESS_ROWS_MAX ids.
+   */
+  processes(ids: readonly number[]): Promise<ProcessRow[]>;
+  /**
+   * Search by words over the labels, the messages and the bodies of the jobs. The terms are read
+   * as `search` reads them. When no job holds them all, a job must hold two different terms of four
+   * letters or more, or the only one the query has: common words alone find nothing.
+   */
+  searchProcesses(query: ProcessSearchQuery): Promise<ProcessSearchResult>;
+  /**
+   * Writes the jobs of a build pass and its state in one transaction. False, with nothing written,
+   * when the state is no longer the expected one. Never touches a label, its sources or its tries.
+   */
+  writeProcesses(write: ProcessesWrite): Promise<boolean>;
+  /**
+   * Changes labels and tries in one transaction. `decide` gets the jobs with these ids as they are
+   * now, in the order asked for, without those that are gone. As for `changeNotes`, it must be
+   * synchronous and must not call this record; when it throws, or a write fails, nothing is
+   * written. At most PROCESS_CHANGE_MAX ids. Never touches a body or its sources.
+   */
+  changeLabels<T>(
+    ids: readonly number[],
+    decide: (jobs: ProcessHead[]) => ProcessLabelChange<T>,
+  ): Promise<T>;
   /** A value kept beside the events, such as the flag of a finished import; null when unset. */
   getMeta(key: string): Promise<string | null>;
   setMeta(key: string, value: string): Promise<void>;
@@ -993,12 +1344,28 @@ function addPeriod(conditions: Conditions, period: MemoryPeriod): void {
     [period.to, "<"],
   ] as const) {
     if (bound === undefined || bound === null) continue;
-    if (typeof bound !== "number" || !Number.isFinite(bound)) {
-      throw new TypeError("Invalid memory period.");
-    }
-    // Times are whole milliseconds: rounding a bound up keeps both comparisons exact.
     conditions.sql.push(`e.at ${operator} ?`);
-    conditions.params.push(Math.ceil(bound));
+    conditions.params.push(periodBound(bound));
+  }
+}
+
+function periodBound(bound: unknown): number {
+  if (typeof bound !== "number" || !Number.isFinite(bound)) {
+    throw new TypeError("Invalid memory period.");
+  }
+  // Times are whole milliseconds: rounding a bound up keeps both comparisons exact.
+  return Math.ceil(bound);
+}
+
+/** Keeps the jobs under way at some moment of a period. A clock put back can end a job before it began. */
+function addOverlap(conditions: Conditions, { from, to }: MemoryPeriod): void {
+  if (from !== undefined && from !== null) {
+    conditions.sql.push("max(p.started_at, p.ended_at) >= ?");
+    conditions.params.push(periodBound(from));
+  }
+  if (to !== undefined && to !== null) {
+    conditions.sql.push("min(p.started_at, p.ended_at) < ?");
+    conditions.params.push(periodBound(to));
   }
 }
 
@@ -1376,6 +1743,82 @@ function optionalNoteText(value: unknown, label: string): string | null {
 function noteTime(value: unknown): number {
   if (!isMemoryTime(value)) throw new TypeError("Invalid note time.");
   return Math.trunc(value);
+}
+
+const PROCESS_ENDINGS: readonly ProcessEnded[] = ["finished", "failed", "interrupted", "no_answer"];
+const PROCESS_VERDICTS: readonly ProcessVerdict[] = [
+  "accepted",
+  "corrected",
+  "refused",
+  "no_answer",
+];
+const PROCESS_ORIGINS: readonly ProcessBuilt["origin"][] = ["live", "seed"];
+const PROCESS_ROLES: readonly ProcessSourceRole[] = [
+  "request",
+  "before",
+  "step",
+  "said",
+  "result",
+  "after",
+];
+
+/** One of the values a column of the jobs holds, or a TypeError that names the field only. */
+function jobValue<T extends string>(allowed: readonly T[], value: T, label: string): T {
+  if (!allowed.includes(value)) throw new TypeError(`Invalid job ${label}.`);
+  return value;
+}
+
+function jobText(value: unknown, label: string): string {
+  if (typeof value !== "string" || !value) throw new TypeError(`Invalid job ${label}.`);
+  return storable(value);
+}
+
+function optionalJobText(value: unknown, label: string): string | null {
+  return value === null || value === undefined ? null : jobText(value, label);
+}
+
+/** A whole number from 0 on: a count, a version, or an event id that may be none. */
+function jobNumber(value: unknown, label: string): number {
+  if (!Number.isSafeInteger(value) || Number(value) < 0) {
+    throw new TypeError(`Invalid job ${label}.`);
+  }
+  return Number(value);
+}
+
+function jobTime(value: unknown): number {
+  if (!isMemoryTime(value)) throw new TypeError("Invalid job time.");
+  return Math.trunc(value);
+}
+
+function checkedJobIds(ids: readonly number[], most: number): readonly number[] {
+  if (ids.length > most) throw new TypeError("Too many job ids.");
+  if (!ids.every((id) => Number.isSafeInteger(id))) throw new TypeError("Invalid job id.");
+  return ids;
+}
+
+/** The events a row points at, each once: the tables hold one line for each. */
+function checkedJobSources(sources: readonly { eventId: number }[]): void {
+  const ids = new Set(sources.map(({ eventId }) => eventId));
+  if (ids.size !== sources.length || ![...ids].every((id) => Number.isSafeInteger(id))) {
+    throw new TypeError("Invalid job sources.");
+  }
+}
+
+/** A term as the index of the jobs tells it from another: without case, accents or punctuation. */
+function plainTerm({ text, prefix }: SearchTerm): string {
+  const words = Array.from(text, plainLetter).join("").split(NOT_IN_A_WORD).filter(Boolean);
+  return `${words.join(" ")}${prefix ? "*" : ""}`;
+}
+
+/** The different terms of a query that are long enough to tell one job from another. */
+function tellingTerms(terms: readonly SearchTerm[]): SearchTerm[] {
+  const telling = new Map<string, SearchTerm>();
+  for (const term of terms) {
+    if ((term.text.match(/\p{L}/gu)?.length ?? 0) < PROCESS_TERM_LETTERS) continue;
+    const plain = plainTerm(term);
+    if (!telling.has(plain)) telling.set(plain, term);
+  }
+  return [...telling.values()];
 }
 
 /** Opens the database at `path`, which must have passed inspectRegistroFile. */
@@ -1761,7 +2204,7 @@ class SqliteRegistro implements Registro {
   }
 
   notebookProblem(): Promise<NotebookProblem | null> {
-    return this.#run(() => this.#notebookProblem());
+    return this.#run(() => partProblem(this.#db, NOTEBOOK));
   }
 
   notes(): Promise<MemoryNote[]> {
@@ -1794,15 +2237,150 @@ class SqliteRegistro implements Registro {
     });
   }
 
-  getMeta(key: string): Promise<string | null> {
+  eventParts(
+    ids: readonly number[],
+    ends: { headChars?: number | null; tailChars?: number | null } = {},
+  ): Promise<MemoryEventPart[]> {
     return this.#run(() => {
-      const row = this.#statement(META_GET).get(storable(String(key)));
-      return typeof row?.value === "string" ? row.value : null;
+      if (ids.length > PROCESS_PARTS_MAX) throw new TypeError("Too many memory event ids.");
+      return this.#parts(
+        ids.map((id) => ({ id: checkedId(id) })),
+        partSize(ends),
+      );
     });
+  }
+
+  processProblem(): Promise<ProcessesProblem | null> {
+    return this.#run(() => partProblem(this.#db, PROCESSES));
+  }
+
+  processState(): Promise<ProcessState> {
+    return this.#run(() => {
+      this.#useProcesses();
+      return { state: this.#getMeta(PROCESSES_STATE_KEY), lastEventId: this.#lastId() };
+    });
+  }
+
+  startProcesses(
+    first: (lastEventId: number) => string,
+  ): Promise<ProcessState & { state: string }> {
+    return this.#run(() => {
+      this.#useProcesses();
+      const started = () => {
+        const state = this.#getMeta(PROCESSES_STATE_KEY);
+        return state === null ? null : { state, lastEventId: this.#lastId() };
+      };
+      // Almost always there: then nothing waits for the lock of a write.
+      return (
+        started() ??
+        this.#transaction(() => {
+          const now = started();
+          if (now) return now;
+          const lastEventId = this.#lastId();
+          const state = first(lastEventId);
+          this.#setMeta(PROCESSES_STATE_KEY, state);
+          return { state, lastEventId };
+        })
+      );
+    });
+  }
+
+  processHeads(): Promise<ProcessHead[]> {
+    return this.#run(() => {
+      this.#useProcesses();
+      const newest = this.#statement(NEWEST_PROCESSES).all(PROCESS_HEADS_MAX);
+      return this.#processHeads(newest.map(({ id }) => Number(id)));
+    });
+  }
+
+  processes(ids: readonly number[]): Promise<ProcessRow[]> {
+    return this.#run(() => {
+      this.#useProcesses();
+      return this.#processHeads(checkedJobIds(ids, PROCESS_ROWS_MAX)).map((head) => ({
+        ...head,
+        body: String(this.#statement(PROCESS_BODY).get(head.id)?.body ?? ""),
+        sources: this.#statement(PROCESS_SOURCE_ROWS)
+          .all(head.id)
+          .map((row) => ({
+            eventId: Number(row.event_id),
+            role: String(row.role) as ProcessSourceRole,
+          })),
+      }));
+    });
+  }
+
+  searchProcesses(query: ProcessSearchQuery): Promise<ProcessSearchResult> {
+    return this.#run(() => {
+      this.#useProcesses();
+      const terms = searchTerms(query.query);
+      const limit = bounded(query.limit, PROCESS_SEARCH_LIMIT, 1, PROCESS_SEARCH_LIMIT_MAX);
+      const filter: Conditions = { sql: [], params: [] };
+      addOverlap(filter, query);
+      let matched: ProcessSearchResult["matched"] = "all";
+      let ids = terms.length ? this.#rankProcesses(matchExpression(terms, "AND"), filter) : [];
+      const telling = tellingTerms(terms);
+      if (!ids.length && terms.length > 1 && telling.length) {
+        ids = this.#rankProcesses(
+          matchExpression(terms, "OR"),
+          filter,
+          telling.map((term) => matchExpression([term], "OR")),
+        );
+        if (ids.length) matched = "any";
+      }
+      return {
+        hits: this.#processHeads(ids.slice(0, limit)),
+        total: ids.length,
+        matched,
+        terms: terms.map((term) => `${term.text}${term.prefix ? "*" : ""}`),
+      };
+    });
+  }
+
+  writeProcesses({ rows, builtAt, state, expected }: ProcessesWrite): Promise<boolean> {
+    return this.#run(() => {
+      this.#useProcesses();
+      const at = jobTime(builtAt);
+      return this.#transaction(() => {
+        if (this.#getMeta(PROCESSES_STATE_KEY) !== expected) return false;
+        for (const row of rows) this.#writeProcess(row, at);
+        this.#setMeta(PROCESSES_STATE_KEY, state);
+        return true;
+      });
+    });
+  }
+
+  changeLabels<T>(
+    ids: readonly number[],
+    decide: (jobs: ProcessHead[]) => ProcessLabelChange<T>,
+  ): Promise<T> {
+    return this.#run(() => {
+      this.#useProcesses();
+      checkedJobIds(ids, PROCESS_CHANGE_MAX);
+      return this.#transaction(() => {
+        const jobs = this.#processHeads(ids);
+        const known = new Set(jobs.map(({ id }) => id));
+        const { value, writes } = decide(jobs);
+        for (const write of writes) {
+          if (!known.has(write.id)) throw new TypeError("Invalid job id.");
+          if (write.type === "label") this.#writeLabel(write.id, write.label);
+          else this.#writeTries(write.id, write.tries);
+        }
+        return value;
+      });
+    });
+  }
+
+  getMeta(key: string): Promise<string | null> {
+    return this.#run(() => this.#getMeta(key));
   }
 
   setMeta(key: string, value: string): Promise<void> {
     return this.#run(() => this.#setMeta(key, value));
+  }
+
+  #getMeta(key: string): string | null {
+    const row = this.#statement(META_GET).get(storable(String(key)));
+    return typeof row?.value === "string" ? row.value : null;
   }
 
   #setMeta(key: string, value: string): void {
@@ -1869,15 +2447,8 @@ class SqliteRegistro implements Registro {
     });
   }
 
-  /** Why the notebook cannot be used. One that could not be added when the record opened is now. */
-  #notebookProblem(): NotebookProblem | null {
-    const state = notebookState(this.#db);
-    if (state === "absent") addNotebook(this.#db);
-    return state === "ready" || state === "absent" ? null : state;
-  }
-
   #useNotebook(): void {
-    const problem = this.#notebookProblem();
+    const problem = partProblem(this.#db, NOTEBOOK);
     if (problem) throw new NotebookUnavailableError(problem);
   }
 
@@ -2008,6 +2579,163 @@ class SqliteRegistro implements Registro {
         storable(quote),
       );
     }
+  }
+
+  #useProcesses(): void {
+    const problem = partProblem(this.#db, PROCESSES);
+    if (problem) throw new ProcessesUnavailableError(problem);
+  }
+
+  /** The jobs with these ids, in this order, with their labels and tries. */
+  #processHeads(ids: readonly number[]): ProcessHead[] {
+    if (!ids.length) return [];
+    const given = JSON.stringify(ids);
+    const rows = (sql: string) => this.#statement(sql).all(given);
+    const heads = new Map(
+      rows(PROCESS_HEAD_ROWS).map((row) => [Number(row.id), processHeadOf(row)]),
+    );
+    for (const row of rows(PROCESS_LABEL_ROWS)) {
+      const head = heads.get(Number(row.process_id));
+      if (head) head.label = processLabelOf(row);
+    }
+    for (const row of rows(PROCESS_LABEL_SOURCE_ROWS)) {
+      heads
+        .get(Number(row.process_id))
+        ?.label?.sources.push({ eventId: Number(row.event_id), quote: String(row.quote) });
+    }
+    for (const row of rows(PROCESS_TRIES_ROWS)) {
+      const head = heads.get(Number(row.process_id));
+      if (head) {
+        head.tries = { count: Number(row.count), at: Number(row.at), code: String(row.code) };
+      }
+    }
+    return [...new Set(ids)].flatMap((id) => heads.get(id) ?? []);
+  }
+
+  /** Writes a job in the place of the one with its id, sources and index too. Call inside a transaction. */
+  #writeProcess(job: ProcessBuilt, builtAt: number): void {
+    const { id, sources } = job;
+    if (!sources.some(({ eventId, role }) => eventId === id && role === "request")) {
+      throw new TypeError("Invalid job sources.");
+    }
+    this.#requireEvents(sources);
+    this.#statement(REPLACE_PROCESS).run(
+      id,
+      jobTime(job.startedAt),
+      jobTime(job.endedAt),
+      jobValue(MEMORY_ACTORS, job.askedBy, "actor"),
+      jobValue(PROCESS_ORIGINS, job.origin, "origin"),
+      optionalJobText(job.provider || null, "provider"),
+      jobValue(PROCESS_ENDINGS, job.ended, "ending"),
+      jobNumber(job.steps, "steps"),
+      jobNumber(job.failedSteps, "steps"),
+      // Empty for a message that held only an attachment.
+      job.request === "" ? "" : jobText(job.request, "request"),
+      jobText(job.zone, "zone"),
+      jobNumber(job.bodyVersion, "body version"),
+      jobNumber(job.lastSaid, "last message"),
+      jobTime(job.lastSaidAt),
+      builtAt,
+      jobText(job.body, "body"),
+    );
+    this.#statement(DELETE_PROCESS_SOURCES).run(id);
+    for (const { eventId, role } of sources) {
+      this.#statement(INSERT_PROCESS_SOURCE).run(
+        id,
+        eventId,
+        jobValue(PROCESS_ROLES, role, "source role"),
+      );
+    }
+    this.#indexProcess(id);
+  }
+
+  /** Writes the label of a job in the place of the one it has. Call inside a transaction. */
+  #writeLabel(id: number, label: ProcessLabel): void {
+    this.#requireEvents(label.sources);
+    if (!Array.isArray(label.keywords)) throw new TypeError("Invalid job keywords.");
+    this.#statement(REPLACE_PROCESS_LABEL).run(
+      id,
+      jobText(label.title, "title"),
+      jobText(label.family, "family"),
+      jobText(label.familyKey, "family key"),
+      JSON.stringify(label.keywords.map((word) => jobText(word, "keyword"))),
+      jobValue(PROCESS_VERDICTS, label.verdict, "verdict"),
+      jobNumber(label.saidTo, "last message"),
+      label.relabelled ? 1 : 0,
+      jobTime(label.labelledAt),
+      optionalJobText(label.runId, "run id"),
+    );
+    this.#statement(DELETE_PROCESS_LABEL_SOURCES).run(id);
+    for (const { eventId, quote } of label.sources) {
+      this.#statement(INSERT_PROCESS_LABEL_SOURCE).run(id, eventId, jobText(quote, "quote"));
+    }
+    this.#indexProcess(id);
+  }
+
+  #writeTries(id: number, tries: ProcessTries | null): void {
+    if (!tries) {
+      this.#statement(DELETE_PROCESS_TRIES).run(id);
+      return;
+    }
+    this.#statement(REPLACE_PROCESS_TRIES).run(
+      id,
+      jobNumber(tries.count, "tries"),
+      jobTime(tries.at),
+      jobText(tries.code, "code"),
+    );
+  }
+
+  /** Every source of a job or a label is an event of this record. */
+  #requireEvents(sources: readonly { eventId: number }[]): void {
+    checkedJobSources(sources);
+    const ids = JSON.stringify(sources.map(({ eventId }) => eventId));
+    if (Number(this.#statement(COUNT_EVENTS).get(ids)?.found) !== sources.length) {
+      throw new TypeError("Invalid job source.");
+    }
+  }
+
+  /**
+   * Indexes a job again from what the tables hold now: its label, what was said, its body. What was
+   * said comes from the events, since the body may have cut it. Call inside a transaction.
+   */
+  #indexProcess(id: number): void {
+    const label = this.#processHeads([id])[0]?.label;
+    const said = this.#statement(PROCESS_SAID)
+      .all(PROCESS_INDEXED_SAID_CHARS, id)
+      .map((row) => String(row.text));
+    const body = String(this.#statement(PROCESS_BODY).get(id)?.body ?? "");
+    this.#statement(UNINDEX_PROCESS).run(id);
+    this.#statement(INDEX_PROCESS).run(
+      id,
+      label ? [label.title, label.family, ...label.keywords].join("\n") : "",
+      indexedBody(said.join("\n")),
+      indexedBody(body),
+    );
+  }
+
+  /**
+   * The ids of the jobs that match, the best first, then the newest. With `telling`, only the jobs
+   * that match two of those expressions, or the only one there is.
+   */
+  #rankProcesses(match: string, filter: Conditions, telling?: readonly string[]): number[] {
+    const where = ["processes_fts MATCH ?", ...filter.sql];
+    const params = [match, ...filter.params];
+    if (telling) {
+      const each = telling.map(
+        () => "SELECT rowid AS id FROM processes_fts WHERE processes_fts MATCH ?",
+      );
+      where.push(
+        `p.id IN (SELECT id FROM (${each.join(" UNION ALL ")}) GROUP BY id HAVING count(*) >= ?)`,
+      );
+      params.push(...telling, Math.min(PROCESS_TERMS_HELD, telling.length));
+    }
+    return this.#db
+      .prepare(
+        "SELECT p.id FROM processes_fts JOIN processes p ON p.id = processes_fts.rowid " +
+          `WHERE ${where.join(" AND ")} ORDER BY ${PROCESS_RANK}, p.id DESC`,
+      )
+      .all(...params)
+      .map((row) => Number(row.id));
   }
 
   /**

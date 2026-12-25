@@ -67,3 +67,19 @@ export function breakMessageIndex(recordPath: string): void {
   file.fill(0xff, (next - 1) * pageSize, next * pageSize);
   writeFileSync(recordPath, file);
 }
+
+/**
+ * Damages the search index of the jobs of a closed record, and nothing else of it: the events, the
+ * notebook and the rows of the jobs stay whole. See `breakSearchIndex` for the flag.
+ */
+export function breakProcessIndex(recordPath: string): void {
+  const options: object = { defensive: false };
+  const database = new DatabaseSync(recordPath, options);
+  try {
+    const damaged = database.prepare("UPDATE processes_fts_data SET block = ? WHERE id = 10");
+    const { changes } = damaged.run(Buffer.alloc(64, 0xff));
+    if (changes !== 1) throw new Error(`The index of the jobs is as it was: ${changes} changed.`);
+  } finally {
+    database.close();
+  }
+}
