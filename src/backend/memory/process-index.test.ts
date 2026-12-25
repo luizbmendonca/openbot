@@ -730,6 +730,53 @@ If it does, your first step, before any other tool, is bastion_memory.open with 
     ]);
   });
 
+  it("puts a good job before one that was refused, and that before one never finished", () => {
+    const report = (id: number, day: string, more: Partial<ProcessHead> = {}) =>
+      job(id, at(day), { request: "Monte o relatório", ...more });
+    const good = report(500, "2027-01-02");
+    const failed = report(800, "2027-01-05", { ended: "failed" });
+    const stopped = report(900, "2027-01-06", { ended: "failed" });
+    const refused = report(700, "2027-01-04", { label: label("relatório", "refused", 701) });
+    const GOOD = '- not grouped yet: "Monte o relatório": done on 2027-01-02. Open -500.';
+    const FAILED =
+      '- not grouped yet: "Monte o relatório": not finished, on 2027-01-05. Open -800.';
+    const REFUSED =
+      '- group "relatório": refused by the person, last on 2027-01-04, 1 correction by the person. Open -700.';
+    const lines = (...jobs: ProcessHead[]) =>
+      namesOf(
+        block(
+          jobs,
+          jobs.map(({ id }) => ({ id, held: 2 })),
+        ),
+      ); // The newest first.
+    expect(lines(failed, good)).toEqual([GOOD, FAILED]);
+    // The two newest failed: the good one is not left out for them.
+    expect(lines(stopped, failed, good)[0]).toBe(GOOD);
+    expect(lines(stopped, failed, good)[1]).toContain("Open -900.");
+    expect(lines(failed, refused)).toEqual([REFUSED, FAILED]);
+    expect(lines(failed, refused, good)).toEqual([GOOD, REFUSED]);
+    expect(lines(failed)).toEqual([FAILED]);
+    // A good one that holds fewer words does not come before one that failed, nor after it.
+    expect(namesOf(block([failed, good], named([800, 2], [500, 1])))).toEqual([FAILED]);
+  });
+
+  it("keeps the record's order among groups that stand alike", () => {
+    const alike = (ended: ProcessHead["ended"]) =>
+      [30, 20, 10].map((id) => job(id, at("2027-01-02"), { ended }));
+    for (const ended of ["finished", "failed"] as const) {
+      const heads = alike(ended);
+      const opens = (...ids: number[]) =>
+        namesOf(
+          block(
+            heads,
+            ids.map((id) => ({ id, held: 1 })),
+          ),
+        ).map((line) => line.slice(-9));
+      expect(opens(30, 20, 10)).toEqual(["Open -30.", "Open -20."]);
+      expect(opens(10, 30, 20)).toEqual(["Open -10.", "Open -30."]);
+    }
+  });
+
   it("waits until ten minutes from the end of the newest job, either way of the clock", () => {
     for (const way of [1, -1]) {
       const from = taught.endedAt;

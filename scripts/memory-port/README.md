@@ -618,15 +618,20 @@ advice to open it before any other tool, or to ignore the block if the message a
 gets it each time a message names a job, also in a session that was given the list long before. A `probe` never
 gets it, nor does an agent in the middle of a turn. No model decides this. The rule, to write a message by:
 
-- Only the words of the message that name a work count. These do not: articles, pronouns and the like; the
-  words for doing and making ("faça", "make"); words of time and of repetition ("semana", "hoje", "janeiro",
-  "novo", "mesmo"); anything with a digit; and words of courtesy, such as a greeting, a thank-you or an "ok".
-- **More than half of the words that are left** (the first 16 of them) must be in the job's request (its first 200 characters) or in
-  its label (title, group, keywords): one of one, two of two, two of three. Case, accents and a plural do not
-  matter. What the person said after the job does not count, nor do its steps.
+- Only the words of the message that name a work count. These do not: articles, pronouns and the like; verbs of
+  doing and making ("faça", "gere", "monta", "make"); words of time and of repetition ("semana", "hoje",
+  "janeiro", "novo", "mesmo") and of the usual ("sempre", "costume"); anything with a digit; and words of
+  courtesy, such as a greeting, a thank-you or an "ok". Verbs of sending and showing ("manda", "envia") do
+  count: to send a report is another work than to make it.
+- **More than half of the words that are left** (the first 16 of them), **or three of them**, must be in the
+  job's request (its first 200 characters) or in its label (title, group, keywords): one of one, two of two,
+  two of three, three of any number. Case, accents and a plural do not matter. What the person said after the
+  job does not count, nor do its steps.
 - The job with the most of those words is named, by the line of its group: the number to open can be that of
   another job of the group. A second group is named only when it holds as many words. Two jobs without a label
-  are two groups, so a report done twice and never labelled can give two lines.
+  are two groups, so a report done twice and never labelled can give two lines. Of groups that hold as many, one
+  with a good job comes first, then one the person refused, then one that was never finished; among those that
+  stand alike, the newest.
 - A job that ended less than ten minutes ago is not named, nor is its group: the session still sees it.
 
 With the request "Monte o relatório semanal de vendas da loja":
@@ -634,7 +639,9 @@ With the request "Monte o relatório semanal de vendas da loja":
 | Message | Words that count | The block |
 | --- | --- | --- |
 | "faça o relatório desta semana" | relatório | Yes: one of one. |
-| "gera o relatório de vendas" | gera, relatório, vendas | Yes: two of three. |
+| "gere o relatório desta semana" | relatório | Yes: one of one. |
+| "gera o relatório de vendas" | relatório, vendas | Yes: two of two. |
+| "faça o relatório de vendas desta semana, incluindo as lojas novas de Campinas e Santos e destacando as que caíram" | relatório, vendas, incluindo, lojas, Campinas, Santos, destacando, caíram | Yes: three of eight. |
 | "manda o relatório" | manda, relatório | No: one of two is not more than half. |
 | "o relatório ficou ótimo" | relatório, ficou | No, for the same reason. |
 | "bom dia", "obrigada" | none | No. |

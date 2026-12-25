@@ -288,8 +288,10 @@ const CLAUDE_OPEN_SENTENCE =
 /**
  * The block right before a message that seems to ask for work the agent did before: the line of the
  * group that holds the most of the message's words, and the number to open first. A second group is
- * named only when it holds as many. `named`: the best first, as the record gives them; those that
- * are not among `heads` count for nothing. Null when there is nothing to name.
+ * named only when it holds as many. Of groups that hold as many, one with a good job comes before one
+ * that was refused, and that before one never finished; those that stand alike stay as the record
+ * orders them. `named`: the best first, as the record gives them; those that are not among `heads`
+ * count for nothing. Null when there is nothing to name.
  */
 export function jobBlock(
   heads: readonly ProcessHead[],
@@ -308,6 +310,8 @@ export function jobBlock(
   );
   const lines = [...best]
     .filter(({ jobs }) => isSettled(jobs[jobs.length - 1], now))
+    // The agent may well open the first it is given: that is the one to follow.
+    .sort((left, right) => STANDINGS.indexOf(right.standing) - STANDINGS.indexOf(left.standing))
     .slice(0, PROCESS_ASKED_LINES)
     .map((group) => `- ${lineOf(group, zone).text}`);
   if (!lines.length) return null;

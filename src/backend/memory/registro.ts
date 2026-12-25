@@ -165,6 +165,11 @@ const PROCESS_INDEXED_ENTRIES = 400;
 const PROCESS_TERM_LETTERS = 2;
 /** Terms one search over jobs uses, the first of the query: each one is looked up by itself. */
 const PROCESS_WORK_TERMS = 16;
+/**
+ * A job that holds so many terms of a message is named by it, also when they are not more than half:
+ * a request told again with new details still names its job. `[ASSUMED]`
+ */
+const PROCESS_NAMED_TERMS = 3;
 const PROCESS_TIME_TERMS = 8;
 /** Digits that make a number a name when the query names no work: "1182", not "300" or "15". */
 const PROCESS_NAMING_DIGITS = 4;
@@ -1382,9 +1387,11 @@ export interface Registro {
   /**
    * The jobs that a message names, so that the agent can be told, right before it, of work it did
    * before: those whose request (as a head gives it) or label holds more than half of the message's
-   * terms that name a work, read as `searchProcesses` reads a query, except that words of courtesy
-   * ("bom dia", "obrigada") are no terms here. Never by what she said after a job nor by its steps.
-   * The most terms first, then the newest.
+   * terms that name a work, or three of them, however many the message has. Its terms are read as
+   * `searchProcesses` reads a query, except that words of courtesy ("bom dia", "obrigada"), verbs of
+   * making ("gere", "monta") and words for the usual ("sempre") are no terms here, nor is a phrase
+   * of nothing but these, common words and words of time. Never by what she said after a job nor by
+   * its steps. The most terms first, then the newest.
    */
   processesNamed(message: string): Promise<ProcessNamed[]>;
   /**
@@ -1958,6 +1965,30 @@ const COURTESY_WORDS = wordList(
   `,
 );
 
+/**
+ * Verbs that ask for a thing to be made, and words for the usual, in Portuguese and in English. Only
+ * `processesNamed` reads them: "gere o relatório" asks for what "faça o relatório" asks for, and
+ * neither "gere" nor "o de sempre" says which thing. They are not among the common words, because a
+ * search over the jobs still tells them apart by their verbs. Compared as the common words are.
+ *
+ * The verbs of sending and showing ("manda", "envia", "mostra") are not here on purpose: to send the
+ * report to somebody is another work than to make it.
+ *
+ * Known costs: "manda o relatório" names no job of a report that was only made, and a message that
+ * asks to make another thing with the same word names the job by that word, as with "faça".
+ */
+const MAKING_WORDS = wordList(
+  `
+  gerar gere gera gerem montar monte monta montem preparar prepare prepara preparem
+  criar crie cria criem elaborar elabore elabora elaborem produzir produza produz produzam
+  emitir emita emite emitam refazer refaça refaz refaçam rodar rode roda rodem
+  puxar puxe puxa puxem atualizar atualize atualiza atualizem sempre costume
+
+  generate create build prepare produce write draft run pull redo rerun update
+  need want usual always
+  `,
+);
+
 /** The months and the days of the week, in Portuguese and in English. */
 const NAMED_TIMES = wordList(
   `
@@ -1987,6 +2018,18 @@ const TIME_WORDS: ReadonlySet<string> = new Set([
   again new same last next previous current latest
   `,
   ),
+]);
+
+/**
+ * The words that say nothing of which job a message asks for. The common words and those of time
+ * name none in a search either; here they also make no term of a phrase with the others: "bom dia"
+ * between quotation marks, `bom-dia`.
+ */
+const NAMING_NO_JOB: ReadonlySet<string> = new Set([
+  ...COURTESY_WORDS,
+  ...MAKING_WORDS,
+  ...COMMON_WORDS,
+  ...TIME_WORDS,
 ]);
 
 /** The English possessive that ends a term: "month's" is the word "month". */
@@ -2723,10 +2766,10 @@ class SqliteRegistro implements Registro {
     return this.#run(() => {
       this.#useProcesses();
       // Before the first terms of the work are taken: a greeting takes the place of none.
-      const read = jobTerms(searchTerms(message)).filter((term) => !isMadeOf(term, COURTESY_WORDS));
+      const read = jobTerms(searchTerms(message)).filter((term) => !isMadeOf(term, NAMING_NO_JOB));
       const terms = differentForms(workTerms(read).map(formsOf));
       if (!terms.length) return [];
-      const isNamed = (held: number) => held * 2 > terms.length;
+      const isNamed = (held: number) => held * 2 > terms.length || held >= PROCESS_NAMED_TERMS;
       // The index keeps the request with all that was said around the job, so it only tells which
       // jobs may be named: the request and the label themselves decide.
       const told = this.#termsHeld(

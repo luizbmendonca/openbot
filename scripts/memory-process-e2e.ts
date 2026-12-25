@@ -1192,8 +1192,8 @@ async function playFailed(session: Session): Promise<void> {
   const followed = await checkFollowed(session, "S8, the report", {
     week,
     day: taughtOn,
-    // Both are like the message, and the newer comes first, though it did not finish.
-    pointed: [broken?.id ?? 0, taught.id],
+    // Both are like the message: the good one comes first, though the one that failed is newer.
+    pointed: [taught.id, broken?.id ?? 0],
   });
   checkNewSession("S8, the report", from);
   const brokenLine = jobLine(followed.head, broken?.id ?? 0);

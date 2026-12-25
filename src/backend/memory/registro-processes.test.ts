@@ -2088,18 +2088,69 @@ describe("the jobs a message names", () => {
   it("are told by the first 16 words for the work", async () => {
     const registro = await opened();
     const words = Array.from("bcdfgjlmnprstvxzk", (letter) => `${letter}urgo`);
-    const [nine, late] = await did(
+    const [nine, late, last] = await did(
       registro,
       words.slice(0, 9).join(" "),
       [...words.slice(0, 8), words[16]].join(" "),
+      words.slice(14).join(" "),
     );
-    // Of sixteen, nine are more than half; the seventeenth is not looked at.
-    expect(await named(registro, words.join(" "))).toEqual([nine]);
-    expect(await named(registro, words.slice(1).join(" "))).toEqual([]);
-    expect(await named(registro, [words[16], ...words.slice(0, 8)].join(" "))).toEqual([
-      late,
-      nine,
+    // The seventeenth is not looked at: it neither counts for a job nor makes one be named.
+    expect(await registro.processesNamed(words.join(" "))).toEqual([
+      { id: nine, held: 9 },
+      { id: late, held: 8 },
     ]);
+    expect(await registro.processesNamed(words.slice(1).join(" "))).toEqual([
+      { id: late, held: 8 },
+      { id: nine, held: 8 },
+      { id: last, held: 3 },
+    ]);
+    expect(await registro.processesNamed([words[16], ...words.slice(0, 8)].join(" "))).toEqual([
+      { id: late, held: 9 },
+      { id: nine, held: 8 },
+    ]);
+  });
+
+  describe("with three words for the work", () => {
+    const [LONG, SHORT] = ["Relatório de vendas da loja", "Relatório de vendas"];
+
+    it("are named, also when three are not more than half", async () => {
+      const registro = await opened();
+      const [long] = await did(registro, LONG, SHORT);
+      for (const message of [
+        // Three of six, of eight and of thirteen; the other job holds two.
+        "relatório vendas loja azul verde branco",
+        "faça o relatório de vendas da loja incluindo Campinas e Santos, destacando quedas grandes",
+        "relatório vendas loja azul verde branco preto cinza rosa roxo prata ouro bege",
+      ]) {
+        expect(await registro.processesNamed(message), message).toEqual([{ id: long, held: 3 }]);
+      }
+    });
+
+    it("are not named by two that are not more than half", async () => {
+      const registro = await opened();
+      // What she said around the job makes four by the index, which reads that too: it does not count.
+      const [short] = await did(registro, { request: SHORT, before: "azul", after: "verde" });
+      expect(await named(registro, "relatório vendas azul verde branco")).toEqual([]);
+      expect(await named(registro, "relatório vendas azul verde")).toEqual([]);
+      expect(await named(registro, "relatório vendas azul")).toEqual([short]);
+    });
+
+    it("come with the most words first, then the newest", async () => {
+      const registro = await opened();
+      const [four, three, newest] = await did(
+        registro,
+        `${LONG} azul`,
+        LONG,
+        `${LONG} nova`,
+        SHORT,
+      );
+      const message = "relatório vendas loja azul verde branco preto cinza";
+      expect(await registro.processesNamed(message)).toEqual([
+        { id: four, held: 4 },
+        { id: newest, held: 3 },
+        { id: three, held: 3 },
+      ]);
+    });
   });
 
   describe("and words of courtesy", () => {
@@ -2206,6 +2257,233 @@ describe("the jobs a message names", () => {
       expect(await found(registro, "legal")).toEqual([legal]);
       // A word of reaction that is not in the list still names the job whose request holds it.
       expect(await named(registro, "fechou")).toEqual([closed]);
+    });
+
+    it("name none as one term with common words and words of time either", async () => {
+      const registro = await opened();
+      const [id] = await did(registro, GREETED);
+      const expectSo = async () => {
+        for (const message of [
+          '"bom dia"',
+          "bom-dia",
+          "Bom-dia!",
+          '"muito obrigada"',
+          '"obrigada por tudo"',
+        ]) {
+          expect(await registro.processesNamed(message), message).toEqual([]);
+        }
+        // Beside a word of the work they do not count.
+        for (const message of ['"bom dia", o relatório', "bom-dia, o relatório"]) {
+          expect(await registro.processesNamed(message), message).toEqual([{ id, held: 1 }]);
+        }
+        // Known: a stretched form is in no list, and is looked for by its beginning.
+        for (const message of ["obrigadaaa", "obrigadão"]) {
+          expect(await named(registro, message), message).toEqual([id]);
+        }
+      };
+      await expectSo();
+      await label(
+        registro,
+        id,
+        labelled({ title: "Bom dia, muito obrigada por tudo", keywords: ["bom-dia"] }),
+      );
+      await expectSo();
+      // A phrase with a word of the work is still one, and a search still finds the greeting.
+      expect(await named(registro, '"relatório de vendas"')).toEqual([id]);
+      expect(await found(registro, '"bom dia"')).toEqual([id]);
+    });
+  });
+
+  describe("and verbs of making, or the usual", () => {
+    it("name no job by themselves, and leave a message to its other words", async () => {
+      const registro = await opened();
+      const [report] = await did(
+        registro,
+        "Gere e monte o relatório de sempre",
+        "Refaz e roda a escala, como de costume",
+        "Update, run and create the usual draft",
+      );
+      for (const message of [
+        "gere",
+        "refaz",
+        "refaça-o",
+        "roda de novo",
+        "como sempre",
+        "o de costume",
+        '"gera de novo"',
+        "bom dia, atualiza, por favor",
+        "run it again",
+        "I need the usual",
+      ]) {
+        expect(await registro.processesNamed(message), message).toEqual([]);
+      }
+      for (const message of [
+        "gere o relatório desta semana",
+        "gera o relatório",
+        "pode montar o relatório de novo?",
+        "o relatório de sempre, por favor",
+        "elabore e emita o relatório",
+        "I need the usual relatório",
+      ]) {
+        expect(await registro.processesNamed(message), message).toEqual([{ id: report, held: 1 }]);
+      }
+      // A beginning she wrote is no word of a list, and the verbs of sending and showing count.
+      expect(await named(registro, "ger*")).toEqual([report]);
+      for (const verb of ["manda", "envia", "passa", "mostra"]) {
+        expect(await named(registro, `${verb} o relatório`), verb).toEqual([]);
+      }
+    });
+
+    it("take no place among the first 16 words for the work", async () => {
+      const registro = await opened();
+      const words = Array.from("bcdfgjlmnprstvxz", (letter) => `${letter}urgo`);
+      const [nine] = await did(registro, words.slice(7).join(" "));
+      expect(
+        await registro.processesNamed(`gere, monte, prepare, crie, refaça: ${words.join(" ")}`),
+      ).toEqual([{ id: nine, held: 9 }]);
+    });
+
+    it("still tell the jobs apart in a search", async () => {
+      const registro = await opened();
+      const [generated, assembled, usual] = await did(
+        registro,
+        "Gere o relatório",
+        "Montar o relatório",
+        "O relatório de sempre",
+      );
+      expect(await found(registro, "gere")).toEqual([generated]);
+      expect(await found(registro, "montar")).toEqual([assembled]);
+      expect(await found(registro, "sempre")).toEqual([usual]);
+      expect((await found(registro, "gere o relatório"))[0]).toBe(generated);
+      expect((await found(registro, "montar o relatório"))[0]).toBe(assembled);
+      expect((await found(registro, "o relatório de sempre"))[0]).toBe(usual);
+    });
+  });
+
+  describe("among six kinds of work", () => {
+    /** Four labelled as real models labelled them, two without a label. */
+    const JOBS: Record<string, [request: string, label?: Partial<ProcessLabel>]> = {
+      report: [
+        "Monte o relatório semanal de vendas das lojas com a ferramenta de vendas e salve em arquivo.",
+        {
+          title: "Relatório semanal de vendas das lojas",
+          family: "Relatório de vendas",
+          familyKey: "relatorio de vendas",
+          keywords: [
+            "relatório",
+            "vendas",
+            "semanal",
+            "semana",
+            "lojas",
+            "dados",
+            "planilha",
+            "exportar",
+          ],
+        },
+      ],
+      summary: [
+        "Envie o resumo das reuniões de ontem para a equipe por e-mail",
+        {
+          title: "Resumo das reuniões enviado à equipe",
+          family: "Resumo de reuniões",
+          familyKey: "resumo de reunioes",
+          keywords: ["resumo", "reuniões", "equipe", "e-mail", "envio"],
+        },
+      ],
+      stock: [
+        "Atualize a planilha de estoque com as entradas de hoje",
+        {
+          title: "Atualização da planilha de estoque",
+          family: "Planilha de estoque",
+          familyKey: "planilha de estoque",
+          keywords: ["estoque", "planilha", "entradas", "atualização"],
+        },
+      ],
+      contract: [
+        "Revise o contrato do fornecedor Alfa e aponte as cláusulas de risco",
+        {
+          title: "Revisão do contrato do fornecedor Alfa",
+          family: "Revisão de contratos",
+          familyKey: "revisao de contratos",
+          keywords: ["contrato", "fornecedor", "cláusulas", "risco", "revisão"],
+        },
+      ],
+      reconciliation: ["Bom dia! Faça a conciliação bancária de dezembro, obrigada"],
+      slides: ["Prepare a apresentação de resultados do trimestre para a diretoria"],
+    };
+
+    async function namesOf(messages: Record<string, string | null>) {
+      const registro = await opened();
+      const kinds = Object.keys(JOBS);
+      const ids = await did(registro, ...kinds.map((kind) => JOBS[kind][0]));
+      for (const [place, kind] of kinds.entries()) {
+        const fields = JOBS[kind][1];
+        if (fields) await label(registro, ids[place], labelled(fields));
+      }
+      const names: Record<string, string | null> = {};
+      for (const message of Object.keys(messages)) {
+        const jobs = await named(registro, message);
+        names[message] = jobs.map((id) => kinds[ids.indexOf(id)]).join() || null;
+      }
+      return names;
+    }
+
+    it("are named by a message that asks for one of them again", async () => {
+      const asked = {
+        "faça o relatório desta semana": "report",
+        "gere o relatório desta semana": "report",
+        "gera o relatório": "report",
+        "prepara o relatório de vendas": "report",
+        "preciso do relatório semanal": "report",
+        "refaz o relatório de vendas com os dados novos": "report",
+        "pode montar o relatório de novo?": "report",
+        // Known misses: one of two. To send or pass on a thing is not to make it.
+        "manda o relatório": null,
+        "me passa as vendas da semana": null,
+        "o relatório de sempre, por favor": "report",
+        "roda o relatório semanal": "report",
+        "relatório de vendas": "report",
+        "o de vendas de novo": "report",
+        "bom dia! o relatório de vendas, por favor": "report",
+        "atualiza a planilha de estoque": "stock",
+        "atualiza o estoque": "stock",
+        "revisa o contrato do fornecedor Beta": "contract",
+        "faz a conciliação de janeiro": "reconciliation",
+        "bom dia, faz a conciliação bancária de janeiro": "reconciliation",
+        "monta a apresentação do trimestre": "slides",
+        "quero o resumo das reuniões de hoje": "summary",
+        "manda o resumo das reuniões pra equipe": "summary",
+      };
+      expect(Object.keys(asked)).toHaveLength(22);
+      expect(await namesOf(asked)).toEqual(asked);
+    });
+
+    it("are not named by a message that asks for none, but for costs that are known", async () => {
+      const others = {
+        "bom dia": null,
+        obrigada: null,
+        "perfeito, obrigada": null,
+        "ok, pode seguir": null,
+        "o relatório ficou ótimo": null,
+        "vi o relatório, depois falamos": null,
+        "o que você acha do contrato?": null,
+        "o contrato foi assinado": null,
+        "preciso falar com o fornecedor": null,
+        "tem novidade sobre as vendas?": null,
+        "qual é o status da planilha?": null,
+        "lembra da reunião de ontem?": null,
+        "cancela a reunião de amanhã": null,
+        "marque uma reunião com o fornecedor Alfa": null,
+        "a diretoria gostou": null,
+        "quantos dias tem fevereiro de 2027?": null,
+        // Known costs: courtesy and the job's own word, then a question about what a job dealt with.
+        // The block says to ignore it when no work is asked for.
+        "obrigada pelo relatório": "report",
+        "tudo certo com o estoque?": "stock",
+        "qual foi o total de vendas da loja A?": "report",
+        "me explica o que é conciliação bancária": "reconciliation",
+      };
+      expect(await namesOf(others)).toEqual(others);
     });
   });
 
