@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -17,6 +17,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isMissingSession } from "./agent-service";
 import { ClaudeAgentClient, RESEARCH_CHILD_DISALLOWED_TOOLS } from "./claude-client";
+import { recoveredEvents } from "./memory/recovered-tools";
 import { OPENBOT_RESEARCH_TOOL, RESEARCH_CHILD_DYNAMIC_TOOLS } from "./research-bridge";
 
 let root: string | null = null;
@@ -3728,6 +3729,446 @@ describe("ClaudeAgentClient native tools", () => {
     expect(toolItems(notifications).map((item) => item.id)).toEqual(["toolu_1", "toolu_1:result"]);
     await client.stop();
   });
+});
+
+describe("ClaudeAgentClient stored tools", () => {
+  const SESSION = "5e5e5e5e-5e5e-4e5e-8e5e-5e5e5e5e5e5e";
+  const START = Date.parse("2026-03-02T09:00:00.000Z");
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("gives the tools of a session that is not open, by the turns and ids they had live", async () => {
+    const { client, queries } = await storedClient();
+    const session = new StoredSession(SESSION);
+    const first = session.user("Which number?");
+    session.assistant("m1", [
+      { type: "text", text: "Let me look." },
+      toolUse("toolu_1", "Bash", { command: "cat number.txt" }),
+    ]);
+    session.user([toolResult("toolu_1", "7731-QX")], {
+      // The SDK does not give this part.
+      toolUseResult: { stdout: "7731-QX and more", stderr: "" },
+    });
+    session.assistant("m2", [
+      toolUse("toolu_2", "mcp__openbot__send_message", { recipientBotIds: ["b"], text: "Hi" }),
+    ]);
+    session.user([toolResult("toolu_2", [{ type: "text", text: "Sent." }])]);
+    session.assistant("m3", [{ type: "text", text: "It is 7731-QX." }]);
+    const second = session.user("Thanks.");
+    session.assistant("m4", [{ type: "text", text: "Any time." }]);
+    const file = await session.save();
+    const stored = await readFile(file, "utf8");
+    const screen = await client.request("thread/read", { threadId: SESSION });
+
+    await expect(client.readStoredTools(SESSION, { current: false })).resolves.toStrictEqual({
+      state: "read",
+      turns: [
+        {
+          turnId: first,
+          at: START,
+          running: false,
+          tools: [
+            {
+              item: {
+                type: "toolCall",
+                id: "toolu_1",
+                name: "Bash",
+                input: { command: "cat number.txt" },
+              },
+              at: START + 1_000,
+            },
+            {
+              item: {
+                type: "toolResult",
+                id: "toolu_1:result",
+                callId: "toolu_1",
+                name: "Bash",
+                output: "7731-QX",
+                isError: false,
+              },
+              at: START + 2_000,
+            },
+            {
+              item: {
+                type: "toolCall",
+                id: "toolu_2",
+                name: "mcp__openbot__send_message",
+                input: { recipientBotIds: ["b"], text: "Hi" },
+              },
+              own: { namespace: "openbot", tool: "send_message" },
+              at: START + 3_000,
+            },
+            {
+              item: {
+                type: "toolResult",
+                id: "toolu_2:result",
+                callId: "toolu_2",
+                name: "mcp__openbot__send_message",
+                output: "Sent.",
+                isError: false,
+              },
+              own: { namespace: "openbot", tool: "send_message" },
+              at: START + 4_000,
+            },
+          ],
+        },
+        // Without tools, and given: live capture may have seen it, and recovery stops there.
+        { turnId: second, at: START + 6_000, running: false, tools: [] },
+      ],
+    });
+
+    // What the screen reads is as before, and nothing was started or written.
+    await expect(client.request("thread/read", { threadId: SESSION })).resolves.toEqual(screen);
+    expect(screen).toMatchObject({
+      thread: {
+        turns: [
+          {
+            id: first,
+            items: [
+              { type: "userMessage" },
+              { type: "agentMessage", text: "Let me look." },
+              { type: "agentMessage", text: "It is 7731-QX." },
+            ],
+          },
+          { id: second, items: [{ type: "userMessage" }, { type: "agentMessage" }] },
+        ],
+      },
+    });
+    expect(JSON.stringify(screen)).not.toContain("toolu_");
+    expect(queries).toHaveLength(0);
+    await expect(readFile(file, "utf8")).resolves.toBe(stored);
+    await client.stop();
+  });
+
+  it("names each of Bastion's tools, and only those", async () => {
+    const { client } = await storedClient();
+    const session = new StoredSession(SESSION);
+    session.user("Go on.");
+    const names = [
+      "mcp__openbot__list_agents",
+      "mcp__openbot_browser__open",
+      "mcp__bastion_connections__call_connection_tool",
+      "mcp__openbot_research__report",
+      "mcp__bastion_memory__search",
+      "mcp__bastion_notebook__write",
+      "mcp__github__list_issues",
+      "mcp__openbot_other__open",
+      "openbot",
+    ];
+    session.assistant(
+      "m1",
+      names.map((name, index) => toolUse(`toolu_${index}`, name, {})),
+    );
+    await session.save();
+
+    const turns = await readTurns(client, SESSION);
+    expect(turns[0].tools.map(({ own }) => own && `${own.namespace}.${own.tool}`)).toEqual([
+      "openbot.list_agents",
+      "openbot_browser.open",
+      "bastion_connections.call_connection_tool",
+      "openbot_research.report",
+      "bastion_memory.search",
+      "bastion_notebook.write",
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    await client.stop();
+  });
+
+  it("keeps no image and no secret answer once recovered", async () => {
+    const { client } = await storedClient();
+    const session = new StoredSession(SESSION);
+    const image = "iVBORw0KGgo".repeat(20);
+    session.user("Set it up.");
+    session.assistant("m1", [
+      toolUse("toolu_1", "mcp__openbot_browser__screenshot", { tabId: "1" }),
+    ]);
+    session.user([
+      toolResult("toolu_1", [
+        { type: "text", text: "The page." },
+        { type: "image", source: { type: "base64", media_type: "image/png", data: image } },
+      ]),
+    ]);
+    session.assistant("m2", [
+      toolUse("toolu_2", "AskUserQuestion", {
+        questions: [{ header: "Key", question: "Which key?", isSecret: true }],
+      }),
+    ]);
+    session.user([toolResult("toolu_2", 'User answered: "Which key?"="hunter2"')]);
+    session.assistant("m3", [
+      toolUse("toolu_3", "AskUserQuestion", {
+        questions: [{ header: "Colour", question: "Which colour?" }],
+      }),
+    ]);
+    session.user([toolResult("toolu_3", 'User answered: "Which colour?"="green"')]);
+    await session.save();
+
+    const turns = await readTurns(client, SESSION);
+    expect(JSON.stringify(turns)).not.toContain(image);
+    const events = recoveredEvents(turns, {
+      provider: "claude",
+      recorded: [],
+      now: START + 60_000,
+      firstLiveAt: null,
+    });
+    expect(
+      events.filter(({ kind }) => kind === "tool_result").map(({ tool, text }) => [tool, text]),
+    ).toEqual([
+      ["openbot_browser.screenshot", "The page.\n[image image/png]"],
+      ["ask_user", "[secret]"],
+      ["ask_user", 'User answered: "Which colour?"="green"'],
+    ]);
+    expect(JSON.stringify(events)).not.toContain("hunter2");
+    await client.stop();
+  });
+
+  it("gives tools used at once in the order they ended, without those of a sub-agent", async () => {
+    const { client } = await storedClient();
+    const session = new StoredSession(SESSION);
+    session.user("Compare them.");
+    const slow = session.assistant("m1", [toolUse("toolu_slow", "Task", { prompt: "Read" })]);
+    const quick = session.assistant("m1", [toolUse("toolu_quick", "Read", { file_path: "b" })]);
+    session.assistant("m9", [toolUse("toolu_inner", "Bash", { command: "ls" })], {
+      isSidechain: true,
+      parentUuid: slow,
+    });
+    session.last = quick;
+    // Written as they ended, each one after its own call; the SDK puts them after both calls.
+    const quickEnd = session.user([toolResult("toolu_quick", "B")], { parentUuid: quick });
+    session.user([toolResult("toolu_slow", "A", true)], { parentUuid: slow });
+    session.last = quickEnd;
+    session.assistant("m2", [{ type: "text", text: "Done." }]);
+    await session.save();
+
+    const turns = await readTurns(client, SESSION);
+    expect(turns).toHaveLength(1);
+    expect(
+      turns[0].tools.map(({ item }) =>
+        item.type === "toolCall" ? item.id : [item.id, item.output, item.isError],
+      ),
+    ).toEqual([
+      "toolu_slow",
+      "toolu_quick",
+      ["toolu_quick:result", "B", false],
+      ["toolu_slow:result", "A", true],
+    ]);
+    await client.stop();
+  });
+
+  it("gives no result for a tool that a stop or the end of the app cut short", async () => {
+    const { client } = await storedClient();
+    const session = new StoredSession(SESSION);
+    session.user("Run them.");
+    session.assistant("m1", [toolUse("toolu_failed", "Bash", { command: "false" })]);
+    session.user([toolResult("toolu_failed", "Exit code 1", true)]);
+    session.assistant("m2", [
+      toolUse("toolu_ended", "Bash", { command: "git status" }),
+      toolUse("toolu_aborted", "Bash", { command: "sleep 600" }),
+      toolUse("toolu_refused", "Write", { file_path: "a", content: "b" }),
+    ]);
+    session.user([
+      toolResult("toolu_ended", "clean"),
+      toolResult("toolu_aborted", "Command was aborted before completion", true),
+    ]);
+    session.user([toolResult("toolu_refused", STOPPED_TOOL_NOTICE, true)]);
+    session.user([{ type: "text", text: "[Request interrupted by user for tool use]" }]);
+    session.user("Again.");
+    session.assistant("m3", [toolUse("toolu_real", "Bash", { command: "exit 2" })]);
+    session.user([toolResult("toolu_real", "Exit code 2", true)]);
+    // A stop while the model was writing: the tool had failed by itself.
+    session.user([{ type: "text", text: "[Request interrupted by user]" }]);
+    session.user("Once more.");
+    // The notice alone says it too.
+    session.assistant("m4", [toolUse("toolu_noticed", "Bash", { command: "sleep 60" })]);
+    session.user([toolResult("toolu_noticed", STOPPED_TOOL_NOTICE, true)]);
+    session.user("And now?");
+    session.assistant("m5", [toolUse("toolu_cut", "Bash", { command: "make" })]);
+    await session.save();
+
+    const items = (await readTurns(client, SESSION)).flatMap(({ tools }) =>
+      tools.map(({ item }) => item.id),
+    );
+    expect(items).toEqual([
+      "toolu_failed",
+      "toolu_failed:result",
+      "toolu_ended",
+      "toolu_aborted",
+      "toolu_refused",
+      "toolu_ended:result",
+      "toolu_real",
+      "toolu_real:result",
+      "toolu_noticed",
+      "toolu_cut",
+    ]);
+    await client.stop();
+  });
+
+  it("gives after a compaction only what came later, as Claude Code keeps it", async () => {
+    const { client } = await storedClient();
+    const session = new StoredSession(SESSION);
+    session.user("Which number?");
+    session.assistant("m1", [toolUse("toolu_1", "Bash", { command: "cat x" })]);
+    session.user([toolResult("toolu_1", "OLDNUMBER-7")]);
+    session.compact();
+    const summary = session.user("This session is being continued from a previous conversation", {
+      isCompactSummary: true,
+    });
+    session.assistant("m2", [toolUse("toolu_2", "Bash", { command: "cat y" })]);
+    session.user([toolResult("toolu_2", "NEWNUMBER-8")]);
+    await session.save();
+
+    const turns = await readTurns(client, SESSION);
+    expect(turns.map(({ turnId }) => turnId)).toEqual([summary]);
+    expect(turns[0].tools.map(({ item }) => item.id)).toEqual(["toolu_2", "toolu_2:result"]);
+    await client.stop();
+  });
+
+  it("gives no time for a message whose time cannot be read", async () => {
+    const { client } = await storedClient();
+    const session = new StoredSession(SESSION);
+    session.user("Look.", { timestamp: undefined });
+    session.assistant("m1", [toolUse("toolu_1", "Bash", { command: "ls" })], { timestamp: "?" });
+    session.user([toolResult("toolu_1", "a")]);
+    await session.save();
+
+    const turns = await readTurns(client, SESSION);
+    expect(turns[0].at).toBeNull();
+    expect(turns[0].tools.map(({ at }) => at)).toEqual([null, START + 2_000]);
+    await client.stop();
+  });
+
+  it("says that a session without a file, or without messages, is gone", async () => {
+    const { client } = await storedClient();
+    await expect(client.readStoredTools(SESSION, { current: false })).resolves.toEqual({
+      state: "gone",
+    });
+    await new StoredSession(SESSION).save();
+    await expect(client.readStoredTools(SESSION, { current: true })).resolves.toEqual({
+      state: "gone",
+    });
+    await client.stop();
+  });
+
+  it("marks the turn that is running, and waits when it is not in the file", async () => {
+    const { client, output, notifications, threadId } = await createHarness();
+    vi.stubEnv("CLAUDE_CONFIG_DIR", root as string);
+    const session = new StoredSession(threadId);
+    const before = session.user("Before.");
+    await session.save();
+    const turnId = "c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1";
+    await startTurn(client, threadId, turnId);
+
+    await expect(client.readStoredTools(threadId, { current: true })).resolves.toEqual({
+      state: "later",
+    });
+
+    session.user("Hello", { uuid: turnId });
+    session.assistant("m1", [toolUse("toolu_1", "Bash", { command: "ls" })]);
+    await session.save();
+    const states = async () =>
+      (await readTurns(client, threadId, true)).map((turn) => [turn.turnId, turn.running]);
+    await expect(states()).resolves.toEqual([
+      [before, false],
+      [turnId, true],
+    ]);
+
+    // Over by the time the file was read: what was read of it may be only a part.
+    const reading = states();
+    output.push(resultMessage(threadId, turnId, "Done."));
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+    await expect(reading).resolves.toEqual([
+      [before, false],
+      [turnId, true],
+    ]);
+    await expect(states()).resolves.toEqual([
+      [before, false],
+      [turnId, false],
+    ]);
+    await client.stop();
+  });
+
+  /** A client with a folder of its own for Claude Code's sessions, and none open. */
+  async function storedClient() {
+    root = await mkdtemp(join(tmpdir(), "openbot-claude-client-"));
+    vi.stubEnv("CLAUDE_CONFIG_DIR", root);
+    const queries: unknown[] = [];
+    const client = new ClaudeAgentClient(
+      { executable: "/bin/true", version: "2.1.231" },
+      (params) => {
+        queries.push(params);
+        throw new Error("No query is expected.");
+      },
+    );
+    client.start();
+    return { client, queries };
+  }
+
+  async function readTurns(client: ClaudeAgentClient, threadId: string, current = false) {
+    const reading = await client.readStoredTools(threadId, { current });
+    if (reading.state !== "read") throw new Error(`The session was not read: ${reading.state}`);
+    return reading.turns;
+  }
+
+  /** A session's file as Claude Code writes it, one message a second. */
+  class StoredSession {
+    readonly #lines: Array<Record<string, unknown>> = [];
+    /** The message that the next one follows. */
+    last: string | null = null;
+
+    constructor(readonly id: string) {}
+
+    user(content: unknown, extra: Record<string, unknown> = {}): string {
+      return this.#add({ type: "user", message: { role: "user", content }, ...extra });
+    }
+
+    assistant(id: string, content: unknown[], extra: Record<string, unknown> = {}): string {
+      return this.#add({
+        type: "assistant",
+        message: { role: "assistant", id, content },
+        ...extra,
+      });
+    }
+
+    compact(): void {
+      this.#add({
+        type: "system",
+        subtype: "compact_boundary",
+        content: "Conversation compacted",
+        parentUuid: null,
+        logicalParentUuid: this.last,
+        compactMetadata: { trigger: "auto", preTokens: 9 },
+      });
+    }
+
+    async save(): Promise<string> {
+      const folder = join(root as string, "projects", "-work-agent");
+      await mkdir(folder, { recursive: true });
+      const file = join(folder, `${this.id}.jsonl`);
+      // Claude Code writes lines that are no message too.
+      const lines = [{ type: "mode", sessionId: this.id }, ...this.#lines];
+      await writeFile(file, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+      return file;
+    }
+
+    #add(line: Record<string, unknown>): string {
+      const index = this.#lines.length;
+      const uuid = `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
+      const added = {
+        parentUuid: this.last,
+        isSidechain: false,
+        sessionId: this.id,
+        uuid,
+        timestamp: new Date(START + index * 1_000).toISOString(),
+        ...line,
+      };
+      this.#lines.push(added);
+      this.last = added.uuid;
+      return added.uuid;
+    }
+  }
 });
 
 /** The memory tools as the service declares a namespace: JSON Schema, not Zod. */

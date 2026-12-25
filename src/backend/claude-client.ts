@@ -16,6 +16,7 @@ import {
   type SDKCompactBoundaryMessage,
   type SDKMessage,
   type SDKUserMessage,
+  type SessionMessage,
   tool,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -29,13 +30,22 @@ import {
   tokenCount,
 } from "./agent-setup-drafter";
 import type { ClaudeCliInfo } from "./cli";
+import { BASTION_MEMORY_NAMESPACE } from "./memory/memory-tools";
 import {
+  claudeMcpToolName,
   claudeNativeToolCalls,
   claudeNativeToolResults,
   claudeNonExecutionKinds,
   isClaudeMcpToolOf,
   type NativeToolItem,
 } from "./memory/native-tools";
+import { BASTION_NOTEBOOK_NAMESPACE } from "./memory/notebook-tools";
+import type {
+  StoredTool,
+  StoredToolsClient,
+  StoredToolsReading,
+  StoredTurn,
+} from "./memory/recovered-tools";
 import {
   type AppServerNotification,
   type AppServerRequest,
@@ -92,6 +102,17 @@ const OWN_SERVER_NAMESPACES: ReadonlySet<string> = new Set([
   "bastion_connections",
 ]);
 
+/**
+ * The namespaces of Bastion's own tools in a stored session, which may not be open: only an open
+ * one can say which servers it has.
+ */
+const STORED_OWN_NAMESPACES: ReadonlySet<string> = new Set([
+  ...OWN_SERVER_NAMESPACES,
+  OPENBOT_RESEARCH_NAMESPACE,
+  BASTION_MEMORY_NAMESPACE,
+  BASTION_NOTEBOOK_NAMESPACE,
+]);
+
 /** A namespace of the thread's dynamicTools, as the service declared it. */
 interface DynamicNamespace {
   name: string;
@@ -146,6 +167,14 @@ interface ActiveTurn {
 
 /** How Claude Code marks its notice for a tool that a stop cut short or kept from running. */
 const STOPPED_TOOL_KINDS = new Set(["user-rejected", "interrupted"]);
+/** What Claude Code writes in the session after the tools that a stop cut short. */
+const STOPPED_TOOLS_MARKER = "[Request interrupted by user for tool use]";
+/** How the notice for a stopped tool begins: a stored session is read without the mark of it. */
+const STOPPED_TOOL_NOTICES = [
+  "The user doesn't want to proceed with this tool use",
+  "The user doesn't want to take this action right now",
+  "[Request interrupted by user",
+];
 
 /** How long Claude Code waits for what the agent is given after a compaction in a turn. */
 const AFTER_COMPACTION_MS = 1_000;
@@ -242,7 +271,7 @@ interface PendingServerRequest {
 
 type QueryFactory = (params: Parameters<typeof query>[0]) => Query;
 
-export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
+export class ClaudeAgentClient extends EventEmitter<ClientEvents> implements StoredToolsClient {
   readonly provider: AgentProvider = "claude";
   readonly #cli: ClaudeCliInfo;
   readonly #createQuery: QueryFactory;
@@ -1122,6 +1151,30 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     return { thread: { id: threadId, turns } };
   }
 
+  /**
+   * The tools of a stored session, for the agent's memory; the screen reads `thread/read`. It only
+   * reads the session's file, so the session the agent is on now is read like any other.
+   */
+  async readStoredTools(
+    threadId: string,
+    _options: { current: boolean },
+  ): Promise<StoredToolsReading> {
+    const before = this.#threads.get(threadId)?.activeTurn;
+    // Without a folder: the agent's may have changed since, and an id is in one project only.
+    const messages = await getSessionMessages(threadId);
+    if (!messages.length) return { state: "gone" };
+    const turns = storedTurns(messages);
+    // A turn that ran at any time meanwhile may be in the file only in part.
+    for (const active of [before, this.#threads.get(threadId)?.activeTurn]) {
+      if (!active) continue;
+      const first = turns.findIndex(({ turnId }) => turnId === active.id);
+      // Not written yet, or left behind by a compaction: nobody can tell which turns are its own.
+      if (first < 0) return { state: "later" };
+      for (const turn of turns.slice(first)) turn.running = true;
+    }
+    return { state: "read", turns };
+  }
+
   #createResearchChildServers(threadId: string) {
     return {
       [OPENBOT_RESEARCH_NAMESPACE]: createSdkMcpServer({
@@ -1744,6 +1797,87 @@ function resultUsage(message: unknown): OneShotUsage | null {
       (tokenCount(usage?.cache_read_input_tokens) ?? 0),
     outputTokens,
   };
+}
+
+/**
+ * The turns of a stored session with their tools. A turn begins at a message of the person, whose
+ * id is the turn's, as live. A turn without tools is given too: it may be the first one that live
+ * capture saw.
+ *
+ * The SDK gives a stored message without `tool_use_result` and `tool_result_meta`, so a result is
+ * the text the model was given, and a stopped tool is known by the text of its notice.
+ */
+function storedTurns(messages: readonly SessionMessage[]): StoredTurn[] {
+  const turns: StoredTurn[] = [];
+  const calls = new Map<string, { turn: StoredTurn; call: StoredTool; answered: boolean }>();
+  // The results since the model last spoke: a stop cuts short only tools among these.
+  let latest: Array<{ turn: StoredTurn; result: StoredTool }> = [];
+  const open = (message: SessionMessage, at: number | null) => {
+    const turn: StoredTurn = { turnId: message.uuid, at, running: false, tools: [] };
+    turns.push(turn);
+    return turn;
+  };
+  for (const message of messages) {
+    if (message.parent_tool_use_id || message.type === "system") continue;
+    const at = storedTime(message);
+    if (message.type === "assistant") {
+      latest = [];
+      const turn = turns.at(-1) ?? open(message, at);
+      for (const item of claudeNativeToolCalls(message)) {
+        if (calls.has(item.id)) continue;
+        const call: StoredTool = { item, ...ownStoredTool(item.name), at };
+        calls.set(item.id, { turn, call, answered: false });
+        turn.tools.push(call);
+      }
+      continue;
+    }
+    const results = claudeNativeToolResults(message, (callId) => calls.get(callId)?.call.item.name);
+    for (const item of results) {
+      const known = calls.get(item.callId);
+      // Without its call nothing says which tool returned it, nor in which turn.
+      if (!known || known.answered) continue;
+      if (item.isError && STOPPED_TOOL_NOTICES.some((start) => item.output.startsWith(start))) {
+        continue;
+      }
+      known.answered = true;
+      const { turn, call } = known;
+      // Never before its call, or the order of times would put it there.
+      const ended = at === null ? null : Math.max(at, call.at ?? 0);
+      const result: StoredTool = { item, ...(call.own ? { own: call.own } : {}), at: ended };
+      turn.tools.push(result);
+      latest.push({ turn, result });
+    }
+    if (messageText(message.message).trim() === STOPPED_TOOLS_MARKER) {
+      // As live: an error that comes with the stop is taken for its notice.
+      for (const { turn, result } of latest) {
+        if (result.item.type !== "toolResult" || !result.item.isError) continue;
+        turn.tools = turn.tools.filter((tool) => tool !== result);
+      }
+      latest = [];
+    }
+    if (!results.length) open(message, at);
+  }
+  for (const { tools } of turns) {
+    // The results of calls made at once are stored by call, not by when each one came.
+    if (tools.every(({ at }) => at !== null)) {
+      tools.sort((left, right) => Number(left.at) - Number(right.at));
+    }
+  }
+  return turns;
+}
+
+/** Bastion's own tool that Claude calls by this name, if it is one. */
+function ownStoredTool(name: string): Pick<StoredTool, "own"> {
+  const named = claudeMcpToolName(name);
+  return named && STORED_OWN_NAMESPACES.has(named.server)
+    ? { own: { namespace: named.server, tool: named.tool } }
+    : {};
+}
+
+/** When a stored message was written. The SDK gives it and does not declare it. */
+function storedTime(message: SessionMessage): number | null {
+  const time = Date.parse(getString(message, "timestamp") ?? "");
+  return Number.isNaN(time) ? null : time;
 }
 
 function messageText(message: unknown): string {
