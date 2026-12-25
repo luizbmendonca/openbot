@@ -1012,20 +1012,19 @@ describe("searching jobs", () => {
       request: "Emita as notas do pedido1234 na segunda feira cheia",
     });
     await build(registro, job);
-    // A term with a digit and a day of the week find no job, also where it holds them as written.
-    for (const query of [
-      "not",
-      "pedido12",
-      "pedido1234",
-      '"segunda fei"',
-      '"feira cheia segunda"',
-      '"segunda feira"',
-      "segundas",
-      "chei",
-    ]) {
+    for (const query of ["not", "pedido12", '"segunda fei"', '"feira cheia segunda"', "chei"]) {
       expect(await found(registro, query), query).toEqual([]);
     }
-    for (const query of ["nota", '"feira cheia"', "emitas", "chei*"]) {
+    // A term with a digit and a day of the week find the job when the query names no work.
+    for (const query of [
+      "nota",
+      '"feira cheia"',
+      "emitas",
+      "chei*",
+      "pedido1234",
+      '"segunda feira"',
+      "segundas",
+    ]) {
       expect(await found(registro, query), query).toEqual([job.id]);
     }
   });
@@ -1281,13 +1280,13 @@ describe("searching jobs", () => {
     expect(await found(registro, "monte o fechamento")).toEqual([report.id]);
   });
 
-  it("reads the name of a tax slip as the common word it looks like, unless another word names the work", async () => {
+  it("reads the name of a tax slip as the common word it looks like, unless a month or another word is there", async () => {
     const registro = await opened();
     const tax = await recorded(registro, { request: "Pague o DAS de janeiro" });
     const other = await recorded(registro, { request: "Escreva a ata das reuniões" });
     await build(registro, tax, other);
     expect(await found(registro, "DAS")).toEqual([]);
-    expect(await found(registro, "o DAS de janeiro")).toEqual([]);
+    expect(await found(registro, "o DAS de janeiro")).toEqual([tax.id]);
     expect(await found(registro, "pague o DAS de janeiro")).toEqual([tax.id]);
   });
 
@@ -1471,7 +1470,7 @@ describe("searching jobs", () => {
     expect(ids.slice(1).sort()).toEqual(others.sort());
   });
 
-  it("finds no job by words of time and repetition, or by a term with a digit", async () => {
+  it("finds a job by words of time and repetition, or by a term with a digit, only when no word names the work", async () => {
     const registro = await opened();
     const words =
       "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro " +
@@ -1482,24 +1481,34 @@ describe("searching jobs", () => {
       "monday tuesday wednesday thursday friday saturday sunday mondays today tomorrow yesterday " +
       "week weeks month months year years day days time times again new same last next previous " +
       "current latest 2027 15% v2 pedido1234";
-    const [all, report] = await asked(registro, words, "Monte o relatório x");
+    const [all, report] = await asked(
+      registro,
+      words,
+      "Monte o relatório x",
+      // In the work alone they find nothing.
+      { request: "Isso", step: words },
+    );
     for (const word of words.split(" ")) {
       for (const alone of [word, word.toUpperCase(), `"${word}"`, `o ${word}`]) {
         expect(await registro.searchProcesses({ query: alone }), alone).toMatchObject({
-          hits: [],
-          total: 0,
+          hits: [{ id: all }],
+          total: 1,
+          matched: "all",
         });
       }
       expect(await found(registro, `relatório ${word}`), word).toEqual([report]);
     }
-    for (const phrase of ["segunda-feira", '"mês passado"', '"o mesmo de hoje"', "2027-01-04"]) {
+    for (const phrase of ["terça-feira", '"mês passado"', '"o mesmo de hoje"', "2027-01-04"]) {
       expect(await found(registro, phrase), phrase).toEqual([]);
     }
-    // One letter names no work, and neither does "o que você fez hoje".
+    expect(await found(registro, "segunda-feira")).toEqual([]);
+    expect(await found(registro, "passado 2027 1999")).toEqual([all]);
+    // One letter names no work, and nothing of time stands in "o que você fez".
     expect(await found(registro, "x")).toEqual([]);
-    expect(await found(registro, "o que você fez hoje")).toEqual([]);
+    expect(await found(registro, "o que você fez")).toEqual([]);
+    expect(await found(registro, '"novembro dezembro segunda"')).toEqual([all]);
+    expect(await found(registro, '"dezembro novembro segunda"')).toEqual([]);
     // Words of time do not make a phrase one of time when another word is in it.
-    expect(await found(registro, '"novembro dezembro segunda"')).toEqual([]);
     expect(await found(registro, '"monte o"')).toEqual([report]);
     expect(await found(registro, "novem*")).toEqual([all]);
   });
@@ -1541,7 +1550,7 @@ describe("searching jobs", () => {
     expect(await found(registro, "conselheiros*")).toEqual([]);
   });
 
-  it("lists the jobs whose request or label holds the most terms, and those with one fewer", async () => {
+  it("lists the jobs whose request or label holds the most terms, or all, and those with one fewer", async () => {
     const registro = await opened();
     const [one, two, other] = await asked(
       registro,
@@ -1555,8 +1564,13 @@ describe("searching jobs", () => {
       (await found(registro, query, period)).sort((left, right) => left - right);
     // Two at most: those with two and those with one, never those whose work alone holds them.
     expect(await listed("contrato aluguel multa")).toEqual([one, two, other]);
-    // One job holds them all: only it.
-    expect(await listed("contrato aluguel")).toEqual([two]);
+    // One job holds them all, and comes first; the others are still told.
+    expect(await listed("contrato aluguel")).toEqual([one, two, other]);
+    expect(await registro.searchProcesses({ query: "contrato aluguel" })).toMatchObject({
+      hits: [{ id: two }, { id: other }, { id: one }],
+      total: 3,
+      matched: "all",
+    });
     // Four terms, three at most: the job with one is left out.
     const [three] = await asked(registro, {
       request: "Contrato do aluguel com multa",
@@ -1609,6 +1623,231 @@ describe("searching jobs", () => {
     expect((await found(registro, "contrato aluguel multa semana"))[1]).toBe(dated);
     const [plain, mine] = await asked(registro, "O seguro do mês", "Me diga do seguro");
     expect(await found(registro, "seguro do mês")).toEqual([plain, mine]);
+  });
+
+  it("puts after the best job those that name the words it does not", async () => {
+    const registro = await opened();
+    const [proposal, invoice, contract, dunning] = await asked(
+      registro,
+      "Escreva uma proposta para o Hotel Lagoa",
+      "Emita a nota fiscal da Clínica Vida",
+      "Revise o contrato da Clínica Vida",
+      "Mande a cobrança para a Clínica Vida",
+    );
+    expect(await registro.searchProcesses({ query: "proposta para a Clínica Vida" })).toMatchObject(
+      {
+        hits: [{ id: contract }, { id: proposal }, { id: dunning }, { id: invoice }],
+        total: 4,
+        matched: "any",
+      },
+    );
+    // One job may name two of the words: no other is put before the rest for them.
+    expect(await found(registro, "proposta ao hotel ou contrato da Clínica Vida")).toEqual([
+      contract,
+      proposal,
+      dunning,
+      invoice,
+    ]);
+    // The work of a job names nothing: the best one, that has the word there, does not cover it.
+    const [mentions, budget] = await asked(
+      registro,
+      { request: "Visite a Padaria Moura", step: "orçamento" },
+      "Prepare o orçamento",
+      "Visite a Padaria Moura de novo",
+    );
+    const ids = await found(registro, "orçamento da Padaria Moura");
+    expect(ids.slice(0, 2)).toEqual([mentions, budget]);
+  });
+
+  it("lists a job far below the best one when it alone names a word, and counts it", async () => {
+    const registro = await opened();
+    const day = { at: NOON + DAY };
+    const [older, dunning, complaint] = await asked(
+      registro,
+      "Faça a cobrança da Beta",
+      { request: "Faça a cobrança da Alfa", ...day },
+      { request: "Responda ao cliente Moura sobre o atraso", ...day },
+      { request: "Marque a visita do cliente Beta", ...day },
+    );
+    const query = "cobrança do cliente Moura que está em atraso";
+    // The newest of the two that name it, and not the other, nor one that names nothing new.
+    expect(await registro.searchProcesses({ query })).toMatchObject({
+      hits: [{ id: complaint }, { id: dunning }],
+      total: 2,
+      matched: "any",
+    });
+    expect(await registro.searchProcesses({ query, limit: 1 })).toMatchObject({
+      hits: [{ id: complaint }],
+      total: 2,
+    });
+    // Of the jobs of the period.
+    expect(await found(registro, query, { from: NOON + DAY })).toEqual([complaint, dunning]);
+    expect(await found(registro, query, { to: NOON + DAY })).toEqual([older]);
+  });
+
+  it("lists the job of the work also when another holds every word", async () => {
+    const registro = await opened();
+    const [invoice, call] = await asked(
+      registro,
+      "Emita a fatura da Alfa",
+      "Ligue para a Globex sobre a fatura atrasada",
+    );
+    expect(await registro.searchProcesses({ query: "fatura da Globex" })).toMatchObject({
+      hits: [{ id: call }, { id: invoice }],
+      total: 2,
+      matched: "all",
+    });
+  });
+
+  it("reads a word with 's as the word", async () => {
+    const registro = await opened();
+    const [report, ...others] = await asked(
+      registro,
+      "Write the sales report",
+      "Post last month's numbers",
+      "Archive last month’s photos",
+      "Review Acme's contract",
+    );
+    for (const query of [
+      "last month's report",
+      "LAST MONTH’S REPORT",
+      "today's report",
+      '"last month\'s" report',
+      "the report's",
+      "report, today's.",
+    ]) {
+      expect(await registro.searchProcesses({ query }), query).toMatchObject({
+        hits: [{ id: report }],
+        total: 1,
+        matched: "all",
+      });
+    }
+    expect(await found(registro, "Acme's")).toEqual([others[2]]);
+    // Told as she wrote them, and nothing is left of an ending alone.
+    expect((await registro.searchProcesses({ query: "month's report" })).terms).toEqual([
+      "month's",
+      "report",
+    ]);
+    for (const query of ["'s", "’s", "what's", "s's"]) {
+      expect(await found(registro, query), query).toEqual([]);
+    }
+  });
+
+  it("finds a word with hyphens written as one word, and in its other number", async () => {
+    const registro = await opened();
+    const [mail, mails, email, emails, up, ups] = await asked(
+      registro,
+      "Leia o e-mail",
+      "Resuma os e-mails",
+      "Envie um email",
+      "Apague os emails",
+      "Mark the follow-up",
+      "List every follow-ups",
+      "Mail us the plan",
+    );
+    const every = [mail, mails, email, emails];
+    const listed = async (query: string) => (await found(registro, query)).sort((a, b) => a - b);
+    for (const query of ["e-mail", "e-mails", "E-MAILS de ontem", "e-mails,", "e\u2011mail"]) {
+      expect(await listed(query), query).toEqual(every);
+    }
+    for (const query of ["follow-up", "follow-ups"]) {
+      expect(await listed(query), query).toEqual([up, ups]);
+    }
+    // One term, also beside the word without its hyphen.
+    expect((await registro.searchProcesses({ query: "e-mails email" })).matched).toBe("all");
+    // Quoted, it is the phrase she wrote; a beginning stays one.
+    expect(await listed('"e-mail"')).toEqual([mail]);
+    expect(await listed("e-mai*")).toEqual(every);
+    // The plurals an ending has, a code, and a range, which is no word.
+    const [degree, code, count] = await asked(
+      registro,
+      "Compare as pós-graduações",
+      "Emita a NF5512",
+      "Conte 1012",
+    );
+    expect(await listed("pós-graduação")).toEqual([degree]);
+    expect(await listed("NF-5512")).toEqual([code]);
+    expect(await listed("1012")).toEqual([count]);
+    expect(await listed("10-12")).toEqual([]);
+  });
+
+  it("goes by time, then by common words, for a query that names no work", async () => {
+    const registro = await opened();
+    const [tax, , report, both] = await asked(
+      registro,
+      "Pague o DAS de outubro",
+      { request: "Isso", step: "DAS de outubro" },
+      "Monte o relatório de outubro",
+      "Feche outubro e novembro",
+      "Concilie o extrato de outubro",
+      "Revise os preços para outubro",
+      "Calcule a folha de outubro",
+      "Emita a NF 5512",
+    );
+    const slip = await registro.searchProcesses({ query: "o DAS de outubro" });
+    expect(slip).toMatchObject({ hits: [{ id: tax }, {}, {}, {}, {}, {}], total: 6 });
+    expect(slip.matched).toBe("all");
+    // How many words of time a job holds comes first.
+    expect((await found(registro, "o DAS de outubro novembro"))[0]).toBe(both);
+    expect((await registro.searchProcesses({ query: "o DAS de outubro 1999" })).matched).toBe(
+      "any",
+    );
+    // The label counts as the request does, and a period is kept.
+    await label(registro, report, labelled({ title: "DAS", family: "abril", keywords: [] }));
+    expect(await found(registro, "abril")).toEqual([report]);
+    const two = (await found(registro, "o DAS de outubro")).slice(0, 2);
+    expect(two.sort((left, right) => left - right)).toEqual([tax, report]);
+    expect(await found(registro, "outubro", { from: NOON + DAY })).toEqual([]);
+  });
+
+  it("puts the label that holds the words before a request that says them twice", async () => {
+    const registro = await opened();
+    const [labelledOnce, saidTwice] = await asked(
+      registro,
+      "O de sempre",
+      "Some as notas, cada nota com o valor",
+      ...Array.from({ length: 10 }, () => "Guarde a nota"),
+    );
+    await label(registro, labelledOnce, labelled({ title: "Nota fiscal", family: "x" }));
+    expect((await found(registro, "notas")).slice(0, 2)).toEqual([labelledOnce, saidTwice]);
+  });
+
+  it("finds a job by a name of two letters", async () => {
+    const registro = await opened();
+    const [invoice, people] = await asked(registro, "Emita a NF da Alfa", "Leve a folha ao RH");
+    expect(await found(registro, "NF")).toEqual([invoice]);
+    expect(await found(registro, "o rh de novembro")).toEqual([people]);
+  });
+
+  it("searches a word of six letters by its beginning", async () => {
+    const registro = await opened();
+    const [close] = await asked(registro, "Quero fechar o caixa");
+    // "fecha" begins both, and no plural makes one of the other.
+    expect(await found(registro, "fecham")).toEqual([close]);
+  });
+
+  it("does not order by common words, and counts a word of time once, when a word names the work", async () => {
+    const registro = await opened();
+    // As long as each other, and the newer first: only what must not count puts the older before.
+    const [, common, , time] = await asked(
+      registro,
+      "O relatório para você",
+      "Meu relatório da casa",
+      "Contrato de novembro e novembro",
+      "Contrato de novembro da casa",
+    );
+    expect((await found(registro, "o relatório para você"))[0]).toBe(common);
+    expect((await found(registro, "contrato de novembro"))[0]).toBe(time);
+  });
+
+  it("does not take a quoted phrase of time and common words for one the job must hold", async () => {
+    const registro = await opened();
+    const [report] = await asked(registro, "Monte o relatório");
+    expect(await registro.searchProcesses({ query: 'relatório "o mesmo de hoje"' })).toMatchObject({
+      hits: [{ id: report }],
+      total: 1,
+      matched: "all",
+    });
   });
 
   it("uses the first 16 terms of the work and the first 8 of time", async () => {
