@@ -398,6 +398,7 @@ process.stdin.on("data", (chunk) => {
         keepTools(message.params.threadId, null);
         write({ id: message.id, result: {} });
       }
+      if (message.method === "thread/unsubscribe") write({ id: message.id, result: { status: "unsubscribed" } });
       if (message.method === "thread/unarchive") {
         archivedThread = false;
         write({ id: message.id, result: { thread: { id: message.params.threadId, turns: [] } } });

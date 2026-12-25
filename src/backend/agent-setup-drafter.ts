@@ -380,9 +380,16 @@ export class CodexSetupDrafter {
 
     const making = seal.folders.create();
     let folder: string | null = null;
+    let starting: Promise<string> | null = null;
     let removal: Promise<void> | null = null;
     const release = () => {
-      removal ??= folder === null ? Promise.resolve() : seal.folders.remove(folder);
+      if (!removal) {
+        removal = folder === null ? Promise.resolve() : seal.folders.remove(folder);
+        // Also a thread that starts only after all was given up.
+        void starting
+          ?.then((threadId) => this.#leaveThread(client, threadId))
+          .catch(() => undefined);
+      }
       return removal;
     };
     let refusal: SealRefusal = "codex_folder";
@@ -397,7 +404,8 @@ export class CodexSetupDrafter {
         // Three more tools that upkeep never needs.
         "features.goals": false,
       };
-      const threadId = await step(this.#startThread(client, request, path, config));
+      starting = this.#startThread(client, request, path, config);
+      const threadId = await step(starting);
       const servers = await step(
         seal.serversOnThread(threadId, Math.max(1, Math.ceil(timeoutMs - spent()))),
       );
@@ -455,6 +463,16 @@ export class CodexSetupDrafter {
     // Also when nobody waits for it any more: what Codex says of it is not an agent's.
     this.#rememberThread(started.thread.id);
     return started.thread.id;
+  }
+
+  /**
+   * Says that nobody follows this thread any more. Until then Codex keeps it, with every tool server
+   * it started for it; afterwards it closes both by itself: 0.177.4 and 0.180.0 within two minutes,
+   * 0.150.0 after half an hour. It is not waited for, and `thread/delete` is no way: Codex refuses
+   * it for a thread that is not kept on disk.
+   */
+  async #leaveThread(client: AgentClient, threadId: string): Promise<void> {
+    if (client.running) await client.request("thread/unsubscribe", { threadId });
   }
 
   async #runTurn(client: AgentClient, threadId: string, request: OneShotRequest): Promise<string> {

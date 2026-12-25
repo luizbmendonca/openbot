@@ -10,6 +10,7 @@ import { AGENT_INSTRUCTIONS_MAX_LENGTH } from "../shared/ipc";
 import type { AgentClient } from "./agent-client";
 import {
   AGENT_SETUP_DRAFT_MARKER,
+  CODEX_SEAL_TIMEOUT_MS,
   CodexSetupDrafter,
   draftSetupPrompt,
   draftSetupQuestions,
@@ -631,7 +632,13 @@ describe("prepareSealed", () => {
       drafter,
       end,
       listed,
-      methods: () => client.requests.map(({ method }) => method),
+      /** What was asked of Codex to make and send the request; `left` has what ends it. */
+      methods: () =>
+        client.requests.flatMap(({ method }) => (method === "thread/unsubscribe" ? [] : [method])),
+      left: () =>
+        client.requests.flatMap(({ method, params }) =>
+          method === "thread/unsubscribe" ? [(params as { threadId: string }).threadId] : [],
+        ),
       prepare: () =>
         drafter.prepareSealed(client.asClient(), {
           ...MODEL_OF_UPKEEP,
@@ -803,7 +810,7 @@ describe("prepareSealed", () => {
   });
 
   /** A Codex, or a disk, that stops answering at one step; `reached` settles once it is there. */
-  function stuckAt(step: "folder" | "config" | "thread" | "servers", timeoutMs?: number) {
+  function stuckAt(step: "folder" | "config" | "thread" | "servers") {
     let arrive = (): void => undefined;
     const reached = new Promise<void>((resolve) => {
       arrive = resolve;
@@ -818,7 +825,6 @@ describe("prepareSealed", () => {
       makeFolder = resolve;
     });
     const sealed = sealing({
-      ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(step === "config" ? { declared: hang } : {}),
       ...(step === "servers" ? { serversOnThread: hang } : {}),
       ...(step === "folder"
@@ -841,14 +847,32 @@ describe("prepareSealed", () => {
       });
       sealed.client.onThreadStart = arrive;
     }
-    return { ...sealed, reached, makeFolder: () => makeFolder(), startThread: () => startThread() };
+    /** Prepares until the step that hangs, and only then lets the time run out. */
+    const outOfTime = async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const preparing = sealed.prepare();
+        await reached;
+        vi.advanceTimersByTime(CODEX_SEAL_TIMEOUT_MS);
+        return await preparing;
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    return {
+      ...sealed,
+      reached,
+      outOfTime,
+      makeFolder: () => makeFolder(),
+      startThread: () => startThread(),
+    };
   }
 
   it.each(["folder", "config", "thread", "servers"] as const)(
     "gives up on a hang at the %s, and rejects an abort there",
     async (step) => {
-      const hung = stuckAt(step, 30);
-      expect(await hung.prepare()).toBe(step === "folder" ? "codex_folder" : "codex_unanswered");
+      const hung = stuckAt(step);
+      expect(await hung.outOfTime()).toBe(step === "folder" ? "codex_folder" : "codex_unanswered");
       expect(await folders()).toEqual([]);
 
       const halted = stuckAt(step);
@@ -865,8 +889,8 @@ describe("prepareSealed", () => {
   it("removes a folder that is made after all was given up", async () => {
     const removed = vi.spyOn(UpkeepFolders.prototype, "remove");
     try {
-      const late = stuckAt("folder", 10);
-      expect(await late.prepare()).toBe("codex_folder");
+      const late = stuckAt("folder");
+      expect(await late.outOfTime()).toBe("codex_folder");
       late.makeFolder();
       await vi.waitFor(() => expect(removed).toHaveBeenCalledTimes(1));
       await removed.mock.results[0]?.value;
@@ -877,14 +901,40 @@ describe("prepareSealed", () => {
   });
 
   it("knows a thread that started after all was given up", async () => {
-    const late = stuckAt("thread", 10);
-    expect(await late.prepare()).toBe("codex_unanswered");
+    const late = stuckAt("thread");
+    expect(await late.outOfTime()).toBe("codex_unanswered");
     late.startThread();
     await vi.waitFor(() =>
       expect(
         late.drafter.handleNotification({ method: "error", params: { threadId: "draft-1" } }),
       ).toBe(true),
     );
+  });
+
+  // Codex keeps a thread somebody follows, and each server it started for it, until it ends itself.
+  it("leaves its thread once it is over: sent, not sent, refused, or started too late", async () => {
+    const sent = sealing();
+    const prepared = await ready(sent);
+    expect(sent.left()).toEqual([]);
+    await prepared.generate(sent.asked());
+    await prepared.release();
+    await vi.waitFor(() => expect(sent.left()).toEqual(["draft-1"]));
+
+    const unused = sealing();
+    await (await ready(unused)).release();
+    await vi.waitFor(() => expect(unused.left()).toEqual(["draft-1"]));
+
+    const refused = sealing({
+      serversOnThread: async () => [{ name: "plain", runtimeStatus: "connected" }],
+    });
+    expect(await refused.prepare()).toBe("codex_servers");
+    await vi.waitFor(() => expect(refused.left()).toEqual(["draft-1"]));
+
+    const late = stuckAt("thread");
+    expect(await late.outOfTime()).toBe("codex_unanswered");
+    expect(late.left()).toEqual([]);
+    late.startThread();
+    await vi.waitFor(() => expect(late.left()).toEqual(["draft-1"]));
   });
 
   it("does nothing for a request that was stopped before", async () => {
