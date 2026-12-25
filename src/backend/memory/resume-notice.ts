@@ -68,7 +68,7 @@ const BASTION_READERS = new Set([
  * is not here counts as an action, unknown tools included: a new reader costs a line in the
  * notice, and no effect is ever missed for want of a name in a list.
  */
-const NATIVE_READERS: Readonly<Record<string, ReadonlySet<string>>> = {
+export const NATIVE_READERS: Readonly<Record<string, ReadonlySet<string>>> = {
   codex: new Set(["web_search", "imageView"]),
   claude: new Set([
     "Read",
@@ -121,7 +121,7 @@ export function isAction(call: ToolCall): boolean {
  * can hold a `kind` too. A record made before the details told the two apart is judged by the
  * shape of what was recorded.
  */
-function acpKind({ meta, head }: ToolCall): string | null {
+export function acpKind({ meta, head }: ToolCall): string | null {
   if (typeof meta.kind === "string") return meta.kind;
   const described = meta.input === "description";
   if (!described && (meta.kind !== undefined || meta.input !== undefined)) return null;
