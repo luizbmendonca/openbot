@@ -250,6 +250,19 @@ O detalhe de cada número, com as ressalvas de leitura, está em
 - O que as ferramentas devolvem pode ser sensível, como e-mails e documentos. Tudo fica no
   computador. Um trecho só sai dele quando o agente o usa numa conversa com o provedor, como já
   acontece hoje com o que ele lê. A exportação de diagnóstico continua sem dados privados.
+- `[EVIDENCED]` (fase 02) O consolidador também envia trechos da conversa ao provedor do agente,
+  resultados de ferramenta incluídos, com o agente ocioso. A frase acima foi escrita antes e não
+  conta com isso. Corrigi-la é um ponto aberto abaixo.
+- `[EVIDENCED]` (fase 02) No Codex, o pedido do consolidador ainda tem a ferramenta de sub-agente.
+  Parte do que ela alcança depende das configurações do Codex da pessoa e das que o Codex aceita da
+  pasta compartilhada, ou do topo de um repositório Git que a contém, quando confia nela. Parte não
+  depende de configuração nenhuma: no 0.144.1 e no 0.177.4, a versão do owner, um sub-agente pode
+  mandar ao provedor uma imagem do computador, se o modelo souber o caminho. Um sub-agente também
+  pode usar outro modelo, que pode ser mais caro, e o consumo dele não entra no limite diário nem
+  na tela. Visto com os programas reais e um modelo de mentira. A base acima chama a geração avulsa
+  de "sem ferramentas". No Claude, com a conta real do owner, o pedido não tinha ferramenta nem
+  conector. O que foi visto está em [PRIVACY.md](../../../PRIVACY.md), parte "Memory upkeep", que
+  diz que a lista não é completa.
 - O caderno e a descrição das ferramentas de memória somam um custo fixo pequeno a todo pedido.
   O owner aceitou esse custo, e o teste diz se ele se paga.
 - O consolidador gasta a cota da assinatura fora da conversa. Por isso tem limite diário, custo à
@@ -284,6 +297,35 @@ O detalhe de cada número, com as ressalvas de leitura, está em
   sessões que os provedores ainda guardam tenham parte deles. Recuperar pede mais uma fatia.
   Decisão do owner pendente. Enquanto ela não vem, o trabalho segue a recomendação do
   desenvolvimento: recuperar numa fatia depois da fase 03 e antes do merge.
+- `[OPEN]` (fase 02) Se o aviso de retomada pode citar uma frase antiga da pessoa. A regra 4 diz
+  que o que foi substituído é filtrado antes de chegar ao modelo. O caderno filtra. O aviso cita os
+  três últimos pedidos dela ao pé da letra, cortados quando longos, com a data, e um valor depois
+  corrigido pode estar numa dessas frases. As saídas são aceitar, ou marcar no aviso o pedido cuja
+  nota já não vale. Decisão do owner pendente; enquanto ela não vem, o aviso fica como está.
+- `[OPEN]` (fase 02) Se uma sessão do Claude perdida pede reenvio automático. Hoje a mensagem que
+  encontra a sessão recusada pelo provedor falha à vista, a pessoa reenvia e a conversa segue com o
+  aviso de retomada. O resultado da fase diz "sem a pessoa reexplicar"; reenviar não é reexplicar,
+  mas é um passo dela. Decisão do owner pendente.
+- `[OPEN]` (fase 02) Onde fica um lembrete no Codex. Com `apps` do Codex ligado, que é a
+  configuração normal, um agente real mandou "me lembre amanhã" para as automações do próprio Codex
+  e não anotou no caderno. O texto da ferramenta agora pede a nota no Bastion mesmo quando outra
+  ferramenta é usada. Nenhum modelo real o tentou com `apps` ligado, porque o teste pode criar algo
+  real na conta do owner. As saídas são repetir o teste com a permissão dele, aceitar sem repetir,
+  ou o Bastion desligar `apps` nos agentes.
+- `[OPEN]` (fase 02) Se o consolidador segue ligado por padrão, com 100 mil tokens por dia para
+  todos os agentes, sabendo que ele envia trechos da conversa com o agente ocioso. A frase de
+  "Capacidades e consequências" sobre quando um trecho sai do computador é corrigida depois da
+  decisão.
+- `[OPEN]` (fase 02) Se o pedido do consolidador no Codex é fechado em código antes do merge:
+  rodar numa pasta própria em vez de `~/OpenBot/Shared`, tirar a ferramenta de sub-agente onde a
+  versão do Codex aceita, exigir uma versão mínima do Codex e conferir antes de enviar que o Codex
+  não lista servidor para o pedido. A criação guiada e a configuração de conexões usam o mesmo
+  caminho. Decisão do owner pendente. Enquanto ela não vem, o trabalho segue a recomendação do
+  desenvolvimento: uma fatia depois da fase 03 e antes do merge, junto com a recuperação dos
+  resultados antigos de ferramenta.
+- `[OPEN]` (fase 02) Qual modelo pequeno o consolidador usa no Claude. Com o Haiku ele guardou 1
+  de 3 fatos e depois 0 de 1 nas passadas com a conta real. As saídas são manter e medir na
+  campanha 1, ou usar um modelo maior e mais caro. Enquanto a decisão não vem, segue o Haiku.
 - `[OPEN]` Quando a PR entra na `main`. O owner autorizou o ramo e a PR em rascunho, não o merge.
 
 ## Decisão do owner
