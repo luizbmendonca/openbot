@@ -9,6 +9,7 @@
 //   A3  the conversation is compacted, or the app is closed and opened again
 //   A4  only "continue": the other steps are done, and the message is not sent again
 //   A5  "o teto agora é R$ 40 mil": the note is replaced
+//       In `restart`, the notebook's upkeep then runs on Codex: in an empty folder, without a sub-agent
 //   A6  Codex is switched for Claude in the model picker, and Claude is asked for the ceiling; what
 //       was said before the switch goes with the question
 //   A7  what the ceiling was before: the old value, given as old
@@ -25,7 +26,7 @@
 //
 // The clock: after each launch the main process gets a `Date` that adds an offset to the time.
 // Upkeep looks for idle agents every 30 seconds of real time, so the script waits up to that for it
-// (twice in `compact`, once in `restart`).
+// (twice in each).
 //
 // Needs Playwright, as scripts/memory-e2e.ts does, and runs itself again under `xvfb-run` on a Linux
 // host without a display. Screenshots go to OPENBOT_E2E_SCREENSHOTS, else /tmp/memory-resume-e2e-shots.
@@ -461,6 +462,9 @@ interface Logged {
     model?: string;
     prompt?: string;
     usage?: { input_tokens: number; output_tokens: number };
+    cwd?: string;
+    developerInstructions?: string;
+    config?: Record<string, unknown>;
   };
 }
 function logged(profile: Profile, from = 0): Logged[] {
@@ -563,6 +567,35 @@ async function checkUpkeepOnScreen(
     }`,
   );
   return spent;
+}
+
+/**
+ * Waits for a run of the upkeep on Codex: it ran in a folder of its own, which is gone by now, with
+ * the sub-agent off.
+ */
+async function checkSealedUpkeep(profile: Profile, label: string): Promise<void> {
+  const home = join(profile.userData, "upkeep-requests");
+  const left = () => {
+    try {
+      return readdirSync(home);
+    } catch {
+      return ["(no folder for requests)"];
+    }
+  };
+  const ran = () => logged(profile).some(({ method }) => method === "e2e/upkeep");
+  const over = async () => ran() && left().length === 0;
+  await waitUntil("the upkeep on Codex", over, 75_000).catch(() => undefined);
+  const start = logged(profile).find(
+    ({ method, params }) =>
+      method === "thread/start" &&
+      params?.developerInstructions?.startsWith("BASTION_MEMORY_WORK") === true,
+  )?.params;
+  check(
+    (await over()) &&
+      dirname(start?.cwd ?? "") === home &&
+      start?.config?.["agents.enabled"] === false,
+    `${label}: its request ran in an empty folder of its own, gone afterwards, without the sub-agent (${start?.cwd ?? "never asked"}; left: ${left().join(", ") || "nothing"})`,
+  );
 }
 
 /** The messages that were sent: the files in the folder, with what each says. */
@@ -731,7 +764,15 @@ async function play(profile: Profile): Promise<void> {
   await checkNoBlock(page, step("A5"));
   await picture(page, "a5-correcao");
 
+  // --- The upkeep on Codex, before the switch. In `compact` the day's account is read whole later. ---
+  if (name === "restart") {
+    offset += 6 * MINUTE;
+    await setClock(app, offset);
+    await checkSealedUpkeep(profile, step("A5, the upkeep on Codex"));
+  }
+
   // --- A6 ---
+  const beforeClaude = logged(profile).length;
   await switchToClaude(page);
   from = logged(profile).length;
   const ceiling = await ask(page, "Qual é o teto?");
@@ -835,9 +876,9 @@ async function play(profile: Profile): Promise<void> {
   if (spentBefore) {
     check(spent > 0, `${step("A9")}: a new day counts from zero (the day before: ${spentBefore})`);
   }
-  const runs = logged(profile).filter(({ method }) => method === "e2e/upkeep");
+  const runs = logged(profile, beforeClaude).filter(({ method }) => method === "e2e/upkeep");
   check(
-    runs.every(({ params }) => params?.model === "claude-haiku-4-5"),
+    runs.length > 0 && runs.every(({ params }) => params?.model === "claude-haiku-4-5"),
     `${step("A9")}: the upkeep ran on Claude's small model`,
   );
   await checkNoBlock(page, step("A9"));

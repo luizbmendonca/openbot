@@ -7,6 +7,7 @@ import {
 import { providerOfModel } from "../../shared/providers";
 import type { OneShotRequest, OneShotUsage } from "../agent-setup-drafter";
 import { isRecord } from "../protocol";
+import type { PreparedRequest, SealRefusal } from "../sealed-request";
 import { CLOCK_LINE_PREFIX, formatClockLine, formatMemoryStamp } from "./clock";
 import {
   type MemoryEvent,
@@ -83,6 +84,8 @@ const READ_KINDS: readonly MemoryEventKind[] = ["message", "answer", "tool_call"
 export const MEMORY_WORK_CURSOR = "work.cursor";
 /** The failed tries of the material after the cursor: see Tries. */
 export const MEMORY_WORK_TRIES_KEY = "work.tries";
+/** When a pass last found a provider that upkeep never asks: a MemorySwitchOn. */
+export const MEMORY_WORK_UNSUPPORTED_KEY = "memory_work_unsupported";
 
 export const MEMORY_WORK_SYSTEM = [
   MEMORY_WORK_MARKER,
@@ -229,6 +232,38 @@ export async function skipUnread(
 }
 
 // --- What was said while upkeep was off ----------------------------------------------------------
+
+/**
+ * Keeps that the agent's provider cannot be asked at this instant, which works as upkeep being off:
+ * what was said until then is never sent later. Rejects as the record does.
+ */
+export async function markUnsupported(
+  registro: Pick<Registro, "setMeta">,
+  instant: MemorySwitchOn,
+): Promise<void> {
+  await registro.setMeta(MEMORY_WORK_UNSUPPORTED_KEY, JSON.stringify(instant));
+}
+
+/**
+ * From when on what was said to this agent may be sent: since upkeep was last switched on, or since
+ * its provider was last found to be one that is never asked, whichever is later. By each of the two
+ * clocks by itself, which a test can set apart. Null when neither ever was. Rejects as the record
+ * does: without the answer nothing may be sent.
+ */
+export async function sentFrom(
+  registro: Pick<Registro, "getMeta">,
+  switchedOn: MemorySwitchOn | null,
+): Promise<MemorySwitchOn | null> {
+  const stored = await registro.getMeta(MEMORY_WORK_UNSUPPORTED_KEY);
+  const mark = parsedObject(stored ?? "");
+  const { at, systemAt } = mark ?? {};
+  if (typeof at !== "number" || typeof systemAt !== "number") return switchedOn;
+  if (!switchedOn) return { at, systemAt };
+  return {
+    at: Math.max(at, switchedOn.at),
+    systemAt: Math.max(systemAt, switchedOn.systemAt),
+  };
+}
 
 type Told = Pick<MemoryEventHead, "id" | "key" | "at" | "kind" | "turnId" | "meta">;
 
@@ -802,6 +837,9 @@ export type MemoryWorkGenerator = (
   request: Omit<OneShotRequest, "onUsage"> & Required<Pick<OneShotRequest, "onUsage">>,
 ) => Promise<string>;
 
+/** Why a request that is due waits, with nothing sent and nothing reserved: it is made again later. */
+export type MemoryWorkHold = SealRefusal;
+
 export interface MemoryWorkPass {
   botId: string;
   /** The agent's record. The same object on every pass: failed tries are remembered by it. */
@@ -811,6 +849,16 @@ export interface MemoryWorkPass {
   /** From memoryWorkModel(). */
   model: MemoryWorkModel;
   generate: MemoryWorkGenerator;
+  /**
+   * Makes the request ready, before anything is reserved, or says why it has to wait. What it made
+   * is then used in place of `generate`, which is used as it is when this is absent or gives null.
+   */
+  prepare?:
+    | ((request: {
+        system: string;
+        signal: AbortSignal;
+      }) => Promise<PreparedRequest | MemoryWorkHold> | null)
+    | undefined;
   store: Pick<MemoryWorkStore, "reserve" | "settle">;
   /** The memory clock and its zone. */
   now: () => number;
@@ -843,6 +891,10 @@ export type MemoryWorkCode =
   | "retry_wait"
   /** Skipped by the store: switched off, no budget left, another run, file unusable. */
   | Exclude<MemoryWorkReservation, { ok: true }>["reason"]
+  /** Skipped: the request could not be made ready. It keeps everything, and is not a try. */
+  | MemoryWorkHold
+  /** Skipped: the provider's version is one that upkeep never asks. */
+  | "codex_version"
   /** Skipped: the notebook, or the whole record, cannot be used. */
   | "notebook_unavailable"
   | "record_unavailable"
@@ -879,6 +931,11 @@ export interface MemoryWorkResult {
   more: boolean;
   /** When a failed stretch may be tried again, on the memory clock. */
   retryAt: number | null;
+  /**
+   * Of a run whose request was made ready first: how many tool servers the provider listed for it,
+   * all of them off, and how long it took to know.
+   */
+  seal?: PreparedRequest["seal"];
 }
 
 /** The agent was needed: what `generated` throws after an abort. Holds no text. */
@@ -971,15 +1028,27 @@ async function prepare(pass: MemoryWorkPass, result: MemoryWorkResult): Promise<
   result.requestChars = MEMORY_WORK_SYSTEM.length + prompt.length;
   result.entries = material.entries.length;
   if (signal?.aborted) return stopped();
-  const reserved = await pass.store.reserve({
-    botId: pass.botId,
-    provider: pass.provider,
-    model: pass.model.model,
-    estimate: tokensFor(result.requestChars) + MEMORY_WORK_OVERHEAD_TOKENS,
-  });
-  if (!reserved.ok) return { ...result, code: reserved.reason, more: true };
-  result.runId = reserved.id;
-  const ended = await run(pass, reserved.id, material, prompt, result);
+  const ready = await madeReady(pass, MEMORY_WORK_SYSTEM);
+  if (ready === "stopped") return stopped();
+  // The excerpts stay unread: neither the cursor nor the tries know of it.
+  if (typeof ready === "string") return { ...result, code: ready, more: true };
+  let ended: MemoryWorkResult;
+  try {
+    const reserved = await pass.store.reserve({
+      botId: pass.botId,
+      provider: pass.provider,
+      model: pass.model.model,
+      estimate: tokensFor(result.requestChars) + MEMORY_WORK_OVERHEAD_TOKENS,
+    });
+    if (!reserved.ok) return { ...result, code: reserved.reason, more: true };
+    result.runId = reserved.id;
+    if (ready.seal) result.seal = ready.seal;
+    const sending = { ...pass, generate: ready.generate };
+    ended = await run(sending, reserved.id, material, prompt, result);
+  } finally {
+    // Sent or not. When it was sent and ended, it is released already.
+    await ready.release();
+  }
   if (ended.outcome === "failed") {
     const failed = {
       cursor,
@@ -1096,7 +1165,48 @@ async function run(
   return result;
 }
 
-function idle(pass: MemoryWorkPass): boolean {
+/** A request that can be sent: a prepared one, or the pass's own `generate` when none is needed. */
+type Ready = Pick<MemoryWorkPass, "generate"> &
+  Pick<PreparedRequest, "release"> &
+  Partial<Pick<PreparedRequest, "seal">>;
+
+/**
+ * Makes a pass's request ready, before anything is reserved for it. Gives instead why it has to
+ * wait, or `stopped`, at once, when the agent is needed. Whoever gets a request releases it. Never
+ * rejects.
+ */
+export async function madeReady(
+  pass: Pick<MemoryWorkPass, "prepare" | "generate" | "signal" | "stillIdle">,
+  system: string,
+): Promise<Ready | MemoryWorkHold | "stopped"> {
+  const { prepare, generate, signal = new AbortController().signal } = pass;
+  // In a function of its own: one that throws at once is a failure like the others.
+  const making = (async () => prepare?.({ system, signal }) ?? null)();
+  let onAbort: (() => void) | undefined;
+  const cut = new Promise<"stopped">((resolve) => {
+    onAbort = () => resolve("stopped");
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  // What fails without a reason did not say that the request can be sent either.
+  const made = await Promise.race([making.catch(() => "codex_unanswered" as const), cut]);
+  if (onAbort) signal.removeEventListener("abort", onAbort);
+  if (signal.aborted || (prepare && made !== null && !idle(pass))) {
+    // Also one that is ready only after this.
+    void making
+      .then((late) => (typeof late === "string" ? undefined : late?.release()))
+      .catch(() => undefined);
+    return "stopped";
+  }
+  if (typeof made === "string") return made;
+  if (!made) return { generate, release: async () => undefined };
+  return {
+    generate: (request) => made.generate(request),
+    release: () => made.release(),
+    seal: made.seal,
+  };
+}
+
+function idle(pass: Pick<MemoryWorkPass, "stillIdle">): boolean {
   try {
     return pass.stillIdle() === true;
   } catch {

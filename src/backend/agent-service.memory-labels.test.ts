@@ -4,6 +4,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentServiceOptions, ExtraTools, MemoryUpkeepObservation } from "./agent-service";
+import { CodexOriginBridge } from "./connections/codex-origin";
 import type { JobMemory } from "./memory/agent-memory";
 import type { MemoryEventInput } from "./memory/events";
 import { MEMORY_WORK_FILE } from "./memory/work-store";
@@ -348,6 +349,36 @@ it("on Codex, the request for labels is sealed as the one for notes, in a folder
   }
   expect(starts[0]?.cwd).not.toBe(starts[1]?.cwd);
   expect(await readdir(home)).toEqual([]);
+});
+
+it("on Codex, a job waits for its label while a tool server is on, and loses no try", async () => {
+  const provider = await bench.provider("codex");
+  const { bastion, job } = await worked(provider);
+  await provider.work({ usage: USAGE, labels: { answer: labelling(label(job.number)) } });
+  // The notes went; then a server is on.
+  const serversOnThread = vi
+    .spyOn(CodexOriginBridge.prototype, "serversOnThread")
+    .mockResolvedValueOnce([])
+    .mockResolvedValue([{ name: "secret-server", runtimeStatus: "connected" }]);
+  const codes: unknown[] = [];
+  const ended = (code: unknown) => codes.push(code);
+  for (const sent of [["notes"], [], []]) {
+    const runs = await bastion.agents.runUpkeep("chief", { ended });
+    expect(runs.map(({ work }) => work)).toEqual(sent);
+  }
+  expect(codes).toEqual(["codex_servers", "codex_servers", "codex_servers"]);
+  expect(await labelRequests(provider)).toEqual([]);
+  expect((await file()).runs).toHaveLength(1);
+  expect((await bastion.agents.getMemoryUpkeep("chief")).blocked).toEqual({
+    reason: "codex_servers",
+  });
+  expect(logged).toEqual(["Memory upkeep is waiting (codex_servers)."]);
+
+  serversOnThread.mockResolvedValue([{ name: "secret-server", runtimeStatus: "disabled" }]);
+  expect(await labelRuns(bastion)).toMatchObject([
+    { outcome: "done", labels: [{ job: -job.number }], seal: { servers: 1 } },
+  ]);
+  expect(await bastion.agents.getMemoryUpkeep("chief")).not.toHaveProperty("blocked");
 });
 
 describe("a job done while upkeep was off", () => {

@@ -50,6 +50,11 @@ export interface TraceFields {
   wireSha256?: string | null;
   /** A run of upkeep has only what it used. */
   usage?: CallUsage | { inputTokens: number; outputTokens: number } | null;
+  /**
+   * Of a run of upkeep on Codex: how many tool servers Codex listed for its request, all of them
+   * off, and how long it took to know.
+   */
+  seal?: { servers: number; ms: number };
   exposed?: Exposure[];
   nativeCompactions?: number;
   inferredCompactions?: number;

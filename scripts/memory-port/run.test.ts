@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentService, type ProviderTraffic } from "../../src/backend/agent-service";
 import type { MemoryEvent } from "../../src/backend/memory/events";
@@ -11,7 +11,7 @@ import { PortClock } from "./clock";
 import { type PortOptions, parseArguments, readConfig, realProfilePaths } from "./options";
 import { checkSettings, codexSettings, portProviders } from "./providers";
 import { returnedEntries } from "./recall";
-import { EXIT, PORT_AGENT, type PortHooks, type PortView, runMemoryPort } from "./run";
+import { EXIT, nothingSent, PORT_AGENT, type PortHooks, type PortView, runMemoryPort } from "./run";
 import { PortUsageError } from "./script";
 
 /** How the fake Claude is found: a test takes it away to see a run refused. */
@@ -1822,6 +1822,69 @@ it("an interrupted run cleans up and ends its trace", async () => {
     .map((l) => JSON.parse(l));
   expect(records.map(({ kind }) => kind)).toEqual(["start", "turn", "error", "end"]);
   expect(records.at(-1)).toMatchObject({ status: "interrupted", threadsDeleted: 1 });
+});
+
+describe("the seal of upkeep's request on Codex", () => {
+  const TOLD = {
+    event: "turn",
+    text: "O portão é o 14.",
+    fake: { answer: "Certo." },
+  };
+  const COMPLETO = [...CODEX, "--arm", "completo"];
+  const server = { name: "plain", tools: {} };
+
+  it("is in the record of the run: how many servers there are, all of them off", async () => {
+    vi.stubEnv("OPENBOT_FAKE_MCP_SERVERS", JSON.stringify([server, { ...server, name: "a.b" }]));
+    const { exitCode, of, sent, root } = await play([TOLD, { event: "idle" }], { args: COMPLETO });
+    expect(exitCode).toBe(EXIT.done);
+    expect(of("upkeep")).toMatchObject([
+      { outcome: "nothing", code: null, seal: { servers: 2, ms: expect.any(Number) } },
+    ]);
+    // It leaves from inside the run's own folder.
+    const [start] = sent("thread/start").filter(({ developerInstructions }) =>
+      String(developerInstructions).startsWith("BASTION_MEMORY_WORK"),
+    );
+    expect(dirname(start?.cwd)).toBe(join(root, "user-data", "upkeep-requests"));
+  });
+
+  it("that cannot be had sends nothing, and the record says why", async () => {
+    vi.stubEnv(
+      "OPENBOT_FAKE_THREAD_MCP_SERVERS",
+      JSON.stringify([{ ...server, name: "secret-server", runtimeStatus: "connected" }]),
+    );
+    const { exitCode, of, text } = await play([TOLD, { event: "idle" }], { args: COMPLETO });
+    expect(exitCode).toBe(EXIT.done);
+    expect(of("upkeep")).toMatchObject([
+      {
+        outcome: "none",
+        code: "codex_servers",
+        reason: "No request was sent: Codex still has an MCP server on for it.",
+        budget: { usedTokens: 0 },
+      },
+    ]);
+    expect(of("upkeep")[0]).not.toHaveProperty("seal");
+    expect(text).not.toContain("secret-server");
+  });
+
+  it("is told of on Codex only", async () => {
+    const { of } = await play([TOLD, { event: "idle" }], {
+      args: [...CLAUDE, "--arm", "completo"],
+    });
+    expect(of("upkeep")).toMatchObject([{ outcome: "nothing" }]);
+    expect(of("upkeep")[0]).not.toHaveProperty("seal");
+  });
+
+  it.each([
+    ["codex_version", "No request was sent: Codex is older than 0.150.0."],
+    ["codex_servers", "No request was sent: Codex still has an MCP server on for it."],
+    [
+      "codex_unanswered",
+      "No request was sent: Codex did not confirm that the MCP servers are off.",
+    ],
+    ["codex_folder", "No request was sent: the folder for it could not be made."],
+  ] as const)("has a reason for %s", (code, reason) => {
+    expect(nothingSent(code)).toBe(reason);
+  });
 });
 
 it("the example script runs to its end", async () => {

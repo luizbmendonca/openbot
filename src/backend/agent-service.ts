@@ -87,9 +87,11 @@ import { type AfterCompaction, ClaudeAgentClient } from "./claude-client";
 import {
   type AcpCliInfo,
   type ClaudeCliInfo,
+  CODEX_UPKEEP_VERSION,
   CodexCliError,
   type CodexCliInfo,
   type CopilotCliInfo,
+  codexIsAtLeast,
   resolveAntigravityCli,
   resolveClaudeCli,
   resolveCodexCli,
@@ -1010,17 +1012,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         return { provider, model: memoryWorkModel(provider, this.#models, bot.model) };
       },
       idle: (botId) => this.#idleForUpkeep(botId),
+      unsupported: (provider) => (this.#tooOldForUpkeep(provider) ? "codex_version" : null),
+      prepare: (provider, request) => {
+        const client = this.#clients.get(provider);
+        if (provider !== "codex" || (client && answersOnce(client))) return null;
+        return client?.running
+          ? this.#setupDrafter.prepareSealed(client, request)
+          : Promise.resolve("codex_unanswered" as const);
+      },
       generate: async (provider, request) => {
         const client = this.#clients.get(provider);
         if (!client?.running) throw new Error(`${providerLabel(provider)} is not available.`);
-        if (answersOnce(client)) return this.#generateOnce(client, request);
-        // Codex. The next spec (A2) moves these two steps before the reservation, into `prepare`,
-        // where a refusal is a wait; here it still counts as a run that failed.
-        const prepared = await this.#setupDrafter.prepareSealed(client, request);
-        if (typeof prepared === "string") {
-          throw new Error(`Nothing was sent to Codex (${prepared}).`);
-        }
-        return prepared.generate(request);
+        // Codex is asked only through what `prepare` made.
+        if (!answersOnce(client)) throw new Error("The request was not made ready.");
+        return this.#generateOnce(client, request);
       },
       recorded: () => this.#store.list().flatMap((bot) => (this.#hasTalked(bot) ? [bot.id] : [])),
       changed: () => this.#emit({ type: "memory-upkeep-changed" }),
@@ -2795,7 +2800,27 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       agentEstimated: own.some((run) => run.estimated && run.inputTokens + run.outputTokens > 0),
       limitReached: view.limitReached,
       working: working ? { botId: working.id, name: working.name } : null,
+      ...this.#upkeepBlocked(botId),
     };
+  }
+
+  /** Why nothing is asked of the provider of this agent, for `MemoryUpkeepView`. */
+  #upkeepBlocked(botId: string | undefined): Pick<MemoryUpkeepView, "blocked"> {
+    const bot = botId === undefined ? undefined : this.#store.find(botId);
+    if (!bot) return {};
+    const provider = providerForBot(bot);
+    if (this.#tooOldForUpkeep(provider)) {
+      const version = this.#cli.get(provider)?.version ?? null;
+      return { blocked: { reason: "codex_version", version, minimum: CODEX_UPKEEP_VERSION } };
+    }
+    const reason = this.#upkeep.holding(provider);
+    return reason ? { blocked: { reason } } : {};
+  }
+
+  /** Until Codex connected for the first time nobody knows, and nothing is asked of it anyway. */
+  #tooOldForUpkeep(provider: AgentProvider): boolean {
+    const cli = provider === "codex" ? this.#cli.get(provider) : undefined;
+    return cli !== undefined && !codexIsAtLeast(cli.version, CODEX_UPKEEP_VERSION);
   }
 
   /**

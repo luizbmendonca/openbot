@@ -3,18 +3,23 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentModelOption, AgentProviderId } from "../../shared/ipc";
+import type { PreparedRequest } from "../sealed-request";
 import {
   MEMORY_WORK_ANSWER_CHARS,
   MEMORY_WORK_CURSOR,
   MEMORY_WORK_ENTRIES_CHARS,
   MEMORY_WORK_NOTEBOOK_CHARS,
   MEMORY_WORK_SYSTEM,
+  MEMORY_WORK_TRIES_KEY,
   type MemoryWorkGenerator,
+  type MemoryWorkHold,
   type MemoryWorkPass,
+  markUnsupported,
   memoryWorkModel,
   runMemoryWork,
+  sentFrom,
   skipUnread,
   startWorkCursor,
 } from "./consolidator";
@@ -1661,5 +1666,180 @@ describe("the cheap model of a provider", () => {
 
   it("marks the request as Bastion's own", () => {
     expect(MEMORY_WORK_SYSTEM.split("\n")[0]).toBe("BASTION_MEMORY_WORK");
+  });
+});
+
+describe("a request that is made ready first", () => {
+  /** What `prepare` gives, with how often it was sent and released. */
+  function prepared(...answers: Answer[]) {
+    const told = { sent: 0, released: 0 };
+    const generate = scripted(...answers);
+    return {
+      told,
+      request: {
+        seal: { servers: 2, ms: 30 },
+        generate: (request: Parameters<MemoryWorkGenerator>[0]) => {
+          told.sent += 1;
+          return generate(request);
+        },
+        release: async () => {
+          told.released += 1;
+        },
+      } as PreparedRequest,
+    };
+  }
+  const never: MemoryWorkGenerator = async () => {
+    throw new Error("Only the prepared request is sent.");
+  };
+
+  it("is asked for with the instructions, before the reservation, and is the one that is sent", async () => {
+    await entry("O fornecedor é a Acme.");
+    const { told, request } = prepared(operations());
+    const order: string[] = [];
+    const result = await pass(never, {
+      prepare: async ({ system }) => {
+        expect(system).toBe(MEMORY_WORK_SYSTEM);
+        order.push("prepare");
+        return request;
+      },
+      store: {
+        reserve: (run) => {
+          order.push("reserve");
+          return store.reserve(run);
+        },
+        settle: (...given) => store.settle(...given),
+      },
+    });
+    expect(order).toEqual(["prepare", "reserve"]);
+    expect(result).toMatchObject({ outcome: "nothing", seal: { servers: 2, ms: 30 } });
+    expect(told).toMatchObject({ sent: 1 });
+    expect(told.released).toBeGreaterThan(0);
+    expect(requests).toHaveLength(1);
+  });
+
+  it.each<MemoryWorkHold>(["codex_servers", "codex_unanswered", "codex_folder"])(
+    "that has to wait (%s) reserves nothing, is no try and keeps the excerpts, three times over",
+    async (hold) => {
+      const start = await cursor();
+      const said = await entry("O fornecedor é a Acme.");
+      for (let time = 0; time < 3; time += 1) {
+        const result = await pass(never, { prepare: async () => hold });
+        expect(result).toMatchObject({
+          outcome: "skipped",
+          code: hold,
+          runId: null,
+          more: true,
+          retryAt: null,
+        });
+        expect(result.seal).toBeUndefined();
+      }
+      expect(await used()).toMatchObject({ runs: [], usedTokens: 0 });
+      expect(await registro.getMeta(MEMORY_WORK_TRIES_KEY)).toBeNull();
+      expect(await cursor()).toBe(start);
+      // Then it goes, whole.
+      const { request } = prepared(operations());
+      expect(await pass(never, { prepare: async () => request })).toMatchObject({
+        outcome: "nothing",
+      });
+      expect(requests[0]?.prompt).toContain("O fornecedor é a Acme.");
+      expect(await cursor()).toBe(said);
+    },
+  );
+
+  it("waits also when nobody can say why it could not be made", async () => {
+    await entry("O fornecedor é a Acme.");
+    const prepare = async () => {
+      throw new Error("private words");
+    };
+    expect(await pass(never, { prepare })).toMatchObject({
+      outcome: "skipped",
+      code: "codex_unanswered",
+    });
+  });
+
+  it("is released when the store refuses it, and when the agent is needed by then", async () => {
+    await entry("O fornecedor é a Acme.");
+    await store.updateSettings({ enabled: false });
+    const refused = prepared();
+    expect(await pass(never, { prepare: async () => refused.request })).toMatchObject({
+      outcome: "skipped",
+      code: "off",
+    });
+    expect(refused.told).toEqual({ sent: 0, released: 1 });
+
+    await store.updateSettings({ enabled: true });
+    const late = prepared();
+    const result = await pass(never, {
+      prepare: async () => late.request,
+      stillIdle: () => false,
+    });
+    expect(result).toMatchObject({ outcome: "stopped", runId: null, more: true });
+    expect(late.told).toEqual({ sent: 0, released: 1 });
+    expect((await used()).runs).toEqual([]);
+  });
+
+  it("is released when the agent is needed while its cost is written down", async () => {
+    await entry("O fornecedor é a Acme.");
+    const { told, request } = prepared();
+    const controller = new AbortController();
+    const result = await pass(never, {
+      signal: controller.signal,
+      prepare: async () => request,
+      store: {
+        reserve: async (run) => {
+          const reserved = await store.reserve(run);
+          controller.abort();
+          return reserved;
+        },
+        settle: (...given) => store.settle(...given),
+      },
+    });
+    expect(result).toMatchObject({ outcome: "stopped", inputTokens: 0 });
+    expect(told).toEqual({ sent: 0, released: 1 });
+  });
+
+  it("ends at once when the agent is needed meanwhile, and what comes late is released", async () => {
+    await entry("O fornecedor é a Acme.");
+    const { told, request } = prepared();
+    const controller = new AbortController();
+    let asked = () => {};
+    const beingAsked = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    let come: (made: PreparedRequest) => void = () => {};
+    const running = pass(never, {
+      signal: controller.signal,
+      prepare: () => {
+        asked();
+        // It does not listen to the signal.
+        return new Promise((resolve) => {
+          come = resolve;
+        });
+      },
+    });
+    await beingAsked;
+    controller.abort();
+    expect(await running).toMatchObject({ outcome: "stopped", runId: null, more: true });
+    come(request);
+    await vi.waitFor(() => expect(told).toEqual({ sent: 0, released: 1 }));
+    expect((await used()).runs).toEqual([]);
+  });
+
+  it("is not needed where `prepare` says so", async () => {
+    await entry("O fornecedor é a Acme.");
+    const result = await pass(scripted(operations()), { prepare: () => null });
+    expect(result).toMatchObject({ outcome: "nothing" });
+    expect(result).not.toHaveProperty("seal");
+  });
+});
+
+describe("from when on something may be sent", () => {
+  it("is the later of the switch and of the mark, by each clock", async () => {
+    const early = { at: 1_000, systemAt: 2_000 };
+    expect(await sentFrom(registro, null)).toBeNull();
+    expect(await sentFrom(registro, early)).toEqual(early);
+    await markUnsupported(registro, { at: 3_000, systemAt: 1_500 });
+    expect(await sentFrom(registro, null)).toEqual({ at: 3_000, systemAt: 1_500 });
+    expect(await sentFrom(registro, early)).toEqual({ at: 3_000, systemAt: 2_000 });
   });
 });

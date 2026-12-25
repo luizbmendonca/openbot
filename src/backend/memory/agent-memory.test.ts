@@ -37,7 +37,7 @@ import { systemTimeZone } from "./clock";
 import { MEMORY_WORK_CURSOR } from "./consolidator";
 import type { MemoryEvent, MemoryEventInput } from "./events";
 import { MEMORY_TOOL_UNAVAILABLE_TEXT } from "./memory-tools";
-import { NOTEBOOK_TOOL_UNAVAILABLE_TEXT } from "./notebook-tools";
+import { NOTEBOOK_TOOL_UNAVAILABLE_TEXT, runNotebookTool } from "./notebook-tools";
 import {
   type MemoryAppendResult,
   MemoryStore,
@@ -5155,6 +5155,305 @@ describe("MemoryUpkeep and the labels of jobs", () => {
     expect((await upkeep.run("chief")).map((run) => run.work)).toEqual(["notes"]);
     expect(touched).toEqual([]);
     expect(await waiting()).toEqual([]);
+  });
+
+  describe("on a provider that cannot be asked now", () => {
+    type Prepare = NonNullable<MemoryUpkeepOptions["prepare"]>;
+    type Made = Exclude<Awaited<ReturnType<Prepare>>, null>;
+
+    /** Told by the test, for Codex alone, as the service does. */
+    let version: "codex_version" | null;
+    let made: () => Made | Promise<Made>;
+    let attempts: Array<{ model: string; labels: boolean }>;
+    let released: number;
+    let changes: number;
+    let logged: string[];
+
+    const ready = (): Made => ({
+      seal: { servers: 2, ms: 5 },
+      generate: async (request) => {
+        const kind = isLabels(request as Asked) ? "labels" : "notes";
+        asked.push({ kind, prompt: request.prompt });
+        request.onUsage?.(generated);
+        return (kind === "labels" ? label : note)(request as Asked);
+      },
+      release: async () => {
+        released += 1;
+      },
+    });
+    /** Upkeep again, as the service makes it. */
+    const reopen = async () => {
+      await upkeep.stop();
+      await jobs.close();
+      open({
+        unsupported: (provider) => (provider === "codex" ? version : null),
+        prepare: (provider, { model, system }) => {
+          if (provider !== "codex") return null;
+          attempts.push({ model, labels: system.startsWith("BASTION_MEMORY_WORK LABELS\n") });
+          return Promise.resolve(made());
+        },
+        changed: () => {
+          changes += 1;
+        },
+      });
+    };
+    /** What is said next is said later, by the clock of memory and by the system's. */
+    const passed = async (minutes: number) => {
+      later(minutes);
+      const instant = Date.now();
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(instant));
+    };
+    const meta = async (key: string, botId = "chief") => (await store.registro(botId)).getMeta(key);
+    const mark = async (botId = "chief") => JSON.parse((await meta(MARK, botId)) ?? "null");
+    const MARK = "memory_work_unsupported";
+    const runsToday = async () => {
+      const view = await work.read();
+      return view.usable ? view.runs : null;
+    };
+
+    beforeEach(async () => {
+      version = null;
+      made = ready;
+      attempts = [];
+      released = 0;
+      changes = 0;
+      logged = [];
+      vi.spyOn(console, "warn").mockImplementation((...args) => void logged.push(args.join(" ")));
+      await reopen();
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("waits five minutes for all its agents, while the others are served", async () => {
+      providers.set("sales", "codex");
+      providers.set("ana", "claude");
+      made = () => "codex_servers";
+      await turn("Segredo do chefe", { steps: 0 });
+      await turn("Segredo das vendas", { steps: 0, botId: "sales" });
+      await turn("Recado da Ana", { steps: 0, botId: "ana" });
+      later(5);
+      await look();
+      expect(attempts).toEqual([{ model: "small", labels: false }]);
+      expect(asked.map(({ prompt }) => prompt.includes("Recado da Ana"))).toEqual([true]);
+      expect(upkeep.holding("codex")).toBe("codex_servers");
+      expect(upkeep.holding("claude")).toBeNull();
+      expect(await waiting()).toEqual(["chief", "sales"]);
+
+      later(4);
+      await look(3);
+      expect(attempts).toHaveLength(1);
+      // One more attempt, by one agent, for the same reason: nothing new to tell of.
+      later(1);
+      await look(3);
+      expect(attempts).toHaveLength(2);
+      expect(logged).toEqual(["Memory upkeep is waiting (codex_servers)."]);
+      expect(await runsToday()).toMatchObject([{ botId: "ana" }]);
+      expect(await meta("work.tries")).toBeNull();
+
+      made = ready;
+      later(5);
+      await look();
+      expect(upkeep.holding("codex")).toBeNull();
+      const sent = asked.map(({ prompt }) => prompt).join("\n");
+      expect(sent).toContain("Segredo do chefe");
+      expect(sent).toContain("Segredo das vendas");
+      expect(await waiting()).toEqual([]);
+    });
+
+    it("tells when the wait begins, changes its reason and ends, and only then", async () => {
+      await turn("Bom dia", { steps: 0 });
+      later(5);
+      made = () => "codex_folder";
+      await look();
+      await vi.waitFor(() => expect(changes).toBe(1));
+      later(5);
+      await look();
+      await upkeep.flush();
+      expect(changes).toBe(1);
+      made = () => "codex_unanswered";
+      later(5);
+      await look();
+      await vi.waitFor(() => expect(changes).toBe(2));
+      expect(upkeep.holding("codex")).toBe("codex_unanswered");
+      expect(logged).toEqual([
+        "Memory upkeep is waiting (codex_folder).",
+        "Memory upkeep is waiting (codex_unanswered).",
+      ]);
+      made = ready;
+      later(5);
+      await look();
+      await vi.waitFor(() => expect(changes).toBeGreaterThan(2));
+      expect(upkeep.holding("codex")).toBeNull();
+      expect(logged).toHaveLength(2);
+    });
+
+    it("does not wait longer when the clock is set back, nor when it is run now", async () => {
+      made = () => "codex_servers";
+      await turn("Bom dia", { steps: 0 });
+      later(10);
+      await look();
+      expect(attempts).toHaveLength(1);
+      later(-2);
+      await look();
+      expect(attempts).toHaveLength(2);
+      const codes: unknown[] = [];
+      expect(await upkeep.run("chief", { ended: (code) => codes.push(code) })).toEqual([]);
+      expect(codes).toEqual(["codex_servers"]);
+      expect(attempts).toHaveLength(3);
+    });
+
+    it("forgets the reason once nobody is left to try again", async () => {
+      made = () => "codex_servers";
+      await turn("Bom dia", { steps: 0 });
+      later(5);
+      await look();
+      providers.set("chief", "claude");
+      await look();
+      expect(upkeep.holding("codex")).toBe("codex_servers");
+      later(5);
+      await look();
+      expect(upkeep.holding("codex")).toBeNull();
+    });
+
+    it("keeps the jobs too: no label is asked for, and none loses a try", async () => {
+      const id = await turn("Monte o relatório");
+      // What holds the notes holds the labels: nothing more is tried in that turn of the line.
+      made = () => "codex_servers";
+      expect(await upkeep.run("chief")).toEqual([]);
+      expect(attempts.map(({ labels }) => labels)).toEqual([false]);
+      attempts = [];
+      made = () => (attempts.at(-1)?.labels ? "codex_servers" : ready());
+      expect(await upkeep.run("chief")).toMatchObject([
+        { work: "notes", seal: { servers: 2, ms: 5 } },
+      ]);
+      expect(attempts.map(({ labels }) => labels)).toEqual([false, true]);
+      expect(upkeep.holding("codex")).toBe("codex_servers");
+      expect(await heads()).toMatchObject([{ label: null, tries: null }]);
+      expect(await runsToday()).toHaveLength(1);
+      expect(await waiting()).toEqual(["chief"]);
+      made = ready;
+      expect(await upkeep.run("chief")).toMatchObject([
+        { work: "labels", labels: [{ job: id }], seal: { servers: 2, ms: 5 } },
+      ]);
+      expect(upkeep.holding("codex")).toBeNull();
+    });
+
+    it("ends at once when a message comes while the request is made ready", async () => {
+      await turn("Bom dia", { steps: 0 });
+      let come: (request: Made) => void = () => {};
+      made = () =>
+        new Promise((resolve) => {
+          come = resolve;
+        });
+      const running = upkeep.run("chief");
+      await vi.waitFor(() => expect(attempts).toHaveLength(1));
+      expect(upkeep.workingFor("chief")).toBe(true);
+      upkeep.interrupt("chief");
+      expect(await running).toEqual([]);
+      come(ready());
+      await vi.waitFor(() => expect(released).toBe(1));
+      expect(asked).toEqual([]);
+      expect(upkeep.holding("codex")).toBeNull();
+      expect(await runsToday()).toEqual([]);
+      expect(await waiting()).toEqual(["chief"]);
+      expect(logged).toEqual([]);
+    });
+
+    it("too old, never sends what was said, quoted or done until it is not", async () => {
+      const forget = vi.spyOn(work, "forget");
+      version = "codex_version";
+      const quote = "O teto secreto é R$ 35 mil";
+      const said = await turn(quote);
+      const registro = await store.registro("chief");
+      const noted = await runNotebookTool(
+        "note",
+        { text: "Há um teto combinado", quote, source_id: said, kind: "decision" },
+        { registro, now: () => clock, timeZone: "UTC", turnId: "turn-d-1", callId: "n" },
+      );
+      expect(noted.success).toBe(true);
+      later(5);
+      await look();
+      expect(attempts).toEqual([]);
+      expect(await mark()).toEqual({ at: clock, systemAt: expect.any(Number) });
+      expect(await waiting()).toEqual([]);
+      const codes: unknown[] = [];
+      expect(await upkeep.run("chief", { ended: (code) => codes.push(code) })).toEqual([]);
+      expect(codes).toEqual(["codex_version"]);
+
+      // Codex was updated, and Bastion opened again.
+      version = null;
+      await reopen();
+      await passed(1);
+      const id = await turn("Agora o prazo é sexta");
+      expect(await upkeep.run("chief")).toMatchObject([
+        { work: "notes" },
+        { work: "labels", labels: [{ job: id }] },
+      ]);
+      const sent = asked.map(({ prompt }) => prompt).join("\n");
+      expect(sent).toContain("Agora o prazo é sexta");
+      expect(sent).toContain("Há um teto combinado");
+      expect(sent).not.toContain("teto secreto");
+      expect(sent).not.toContain("fim de d-1");
+      expect(await runsToday()).toHaveLength(2);
+      expect(forget).not.toHaveBeenCalled();
+      expect(logged).toEqual([]);
+    });
+
+    it("too old, costs the other agents nothing, and is marked also on a day without budget", async () => {
+      version = "codex_version";
+      providers.set("ana", "claude");
+      await work.updateSettings({ dailyLimitTokens: 50_000 });
+      await pay(49_900, "copilot");
+      await turn("Recado da Ana", { steps: 0, botId: "ana" });
+      later(5);
+      await look();
+      expect(await work.read()).toMatchObject({ limitReached: true });
+      await turn("Segredo", { steps: 0 });
+      later(5);
+      await look();
+      expect(await mark()).not.toBeNull();
+      expect(await mark("ana")).toBeNull();
+      expect(await waiting()).toEqual(["ana"]);
+      await work.updateSettings({ dailyLimitTokens: 100_000 });
+      await look();
+      expect(asked).toHaveLength(1);
+      expect(asked[0]?.prompt).toContain("Recado da Ana");
+    });
+
+    it("too old, stays in line while that cannot be written down", async () => {
+      version = "codex_version";
+      await turn("Segredo", { steps: 0 });
+      const registro = await store.registro("chief");
+      const setMeta = registro.setMeta.bind(registro);
+      const failing = vi.spyOn(registro, "setMeta").mockImplementation(async (key, value) => {
+        if (key === MARK) throw new Error("full");
+        return setMeta(key, value);
+      });
+      later(5);
+      await look();
+      expect(await waiting()).toEqual(["chief"]);
+      expect(await mark()).toBeNull();
+      failing.mockRestore();
+      await look();
+      expect(await waiting()).toEqual([]);
+      expect(await mark()).not.toBeNull();
+    });
+
+    it("sends nothing when the record cannot say from when on it may", async () => {
+      await turn("Bom dia", { steps: 0 });
+      const registro = await store.registro("chief");
+      const getMeta = registro.getMeta.bind(registro);
+      vi.spyOn(registro, "getMeta").mockImplementation(async (key) => {
+        if (key === MARK) throw new Error("unreadable");
+        return getMeta(key);
+      });
+      const codes: unknown[] = [];
+      expect(await upkeep.run("chief", { ended: (code) => codes.push(code) })).toEqual([]);
+      expect(codes).toEqual(["record_unavailable"]);
+      expect(attempts).toEqual([]);
+      expect(await waiting()).toEqual(["chief"]);
+    });
   });
 });
 

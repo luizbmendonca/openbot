@@ -20,6 +20,13 @@ const VIEW: MemoryUpkeepView = {
 const SWITCH = "Keep notes up to date in the background";
 const UNUSABLE = "Today's use could not be read, so nothing runs in the background.";
 const REACHED = "The daily limit was reached. It goes on tomorrow.";
+const TOO_OLD =
+  "Not running for agents on Codex: it needs Codex CLI 0.150.0 or newer, and Bastion is using 0.144.1. Update Codex CLI and open Bastion again. What is said until then is not sent later.";
+const TOO_OLD_VIEW = {
+  reason: "codex_version",
+  version: "0.144.1",
+  minimum: "0.150.0",
+} as const;
 const WORKING = { botId: "sales", name: "Sales" };
 
 const getMemoryUpkeep = vi.fn<(botId: string) => Promise<MemoryUpkeepView>>();
@@ -136,6 +143,53 @@ describe("MemoryUpkeep", () => {
       { working: WORKING, limitReached: true },
       [totalLine, agentLine, "Working on Sales now."],
     ],
+    ["a Codex that is too old", { blocked: TOO_OLD_VIEW }, [totalLine, agentLine, TOO_OLD]],
+    [
+      "a Codex that is too old, of a version nobody knows",
+      { blocked: { ...TOO_OLD_VIEW, version: null } },
+      [
+        totalLine,
+        agentLine,
+        "Not running for agents on Codex: it needs Codex CLI 0.150.0 or newer. Update Codex CLI and open Bastion again. What is said until then is not sent later.",
+      ],
+    ],
+    [
+      "a server that is still on",
+      { blocked: { reason: "codex_servers" } },
+      [
+        totalLine,
+        agentLine,
+        "Waiting: Codex still has an MCP server on for these requests, so nothing is sent. Bastion tries again every few minutes.",
+      ],
+    ],
+    [
+      "a Codex that does not answer",
+      { blocked: { reason: "codex_unanswered" } },
+      [
+        totalLine,
+        agentLine,
+        "Waiting: Codex did not confirm that your MCP servers are off for these requests, so nothing is sent. Bastion tries again every few minutes.",
+      ],
+    ],
+    [
+      "a folder that could not be made",
+      { blocked: { reason: "codex_folder" } },
+      [
+        totalLine,
+        agentLine,
+        "Waiting: Bastion could not make the empty folder these requests run in, so nothing is sent. It tries again every few minutes.",
+      ],
+    ],
+    [
+      "off before why it could not run",
+      { enabled: false, blocked: TOO_OLD_VIEW },
+      [totalLine, agentLine, "Off."],
+    ],
+    [
+      "why it cannot run before the others",
+      { blocked: TOO_OLD_VIEW, working: WORKING, limitReached: true },
+      [totalLine, agentLine, TOO_OLD],
+    ],
   ])("tells %s", async (_, patch, lines) => {
     getMemoryUpkeep.mockResolvedValue({ ...VIEW, ...patch });
     show();
@@ -156,6 +210,7 @@ describe("MemoryUpkeep", () => {
       usable: false,
       limitReached: true,
       working: WORKING,
+      blocked: TOO_OLD_VIEW,
     });
     show();
     await waitFor(() => expect(today()).toEqual([UNUSABLE]));

@@ -5,8 +5,10 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryUpkeepView } from "../shared/ipc";
 import type { AgentServiceOptions, MemoryObservation } from "./agent-service";
+import { CODEX_SEAL_TIMEOUT_MS } from "./agent-setup-drafter";
 import { CodexAppServerClient } from "./app-server-client";
 import { BotStore } from "./bot-store";
+import { CodexOriginBridge } from "./connections/codex-origin";
 import { MailboxStore } from "./mailbox-store";
 import { AgentMemory } from "./memory/agent-memory";
 import { MEMORY_WORK_CURSOR } from "./memory/consolidator";
@@ -407,6 +409,8 @@ describe("the sealed request on Codex", () => {
       await look();
       return (await upkeepStarts()).length > 0;
     });
+    // The attempt is over once upkeep says that it waits.
+    await waitFor(async () => (await quiet(bastion)).blocked !== undefined);
     await waitFor(async () => (await quiet(bastion)).working === null);
     await expectNoCall(provider);
     expect(await notesOf()).toEqual([]);
@@ -414,6 +418,194 @@ describe("the sealed request on Codex", () => {
     expect(JSON.stringify([logged, bastion.errors(), await fileText()])).not.toContain(
       "secret-server",
     );
+
+    // It waits: no run, no try and no other attempt in the five minutes.
+    expect(logged).toEqual(["Memory upkeep is waiting (codex_servers)."]);
+    expect((await quiet(bastion)).blocked).toEqual({ reason: "codex_servers" });
+    expect(await file()).toMatchObject({ runs: [], waiting: ["chief"] });
+    expect(await onRecord("chief", (registro) => registro.getMeta("work.tries"))).toBeNull();
+    expect(await upkeepStarts()).toHaveLength(1);
+    later(5);
+    await waitFor(async () => {
+      await look();
+      return (await upkeepStarts()).length === 2;
+    });
+    expect(logged).toHaveLength(1);
+
+    // The person turned the server off and opened Bastion again: nothing was lost.
+    await bastion.agents.stop();
+    delete process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS;
+    const again = await start(provider);
+    later(5);
+    await lookUntil(provider, 1);
+    expect(await prompts(provider)).toContain(SAID);
+    await waitFor(async () => (await notesOf()).length === 1);
+    expect(await quiet(again)).not.toHaveProperty("blocked");
+  });
+
+  it("sends nothing while Codex does not list its servers, and goes on once it does", async () => {
+    // The time it is given is real, and long: here it is over sooner.
+    const listed = CodexOriginBridge.prototype.serversOnThread;
+    vi.spyOn(CodexOriginBridge.prototype, "serversOnThread").mockImplementation(function (
+      this: CodexOriginBridge,
+      threadId,
+    ) {
+      return listed.call(this, threadId, 50);
+    });
+    process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS = "hang";
+    const provider = await bench.provider("codex");
+    const bastion = await told(provider);
+    const events = upkeepEvents(bastion);
+    const codes: unknown[] = [];
+    const ended = (code: unknown) => codes.push(code);
+    expect(await bastion.agents.runUpkeep("chief", { ended })).toEqual([]);
+    expect(codes).toEqual(["codex_unanswered"]);
+    expect(logged).toEqual(["Memory upkeep is waiting (codex_unanswered)."]);
+    await waitFor(() => upkeepEvents(bastion) > events);
+    expect((await quiet(bastion)).blocked).toEqual({ reason: "codex_unanswered" });
+    expect(await file()).toMatchObject({ runs: [], waiting: ["chief"] });
+    expect(await requested(provider)).toBe(0);
+    expect(await readdir(requestsFolder())).toEqual([]);
+
+    vi.mocked(CodexOriginBridge.prototype.serversOnThread).mockResolvedValue([]);
+    expect(await bastion.agents.runUpkeep("chief", { ended })).toMatchObject([
+      { outcome: "done", seal: { servers: 0, ms: expect.any(Number) } },
+    ]);
+    expect(await quiet(bastion)).not.toHaveProperty("blocked");
+  });
+
+  it("sends nothing when the folder cannot be made", async () => {
+    // A regular file where the folder should be.
+    await mkdir(bench.userData, { recursive: true });
+    await writeFile(requestsFolder(), "");
+    const provider = await bench.provider("codex");
+    const bastion = await told(provider);
+    expect(await bastion.agents.runUpkeep("chief")).toEqual([]);
+    expect(await upkeepStarts()).toEqual([]);
+    expect((await quiet(bastion)).blocked).toEqual({ reason: "codex_folder" });
+    expect(logged).toEqual(["Memory upkeep is waiting (codex_folder)."]);
+  });
+
+  it("ends at once when a message comes while Codex is asked for its servers", async () => {
+    process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS = "hang";
+    const provider = await bench.provider("codex");
+    const bastion = await told(provider);
+    const running = bastion.agents.runUpkeep("chief");
+    await waitFor(async () => (await upkeepStarts()).length === 1);
+    // Its turn ends long before the time Codex is given to answer.
+    const began = performance.now();
+    await bastion.turn("chief", "Qual é o prazo?");
+    expect(await running).toEqual([]);
+    expect(performance.now() - began).toBeLessThan(CODEX_SEAL_TIMEOUT_MS / 2);
+    expect(await quiet(bastion)).not.toHaveProperty("blocked");
+    expect((await file()).runs).toEqual([]);
+    await waitFor(async () => (await readdir(requestsFolder())).length === 0);
+    expect(logged).toEqual([]);
+  });
+});
+
+describe("a Codex older than upkeep asks for", () => {
+  const starts = async () =>
+    (await protocolMessages(process.env.OPENBOT_FAKE_CODEX_LOG as string)).filter(
+      ({ method, params }) =>
+        method === "thread/start" &&
+        JSON.stringify(params ?? {}).includes('"developerInstructions":"BASTION_MEMORY_WORK'),
+    );
+
+  it.each(["0.144.1", "0.149.0"])(
+    "(%s) is sent nothing, and what is said meanwhile is not sent after the update",
+    async (version) => {
+      process.env.OPENBOT_FAKE_CODEX_VERSION = version;
+      const provider = await bench.provider("codex");
+      const forget = vi.spyOn(MemoryWorkStore.prototype, "forget");
+      let bastion = await told(provider);
+      expect((await quiet(bastion)).blocked).toEqual({
+        reason: "codex_version",
+        version,
+        minimum: "0.150.0",
+      });
+      later(5);
+      await waitFor(async () => {
+        await look();
+        return (await file()).waiting.length === 0;
+      });
+      expect(await starts()).toEqual([]);
+      expect(await file()).toMatchObject({ runs: [], waiting: [] });
+      expect(forget).not.toHaveBeenCalled();
+      const codes: unknown[] = [];
+      const ended = (code: unknown) => codes.push(code);
+      expect(await bastion.agents.runUpkeep("chief", { ended })).toEqual([]);
+      expect(codes).toEqual(["codex_version"]);
+      expect(logged).toEqual([]);
+
+      await bastion.agents.stop();
+      process.env.OPENBOT_FAKE_CODEX_VERSION = "0.150.0";
+      bastion = await start(provider);
+      expect(await quiet(bastion)).not.toHaveProperty("blocked");
+      const marked = Date.now();
+      await waitFor(() => Date.now() > marked);
+      later(1);
+      await bastion.turn("chief", "Agora pode anotar.");
+      later(5);
+      await lookUntil(provider, 1);
+      const sent = await prompts(provider);
+      expect(sent).toContain("Agora pode anotar.");
+      expect(sent).not.toContain(SAID);
+    },
+  );
+
+  it("still talks, remembers, resumes and notes what it is asked to", async () => {
+    process.env.OPENBOT_FAKE_CODEX_VERSION = "0.144.1";
+    const provider = await bench.provider("codex");
+    let bastion = await told(provider);
+    const asked = "lembre que o prazo é sexta";
+    await bastion.turn("chief", asked, {
+      calls: [
+        {
+          namespace: "bastion_notebook",
+          tool: "note",
+          arguments: { text: "O prazo é sexta", quote: asked },
+        },
+        { tool: "search", arguments: { query: "teto projeto" } },
+      ],
+    });
+    expect(await notesOf()).toMatchObject([{ origin: "agent", text: "O prazo é sexta" }]);
+    expect((await provider.answers()).at(-1)).toMatchObject({
+      success: true,
+      text: expect.stringContaining(SAID),
+    });
+    await bastion.agents.stop();
+    later(1);
+    bastion = await start(provider);
+    await bastion.turn("chief", "Bom dia");
+    const sent = (await provider.turnTexts()).at(-1);
+    expect(sent).toContain("[Bastion resume notice]");
+    expect(sent).toContain("O prazo é sexta");
+    expect(bastion.errors()).toEqual([]);
+  });
+
+  it("is told of to its agents only, and those on another provider are served", async () => {
+    process.env.OPENBOT_FAKE_CODEX_VERSION = "0.144.1";
+    const codex = await bench.provider("codex");
+    const claude = await bench.provider("claude");
+    const bastion = await start(codex, both(codex, claude));
+    await bastion.agent("chief");
+    await bastion.turn("chief", SAID);
+    await bastion.store.getOrCreate("ana", "Ana");
+    await bastion.agents.updateBot({ botId: "ana", model: claude.model });
+    await bastion.turn("ana", "Recado da Ana.", {}, claude);
+    later(5);
+    await lookUntil(claude, 1);
+    expect(await prompts(claude)).toContain("Recado da Ana.");
+    expect(await prompts(claude)).not.toContain(SAID);
+    await waitFor(async () => (await file()).waiting.length === 0);
+    expect(await starts()).toEqual([]);
+    expect((await quiet(bastion)).blocked).toMatchObject({ reason: "codex_version" });
+    expect(await bastion.agents.getMemoryUpkeep("ana")).not.toHaveProperty("blocked");
+    // The answer to a change says it too, of the agent it is about.
+    expect(
+      await bastion.agents.updateMemoryUpkeep({ botId: "chief", dailyLimitTokens: 200_000 }),
+    ).toMatchObject({ blocked: { reason: "codex_version", version: "0.144.1" } });
   });
 });
 

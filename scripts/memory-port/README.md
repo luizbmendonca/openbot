@@ -152,55 +152,40 @@ whatever is signed in on the computer, such as `gh` or `git`, and read any file.
 
 For Codex this was seen with the real programs. For the others it is read in Bastion's code and in what the
 provider's own interface says, not seen in a run. What was seen of Claude's connectors is under "Claude"
-below. The requests of memory upkeep are given none of these
-tools, but for the exceptions below; with Gemini and Grok, Bastion refuses them leave to use one. With `apps`
-or `memories` turned on in `--config`, the agent on Codex has them and upkeep does not. Bastion also turns
-Codex's web search and image generation off for upkeep.
+below. The requests of memory upkeep are given none of these tools; with Gemini and Grok, Bastion refuses
+them leave to use one. On Codex they go only once Codex has said that they have none. With `apps` or
+`memories` turned on in `--config`, the agent on Codex has them and upkeep does not. Bastion also turns Codex's
+web search and image generation off for upkeep.
 
-The exceptions are what was seen with Codex 0.144.1, 0.177.4 and 0.180.0. **They are not a complete list.**
-Upkeep's requests run in the run's `OpenBot/Shared`. What Bastion does not turn off there is decided mostly by
-your own Codex settings and, when Codex trusts that folder or a Git repository that contains it, also by the
-`.codex` folder in it and the one at the top of that repository. The agent of the run can write in all of
-these. The one sure way is a run without upkeep: any arm but `completo` and `completo-lembrancas`. That rules
-it out for upkeep only: the text of a file named by a settings file at the top of a trusted repository reached
-the agent's own turns too.
+**Upkeep on Codex.** Each of its requests, for notes or for labels, runs in a new empty folder of its own,
+`user-data/upkeep-requests/request-…` in the run's temporary folder, removed when the request ends. It does not run
+in the run's `OpenBot/Shared`, where the agent can write, so a `.codex` folder there changes nothing in it. It
+has no sub-agent, and so none of what one could bring: a picture by its path, a role with servers or an
+address of its own, tokens that nobody counts. Bastion turns off every MCP server that Codex says it has,
+whatever its name, `corp.tools` included. Then it asks Codex for the servers of that request, and sends it only
+when each one is said to be off. This was seen with the real Codex 0.150.0, 0.177.4 and 0.180.0, by what a
+pretend model receives.
 
-One exception, seen with 0.177.4 and 0.180.0: an MCP server whose name has anything but letters, digits, `-`
-and `_`, such as `corp.tools`, in your `config.toml` or in the `.codex/config.toml` of such a trusted folder.
-Bastion does not turn that one off for upkeep, which then has its tools. Give it another name before the run.
-0.144.1 gives upkeep none of that server's tools. The same happens with every MCP server in your
-`config.toml`, on 0.144.1 too, when Codex does not tell Bastion which servers it has. By the code, also with
-those in that folder's file (not seen in a run).
+So an `idle` on Codex can send nothing, and says why: see `codex_version`, `codex_servers`, `codex_unanswered` and
+`codex_folder` under "The trace". Nothing is lost by the last three: the next `idle` reads the same. **Upkeep needs
+Codex 0.150.0 or newer.** With an older one the agent talks and remembers as before, but upkeep is as switched
+off, and what was said by then is not sent later either.
 
-Another exception, seen with 0.144.1 only: an agent role whose own file names an MCP server, a model provider
-or an address of its own, a program to run (`notify`) or a file of instructions (`model_instructions_file`),
-or turns on `apps`, `memories`, web search or image generation. The role is a file in `~/.codex/agents`, or one
-named under `[agents.<name>]` in your `config.toml`. Upkeep's model can start a sub-agent in that role, which
-then has them (`apps` and `memories` only when the file turned them on under their older names, `connectors`
-and `memory_tool`). The `notify` program runs and gets the words upkeep's model gave the sub-agent and its
-answer; the text of the file of instructions goes out with the sub-agent's requests. With a model provider or
-an address (`model_provider`, `openai_base_url`), the sub-agent's requests go there and not to the provider of
-the run, with the words upkeep's model gave it, your `AGENTS.md` and your sign-in token (seen with a pretend
-account). With `chatgpt_base_url`, what it sends to the apps goes to the address named there. Use 0.177.4 or
-0.180.0, where a sub-agent in such a role had none of this. A role in `.codex/agents` of the folder upkeep
-runs in, the run's `OpenBot/Shared`, or named in a `.codex/config.toml` there, is found too when Codex trusts
-that folder or a Git repository that contains it. So is one in `.codex/agents` at the top of that repository.
-Codex was seen to trust such a repository by itself, with all three versions, so do not let the run's
-temporary folder be inside one.
+What Bastion does not close still reaches these requests. **It is not a complete list:**
 
-One more, seen with all three versions: a `.codex/config.toml` in such a trusted folder can name a text file
-on your computer (`model_instructions_file`), whose text then goes to the provider with every request of
-upkeep and of its sub-agents. It can also name an MCP server as above and approve its tools. It could not send
-upkeep's own requests to another address or turn on `apps`, `memories`, web search or image generation for
-them, and neither its `notify` program nor a hook in it that nobody had trusted ran.
+- Your own `~/.codex`: the settings of `config.toml`, such as `notify` and telemetry, the text of `AGENTS.md`,
+  and the hooks you have trusted.
+- A Git repository that Codex trusts and that contains the run's temporary folder: the `.codex/config.toml` at
+  its top is read. Codex was seen to trust a repository by itself, with 0.144.1, 0.177.4 and 0.180.0, so do not let the
+  run's temporary folder be inside one.
 
-One more, seen with 0.144.1 and 0.177.4, with no setting of yours: upkeep's model can give a sub-agent a
-picture on your computer by its path, and Codex reads the file and sends it to the provider, or on 0.144.1 to
-the address of such a role. A text file was not sent. 0.180.0 refuses it. So keep the paths of private
-pictures out of the script.
+The one sure way is a run without upkeep: any arm but `completo` and `completo-lembrancas`. That rules it out for
+upkeep only: these reach the agent's own turns too, and so does a `.codex` folder where the agent works.
 
-What a role gives, the settings file of a trusted folder and the picture were seen without the port's own
-settings for Codex, as in the app.
+**On a real account, look at the first `upkeep` record on Codex before a long run.** All of the above was seen
+with a pretend account. A real one might list a server of Codex's own that cannot be turned off: every request
+would then wait, with the code `codex_servers`. In a good run `outcome` is `done` or `nothing`, and
+`seal.servers` is the number of MCP servers you have in Codex.
 
 **Look before the first run with a real provider.** The trace does not list what your own settings
 bring. To see it:
@@ -917,6 +902,7 @@ An `upkeep` record is one request to the small model. Its `provider` and `model`
 | `outcome` | `done` (notes changed, or labels were stored), `nothing` (a valid answer that changed none), `failed`, `stopped` (a message or the end of the run cut it off) or `none`. |
 | `code` | Why it failed, such as `timeout` or `answer_invalid`. With the outcome `none`, why nothing was sent: see below. |
 | `latencyMs` | From the reservation of its cost to the end. |
+| `seal` | Only on Codex: `servers`, how many MCP servers Codex listed for the request, all of them off, and `ms`, how long it took to have the request ready, before `latencyMs` begins. |
 | `usage` | `inputTokens` (cached included) and `outputTokens`. |
 | `estimated` | `false`: the provider reported `usage`. `true`: **an estimate** from the characters, because it did not, or because the run was cut off. Gemini and Grok never report. |
 | `accepted`, `discarded` | Operations or labels that passed Bastion's checks, and those that did not, counted by reason. |
@@ -941,7 +927,7 @@ The codes of `refused`:
 These are Bastion's own codes, and there can be others.
 
 With the outcome `none` no request was sent, and there is no `usage`. With the code `share` that is said of the
-labels alone: records of what the same `idle` did send can come before it. `code` is the one Bastion gives, and
+labels alone, and it can be with `codex_servers`, `codex_unanswered` and `codex_folder`: records of what the same `idle` did send can come before it. `code` is the one Bastion gives, and
 `reason` says it in a sentence:
 
 | `code` | Why no request was sent |
@@ -955,6 +941,10 @@ labels alone: records of what the same `idle` did send can come before it. `code
 | `retry_wait` | The last request failed less than 30 minutes ago. An `idle` does not wait for that, so it is not expected here. |
 | `notebook_unavailable` | The agent's notebook cannot be used. |
 | `record_unavailable` | The agent's memory record cannot be used. |
+| `codex_version` | Codex is older than 0.150.0. What was said by then is not sent later. |
+| `codex_servers` | Codex still has an MCP server on for the request. This one and the next two keep everything for the next `idle`. |
+| `codex_unanswered` | Codex did not confirm within 15 seconds that the MCP servers are off. |
+| `codex_folder` | The empty folder the request runs in could not be made. |
 | `null` | The agent was not idle (`reason` is `The agent is not idle.`), or the run was cut off before it sent anything. |
 
 `end.tokens` sums the run:

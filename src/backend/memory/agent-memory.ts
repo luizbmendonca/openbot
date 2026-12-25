@@ -5,13 +5,14 @@ import type {
   ConversationMessage,
   QueueDelivery,
 } from "../../shared/ipc";
-import { isAgentProviderId, providerLabel } from "../../shared/providers";
+import { AGENT_PROVIDER_IDS, isAgentProviderId, providerLabel } from "../../shared/providers";
 import {
   type DynamicToolCallParams,
   type DynamicToolResult,
   isRecord,
   type RequestId,
 } from "../protocol";
+import type { PreparedRequest } from "../sealed-request";
 import { CLOCK_LINE_PREFIX, isTimeZone, systemTimeZone } from "./clock";
 import {
   generated,
@@ -19,13 +20,17 @@ import {
   type MemoryWorkCode,
   MemoryWorkFailure,
   type MemoryWorkGenerator,
+  type MemoryWorkHold,
   type MemoryWorkModel,
   type MemoryWorkPass,
   type MemoryWorkRegistro,
   type MemoryWorkResult,
   MemoryWorkStopped,
+  madeReady,
+  markUnsupported,
   readUsage,
   runMemoryWork,
+  sentFrom,
   skipUnread,
   startWorkCursor,
   tokensFor,
@@ -225,6 +230,11 @@ export const MID_TURN_HEAD_TIMEOUT_MS = 900;
 export const MEMORY_UPKEEP_LOOK_MS = 30_000;
 /** How long an agent's record must have been without a new event before upkeep reads it. */
 export const MEMORY_UPKEEP_QUIET_MS = 5 * 60_000;
+/**
+ * How long a provider is left alone after a request for it could not be made ready. Each attempt
+ * can start the person's tool servers again, and the reason is the same for all its agents.
+ */
+export const MEMORY_UPKEEP_HELD_MS = 5 * 60_000;
 
 /** Beside a record's events: the id of the last interruption a turn was really told of. */
 export const RESUME_NOTICE_META_KEY = "resume.notice_to";
@@ -2987,6 +2997,19 @@ export interface MemoryUpkeepOptions {
    * answers in the same step, from what the service knows, and starts nothing.
    */
   idle: (botId: string) => boolean;
+  /**
+   * Why the provider cannot be asked at all, or null. It answers in the same step. While there is a
+   * reason upkeep is as switched off for the agents on it, and for no other.
+   */
+  unsupported?: (provider: AgentProviderId) => "codex_version" | null;
+  /**
+   * Makes a request ready before anything is reserved for it, or says why it has to wait. Null: this
+   * provider needs none, and `generate` is used.
+   */
+  prepare?: (
+    provider: AgentProviderId,
+    request: { model: string; system: string; signal: AbortSignal },
+  ) => Promise<PreparedRequest | MemoryWorkHold> | null;
   /** One answer of the provider, which is never started for it. */
   generate: (
     provider: AgentProviderId,
@@ -3023,6 +3046,24 @@ interface Hold {
   notes: boolean;
 }
 
+/** Why nothing can be asked of a provider now, and until when nobody tries. */
+interface ProviderHold {
+  reason: MemoryWorkHold;
+  from: number;
+  until: number;
+}
+
+/** The codes of a request that could not be made ready. */
+const HOLDS: ReadonlySet<MemoryWorkCode | null> = new Set<MemoryWorkHold>([
+  "codex_servers",
+  "codex_unanswered",
+  "codex_folder",
+]);
+
+function isHold(code: MemoryWorkCode | null): code is MemoryWorkHold {
+  return HOLDS.has(code);
+}
+
 /** After these the turn of the line is over: what stopped the notes stops the labels. */
 const NO_LABELS_AFTER: ReadonlySet<MemoryWorkCode | null> = new Set<MemoryWorkCode>([
   "off",
@@ -3030,6 +3071,8 @@ const NO_LABELS_AFTER: ReadonlySet<MemoryWorkCode | null> = new Set<MemoryWorkCo
   "unusable",
   "notebook_unavailable",
   "record_unavailable",
+  "codex_version",
+  ...(HOLDS as ReadonlySet<MemoryWorkHold>),
 ]);
 
 /** The switch and when it was last turned on, to compare two views by. */
@@ -3056,6 +3099,11 @@ export class MemoryUpkeep {
   readonly #waiting = new Set<string>();
   /** The agents left alone for now: after a failure, or because their jobs are not due yet. */
   readonly #held = new Map<string, Hold>();
+  /**
+   * The providers whose requests could not be made ready. Past its time a hold keeps nobody waiting
+   * any more, but its reason stands until an attempt says otherwise, or nobody is to make one.
+   */
+  readonly #providerHolds = new Map<AgentProviderId, ProviderHold>();
   /**
    * For which day, limit and provider an agent's jobs did not fit any more in what labels may take:
    * until one of them changes, its jobs are not even read.
@@ -3116,6 +3164,11 @@ export class MemoryUpkeep {
     // Jobs that wait for their hour must not keep what was just said from being read.
     if (this.#held.get(botId)?.notes === false) this.#held.delete(botId);
     void this.#store.setWaiting(botId, true);
+  }
+
+  /** Why the requests for this provider wait; null when they do not. */
+  holding(provider: AgentProviderId): MemoryWorkHold | null {
+    return this.#providerHolds.get(provider)?.reason ?? null;
   }
 
   workingFor(botId: string): boolean {
@@ -3208,13 +3261,50 @@ export class MemoryUpkeep {
       if (this.#options.target(botId)) this.#waiting.add(botId);
       else await this.#store.forget(botId);
     }
-    // The last notes asked for did not fit in today: the next run is tomorrow's.
-    if (view.limitReached) return;
+    this.#endOldHolds(view);
     for (const botId of [...this.#waiting]) {
       if (this.#stopped) return;
+      const provider = this.#options.target(botId)?.provider;
+      if (provider && !this.#options.unsupported?.(provider)) {
+        // The last notes asked for did not fit in today: the next run is tomorrow's. An agent whose
+        // provider is never asked costs nothing, and what it was told must be marked today.
+        if (view.limitReached || this.#isWaitedFor(provider)) continue;
+      }
       if (this.#isHeld(botId, view)) continue;
       const code = (await this.#pass(botId, { now: false, includeSeeds: false }))?.code;
       if (code === "limit" || code === "off" || code === "unusable") return;
+    }
+  }
+
+  /** Whether nobody tries this provider yet. A clock set back does not make a wait longer. */
+  #isWaitedFor(provider: AgentProviderId): boolean {
+    const hold = this.#providerHolds.get(provider);
+    const now = this.#options.now();
+    return hold !== undefined && now >= hold.from && now < hold.until;
+  }
+
+  #hold(provider: AgentProviderId, reason: MemoryWorkHold): void {
+    const before = this.#providerHolds.get(provider)?.reason;
+    const from = this.#options.now();
+    this.#providerHolds.set(provider, { reason, from, until: from + MEMORY_UPKEEP_HELD_MS });
+    if (before === reason) return;
+    console.warn(`Memory upkeep is waiting (${reason}).`);
+    void this.#tell();
+  }
+
+  #endHold(provider: AgentProviderId): void {
+    if (this.#providerHolds.delete(provider)) void this.#tell();
+  }
+
+  /** Forgets the reasons that no attempt will look at again: nobody waits, or not before tomorrow. */
+  #endOldHolds(view: MemoryWorkView): void {
+    const waited = new Set(
+      [...this.#waiting].map((botId) => this.#options.target(botId)?.provider),
+    );
+    const noMore = view.usable && view.limitReached;
+    for (const provider of [...this.#providerHolds.keys()]) {
+      if (this.#isWaitedFor(provider)) continue;
+      if (noMore || !waited.has(provider)) this.#endHold(provider);
     }
   }
 
@@ -3248,7 +3338,7 @@ export class MemoryUpkeep {
     botId: string,
     how: { now: boolean; includeSeeds: boolean },
   ): Promise<Passed | null> {
-    const { memory, now, timeZone, target, idle, generate, observe } = this.#options;
+    const { memory, now, timeZone, target, idle, prepare, generate, observe } = this.#options;
     const to = target(botId);
     if (this.#stopped || !to || !idle(botId)) return null;
     const { provider } = to;
@@ -3270,33 +3360,50 @@ export class MemoryUpkeep {
       await this.#skipWhatWasOff();
       const view = await this.#store.retried();
       if (view.usable && view.starting?.includes(botId)) return null;
-      const switchedOn = view.usable ? (view.switchedOn ?? null) : null;
       current.found = switchOf(view);
       // A record that cannot be opened is for the pass to tell.
-      if ((await memory.openForWork(botId)) && !stillIdle()) return null;
+      const opened = await memory.openForWork(botId);
+      if (opened && !stillIdle()) return null;
       // A turn that ends from here on puts it back.
       this.#waiting.delete(botId);
+      const registro = memory.workRecord(botId);
+      const reach = await this.#reachOf(provider, registro, view, opened);
       const pass = {
         botId,
-        registro: memory.workRecord(botId),
+        registro,
         provider,
         model: to.model,
+        prepare:
+          prepare &&
+          ((request: Parameters<NonNullable<MemoryWorkPass["prepare"]>>[0]) => {
+            const making = prepare(provider, { model: to.model.model, ...request });
+            return making === null
+              ? null
+              : making.then((made) => {
+                  if (typeof made !== "string") this.#endHold(provider);
+                  return made;
+                });
+          }),
         generate: (request: Parameters<MemoryWorkGenerator>[0]) => generate(provider, request),
         now,
         timeZone,
         signal,
         stillIdle,
-        switchedOn,
+        switchedOn: reach.switchedOn,
         includeSeeds: how.includeSeeds,
       };
-      result = await runMemoryWork({
-        ...pass,
-        store: this.#account(view, times.notes),
-        ignoreRetryWait: how.now,
-        onSent: (sent) => {
-          entryIds = sent;
-        },
-      });
+      if (!reach.code) {
+        result = await runMemoryWork({
+          ...pass,
+          store: this.#account(view, times.notes),
+          ignoreRetryWait: how.now,
+          onSent: (sent) => {
+            entryIds = sent;
+          },
+        });
+      } else if (signal.aborted) {
+        result = { ...noLabels(to.model.model), outcome: "stopped", more: true };
+      } else result = { ...noLabels(to.model.model), code: reach.code, more: !reach.marked };
       if (
         view.usable &&
         view.settings.enabled &&
@@ -3309,6 +3416,8 @@ export class MemoryUpkeep {
     } finally {
       this.#current = null;
     }
+    const hold = [result.code, labelled?.code ?? null].find(isHold);
+    if (hold) this.#hold(provider, hold);
     const unread = result.code === "record_unavailable";
     if (result.outcome === "failed" || unread) {
       console.warn(`Memory upkeep failed (${result.code ?? "unknown"}).`);
@@ -3364,6 +3473,34 @@ export class MemoryUpkeep {
         labelled && (labelled.code || labelled.outcome !== "skipped") ? labelled.code : result.code,
       more: !cutOff && runs.some(({ more }) => more),
     };
+  }
+
+  /**
+   * From when on what was said to the agent may be sent, or the code of why nothing may be. A
+   * provider that is never asked leaves its mark in the record: `marked`, unless that failed.
+   */
+  async #reachOf(
+    provider: AgentProviderId,
+    registro: UpkeepRegistro,
+    view: MemoryWorkView,
+    opened: boolean,
+  ): Promise<{ switchedOn: MemorySwitchOn | null; code: MemoryWorkCode | null; marked: boolean }> {
+    const switchedOn = view.usable ? (view.switchedOn ?? null) : null;
+    const code = this.#options.unsupported?.(provider) ?? null;
+    if (code) {
+      if (!opened) return { switchedOn, code: "record_unavailable", marked: false };
+      const instant = { at: Math.floor(this.#options.now()), systemAt: Date.now() };
+      const marked = await markUnsupported(registro, instant).then(
+        () => true,
+        () => false,
+      );
+      return { switchedOn, code, marked };
+    }
+    return sentFrom(registro, switchedOn).then(
+      (from) => ({ switchedOn: from, code: null, marked: false }),
+      // Nobody knows what may be sent.
+      () => ({ switchedOn, code: "record_unavailable", marked: false }),
+    );
   }
 
   /** The day's account for one run: `times` gets when it began and ended. */
@@ -3454,14 +3591,26 @@ export class MemoryUpkeep {
     }
   }
 
+  /** Why upkeep asks nothing of a provider that an agent uses, for each one that it cannot ask. */
+  #blocked(): string[] {
+    const { recorded, target, unsupported } = this.#options;
+    const used = new Set(recorded().map((botId) => target(botId)?.provider));
+    return AGENT_PROVIDER_IDS.flatMap((provider) => {
+      const reason = used.has(provider)
+        ? (unsupported?.(provider) ?? this.holding(provider))
+        : this.holding(provider);
+      return reason ? [`${provider} ${reason}`] : [];
+    });
+  }
+
   /** Tells that what the person is shown changed, if it did since the last time. */
   async #tell(): Promise<void> {
     const view = await this.#store.read();
-    // Who waits is not shown.
+    // Which agents wait is not shown, but why a provider's do is.
     const shown = view.usable
       ? { ...view, waiting: null, starting: undefined, switchedOn: undefined }
       : view;
-    const now = JSON.stringify(shown);
+    const now = JSON.stringify([shown, this.#blocked()]);
     const before = this.#told;
     this.#told = now;
     if (before === null || before === now) return;
@@ -3478,7 +3627,15 @@ export class MemoryUpkeep {
 interface LabelPass
   extends Pick<
     MemoryWorkPass,
-    "botId" | "provider" | "model" | "generate" | "store" | "now" | "timeZone" | "stillIdle"
+    | "botId"
+    | "provider"
+    | "model"
+    | "prepare"
+    | "generate"
+    | "store"
+    | "now"
+    | "timeZone"
+    | "stillIdle"
   > {
   registro: LabelRegistro;
   signal: AbortSignal;
@@ -3557,18 +3714,28 @@ async function runLabels(pass: LabelPass): Promise<LabelsResult> {
     return signal.aborted ? stopped() : { ...result, code: "record_unavailable", ...unread() };
   }
 
-  const reserved = await pass.store.reserve({
-    botId: pass.botId,
-    provider,
-    model: model.model,
-    estimate: request.estimate,
-    work: "labels",
-    share: PROCESS_LABEL_SHARE,
-  });
-  if (!reserved.ok) return { ...result, code: reserved.reason, more: true };
-  result.runId = reserved.id;
-  result.requestChars = request.chars;
-  await askForLabels(pass, reserved.id, request, result);
+  const ready = await madeReady(pass, request.system);
+  if (ready === "stopped") return stopped();
+  // No job loses a try: each is asked for again as it is.
+  if (typeof ready === "string") return { ...result, code: ready, more: true };
+  try {
+    const reserved = await pass.store.reserve({
+      botId: pass.botId,
+      provider,
+      model: model.model,
+      estimate: request.estimate,
+      work: "labels",
+      share: PROCESS_LABEL_SHARE,
+    });
+    if (!reserved.ok) return { ...result, code: reserved.reason, more: true };
+    result.runId = reserved.id;
+    result.requestChars = request.chars;
+    if (ready.seal) result.seal = ready.seal;
+    await askForLabels({ ...pass, generate: ready.generate }, reserved.id, request, result);
+  } finally {
+    // Sent or not. When it was sent and ended, it is released already.
+    await ready.release();
+  }
   if (result.outcome === "stopped") return { ...result, more: true };
   try {
     const due = await dueNow();

@@ -799,6 +799,12 @@ export interface RespondToPromptInput {
   answers: Record<string, string[]>;
 }
 
+/**
+ * Why a request of memory upkeep waits: Codex still has a tool server on for it, Codex did not say
+ * that they are off, or the empty folder it runs in could not be made.
+ */
+export type MemoryUpkeepHold = "codex_servers" | "codex_unanswered" | "codex_folder";
+
 /** Memory upkeep: what the person set, and what it used today, in tokens, input plus output. */
 export interface MemoryUpkeepView {
   /**
@@ -824,6 +830,14 @@ export interface MemoryUpkeepView {
   limitReached: boolean;
   /** Whose notes are being kept up to date at this moment. */
   working: { botId: string; name: string } | null;
+  /**
+   * Why nothing is asked of the provider of the agent or thread asked about; absent when nothing
+   * stands in the way. `codex_version`: below `minimum` upkeep never asks Codex, and what is said
+   * then is not sent later. With any other reason it tries again, and nothing is lost.
+   */
+  blocked?:
+    | { reason: "codex_version"; version: string | null; minimum: string }
+    | { reason: MemoryUpkeepHold };
 }
 
 export interface UpdateMemoryUpkeepInput {

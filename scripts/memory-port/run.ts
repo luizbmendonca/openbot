@@ -11,6 +11,7 @@ import type {
 import { AgentService } from "../../src/backend/agent-service";
 import { BotStore } from "../../src/backend/bot-store";
 import type { BrowserHost } from "../../src/backend/browser-host";
+import { CODEX_UPKEEP_VERSION } from "../../src/backend/cli";
 import { MailboxStore } from "../../src/backend/mailbox-store";
 import type { JobMemory } from "../../src/backend/memory/agent-memory";
 import { localTime } from "../../src/backend/memory/clock";
@@ -161,7 +162,22 @@ const NOTHING_SENT: Partial<Record<MemoryWorkCode, string>> = {
   retry_wait: "No request was sent: the last one failed less than 30 minutes ago.",
   notebook_unavailable: "No request was sent: the agent's notebook cannot be used.",
   record_unavailable: "No request was sent: the agent's memory record cannot be used.",
+  codex_version: `No request was sent: Codex is older than ${CODEX_UPKEEP_VERSION}.`,
+  codex_servers: "No request was sent: Codex still has an MCP server on for it.",
+  codex_unanswered: "No request was sent: Codex did not confirm that the MCP servers are off.",
+  codex_folder: "No request was sent: the folder for it could not be made.",
 };
+
+/**
+ * What can keep the labels of an `idle` from being asked for after its notes were: the runs that
+ * were sent say nothing of it, so it gets a record of its own.
+ */
+const LABELS_NOT_ASKED: ReadonlySet<MemoryWorkCode | null> = new Set<MemoryWorkCode>([
+  "share",
+  "codex_servers",
+  "codex_unanswered",
+  "codex_folder",
+]);
 
 /** What the person would type to have Claude Code compact. */
 const COMPACT_COMMAND = "/compact";
@@ -967,9 +983,9 @@ class Run {
     }
     await this.#traceUpkeep();
     this.#idling = null;
-    // The labels it could not pay for are told also after requests that it sent: those of the notes
-    // do not say that a job waits for one.
-    if (!sent.length || code === "share") await this.#nothingSent(event, code, refused);
+    // Labels it could not ask for are told also after requests that it sent: those of the notes do
+    // not say that a job waits for one.
+    if (!sent.length || LABELS_NOT_ASKED.has(code)) await this.#nothingSent(event, code, refused);
   }
 
   /** The record of an `idle` that made no request, or none for the labels that were due. */
@@ -1166,6 +1182,7 @@ class Run {
         outcome: run.outcome,
         code: run.code,
         latencyMs: Math.max(0, endedAt - startedAt - moved),
+        ...(run.seal ? { seal: run.seal } : {}),
         usage: { inputTokens, outputTokens },
         estimated,
         accepted: run.accepted,
@@ -1618,7 +1635,7 @@ function numbered<T extends { job: number | null }>(told: T): T {
 }
 
 /** Without a code the run was cut off, by a message or the end, before it asked for anything. */
-function nothingSent(code: MemoryWorkCode | null): string {
+export function nothingSent(code: MemoryWorkCode | null): string {
   if (code === null) return "No request was sent: the run was cut off before it.";
   return NOTHING_SENT[code] ?? `No request was sent (${code}).`;
 }

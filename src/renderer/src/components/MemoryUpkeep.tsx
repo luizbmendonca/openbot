@@ -1,5 +1,9 @@
 import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js";
-import type { MemoryUpkeepView, UpdateMemoryUpkeepInput } from "../../../shared/ipc";
+import type {
+  MemoryUpkeepHold,
+  MemoryUpkeepView,
+  UpdateMemoryUpkeepInput,
+} from "../../../shared/ipc";
 import { errorMessage } from "../errors";
 
 type Settings = Pick<MemoryUpkeepView, "enabled" | "dailyLimitTokens">;
@@ -193,9 +197,26 @@ function usedByThis(view: MemoryUpkeepView, thread: boolean): string {
   return `This ${thread ? "thread" : "agent"} today: ${about}${tokens(view.agentTokens)} tokens`;
 }
 
+const WAITING: Readonly<Record<MemoryUpkeepHold, string>> = {
+  codex_servers:
+    "Waiting: Codex still has an MCP server on for these requests, so nothing is sent. Bastion tries again every few minutes.",
+  codex_unanswered:
+    "Waiting: Codex did not confirm that your MCP servers are off for these requests, so nothing is sent. Bastion tries again every few minutes.",
+  codex_folder:
+    "Waiting: Bastion could not make the empty folder these requests run in, so nothing is sent. It tries again every few minutes.",
+};
+
+function blockedLine(blocked: NonNullable<MemoryUpkeepView["blocked"]>): string {
+  if (blocked.reason !== "codex_version") return WAITING[blocked.reason];
+  const { version, minimum } = blocked;
+  const using = version ? `, and Bastion is using ${version}` : "";
+  return `Not running for agents on Codex: it needs Codex CLI ${minimum} or newer${using}. Update Codex CLI and open Bastion again. What is said until then is not sent later.`;
+}
+
 function stateLine(view: MemoryUpkeepView): string | null {
   if (!view.usable) return "Today's use could not be read, so nothing runs in the background.";
   if (!view.enabled) return "Off.";
+  if (view.blocked) return blockedLine(view.blocked);
   if (view.working) return `Working on ${view.working.name} now.`;
   if (view.limitReached) return "The daily limit was reached. It goes on tomorrow.";
   return null;
