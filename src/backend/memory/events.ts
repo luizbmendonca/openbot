@@ -35,8 +35,12 @@ export type MemoryActor = (typeof MEMORY_ACTORS)[number];
 export const MEMORY_VISIBILITIES = ["search", "timeline", "trace"] as const;
 export type MemoryVisibility = (typeof MEMORY_VISIBILITIES)[number];
 
-/** How an event reached the record. */
-export const MEMORY_ORIGINS = ["live", "import", "sweep", "seed"] as const;
+/**
+ * How an event reached the record. `recovered`: a tool call or result from before the record
+ * existed, taken from the provider's stored session. It is found and opened like any other, and
+ * nothing that acts by itself reads it: not the resume notice, upkeep, labels or job memories.
+ */
+export const MEMORY_ORIGINS = ["live", "import", "sweep", "seed", "recovered"] as const;
 export type MemoryOrigin = (typeof MEMORY_ORIGINS)[number];
 
 export const MEMORY_MARKER_TYPES = [

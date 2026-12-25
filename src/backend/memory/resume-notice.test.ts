@@ -3,7 +3,14 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type MemoryEventInput, type MemoryEventPart, markerKey, promptKey } from "./events";
+import {
+  type MemoryEventInput,
+  type MemoryEventPart,
+  markerKey,
+  promptKey,
+  toolCallKey,
+  toolResultKey,
+} from "./events";
 import type { QuotedEnding } from "./notebook-block";
 import { MemoryStore, type Registro } from "./registro";
 import {
@@ -896,6 +903,108 @@ describe("reading the record", () => {
       "- 4 more actions are not listed here, 2 with an unknown result: bastion_memory.timeline shows them.",
     ]);
   });
+
+  /** What was recovered of the time before the record: written last, however old. */
+  const recovered = (what: string, at = AT - DAY, result: string | null = "old result") =>
+    acted(what, at, result).map((event) => ({ ...event, origin: "recovered" as const }));
+
+  it("lists nothing that was recovered, though it was recorded last", async () => {
+    await registro.appendMany([
+      asked("Write the report"),
+      ...acted("write report", AT + 60_000, "written"),
+      interrupted(AT + 120_000, "x"),
+      ...recovered("rm old-shed.txt"),
+      ...recovered("cut off then", AT - DAY, null),
+    ]);
+    const { facts, text } = await told();
+    expect(actions(text)).toEqual([
+      expect.stringMatching(/^- 2026-12-24 14:06 scenario\.act write report -> done: "written" /),
+    ]);
+    expect(facts.earlier).toEqual({ count: 0, unknown: 0, more: false });
+    expect(text).not.toMatch(/old-shed|cut off then/);
+  });
+
+  it("counts none of them before the window either", async () => {
+    await registro.appendMany([
+      ...acted("finished"),
+      ...recovered("old one"),
+      ...recovered("old two", AT - DAY, null),
+      ...Array.from({ length: 8 }, (_, index) => asked(`request ${index}`)),
+      interrupted(AT, "x"),
+    ]);
+    expect((await told()).facts.earlier).toEqual({ count: 1, unknown: 0, more: false });
+  });
+
+  it("points from an old call to its recovered result, and says when there is none", async () => {
+    const sent = (id: string) =>
+      acted(id, AT, null).map((call) => ({
+        ...call,
+        key: toolCallKey("t1", id),
+        origin: "import" as const,
+      }));
+    await registro.appendMany([
+      asked("Tell the others"),
+      ...sent("first"),
+      ...sent("second"),
+      ...acted("third", AT, null),
+      interrupted(AT, "x"),
+      ...recovered("first")
+        .slice(1)
+        .map((event) => ({ ...event, key: toolResultKey("t1", "first") })),
+    ]);
+    const { text } = await told();
+    const lines = actions(text);
+    const call = await registro.eventId(toolCallKey("t1", "first"));
+    const result = await registro.eventId(toolResultKey("t1", "first"));
+    expect(lines[0]).toBe(
+      `- 2026-12-24 14:05 scenario.act first -> result recovered: see #${result} (#${call})`,
+    );
+    expect(lines[1]).toMatch(/second -> result not kept \(#\d+\)$/);
+    expect(lines[2]).toMatch(/third -> started, result unknown: check before repeating/);
+  });
+
+  it("asks for the recovered results of the 15 newest old calls only, and stops when it is late", async () => {
+    await registro.appendMany([
+      asked("Tell the others"),
+      ...Array.from({ length: 20 }, (_, index) =>
+        acted(`old ${index}`, AT, null).map((call) => ({ ...call, origin: "import" as const })),
+      ).flat(),
+      interrupted(AT, "x"),
+    ]);
+    const keys: string[] = [];
+    let time = 0;
+    let late = 0;
+    const reader: ResumeNoticeReader = {
+      recentEvents: (query) => registro.recentEvents(query),
+      eventsByIds: (ids) => registro.eventsByIds(ids),
+      eventId: (key) => {
+        keys.push(key);
+        time += late;
+        return registro.eventId(key);
+      },
+    };
+    const markers = await pendingMarkers(registro, 0);
+    await readResumeFacts(reader, markers, null, () => time);
+    expect(keys).toEqual(
+      Array.from({ length: 15 }, (_, index) => toolResultKey("t1", `old ${19 - index}`)),
+    );
+    keys.length = 0;
+    late = 400;
+    await readResumeFacts(reader, markers, null, () => time);
+    expect(keys).toHaveLength(2);
+  });
+
+  it("finds what was done live behind 5,000 recovered entries", async () => {
+    await registro.appendMany([
+      asked("Write the report"),
+      ...acted("write report", AT + 60_000, "written"),
+      interrupted(AT + 120_000, "x"),
+      ...Array.from({ length: 2_500 }, (_, index) => recovered(`old ${index}`)).flat(),
+    ]);
+    const { facts, text } = await told();
+    expect(actions(text)).toEqual([expect.stringContaining("write report -> done")]);
+    expect(facts.leftUnread).toBe(false);
+  }, 30_000);
 
   it("gives the last event of each bounded walk once, and what came after one, not later", async () => {
     // One message at every place around where a read of 5,000 events ends, the clock far ahead for

@@ -1470,6 +1470,36 @@ describe("open", () => {
       expect(await around({ id })).toEqual([3, 4, 5, 6, 7]);
   });
 
+  it("finds a recovered entry like any other, and says where it came from when opened", async () => {
+    const registro = await store.registro("chief");
+    const old = { origin: "recovered", provider: "codex" } as const;
+    await registro.appendMany([
+      { ...toolCall("2026-11-03T12:00:00Z", "shell", "lookup", "c1"), ...old },
+      { ...toolResult("2026-11-03T12:00:00Z", "shell", "Protocol 7731-QX", "c1"), ...old },
+      {
+        ...toolResult("2026-11-03T12:01:00Z", "shell", "no such file", "c2", {
+          isError: true,
+          approximateTime: true,
+        }),
+        ...old,
+      },
+    ]);
+    const found = await call(registro, "search", { query: "7731-QX" });
+    expect(found.lines.at(-1)).toBe(
+      "#2 [2026-11-03 09:00 Tue] tool shell result: Protocol 7731-QX",
+    );
+    const details = async (id: number) =>
+      (await call(registro, "open", { id, before: 0, after: 0 })).lines.filter((line) =>
+        line.startsWith("Details of #"),
+      );
+    expect(await details(2)).toEqual([
+      "Details of #2: recovered from the provider's copy of the conversation, which may be shortened; provider codex.",
+    ]);
+    expect(await details(3)).toEqual([
+      "Details of #3: the tool reported an error; recovered from the provider's copy of the conversation, which may be shortened; its time is approximate; provider codex.",
+    ]);
+  });
+
   it("tells what is known of an entry besides its text", async () => {
     const registro = await conversation();
     await registro.appendMany([

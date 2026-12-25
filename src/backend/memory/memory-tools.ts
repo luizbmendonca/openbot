@@ -780,6 +780,12 @@ function detailsOf(entry: MemoryEventHead, zone: string): string[] {
       details.push(`attachments: ${names.join(", ")}${more > 0 ? ` and ${more} more` : ""}`);
     }
   }
+  if (entry.origin === "recovered") {
+    details.push(
+      "recovered from the provider's copy of the conversation, which may be shortened",
+      ...(meta.approximateTime === true ? ["its time is approximate"] : []),
+    );
+  }
   const provider = label(entry.provider, DETAIL_NAME_CHARS);
   if (provider) details.push(`provider ${provider}`);
   return details;

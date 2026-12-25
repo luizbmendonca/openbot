@@ -5,7 +5,9 @@ import {
   MEMORY_ACTORS,
   type MemoryEventPart,
   type MemoryMarkerType,
+  type MemoryOrigin,
   type MemoryPosition,
+  toolResultKey,
 } from "./events";
 import type { QuotedEnding } from "./notebook-block";
 import type { Registro } from "./registro";
@@ -292,6 +294,11 @@ export interface ResumeFacts {
   /** Calls and results since the window began, newest first. */
   tools: MemoryEventPart[];
   /**
+   * By the id of an old call without a result there, the id of the result that was recovered from
+   * the provider later. Only the newest of them are looked for.
+   */
+  recovered?: ReadonlyMap<number, number>;
+  /**
    * The actions before it, and how many of them have an unknown result. `more`: they were not
    * counted to the end, or not at all.
    */
@@ -321,11 +328,19 @@ const REQUEST_SEARCH_MS = 400;
 const NEWER_MESSAGE_MS = 450;
 const TOOLS_MS = 600;
 const LAST_ANSWER_MS = 650;
+/** For what became of old calls, each a read of its own, after the last answer was looked for. */
+const RECOVERED_MS = 700;
 const TOOL_PAGES = 12;
 const ANSWER_PAGES = 10;
 const EARLIER_PAGES = 40;
 /** Counting what is only counted must not cost the notice its time. */
 const EARLIER_COUNT_MS = 250;
+/**
+ * Where the tools of the notice come from: all but what was recovered of the time before the
+ * record. That comes late, however old it is, so by the order of recording it would stand as the
+ * newest and push out what was done last.
+ */
+const TOOL_ORIGINS: readonly MemoryOrigin[] = ["live", "import", "sweep", "seed"];
 const OTHER_ACTORS = MEMORY_ACTORS.filter((actor) => actor !== "person");
 const HEAD_CHARS = 400;
 const MESSAGE_HEAD_CHARS = 1_000;
@@ -464,7 +479,13 @@ export async function readResumeFacts(
   const tools: MemoryEventPart[] = [];
   const untold = await walkBack(
     reader,
-    { kinds: ["tool_call", "tool_result"], limit: 1_000, headChars: HEAD_CHARS, after: start },
+    {
+      kinds: ["tool_call", "tool_result"],
+      origins: TOOL_ORIGINS,
+      limit: 1_000,
+      headChars: HEAD_CHARS,
+      after: start,
+    },
     TOOL_PAGES,
     stop,
     (events) => {
@@ -493,12 +514,14 @@ export async function readResumeFacts(
     (wanted.length ? await reader.eventsByIds(wanted) : []).map(({ id, text }) => [id, text]),
   );
 
+  const recovered = await recoveredResults(reader, tools, () => past(RECOVERED_MS), stop);
   const from = untold ?? start;
   const facts: ResumeFacts = {
     markers,
     messages,
     olderUnread,
     tools,
+    recovered,
     earlier: { count: 0, unknown: 0, more: from !== null },
     lastAnswer,
     // The tools are looked for no further back than the requests were.
@@ -516,7 +539,13 @@ export async function readResumeFacts(
   const answered = new Set(tools.filter(isResult).map(callId));
   const left = await walkBack(
     reader,
-    { kinds: ["tool_call", "tool_result"], limit: 1_000, headChars: HEAD_CHARS, before: from },
+    {
+      kinds: ["tool_call", "tool_result"],
+      origins: TOOL_ORIGINS,
+      limit: 1_000,
+      headChars: HEAD_CHARS,
+      before: from,
+    },
     EARLIER_PAGES,
     stop,
     (events) => {
@@ -532,6 +561,28 @@ export async function readResumeFacts(
   );
   earlier.more = left !== null;
   return { ...facts, earlier };
+}
+
+/** The recovered results of the newest old calls that have none in the window, by the call's id. */
+async function recoveredResults(
+  reader: ResumeNoticeReader,
+  tools: readonly MemoryEventPart[],
+  isLate: () => boolean,
+  stop: Stop | undefined,
+): Promise<Map<number, number>> {
+  const found = new Map<number, number>();
+  const answered = new Set(tools.filter(isResult).map(callId));
+  const calls = tools.filter(
+    (call) => isAction(call) && isHistory(call) && !answered.has(callId(call)),
+  );
+  for (const call of calls.slice(0, ACTIONS_SHOWN)) {
+    if (!call.turnId || !call.callId) continue;
+    await pause(stop);
+    const id = await reader.eventId(toolResultKey(call.turnId, call.callId));
+    if (id !== null) found.set(call.id, id);
+    if (isLate()) break;
+  }
+  return found;
 }
 
 /** The tools an agent keeps its plan with: Bastion's name for Codex's and ACP's, and Claude's. */
@@ -784,7 +835,7 @@ function isUnknown(call: MemoryEventPart, answered: boolean): boolean {
 }
 
 /** The actions of the window, oldest first, each with what its result says. */
-function actionsOf({ tools, timeZone }: ResumeNoticeInput): Action[] {
+function actionsOf({ tools, recovered, timeZone }: ResumeNoticeInput): Action[] {
   const results = new Map(tools.filter(isResult).map((event) => [callId(event), event]));
   return tools
     .filter(isAction)
@@ -793,7 +844,7 @@ function actionsOf({ tools, timeZone }: ResumeNoticeInput): Action[] {
       const result = call.callId ? results.get(callId(call)) : undefined;
       const unknown = !result && !isHistory(call);
       return {
-        line: () => actionLine(call, result, timeZone),
+        line: () => actionLine(call, result, recovered?.get(call.id), timeZone),
         unknown,
         plain: !unknown && isPlainReading(call),
       };
@@ -803,11 +854,16 @@ function actionsOf({ tools, timeZone }: ResumeNoticeInput): Action[] {
 function actionLine(
   call: MemoryEventPart,
   result: MemoryEventPart | undefined,
+  /** The id of its result, when that was recovered. */
+  recovered: number | undefined,
   timeZone: string,
 ): string {
   const name = cutEnd(oneLine(call.tool ?? ""), NAME_CHARS) || "tool";
   const given = cutEnd(oneLine(call.head), ARGUMENTS_CHARS, isCut(call, HEAD_CHARS));
   const asked = `- ${timeOf(call.at, timeZone)} ${name}${given ? ` ${given}` : ""}`;
+  if (!result && recovered !== undefined) {
+    return `${asked} -> result recovered: see #${recovered} (#${call.id})`;
+  }
   if (!result) {
     return isHistory(call)
       ? `${asked} -> result not kept (#${call.id})`
