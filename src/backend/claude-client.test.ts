@@ -3931,14 +3931,20 @@ describe("ClaudeAgentClient stored tools", () => {
     session.user("Compare them.");
     const slow = session.assistant("m1", [toolUse("toolu_slow", "Task", { prompt: "Read" })]);
     const quick = session.assistant("m1", [toolUse("toolu_quick", "Read", { file_path: "b" })]);
+    const early = session.assistant("m1", [toolUse("toolu_early", "Read", { file_path: "c" })]);
     session.assistant("m9", [toolUse("toolu_inner", "Bash", { command: "ls" })], {
       isSidechain: true,
       parentUuid: slow,
     });
-    session.last = quick;
+    session.last = early;
     // Written as they ended, each one after its own call; the SDK puts them after both calls.
     const quickEnd = session.user([toolResult("toolu_quick", "B")], { parentUuid: quick });
     session.user([toolResult("toolu_slow", "A", true)], { parentUuid: slow });
+    // The clock went back while it ran: its end is dated before every call.
+    session.user([toolResult("toolu_early", "C")], {
+      parentUuid: early,
+      timestamp: new Date(START - 60_000).toISOString(),
+    });
     session.last = quickEnd;
     session.assistant("m2", [{ type: "text", text: "Done." }]);
     await session.save();
@@ -3952,9 +3958,13 @@ describe("ClaudeAgentClient stored tools", () => {
     ).toEqual([
       "toolu_slow",
       "toolu_quick",
+      "toolu_early",
+      ["toolu_early:result", "C", false],
       ["toolu_quick:result", "B", false],
       ["toolu_slow:result", "A", true],
     ]);
+    // Held at its call's time, not before it.
+    expect(turns[0].tools[3].at).toBe(turns[0].tools[2].at);
     await client.stop();
   });
 

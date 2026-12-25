@@ -2480,6 +2480,56 @@ describe("AcpAgentClient stored tools", () => {
     await waitFor(() => Boolean(completion(h, "delivery-9")));
     expect(completion(h, "delivery-9")?.params).toMatchObject({ turn: { status: "completed" } });
   });
+
+  it("makes an opening wait thirty seconds at most for a load made only for old tools", async () => {
+    const agent = small();
+    const loads = () => agent.requests.filter((request) => request.method === "session/load");
+    let wake: () => void = () => undefined;
+    agent.loadGate = new Promise((resolve) => {
+      wake = resolve;
+    });
+    const h = await harness({ agent });
+    const reading = h.client.readStoredTools("old", EARLIER);
+    await waitFor(() => loads().length === 1);
+    // Only that load hangs.
+    agent.loadGate = null;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const resumed = h.client.request("thread/resume", { threadId: "old", ...startParams() });
+      // It reads its ledger first, on the disk. The date is the real one.
+      const deadline = Date.now() + 3_000;
+      while (vi.getTimerCount() === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(29_999);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(loads()).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      await resumed;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(
+      loads().map(({ params }) => (params as { mcpServers: unknown[] }).mcpServers.length),
+    ).toEqual([0, 1]);
+    // What the agent replayed went to the opening, not to the load that was given up.
+    const screen = await h.client.request<{ thread: { turns: Array<{ id: string }> } }>(
+      "thread/read",
+      { threadId: "old" },
+    );
+    expect(screen.thread.turns.map(({ id }) => id)).toEqual(["old:turn:0", "old:turn:1"]);
+    expect(turnsOf(await h.client.readStoredTools("old", CURRENT))).toEqual(SMALL);
+
+    // The one given up ends after all, with no turn running: it changes nothing.
+    wake();
+    await expect(reading).resolves.toEqual({ state: "later" });
+    expect(await h.client.request("thread/read", { threadId: "old" })).toEqual(screen);
+    expect(h.notifications).toEqual([]);
+    await h.client.request("turn/start", turnStart("old", "Go on", "delivery-9"));
+    await waitFor(() => Boolean(completion(h, "delivery-9")));
+    expect(completion(h, "delivery-9")?.params).toMatchObject({ turn: { status: "completed" } });
+  });
 });
 
 describe("AcpAgentClient memory instructions", () => {

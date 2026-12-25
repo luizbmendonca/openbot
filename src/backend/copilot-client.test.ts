@@ -1994,6 +1994,28 @@ describe("CopilotAgentClient stored tools", () => {
     expect(sdk.sessions[0]?.disconnected).toBe(false);
   });
 
+  it("does not close it either under a turn's opening that is under way", async () => {
+    const h = await createHarness();
+    const { client, sdk } = h;
+    const read = heldRead(sdk);
+    const openings = holdOpenings(sdk, 2);
+    const reading = client.readStoredTools("old", { current: false });
+    await goOn();
+    const resumed = client.request("thread/resume", RESUME);
+    openings.letThrough(0);
+    await read.started;
+    await goOn();
+    read.resolve([]);
+    await expect(reading).resolves.toEqual({ state: "read", turns: [] });
+    // The runtime knows both by one id: closing the first now could close the turn's.
+    expect(openings.asked).toHaveLength(2);
+    expect(sdk.sessions).toHaveLength(1);
+    expect(sdk.sessions[0]?.disconnected).toBe(false);
+    openings.letThrough(1);
+    await resumed;
+    await expectTurnWithTools(h);
+  });
+
   it("opens the session again only after the read has closed it", async () => {
     const { client, sdk } = await createHarness();
     const closed = deferred<void>();
@@ -2019,6 +2041,113 @@ describe("CopilotAgentClient stored tools", () => {
     } finally {
       closed.resolve();
       disconnect.mockRestore();
+    }
+  });
+
+  it.each(["opened", "closed"])(
+    "makes a turn wait five seconds at most for a session being %s only for its old tools",
+    async (phase) => {
+      const h = await createHarness();
+      const { client, sdk } = h;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        // The first is never let through; the count of the openings asked for goes on.
+        const { asked } = holdOpenings(sdk, phase === "opened" ? 1 : 0);
+        if (phase === "opened") {
+          void client.readStoredTools("old", { current: false });
+          await goOn();
+        } else {
+          holdClosing(sdk);
+          await storedTurns(client, "old");
+        }
+        const resumed = client.request("thread/resume", RESUME);
+        await goOn();
+        vi.advanceTimersByTime(4_999);
+        await goOn();
+        expect(asked).toHaveLength(1);
+        vi.advanceTimersByTime(1);
+        await resumed;
+        expect(asked).toHaveLength(2);
+        await expectTurnWithTools(h);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  // The screen and the turn both wait for the opening, or the closing, of the read.
+  it.each(
+    ["opened", "closed"].flatMap((phase) =>
+      ["turn", "screen"].flatMap((first) =>
+        ["turn", "screen"].map((slower) => ({ phase, first, slower })),
+      ),
+    ),
+  )(
+    "opens one at a time, and the turn has its tools: being $phase, $first first, $slower slower",
+    async ({ phase, first, slower }) => {
+      const h = await createHarness();
+      const { client, sdk } = h;
+      let release: () => void;
+      let reading: Promise<unknown>;
+      if (phase === "opened") {
+        const { letThrough } = holdOpenings(sdk, 1);
+        release = () => letThrough(0);
+        reading = client.readStoredTools("old", { current: false });
+        await goOn();
+      } else {
+        release = holdClosing(sdk);
+        reading = storedTurns(client, "old");
+        await reading;
+      }
+      const opened: string[] = [];
+      let underWay = 0;
+      let mostUnderWay = 0;
+      const resume = sdk.resumeSession.bind(sdk);
+      sdk.resumeSession = async (id, config) => {
+        underWay += 1;
+        mostUnderWay = Math.max(mostUnderWay, underWay);
+        const kind = config.tools ? "turn" : "screen";
+        opened.push(kind);
+        // Were both under way, the slower one would end last.
+        for (let step = kind === slower ? 10 : 2; step > 0; step -= 1) await goOn();
+        underWay -= 1;
+        return resume(id, config);
+      };
+      const asks = [
+        () => client.request("thread/resume", RESUME),
+        () => client.request("thread/read", { threadId: "old" }),
+      ];
+      if (first === "screen") asks.reverse();
+      const answers = asks.map((ask) => ask());
+      await goOn();
+      release();
+      await Promise.all([...answers, reading]);
+      expect(mostUnderWay).toBe(1);
+      // After the turn's, the screen reads that one: another opening would take the tools away.
+      expect(opened).toEqual(first === "turn" ? ["turn"] : ["screen", "turn"]);
+      await expectTurnWithTools(h);
+    },
+  );
+
+  it("does not let a session that comes late, only to be read, replace the turn's", async () => {
+    const h = await createHarness();
+    const { client, sdk } = h;
+    const { letThrough } = holdOpenings(sdk, 1);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const reading = client.readStoredTools("old", { current: false });
+      await goOn();
+      const resumed = client.request("thread/resume", RESUME);
+      await goOn();
+      vi.advanceTimersByTime(5_000);
+      await resumed;
+      expect(sdk.sessions).toHaveLength(1);
+      letThrough(0);
+      await expect(reading).resolves.toEqual({ state: "read", turns: [] });
+      expect(sdk.sessions).toHaveLength(2);
+      await expectTurnWithTools(h);
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -2055,6 +2184,65 @@ function deferred<T>() {
     reject = onReject;
   });
   return { promise, resolve, reject };
+}
+
+/**
+ * Lets everything go on as far as it can: the fake SDK has no disk, network or timers, so what has
+ * not happened after this waits for the test.
+ */
+function goOn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+/** Holds the next openings of a session, each until the test lets it through. */
+function holdOpenings(sdk: FakeSdk, count: number) {
+  const gates = Array.from({ length: count }, () => deferred<void>());
+  const asked: string[] = [];
+  const resume = sdk.resumeSession.bind(sdk);
+  sdk.resumeSession = async (id, config) => {
+    asked.push(id);
+    await gates[asked.length - 1]?.promise;
+    return resume(id, config);
+  };
+  return { asked, letThrough: (index: number) => gates[index]?.resolve() };
+}
+
+/** Holds the closing of the next session that is opened, until the returned function is called. */
+function holdClosing(sdk: FakeSdk): () => void {
+  const closed = deferred<void>();
+  const resume = sdk.resumeSession.bind(sdk);
+  let isFirst = true;
+  sdk.resumeSession = async (id, config) => {
+    const session = await resume(id, config);
+    if (!isFirst) return session;
+    isFirst = false;
+    session.disconnect = () => closed.promise;
+    return session;
+  };
+  return closed.resolve;
+}
+
+const RESUME = {
+  threadId: "old",
+  cwd: "/w",
+  developerInstructions: "Be brief.",
+  dynamicTools: DYNAMIC_TOOLS,
+};
+
+/** Runs a turn, and expects it on a session with Bastion's tools, instructions and capture. */
+async function expectTurnWithTools({
+  client,
+  sdk,
+  notifications,
+}: Awaited<ReturnType<typeof createHarness>>): Promise<void> {
+  await client.request("turn/start", { threadId: "old", clientUserMessageId: "t9", input: [] });
+  const used = sdk.sessions.findIndex(({ sent }) => sent.length > 0);
+  const config = sdk.resumed[used]?.config;
+  expect(config?.tools?.map(({ name }) => name)).toContain("openbot__send_message");
+  expect(config?.systemMessage?.content).toContain("Be brief.");
+  expect(sdk.sessions[used]?.disconnected).toBe(false);
+  sdk.sessions[used]?.emit(toolStart("call_9", "bash", { command: "ls" }));
+  expect(toolItems(notifications)).toMatchObject([{ id: "call_9" }]);
 }
 
 /** Holds the next read of a session's history until the test settles it. */
