@@ -1,21 +1,22 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "ready_for_deploy"
-updated_at: "2026-12-25T00:39:00Z"
+status: "in_development"
+updated_at: "2026-12-25T00:48:00Z"
 ---
 
 # Product Progression — Memória infinita
 
-> **Próximo alvo:** [O agente retoma sozinho](progression/o-agente-retoma-sozinho.md)
+> **Próximo alvo:** [O agente lembra como fez](progression/o-agente-lembra-como-fez.md)
 >
 > Em 19/12/2026 o owner aprovou o plano e mandou construir as fases 01, 02 e 03 em sequência, no
 > mesmo ramo, com um teste curto ao fechar cada uma. A fase 01 foi entregue em 24/12/2026 e a fase
 > 02 em 25/12/2026, no ramo `claude/project-thread-e2rf5s` (PR #75 em rascunho, commit
-> `70761e076`); o merge não foi autorizado. O resultado da fase 02, com o que fica em aberto e o
-> que cabe ao owner decidir, está abaixo. A fase 03 vira alvo quando esse resultado for devolvido
-> ao owner, sem novo pedido, pelo sinal que ele já deu. As fases 04 a 06 seguem `planned`, e
-> nenhuma começa sem o owner pedir. As outras evoluções têm lifecycle e alvo próprios.
+> `70761e076`); o merge não foi autorizado. Com o resultado da fase 02 devolvido ao owner, a fase
+> 03 é o alvo e está `in_development` desde 25/12/2026, pelo sinal que o owner já tinha dado. O
+> resultado da fase 02, com o que fica em aberto e o que cabe ao owner decidir, está abaixo. As
+> fases 04 a 06 seguem `planned`, e nenhuma começa sem o owner pedir. As outras evoluções têm
+> lifecycle e alvo próprios.
 
 ## Base da mudança
 
@@ -30,7 +31,7 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
 | --- | --- | --- | --- |
 | 01 | [Nada se perde e o agente procura](progression/nada-se-perde-e-o-agente-procura.md) | A pessoa pergunta por qualquer coisa antiga da conversa, inclusive o que uma ferramenta devolveu, e o agente encontra e responde literal, com a data e a origem, mesmo depois de a compactação ter apagado aquilo. O agente sabe que dia é hoje. | delivered |
 | 02 | [O agente retoma sozinho](progression/o-agente-retoma-sozinho.md) | Depois de compactação, reinício, perda de sessão ou troca de provedor, o agente segue o trabalho sem a pessoa reexplicar e sem repetir o que já fez. "Lembre disso" fica lembrado, com vigência, e um valor corrigido não volta como atual. | delivered |
-| 03 | [O agente lembra como fez](progression/o-agente-lembra-como-fez.md) | A pessoa pede de novo um trabalho já feito, e o agente segue o que funcionou, com as correções que ela fez, e não aplica a lembrança às cegas quando o caso é uma exceção. | planned |
+| 03 | [O agente lembra como fez](progression/o-agente-lembra-como-fez.md) | A pessoa pede de novo um trabalho já feito, e o agente segue o que funcionou, com as correções que ela fez, e não aplica a lembrança às cegas quando o caso é uma exceção. | in_development |
 | 04 | [A pessoa vê, corrige e apaga](progression/a-pessoa-ve-corrige-e-apaga.md) | Na aba Context a pessoa vê o caderno e as lembranças com a fonte, corrige, retira e apaga. Apagar remove tudo o que deriva, e nada apagado reaparece. | planned |
 | 05 | [Um ano ao custo de uma semana](progression/um-ano-ao-custo-de-uma-semana.md) | Um agente com um ano de histórico responde no mesmo tempo e com o mesmo custo por turno. A pessoa pergunta "o que fizemos em março?" e recebe a resposta. | planned |
 | 06 | [O que vale para todos os meus agentes](progression/o-que-vale-para-todos-os-agentes.md) | A pessoa diz uma preferência uma vez, promove a nota a pessoal e todos os agentes dela passam a seguir. Ela controla o que é pessoal. | planned |
