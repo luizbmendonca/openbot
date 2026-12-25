@@ -1,13 +1,14 @@
 // @vitest-environment node
 
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readdir, readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentServiceOptions, ExtraTools, MemoryUpkeepObservation } from "./agent-service";
 import type { JobMemory } from "./memory/agent-memory";
 import type { MemoryEventInput } from "./memory/events";
 import { MEMORY_WORK_FILE } from "./memory/work-store";
-import { waitFor } from "./testing/agent-service-fakes";
+import { UPKEEP_REQUESTS_FOLDER } from "./sealed-request";
+import { protocolMessages, waitFor } from "./testing/agent-service-fakes";
 import { type Bastion, MemoryBench } from "./testing/memory-bench";
 import { asksForLabels, MEMORY_PROVIDERS, type MemoryProvider } from "./testing/memory-providers";
 
@@ -313,6 +314,40 @@ describe.each(MEMORY_PROVIDERS)("on %s", (name) => {
     expect(await labelRuns(bastion)).toMatchObject([{ outcome: "done", accepted: 1 }]);
     expect(logged).toEqual([]);
   });
+});
+
+it("on Codex, the request for labels is sealed as the one for notes, in a folder of its own", async () => {
+  process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify([{ name: "corp.tools", tools: {} }]);
+  const provider = await bench.provider("codex");
+  const { bastion, job } = await worked(provider);
+  await provider.work({ usage: USAGE, labels: { answer: labelling(label(job.number)) } });
+  expect(
+    (await bastion.agents.runUpkeep("chief")).map(({ work, outcome }) => [work, outcome]),
+  ).toEqual([
+    ["notes", "nothing"],
+    ["labels", "done"],
+  ]);
+  const starts = (await protocolMessages(process.env.OPENBOT_FAKE_CODEX_LOG as string)).flatMap(
+    ({ method, params }) => {
+      const start = params as { cwd: string; developerInstructions?: string; config: unknown };
+      const system = start?.developerInstructions ?? "";
+      return method === "thread/start" && system.startsWith("BASTION_MEMORY_WORK")
+        ? [{ ...start, labels: asksForLabels({ system }) }]
+        : [];
+    },
+  );
+  expect(starts.map(({ labels }) => labels)).toEqual([false, true]);
+  const home = join(bench.userData, UPKEEP_REQUESTS_FOLDER);
+  for (const { cwd, config } of starts) {
+    expect(dirname(cwd)).toBe(home);
+    expect(config).toMatchObject({
+      "agents.enabled": false,
+      "features.goals": false,
+      mcp_servers: { "corp.tools": { enabled: false } },
+    });
+  }
+  expect(starts[0]?.cwd).not.toBe(starts[1]?.cwd);
+  expect(await readdir(home)).toEqual([]);
 });
 
 describe("a job done while upkeep was off", () => {

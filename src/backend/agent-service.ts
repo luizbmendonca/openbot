@@ -218,6 +218,7 @@ import {
 } from "./research-bridge";
 import type { ResearchConversations } from "./research-conversations";
 import type { ResearchPorts, ResearchService } from "./research-service";
+import { UpkeepFolders } from "./sealed-request";
 import { WorkflowStepBridge } from "./workflow-step-bridge";
 import type { WorkflowStepConversations } from "./workflow-step-conversations";
 
@@ -839,6 +840,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** The one connection preview, shared by the Connections screen and the setup assistant. */
   readonly #connectionProposals: ConnectionProposals;
   readonly #setupDrafter: CodexSetupDrafter;
+  /** Where memory upkeep's requests on Codex run, one folder each. */
+  readonly #upkeepFolders: UpkeepFolders;
   readonly #setupDrafts = new Map<string, Promise<DraftAgentSetupResult>>();
   readonly #computerUsePrerequisites: (() => ComputerUsePrerequisites) | null;
   readonly #requestTimeoutMs: number;
@@ -1010,7 +1013,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       generate: async (provider, request) => {
         const client = this.#clients.get(provider);
         if (!client?.running) throw new Error(`${providerLabel(provider)} is not available.`);
-        return this.#generateOnce(client, request);
+        if (answersOnce(client)) return this.#generateOnce(client, request);
+        // Codex. The next spec (A2) moves these two steps before the reservation, into `prepare`,
+        // where a refusal is a wait; here it still counts as a run that failed.
+        const prepared = await this.#setupDrafter.prepareSealed(client, request);
+        if (typeof prepared === "string") {
+          throw new Error(`Nothing was sent to Codex (${prepared}).`);
+        }
+        return prepared.generate(request);
       },
       recorded: () => this.#store.list().flatMap((bot) => (this.#hasTalked(bot) ? [bot.id] : [])),
       changed: () => this.#emit({ type: "memory-upkeep-changed" }),
@@ -1052,20 +1062,29 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#connectionProposals.onChanged((preview) =>
       this.#emit({ type: "connection-preview", preview }),
     );
+    const codexVersion = () => this.#cli.get("codex")?.version ?? null;
     this.#connectionSetup = new ConnectionSetupSession({
       proposals: this.#connectionProposals,
       resolveClient: resolveCodexOrigin,
       bridge: this.#connections.bridge,
       connections: this.#connections,
       cwd: store.sharedRoot,
+      version: codexVersion,
       model: () =>
         this.#models.find((model) => providerOfModel(model.id) === "codex")?.id ??
         DEFAULT_CODEX_MODEL,
       onChanged: (session) => this.#emit({ type: "connection-setup", session }),
     });
+    this.#upkeepFolders = new UpkeepFolders(store.userDataPath);
     this.#setupDrafter = new CodexSetupDrafter({
-      declaredServers: () => this.#connections.bridge.declaredServers(store.sharedRoot),
+      declaredServers: (cwd) => this.#connections.bridge.declaredServers(cwd),
       cwd: store.sharedRoot,
+      version: codexVersion,
+      seal: {
+        folders: this.#upkeepFolders,
+        serversOnThread: (threadId, timeoutMs) =>
+          this.#connections.bridge.serversOnThread(threadId, timeoutMs),
+      },
     });
     this.#browser.onChanged((tabs, activeTabId) => {
       this.#emit({ type: "browser-changed", tabs, activeTabId });
@@ -1616,7 +1635,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     };
   }
 
-  /** One answer in a session of its own, which never becomes an agent's. Codex has no such call. */
+  /**
+   * One answer in a session of its own, which never becomes an agent's. Codex has no such call: the
+   * drafter makes it a thread, for guided creation only. Memory upkeep's goes sealed instead.
+   */
   #generateOnce(client: AgentClient, request: OneShotRequest): Promise<string> {
     return answersOnce(client)
       ? client.generateOnce({ ...request, cwd: this.#store.sharedRoot })
@@ -1779,6 +1801,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#mailbox.initialize(),
       this.#conversationLog.initialize(),
       this.#connections.initialize(),
+      // Before any request: afterwards one of them could be in use.
+      this.#upkeepFolders.removeLeftovers(),
     ]);
     this.#initialized = true;
     this.#memory.runStarted(randomUUID());

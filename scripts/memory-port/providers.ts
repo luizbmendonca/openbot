@@ -63,6 +63,9 @@ type ScriptedStep = NonNullable<ScriptedTurn["calls"]>[number];
 /** The providers there is a fake for: `--fake` never starts another. */
 export const FAKE_PROVIDERS: readonly ProviderId[] = ["codex", "claude"];
 
+/** A Codex that memory upkeep can ask. */
+const FAKE_CODEX_VERSION = "0.180.0";
+
 /** How many times in a turn Bastion tells Codex of a compaction: MID_TURN_STEERS in the service. */
 const CODEX_MID_TURN_TEXTS = 3;
 
@@ -120,6 +123,7 @@ export async function portProviders(
   await mkdir(folder, { recursive: true });
   const script = join(folder, "codex-script.json");
   const putBackFakes = setVariables({
+    OPENBOT_FAKE_CODEX_VERSION: FAKE_CODEX_VERSION,
     OPENBOT_FAKE_CODEX_LOG: join(folder, "codex.jsonl"),
     OPENBOT_FAKE_TURN_SCRIPT: script,
     OPENBOT_FAKE_TOKEN_USAGE: "1",
@@ -134,7 +138,10 @@ export async function portProviders(
     return taken;
   };
   if (used.has("codex")) {
-    const codex = codexWith(config.codex, root, async () => ({ executable, version: "fake" }));
+    const codex = codexWith(config.codex, root, async () => ({
+      executable,
+      version: FAKE_CODEX_VERSION,
+    }));
     runtimes.codex = {
       ...codex,
       createClient: (...given) => failing(working(codex.createClient(...given)), takeFailure),

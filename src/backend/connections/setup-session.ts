@@ -10,6 +10,7 @@ import type {
   OriginSummary,
 } from "../../shared/ipc";
 import type { AgentClient } from "../agent-client";
+import { CODEX_AGENTS_SETTING_VERSION, codexIsAtLeast } from "../cli";
 import {
   type AppServerNotification,
   type DynamicToolCallParams,
@@ -284,8 +285,9 @@ export const SETUP_INSTRUCTIONS = [
 //
 // features.multi_agent=false does not remove the sub-agent tools for every model: one whose data
 // bundled with Codex says `multi_agent_version` "v1" or "v2", as gpt-5.6-luna and gpt-5.6-sol,
-// keeps them (seen with Codex 0.144.1, 0.177.4 and 0.180.0). agents.enabled=false removes them on
-// 0.177.4 and 0.180.0, but 0.144.1 refuses a thread that has it, so it is not given here.
+// keeps them (seen with Codex 0.144.1, 0.177.4 and 0.180.0). agents.enabled=false removes them, but
+// Codex 0.144.6 and older refuse a thread that has it, so it is not here: `setupConfig` adds it from
+// CODEX_AGENTS_SETTING_VERSION on.
 //
 // The rest keeps the assistant from calling the user's MCP tools directly (listing and test reads
 // use the bridge thread instead). MCP servers that come from plugins (cua_repl, node_repl,
@@ -328,26 +330,39 @@ export const SETUP_CONFIG_OVERRIDES: Readonly<Record<string, boolean | string>> 
 // non-code-mode models.
 export const SETUP_THREAD_ENVIRONMENTS: readonly never[] = [];
 
-// Codex MCP server names are plain identifiers; anything else cannot be a dotted config key.
+// Any other name cannot be part of a dotted config key: Codex refuses it, also in quotes.
 const CONFIG_SAFE_SERVER = /^[A-Za-z0-9_-]+$/;
 
+/** The `config` of a thread/start: dotted keys, and at most one object, `mcp_servers`. */
+export type CodexConfig = Record<string, boolean | string | Record<string, { enabled: false }>>;
+
 /**
- * The setup thread's config. Servers declared in the user's Codex config (from config/read) are
- * turned off by name; only those, because an override for an undeclared server makes Codex refuse
- * the thread. A declared name that cannot be a dotted config key is skipped and reported, never a
- * reason to refuse: the setup thread is read-only and has no command execution.
+ * The config of a thread that only answers: the setup thread, a draft's and memory upkeep's.
+ * Servers declared in the user's Codex config (from config/read) are turned off by name; only
+ * those, because an override for an undeclared server makes Codex refuse the thread.
+ *
+ * Once one name cannot be part of a dotted key, one object holds every name. Never both forms in
+ * one request: with the two together Codex 0.150.0, 0.177.4 and 0.180.0 kept one of them at random,
+ * and left the other's servers on in about half of the runs.
  */
-export function setupConfig(declaredServers: readonly string[] | null): {
-  config: Record<string, boolean | string>;
-  skipped: string[];
-} {
-  const config: Record<string, boolean | string> = { ...SETUP_CONFIG_OVERRIDES };
-  const skipped: string[] = [];
-  for (const name of declaredServers ?? []) {
-    if (CONFIG_SAFE_SERVER.test(name)) config[`mcp_servers.${name}.enabled`] = false;
-    else skipped.push(name);
-  }
-  return { config, skipped };
+export function setupConfig(
+  declared: readonly string[] | null,
+  codexVersion: string | null,
+): { config: CodexConfig } {
+  const names = declared ?? [];
+  const off = { enabled: false } as const;
+  const servers: CodexConfig = names.every((name) => CONFIG_SAFE_SERVER.test(name))
+    ? Object.fromEntries(names.map((name) => [`mcp_servers.${name}.enabled`, false]))
+    : { mcp_servers: Object.fromEntries(names.map((name) => [name, off])) };
+  return {
+    config: {
+      ...SETUP_CONFIG_OVERRIDES,
+      ...(codexIsAtLeast(codexVersion, CODEX_AGENTS_SETTING_VERSION)
+        ? { "agents.enabled": false }
+        : {}),
+      ...servers,
+    },
+  };
 }
 
 interface SetupMessageState extends ConnectionSetupMessage {
@@ -360,6 +375,8 @@ export interface SetupSessionOptions {
   bridge: CodexOriginBridge;
   connections: ConnectionsService;
   cwd: string;
+  /** The version of the Codex that runs. Unknown when absent: no setting that needs a newer one. */
+  version?: () => string | null;
   model: () => string;
   onChanged: (snapshot: ConnectionSetupSnapshot) => void;
   /**
@@ -434,7 +451,7 @@ export class ConnectionSetupSession {
     const declared = await this.#options.bridge
       .declaredServers(this.#options.cwd)
       .catch(() => null);
-    const { config, skipped } = setupConfig(declared);
+    const { config } = setupConfig(declared, this.#options.version?.() ?? null);
     let response: ThreadResponse;
     try {
       response = await client.request<ThreadResponse>("thread/start", {
@@ -457,17 +474,17 @@ export class ConnectionSetupSession {
     this.#client = client;
     this.#threadId = response.thread.id;
     this.#open = true;
-    this.#serversLeftEnabled = skipped;
-    void this.#recordServersLeftEnabled(response.thread.id, skipped);
+    this.#serversLeftEnabled = [];
+    void this.#recordServersLeftEnabled(response.thread.id);
     this.#emit();
     return this.snapshot();
   }
 
-  async #recordServersLeftEnabled(threadId: string, skipped: string[]): Promise<void> {
+  async #recordServersLeftEnabled(threadId: string): Promise<void> {
     try {
       const enabled = await this.#options.bridge.enabledServersOnThread(threadId);
       if (this.#threadId !== threadId) return;
-      this.#serversLeftEnabled = [...new Set([...skipped, ...enabled])];
+      this.#serversLeftEnabled = [...new Set(enabled)];
     } catch {
       // Older Codex versions may not scope the list to a thread; keep what is known.
     }

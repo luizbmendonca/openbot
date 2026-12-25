@@ -1,7 +1,10 @@
 // @vitest-environment node
 
 import { EventEmitter } from "node:events";
-import { describe, expect, it } from "vitest";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sectionFor, templatePrompt } from "../shared/agent-setup";
 import { AGENT_INSTRUCTIONS_MAX_LENGTH } from "../shared/ipc";
 import type { AgentClient } from "./agent-client";
@@ -15,7 +18,9 @@ import {
   parseSetupQuestions,
   promptRequest,
   questionsRequest,
+  type SealOptions,
 } from "./agent-setup-drafter";
+import { type PreparedRequest, UPKEEP_REQUESTS_FOLDER, UpkeepFolders } from "./sealed-request";
 
 const IDENTITY = { name: "Revisor de contratos", purpose: "Revisa contratos de fornecedor" };
 const MODEL = { model: "gpt-5.6-luna", effort: "medium" };
@@ -350,7 +355,8 @@ describe("CodexSetupDrafter", () => {
         "features.shell_tool": false,
         web_search: "disabled",
         "features.image_generation": false,
-        "mcp_servers.github.enabled": false,
+        // One name that cannot be part of a dotted key puts them all in one object.
+        mcp_servers: { github: { enabled: false }, "bad name": { enabled: false } },
       }),
     });
     expect(start?.params).not.toHaveProperty("dynamicTools");
@@ -529,19 +535,383 @@ describe("CodexSetupDrafter use", () => {
   });
 });
 
+describe("guided creation on Codex", () => {
+  const request = { ...MODEL, system: "s", prompt: "p", signal: new AbortController().signal };
+  /** What Codex was started with for a draft, by its version and by what it says of its servers. */
+  async function started(version: string | null, declared: () => Promise<string[] | null>) {
+    const client = new FakeCodex();
+    const folders: string[] = [];
+    const drafter = new CodexSetupDrafter({
+      declaredServers: (cwd) => {
+        folders.push(cwd);
+        return declared();
+      },
+      cwd: "/shared",
+      version: () => version,
+      seal: {
+        folders: new UpkeepFolders("/never-used"),
+        serversOnThread: () => Promise.reject(new Error("A draft does not ask this.")),
+      },
+    });
+    client.onTurn = (threadId, turnId) =>
+      drafter.handleNotification({
+        method: "turn/completed",
+        params: { threadId, turn: { id: turnId, status: "completed" } },
+      });
+    await drafter.generate(client.asClient(), request);
+    expect(folders).toEqual(["/shared"]);
+    expect(client.requests.map(({ method }) => method)).toEqual(["thread/start", "turn/start"]);
+    return client.requests[0]?.params as { cwd: string; config: Record<string, unknown> };
+  }
+
+  it("starts in its own folder, on 0.144.1 without the setting that one refuses", async () => {
+    const old = await started("0.144.1", async () => []);
+    expect(old.cwd).toBe("/shared");
+    expect(old.config).not.toHaveProperty(["agents.enabled"]);
+    const newer = await started("0.145.0", async () => []);
+    expect(newer.cwd).toBe("/shared");
+    expect(newer.config["agents.enabled"]).toBe(false);
+    // This one is upkeep's only.
+    expect(newer.config).not.toHaveProperty(["features.goals"]);
+  });
+
+  it("starts without asking which servers are on, and when the list is not known", async () => {
+    await started("0.180.0", async () => ["corp.tools"]);
+    await started("0.180.0", async () => null);
+    await started("0.180.0", () => Promise.reject(new Error("unknown method")));
+  });
+});
+
+describe("prepareSealed", () => {
+  const MODEL_OF_UPKEEP = { model: "gpt-5.6-luna", system: "BASTION_MEMORY_WORK\nAnswer." };
+  const never = () => new Promise<never>(() => undefined);
+  const off = (...names: string[]) => names.map((name) => ({ name, runtimeStatus: "disabled" }));
+
+  let userData: string;
+  beforeEach(async () => {
+    userData = await mkdtemp(join(tmpdir(), "bastion-prepare-sealed-"));
+  });
+  afterEach(async () => {
+    await rm(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  /** The folders of requests there are now. */
+  const folders = () => readdir(join(userData, UPKEEP_REQUESTS_FOLDER)).catch(() => []);
+
+  function sealing({
+    declared = async () => ["plain"],
+    version = "0.180.0",
+    ...seal
+  }: Partial<SealOptions> & {
+    declared?: (cwd: string) => Promise<string[] | null>;
+    version?: string | null;
+  } = {}) {
+    const client = new FakeCodex();
+    const controller = new AbortController();
+    const listed = vi.fn(seal.serversOnThread ?? (async () => off("plain")));
+    const drafter = new CodexSetupDrafter({
+      declaredServers: declared,
+      cwd: "/shared",
+      version: () => version,
+      seal: { folders: new UpkeepFolders(userData), ...seal, serversOnThread: listed },
+    });
+    const end = (status: string) => (threadId: string, turnId: string) => {
+      drafter.handleNotification({
+        method: "item/completed",
+        params: { threadId, turnId, item: { type: "agentMessage", id: "m", text: "Noted." } },
+      });
+      drafter.handleNotification({
+        method: "turn/completed",
+        params: { threadId, turn: { id: turnId, status } },
+      });
+    };
+    client.onTurn = end("completed");
+    return {
+      client,
+      controller,
+      drafter,
+      end,
+      listed,
+      methods: () => client.requests.map(({ method }) => method),
+      prepare: () =>
+        drafter.prepareSealed(client.asClient(), {
+          ...MODEL_OF_UPKEEP,
+          signal: controller.signal,
+        }),
+      asked: (signal = new AbortController().signal): OneShotRequest => ({
+        ...MODEL_OF_UPKEEP,
+        effort: "low",
+        prompt: "Now: today",
+        signal,
+      }),
+    };
+  }
+  async function ready(sealed: ReturnType<typeof sealing>): Promise<PreparedRequest> {
+    const prepared = await sealed.prepare();
+    if (typeof prepared === "string") throw new Error(`Refused: ${prepared}`);
+    return prepared;
+  }
+
+  it("starts in a new empty folder and sends on the thread that was checked", async () => {
+    const read: string[] = [];
+    const sealed = sealing({
+      declared: async (cwd) => {
+        read.push(cwd);
+        return ["plain", "corp.tools"];
+      },
+      serversOnThread: async () => off("plain", "corp.tools"),
+    });
+    const { client } = sealed;
+    let inFolder: Promise<string[]> | undefined;
+    client.onThreadStart = (cwd) => {
+      inFolder = readdir(cwd);
+    };
+    const prepared = await ready(sealed);
+    const params = client.requests[0]?.params ?? {};
+    const { cwd, config, ...start } = params as { cwd: string; config: Record<string, unknown> };
+    expect(await folders()).toEqual([basename(cwd)]);
+    expect(cwd).toBe(join(userData, UPKEEP_REQUESTS_FOLDER, basename(cwd)));
+    expect(read).toEqual([cwd]);
+    expect(await inFolder).toEqual([]);
+    expect(config).toMatchObject({
+      "agents.enabled": false,
+      "features.goals": false,
+      "features.shell_tool": false,
+      mcp_servers: { plain: { enabled: false }, "corp.tools": { enabled: false } },
+    });
+    expect(start).toEqual({
+      model: "gpt-5.6-luna",
+      approvalPolicy: "never",
+      sandbox: "read-only",
+      ephemeral: true,
+      serviceName: "openbot",
+      developerInstructions: MODEL_OF_UPKEEP.system,
+      environments: [],
+    });
+    expect(sealed.listed.mock.calls).toEqual([["draft-1", expect.any(Number)]]);
+    expect(sealed.listed.mock.calls[0]?.[1]).toBeLessThanOrEqual(15_000);
+    expect(prepared.seal).toEqual({ servers: 2, ms: expect.any(Number) });
+    // Nothing went to the model yet.
+    expect(sealed.methods()).toEqual(["thread/start"]);
+
+    expect(await prepared.generate(sealed.asked())).toBe("Noted.");
+    expect(sealed.methods()).toEqual(["thread/start", "turn/start"]);
+    expect(client.requests[1]?.params).toMatchObject({ threadId: "draft-1", effort: "low" });
+    expect(await folders()).toEqual([]);
+    // Used up.
+    await expect(prepared.generate(sealed.asked())).rejects.toThrow("already used");
+    expect(sealed.methods()).toHaveLength(2);
+    // What Codex still says of the thread is not an agent's.
+    const late = { method: "error", params: { threadId: "draft-1" } };
+    expect(sealed.drafter.handleNotification(late)).toBe(true);
+  });
+
+  it("passes a Codex that has no server", async () => {
+    const sealed = sealing({ declared: async () => [], serversOnThread: async () => [] });
+    expect((await ready(sealed)).seal.servers).toBe(0);
+  });
+
+  it("removes the folder after a turn that failed, one that was stopped and one given up", async () => {
+    const failed = sealing();
+    failed.client.onTurn = failed.end("failed");
+    await expect((await ready(failed)).generate(failed.asked())).rejects.toThrow("failed");
+    expect(await folders()).toEqual([]);
+
+    const halted = sealing();
+    const stop = new AbortController();
+    halted.client.onTurn = () => stop.abort();
+    await expect((await ready(halted)).generate(halted.asked(stop.signal))).rejects.toThrow(
+      "stopped",
+    );
+    expect(await folders()).toEqual([]);
+
+    const late = sealing();
+    await expect((await ready(late)).generate(late.asked(AbortSignal.abort()))).rejects.toThrow(
+      "stopped",
+    );
+    expect(late.methods()).toEqual(["thread/start"]);
+    expect(await folders()).toEqual([]);
+
+    const unused = sealing();
+    const prepared = await ready(unused);
+    expect(await folders()).toHaveLength(1);
+    await Promise.all([prepared.release(), prepared.release()]);
+    await prepared.release();
+    expect(await folders()).toEqual([]);
+    await expect(prepared.generate(unused.asked())).rejects.toThrow("already used");
+    expect(unused.methods()).toEqual(["thread/start"]);
+  });
+
+  it.each<[string, Parameters<typeof sealing>[0], string]>([
+    [
+      "a server is on",
+      { serversOnThread: async () => [...off("a"), { name: "b", runtimeStatus: "connected" }] },
+      "codex_servers",
+    ],
+    [
+      "a server failed",
+      { serversOnThread: async () => [{ name: "b", runtimeStatus: "failed" }] },
+      "codex_servers",
+    ],
+    [
+      "Codex does not say of one",
+      { serversOnThread: async () => [...off("a"), { name: "b", runtimeStatus: null }] },
+      "codex_unanswered",
+    ],
+    [
+      "one is on and one is not said",
+      {
+        serversOnThread: async () => [
+          { name: "a", runtimeStatus: null },
+          { name: "b", runtimeStatus: "connected" },
+        ],
+      },
+      "codex_servers",
+    ],
+    [
+      "the list fails",
+      { serversOnThread: () => Promise.reject(new Error("no")) },
+      "codex_unanswered",
+    ],
+    ["the configuration is not known", { declared: async () => null }, "codex_unanswered"],
+    [
+      "reading the configuration fails",
+      { declared: () => Promise.reject(new Error("no")) },
+      "codex_unanswered",
+    ],
+    ["Codex is too old", { version: "0.149.9" }, "codex_unanswered"],
+    ["the version is not known", { version: null }, "codex_unanswered"],
+  ])("refuses when %s, and leaves no folder", async (_name, options, refusal) => {
+    const sealed = sealing(options);
+    expect(await sealed.prepare()).toBe(refusal);
+    expect(sealed.methods()).not.toContain("turn/start");
+    expect(await folders()).toEqual([]);
+  });
+
+  it("refuses when Codex refuses the thread, or the folder cannot be made", async () => {
+    const refused = sealing();
+    refused.client.onThreadStart = () => {
+      throw new Error("invalid transport in `mcp_servers.secret-name`");
+    };
+    expect(await refused.prepare()).toBe("codex_unanswered");
+    expect(await folders()).toEqual([]);
+
+    await rm(join(userData, UPKEEP_REQUESTS_FOLDER), { recursive: true });
+    await writeFile(join(userData, UPKEEP_REQUESTS_FOLDER), "");
+    const homeless = sealing();
+    expect(await homeless.prepare()).toBe("codex_folder");
+    expect(homeless.methods()).toEqual([]);
+  });
+
+  /** A Codex, or a disk, that stops answering at one step; `reached` settles once it is there. */
+  function stuckAt(step: "folder" | "config" | "thread" | "servers", timeoutMs?: number) {
+    let arrive = (): void => undefined;
+    const reached = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    const hang = () => {
+      arrive();
+      return never();
+    };
+    const real = new UpkeepFolders(userData);
+    let makeFolder = (): void => undefined;
+    const made = new Promise<void>((resolve) => {
+      makeFolder = resolve;
+    });
+    const sealed = sealing({
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(step === "config" ? { declared: hang } : {}),
+      ...(step === "servers" ? { serversOnThread: hang } : {}),
+      ...(step === "folder"
+        ? {
+            folders: Object.assign(Object.create(real) as UpkeepFolders, {
+              create: async () => {
+                arrive();
+                await made;
+                return real.create();
+              },
+              remove: (path: string) => real.remove(path),
+            }),
+          }
+        : {}),
+    });
+    let startThread = (): void => undefined;
+    if (step === "thread") {
+      sealed.client.threadGate = new Promise((resolve) => {
+        startThread = resolve;
+      });
+      sealed.client.onThreadStart = arrive;
+    }
+    return { ...sealed, reached, makeFolder: () => makeFolder(), startThread: () => startThread() };
+  }
+
+  it.each(["folder", "config", "thread", "servers"] as const)(
+    "gives up on a hang at the %s, and rejects an abort there",
+    async (step) => {
+      const hung = stuckAt(step, 30);
+      expect(await hung.prepare()).toBe(step === "folder" ? "codex_folder" : "codex_unanswered");
+      expect(await folders()).toEqual([]);
+
+      const halted = stuckAt(step);
+      const preparing = halted.prepare();
+      const outcome = expect(preparing).rejects.toThrow("stopped");
+      await halted.reached;
+      halted.controller.abort();
+      await outcome;
+      expect(await folders()).toEqual([]);
+      expect(halted.methods()).not.toContain("turn/start");
+    },
+  );
+
+  it("removes a folder that is made after all was given up", async () => {
+    const removed = vi.spyOn(UpkeepFolders.prototype, "remove");
+    try {
+      const late = stuckAt("folder", 10);
+      expect(await late.prepare()).toBe("codex_folder");
+      late.makeFolder();
+      await vi.waitFor(() => expect(removed).toHaveBeenCalledTimes(1));
+      await removed.mock.results[0]?.value;
+      expect(await readdir(join(userData, UPKEEP_REQUESTS_FOLDER))).toEqual([]);
+    } finally {
+      removed.mockRestore();
+    }
+  });
+
+  it("knows a thread that started after all was given up", async () => {
+    const late = stuckAt("thread", 10);
+    expect(await late.prepare()).toBe("codex_unanswered");
+    late.startThread();
+    await vi.waitFor(() =>
+      expect(
+        late.drafter.handleNotification({ method: "error", params: { threadId: "draft-1" } }),
+      ).toBe(true),
+    );
+  });
+
+  it("does nothing for a request that was stopped before", async () => {
+    const sealed = sealing();
+    sealed.controller.abort();
+    await expect(sealed.prepare()).rejects.toThrow("stopped");
+    expect(sealed.methods()).toEqual([]);
+    expect(await folders()).toEqual([]);
+  });
+});
+
 class FakeCodex extends EventEmitter {
   readonly provider = "codex" as const;
   readonly running = true;
   readonly requests: Array<{ method: string; params: unknown }> = [];
   onTurn: (threadId: string, turnId: string) => void = () => undefined;
-  onThreadStart: () => void = () => undefined;
+  onThreadStart: (cwd: string) => void = () => undefined;
+  /** When set, thread/start answers only once it settles. */
+  threadGate: Promise<void> | null = null;
   #threads = 0;
   #turns = 0;
 
   async request<T>(method: string, params: unknown): Promise<T> {
     this.requests.push({ method, params });
     if (method === "thread/start") {
-      this.onThreadStart();
+      this.onThreadStart((params as { cwd: string }).cwd);
+      if (this.threadGate) await this.threadGate;
       return { thread: { id: `draft-${++this.#threads}` } } as T;
     }
     if (method === "turn/start") {

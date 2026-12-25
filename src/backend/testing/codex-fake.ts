@@ -34,6 +34,15 @@ import { join } from "node:path";
  * first line is BASTION_MEMORY_WORK LABELS is answered as `labels` in that file says, in the same
  * shape: what is absent there is as for the others, but the answer, which is then of no labels.
  *
+ * OPENBOT_FAKE_CODEX_VERSION is the version it says it is, 0.144.1 when absent, and it behaves as a
+ * real one of that version in two things: below 0.145.0 it refuses a thread with `agents.enabled`,
+ * and only from 0.150.0 does it say what each server of a thread is doing (`runtimeStatus`).
+ *
+ * OPENBOT_FAKE_MCP_SERVERS is the list of MCP servers it knows; those without a `pluginId` are in the
+ * person's configuration. For a thread it lists these, `disabled` and with no tools when the
+ * thread was started with them off, else `connected`. OPENBOT_FAKE_THREAD_MCP_SERVERS is that list
+ * instead, as it is, or "hang": then it never answers.
+ *
  * It takes turn/steer as a real one does: only for the turn that is running, whose messages the text
  * joins, live and in a later thread/read. OPENBOT_FAKE_STEER="refused" makes it refuse every one.
  *
@@ -54,10 +63,28 @@ export async function createFakeCodex(directory: string): Promise<string> {
     executable,
     `#!/usr/bin/env node
 const fs = require("node:fs");
+const version = process.env.OPENBOT_FAKE_CODEX_VERSION || "0.144.1";
 if (process.argv.includes("--version")) {
-  process.stdout.write("codex-cli 0.144.1\\n");
+  process.stdout.write("codex-cli " + version + "\\n");
   process.exit(0);
 }
+// Every limit it has is a minor version of 0.
+const isFrom = (minor) => Number(version.split(".")[0]) > 0 || Number(version.split(".")[1]) >= minor;
+// By thread, the servers its config turned off: by a dotted key each, or in one object.
+const serversOff = new Map();
+const turnedOff = (config) => Object.entries(config || {}).flatMap(([key, value]) => {
+  if (key === "mcp_servers") return Object.entries(value).filter(([, server]) => server.enabled === false).map(([name]) => name);
+  const name = /^mcp_servers\\.([A-Za-z0-9_-]+)\\.enabled$/.exec(key)?.[1];
+  return name && value === false ? [name] : [];
+});
+const configuredServers = () => JSON.parse(process.env.OPENBOT_FAKE_MCP_SERVERS || "[]").filter((server) => !server.pluginId);
+const threadServers = (threadId) => {
+  if (process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS) return JSON.parse(process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS);
+  return configuredServers().map(({ runtimeStatus, ...server }) => {
+    const off = (serversOff.get(threadId) || []).includes(server.name);
+    return { ...server, ...(off ? { tools: {} } : {}), ...(isFrom(150) ? { runtimeStatus: off ? "disabled" : "connected" } : {}) };
+  });
+};
 const log = process.env.OPENBOT_FAKE_CODEX_LOG;
 let buffer = "";
 let threadCounter = 0;
@@ -174,7 +201,7 @@ const startMcpServers = (threadId, config) => {
     const tell = (status, error) => write({ method: "mcpServer/startupStatus/updated", params: { threadId, name, status, error, failureReason: null } });
     tell("starting", null);
     server.ready = (async () => {
-      await mcpRequest(server, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex-mcp-client", version: "0.144.1" } });
+      await mcpRequest(server, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex-mcp-client", version } });
       await mcpRequest(server, "notifications/initialized", {}, true);
       server.tools = (await mcpRequest(server, "tools/list", {})).tools.map((tool) => tool.name);
       fs.appendFileSync(toolsPath + ".mcp", JSON.stringify([threadId, name, server.tools]) + "\\n");
@@ -295,10 +322,13 @@ process.stdin.on("data", (chunk) => {
         { model: "gpt-5.6-sol", displayName: "GPT-5.6 Sol", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh" }] }
       ] } });
       if (message.method === "plugin/list") write({ id: message.id, result: { marketplaces: [{ plugins: [{ id: "computer-use@openai-bundled", name: "computer-use", installed: true, enabled: true }] }] } });
-      if (message.method === "thread/start") {
+      if (message.method === "thread/start" && !isFrom(145) && typeof message.params.config?.["agents.enabled"] === "boolean") {
+        write({ id: message.id, error: { code: -32600, message: "failed to load configuration: invalid type: boolean \`" + message.params.config["agents.enabled"] + "\`, expected struct AgentRoleToml\\nin \`agents\`\\n" } });
+      } else if (message.method === "thread/start") {
         const threadId = "thread-" + (++threadCounter);
         startedThreads.add(threadId);
         loadedThreads.add(threadId);
+        serversOff.set(threadId, turnedOff(message.params.config));
         keepTools(threadId, toolNames(message.params.dynamicTools));
         if (message.params.ephemeral && scriptPath) ephemeralThreads.add(threadId);
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "bastion_setup")) setupThreads.add(threadId);
@@ -313,11 +343,10 @@ process.stdin.on("data", (chunk) => {
         write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
       }
       if (message.method === "config/read") {
-        const declared = JSON.parse(process.env.OPENBOT_FAKE_MCP_SERVERS || "[]").filter((server) => !server.pluginId);
-        write({ id: message.id, result: { config: { mcp_servers: Object.fromEntries(declared.map((server) => [server.name, { command: "synthetic" }])) } } });
+        write({ id: message.id, result: { config: { mcp_servers: Object.fromEntries(configuredServers().map((server) => [server.name, { command: "synthetic" }])) } } });
       }
       if (message.method === "mcpServerStatus/list" && message.params.threadId) {
-        write({ id: message.id, result: { data: JSON.parse(process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS || "[]"), nextCursor: null } });
+        if (process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS !== "hang") write({ id: message.id, result: { data: threadServers(message.params.threadId), nextCursor: null } });
       } else if (message.method === "mcpServerStatus/list") {
         const servers = JSON.parse(process.env.OPENBOT_FAKE_MCP_SERVERS || "[]");
         const index = Number(message.params.cursor || 0);

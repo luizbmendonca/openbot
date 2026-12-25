@@ -25,7 +25,7 @@
 const fs = require("node:fs");
 
 if (process.argv.includes("--version")) {
-  process.stdout.write("codex-cli 0.144.1\n");
+  process.stdout.write("codex-cli 0.180.0\n");
   process.exit(0);
 }
 

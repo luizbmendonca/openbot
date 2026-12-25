@@ -265,6 +265,8 @@ async function codex(root: string): Promise<MemoryProvider> {
   const scripts: ScriptedTurn[] = [];
   await writeFile(scriptPath, "[]");
   process.env.OPENBOT_FAKE_TURN_SCRIPT = scriptPath;
+  // A Codex that upkeep can ask. One a test chose stays.
+  process.env.OPENBOT_FAKE_CODEX_VERSION ??= "0.180.0";
   // Codex answers a request of upkeep in a turn of an ephemeral thread.
   const isWorkTurn = (text: string) =>
     text.startsWith("Now: ") && /\n<(?:entries|jobs)>\n/.test(text);
@@ -327,19 +329,18 @@ async function codex(root: string): Promise<MemoryProvider> {
       await rename(`${scriptPath}.work.next`, `${scriptPath}.work`);
     },
     workRequests: async () => {
-      const messages = await protocolMessages(logPath);
-      const systems = messages.flatMap(({ method, params }) => {
+      // Upkeep makes one request at a time: a turn belongs to the last thread it started. One it
+      // started and then sent nothing on is no request.
+      let system = "";
+      return (await protocolMessages(logPath)).flatMap(({ method, params }) => {
         const { developerInstructions = "" } = (params ?? {}) as { developerInstructions?: string };
-        return method === "thread/start" && isWork(developerInstructions)
-          ? [developerInstructions]
-          : [];
+        if (method === "thread/start" && isWork(developerInstructions)) {
+          system = developerInstructions;
+        }
+        if (method !== "turn/start" || !isWorkTurn(turnText(params))) return [];
+        const { model = null, effort = null } = params as Partial<WorkRequest>;
+        return [{ model, effort, system, prompt: turnText(params) }];
       });
-      return messages
-        .filter(({ method, params }) => method === "turn/start" && isWorkTurn(turnText(params)))
-        .map(({ params }, index) => {
-          const { model = null, effort = null } = params as Partial<WorkRequest>;
-          return { model, effort, system: systems[index] ?? "", prompt: turnText(params) };
-        });
     },
     answers: async () => {
       const lines = await readFile(`${scriptPath}.answers`, "utf8").catch(() => "");

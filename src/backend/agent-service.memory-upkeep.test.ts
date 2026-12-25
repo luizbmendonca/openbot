@@ -1,7 +1,7 @@
 // @vitest-environment node
 
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryUpkeepView } from "../shared/ipc";
 import type { AgentServiceOptions, MemoryObservation } from "./agent-service";
@@ -13,6 +13,7 @@ import { MEMORY_WORK_CURSOR } from "./memory/consolidator";
 import type { MemoryEvent } from "./memory/events";
 import { MemoryStore, type Registro } from "./memory/registro";
 import { MEMORY_WORK_FILE, MemoryWorkStore } from "./memory/work-store";
+import { UPKEEP_REQUESTS_FOLDER } from "./sealed-request";
 import { protocolMessages, waitFor } from "./testing/agent-service-fakes";
 import { attachHelpers, type Bastion, MemoryBench, runWorkflowStep } from "./testing/memory-bench";
 import { MEMORY_PROVIDERS, type MemoryProvider } from "./testing/memory-providers";
@@ -350,6 +351,70 @@ it("on Codex, runs without the account's apps and Codex's own memory, by every n
   expect(
     [...names, ...Object.keys(provided)].filter((name) => name in (own[0]?.config ?? {})),
   ).toEqual([]);
+});
+
+describe("the sealed request on Codex", () => {
+  const plain = { name: "plain", authStatus: "unsupported", tools: { read: { name: "read" } } };
+  const requestsFolder = () => join(bench.userData, UPKEEP_REQUESTS_FOLDER);
+  const servers = (...list: object[]) => {
+    process.env.OPENBOT_FAKE_MCP_SERVERS = JSON.stringify(list);
+  };
+  const upkeepStarts = async () =>
+    (await protocolMessages(process.env.OPENBOT_FAKE_CODEX_LOG as string)).flatMap(
+      ({ method, params }) => {
+        const start = params as {
+          cwd: string;
+          developerInstructions?: string;
+          config: Record<string, unknown>;
+        };
+        return method === "thread/start" &&
+          start.developerInstructions?.startsWith("BASTION_MEMORY_WORK")
+          ? [start]
+          : [];
+      },
+    );
+
+  it("runs in a new folder of its own, with every server and the sub-agent off", async () => {
+    // What a crash left: gone before anything is asked.
+    await mkdir(join(requestsFolder(), "request-left", ".codex"), { recursive: true });
+    servers(plain, { ...plain, name: "corp.tools" });
+    const provider = await bench.provider("codex");
+    const bastion = await working(provider);
+    const [start] = await upkeepStarts();
+    expect(dirname(start?.cwd ?? "")).toBe(requestsFolder());
+    expect(await readdir(requestsFolder())).toHaveLength(1);
+    expect(await readdir(start?.cwd ?? "")).toEqual([]);
+    expect(start?.config).toMatchObject({
+      "agents.enabled": false,
+      "features.goals": false,
+      mcp_servers: { plain: { enabled: false }, "corp.tools": { enabled: false } },
+    });
+
+    await released(provider);
+    await waitFor(async () => (await notesOf()).length === 1);
+    await waitFor(async () => (await quiet(bastion)).working === null);
+    expect(await readdir(requestsFolder())).toEqual([]);
+  });
+
+  it("sends nothing while Codex says a server is on, and names it nowhere", async () => {
+    process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS = JSON.stringify([
+      { ...plain, name: "secret-server", runtimeStatus: "connected" },
+    ]);
+    const provider = await bench.provider("codex");
+    const bastion = await told(provider);
+    later(5);
+    await waitFor(async () => {
+      await look();
+      return (await upkeepStarts()).length > 0;
+    });
+    await waitFor(async () => (await quiet(bastion)).working === null);
+    await expectNoCall(provider);
+    expect(await notesOf()).toEqual([]);
+    expect(await readdir(requestsFolder())).toEqual([]);
+    expect(JSON.stringify([logged, bastion.errors(), await fileText()])).not.toContain(
+      "secret-server",
+    );
+  });
 });
 
 describe("an agent that is not idle", () => {
