@@ -154,14 +154,16 @@ The exceptions are what was seen with Codex 0.144.1, 0.177.4 and 0.180.0. **They
 Upkeep's requests run in the run's `OpenBot/Shared`. What Bastion does not turn off there is decided mostly by
 your own Codex settings and, when Codex trusts that folder or a Git repository that contains it, also by the
 `.codex` folder in it and the one at the top of that repository. The agent of the run can write in all of
-these. The one sure way is a run without upkeep: any arm but `completo`. That rules it out for upkeep only: a
-settings file at the top of the repository reached the agent's own turns too.
+these. The one sure way is a run without upkeep: any arm but `completo`. That rules it out for upkeep only:
+the text of a file named by a settings file at the top of a trusted repository reached the agent's own turns
+too.
 
 One exception, seen with 0.177.4 and 0.180.0: an MCP server whose name has anything but letters, digits, `-`
 and `_`, such as `corp.tools`, in your `config.toml` or in the `.codex/config.toml` of such a trusted folder.
 Bastion does not turn that one off for upkeep, which then has its tools. Give it another name before the run.
-0.144.1 gives upkeep none of that server's tools. The same happens with every MCP server, in your
-`config.toml` or in that folder's file, on 0.144.1 too, when Codex does not tell Bastion which servers it has.
+0.144.1 gives upkeep none of that server's tools. The same happens with every MCP server in your
+`config.toml`, on 0.144.1 too, when Codex does not tell Bastion which servers it has. By the code, also with
+those in that folder's file (not seen in a run).
 
 Another exception, seen with 0.144.1 only: an agent role whose own file names an MCP server, a model provider
 or an address of its own, a program to run (`notify`) or a file of instructions (`model_instructions_file`),

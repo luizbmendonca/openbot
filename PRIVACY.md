@@ -201,8 +201,8 @@ them too.
   0.144.1 gives the model none of that server's tools; 0.177.4 and 0.180.0 give them. A server with a plain
   name in that file is turned off like your own.
 - **Codex does not tell OpenBot which servers you have**, because it answers with an error or not within
-  ten seconds. OpenBot then sends the request all the same, with none of your MCP servers turned off, those
-  in the settings file of a trusted folder included.
+  ten seconds. OpenBot then sends the request all the same, with none of your MCP servers turned off. By our
+  code that includes those in the settings file of a trusted folder; we have not tested that case.
 - **You have Codex CLI 0.144.1 and an agent role whose own file names an MCP server, a model provider or an
   address of its own, a program to run (`notify`) or a file of instructions (`model_instructions_file`), or
   turns on apps, memories, web search or image generation.** The model can start a sub-agent in that role.
