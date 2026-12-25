@@ -1,5 +1,6 @@
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { RequestError } from "@agentclientprotocol/sdk";
 import type { SessionConfig } from "@github/copilot-sdk";
 import type { AgentModelId } from "../../shared/ipc";
 import type { AgentProvider } from "../agent-client";
@@ -80,7 +81,7 @@ export interface ScriptedTurn {
   hold?: boolean;
   /** The provider's program dies after the calls, with the turn still running. */
   exits?: boolean;
-  /** Claude only: the turn fails with this error after its calls, and its `answer` if it has one. */
+  /** The turn fails with this error after its calls, and its `answer` if it has one. */
   fails?: string;
 }
 
@@ -584,6 +585,14 @@ function copilot(root: string): MemoryProvider {
           }
           if (step.exits) return sdk.exit();
           if (step.hold) return;
+          if (step.fails) {
+            if (step.answer) {
+              const messageId = `answer-${sent.length}`;
+              session.emit(copilotEvent("assistant.message", { messageId, content: step.answer }));
+            }
+            session.emit(copilotEvent("session.error", { message: step.fails }));
+            return;
+          }
           const answer = copilotEvent("assistant.message", {
             messageId: `answer-${sent.length}`,
             content: step.answer ?? DEFAULT_ANSWER,
@@ -723,6 +732,10 @@ function gemini(root: string): MemoryProvider {
     if (step.hold) {
       await context.cancelled;
       return "cancelled";
+    }
+    if (step.fails) {
+      if (step.answer) await context.update(textChunk(step.answer));
+      throw new RequestError(-32603, step.fails);
     }
     await context.update(textChunk(step.answer ?? DEFAULT_ANSWER));
     return "end_turn";

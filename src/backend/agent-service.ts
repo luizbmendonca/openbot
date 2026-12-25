@@ -145,6 +145,7 @@ import type { DeliveryContext, MailboxStore } from "./mailbox-store";
 import { MemoryStore } from "./memory";
 import {
   AgentMemory,
+  type JobMemory,
   MEMORY_HEAD_UNREAD_TEXT,
   MEMORY_SEARCH_UNAVAILABLE_TEXT,
   MEMORY_STANDING_INSTRUCTIONS,
@@ -182,6 +183,7 @@ import {
   isNotebookToolCall,
   NOTEBOOK_TOOL_UNAVAILABLE_TEXT,
 } from "./memory/notebook-tools";
+import type { BuiltJob } from "./memory/process-builder";
 import type { MemoryEventFilter } from "./memory/registro";
 import { composeMidTurnHead, composeTurnHead, isCommandText } from "./memory/turn-head";
 import {
@@ -545,12 +547,15 @@ export interface AgentServiceOptions {
    * instructions say of them.
    * `consolidator`: notes proposed outside the conversation, while the agent is idle, which needs
    * `notebook`. The person switches it on and off in the app: `updateMemoryUpkeep`.
+   * `processes`: a memory of each job of several steps, made from the record by program after the
+   * turns that end, which needs `notebook` too. The app has no switch for it.
    */
   memory?: {
     mode?: "search" | "off";
     notice?: boolean;
     notebook?: boolean;
     consolidator?: boolean;
+    processes?: boolean;
   };
   /**
    * The clock of memory, in epoch milliseconds: the times the record keeps, the clock line of each
@@ -578,14 +583,25 @@ export interface AgentServiceOptions {
   contextCompaction?: false;
   /**
    * Test seam (scripts/memory-port): told of what Bastion puts before a message, each time it
-   * composes it, and of each run of memory upkeep once it ended. What it throws is ignored.
-   * Bastion itself never sets it.
+   * composes it, of each run of memory upkeep once it ended, and of the memories of jobs each time
+   * some were written. What it throws is ignored. Bastion itself never sets it.
    */
   observeMemory?: (event: MemoryObservation) => void;
 }
 
 /** Test seam: see AgentServiceOptions.observeMemory. */
-export type MemoryObservation = MemoryHeadObservation | MemoryUpkeepObservation;
+export type MemoryObservation =
+  | MemoryHeadObservation
+  | MemoryUpkeepObservation
+  | MemoryJobsObservation;
+
+/** The memories of jobs one build wrote: numbers and codes only. */
+export interface MemoryJobsObservation {
+  kind: "jobs";
+  botId: string;
+  /** `id` is negative; `entries` counts the entries of the record that the memory rests on. */
+  jobs: BuiltJob[];
+}
 
 /** A run that was sent, with its cost, its sizes and what became of its operations: no text. */
 export interface MemoryUpkeepObservation extends MemoryUpkeepRun {
@@ -963,6 +979,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       notice: this.#resumeNotice,
       notebook: this.#notebook,
       upkeep,
+      processes: this.#notebook && options.memory?.processes !== false,
+      onJobsBuilt: (botId, jobs) => this.#observeMemory?.({ kind: "jobs", botId, jobs }),
     });
     this.#upkeep = new MemoryUpkeep({
       memory: this.#memory,
@@ -2917,15 +2935,41 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    */
   async runUpkeep(botId: string, options: MemoryUpkeepRunOptions = {}): Promise<MemoryUpkeepRun[]> {
     this.#requireExistingBot(botId);
-    // A turn that has just ended may still be being recorded.
+    await this.#turnsRecorded(botId);
+    return this.#upkeep.run(botId, options);
+  }
+
+  /** For the seams: a turn that has just ended may still be being recorded. */
+  async #turnsRecorded(botId: string): Promise<void> {
     await this.#startsSettled(botId);
     for (const [completion, owner] of this.#turnCompletions) if (owner === botId) await completion;
-    return this.#upkeep.run(botId, options);
   }
 
   /** Test seam: puts past events in an agent's memory record. Returns how many were new. */
   async seedMemory(botId: string, events: readonly MemoryEventInput[]): Promise<number> {
     return this.#memory.seed(this.#requireExistingBot(botId).id, events);
+  }
+
+  /**
+   * Test seam: makes the memories of an agent's jobs from its record as it is now, planted events
+   * included, and settles when they are written: planting events makes none by itself. Returns how
+   * many were made and how many made again; none when they are off. Rejects, with a code, when they
+   * could not be written.
+   */
+  async buildJobMemories(botId: string): Promise<{ built: number; rebuilt: number }> {
+    this.#requireExistingBot(botId);
+    await this.#turnsRecorded(botId);
+    const { built, rebuilt, code } = await this.#memory.buildJobs(botId);
+    if (code !== null) throw new Error(`The memories of jobs were not made (${code}).`);
+    return { built, rebuilt };
+  }
+
+  /**
+   * Test seam: the memories of an agent's jobs, oldest first, with their numbers (negative), bodies
+   * and labels. None when they are off.
+   */
+  async jobMemories(botId: string): Promise<JobMemory[]> {
+    return this.#memory.jobMemories(this.#requireExistingBot(botId).id);
   }
 
   /** Test seam: what an agent's memory record holds, the traces of its lookups included. */

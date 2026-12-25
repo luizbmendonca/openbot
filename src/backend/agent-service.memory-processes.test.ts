@@ -1,0 +1,498 @@
+// @vitest-environment node
+
+import { copyFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  AgentServiceOptions,
+  ExtraTools,
+  MemoryJobsObservation,
+  MemoryObservation,
+} from "./agent-service";
+import type { JobMemory } from "./memory/agent-memory";
+import type { MemoryEventInput } from "./memory/events";
+import { snapshotRegistro } from "./memory/profile";
+import { MemoryStore, registroPath } from "./memory/registro";
+import { waitFor } from "./testing/agent-service-fakes";
+import { breakProcessIndex } from "./testing/damaged-record";
+import { attachHelpers, type Bastion, MemoryBench, runWorkflowStep } from "./testing/memory-bench";
+import {
+  MEMORY_PROVIDERS,
+  type MemoryProvider,
+  type ScriptedTurn,
+} from "./testing/memory-providers";
+
+/**
+ * The memories of jobs in a real AgentService over the four provider fakes: a turn that ends a job
+ * leaves one, and nobody asked for it. What the agent is given of them is tested elsewhere.
+ */
+
+const ZONE = "America/Sao_Paulo";
+const NOW = Date.parse("2027-01-04T12:00:00Z");
+const MINUTE = 60_000;
+const REQUEST = "Monte o relatório semanal de vendas da loja";
+const CORRECTION = "faltou a coluna de variação, e ordene por valor";
+const SALES = { namespace: "scenario", tool: "sales", arguments: { week: "2026-W53" } };
+const SAVE = { namespace: "scenario", tool: "save_report", arguments: { text: "loja A 120" } };
+
+let bench: MemoryBench;
+let now: number;
+let observed: MemoryJobsObservation[];
+let warned: string[];
+
+beforeEach(async () => {
+  now = NOW;
+  observed = [];
+  warned = [];
+  vi.spyOn(console, "warn").mockImplementation((...said) => {
+    warned.push(said.join(" "));
+  });
+  bench = await MemoryBench.open();
+});
+
+afterEach(async () => {
+  await bench.close();
+  vi.restoreAllMocks();
+});
+
+const tool = (name: string) => ({
+  name,
+  description: "A tool of the scenario.",
+  inputSchema: { type: "object" },
+});
+const scenario: ExtraTools = {
+  namespaces: [
+    {
+      type: "namespace",
+      name: "scenario",
+      description: "The scenario's tools.",
+      tools: [tool("sales"), tool("save_report")],
+    },
+  ],
+  handle: ({ tool }) => ({
+    contentItems: [{ type: "inputText", text: tool === "sales" ? "loja A 120" : "ok report.md" }],
+    success: true,
+  }),
+};
+
+const start = (provider: MemoryProvider, more: AgentServiceOptions = {}) =>
+  bench.start(provider, {
+    clock: () => now,
+    timeZone: ZONE,
+    extraTools: scenario,
+    observeMemory: (event: MemoryObservation) => {
+      if (event.kind === "jobs") observed.push(event);
+    },
+    ...more,
+  });
+
+const later = (minutes = 1) => {
+  now += minutes * MINUTE;
+};
+
+async function restarted(bastion: Bastion, more?: AgentServiceOptions): Promise<Bastion> {
+  await bastion.agents.stop();
+  later();
+  return start(bastion.provider, more);
+}
+
+/** Sends a message and waits until its delivery has this status. */
+async function said(
+  bastion: Bastion,
+  text: string,
+  status: string,
+  script: Omit<ScriptedTurn, "when"> = {},
+): Promise<void> {
+  await bastion.provider.script({ when: text, ...script });
+  const sent = await bastion.agents.sendMessage({ botId: "chief", text });
+  const id = sent.deliveries[0]?.id;
+  await waitFor(
+    () =>
+      bastion.agents.listQueue("chief").deliveries.find((item) => item.id === id)?.status ===
+      status,
+  );
+}
+
+/** A turn that does two steps and that the person then stops. */
+async function stopped(bastion: Bastion, text: string): Promise<void> {
+  const answers = (await bastion.provider.answers()).length;
+  await bastion.provider.script({ when: text, calls: [SALES, SAVE], hold: true });
+  await bastion.agents.sendMessage({ botId: "chief", text });
+  await waitFor(async () => (await bastion.provider.answers()).length === answers + 2);
+  await waitFor(() => bastion.agents.listQueue("chief").deliveries.at(-1)?.status === "running");
+  const running = bastion.agents.listQueue("chief").deliveries.at(-1);
+  await bastion.agents.interrupt("chief", running?.turnId as string);
+  await waitFor(
+    () => bastion.agents.listQueue("chief").deliveries.at(-1)?.status === "interrupted",
+  );
+  await bastion.agents.setQueuePaused("chief", false);
+}
+
+/** The memories once they are as `done` says: no test asks for a build unless it says so. */
+async function jobsWhen(
+  bastion: Bastion,
+  done: (jobs: JobMemory[]) => boolean,
+  botId = "chief",
+): Promise<JobMemory[]> {
+  let jobs: JobMemory[] = [];
+  await waitFor(async () => {
+    jobs = await bastion.agents.jobMemories(botId);
+    return done(jobs);
+  });
+  return jobs;
+}
+
+const numbers = (jobs: JobMemory[]) => jobs.map(({ number }) => number);
+
+/** Two past turns that make a job each, and what she said to the first. */
+const PLANTED: MemoryEventInput[] = ["2026-11-02T13:00:00Z", "2026-11-09T13:00:00Z"].flatMap(
+  (day, index) => {
+    const at = Date.parse(day);
+    const turnId = `seed-${index}`;
+    const common = { visibility: "search" as const, turnId };
+    return [
+      { ...common, key: `${turnId}:m`, at, kind: "message", actor: "person", text: REQUEST },
+      ...["sales", "save_report"].flatMap((name, step): MemoryEventInput[] => {
+        const call = { ...common, at: at + (step + 1) * MINUTE, callId: name, tool: name };
+        return [
+          { ...call, key: `${turnId}:${name}:c`, kind: "tool_call", actor: "agent", text: "{}" },
+          { ...call, key: `${turnId}:${name}:r`, kind: "tool_result", actor: "tool", text: "ok" },
+        ];
+      }),
+      {
+        ...common,
+        key: `${turnId}:a`,
+        at: at + 5 * MINUTE,
+        kind: "answer",
+        actor: "agent",
+        text: "Pronto.",
+      },
+    ] satisfies MemoryEventInput[];
+  },
+);
+
+describe.sequential("a memory of each job", () => {
+  describe.each(MEMORY_PROVIDERS)("on %s", (name) => {
+    it("is left by a turn of two steps, holds the correction, and comes from no plain question", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await start(provider);
+      await bastion.agent("chief");
+      await bastion.turn("chief", "Que horas são em Lisboa?", {
+        calls: [SALES],
+        answer: "Meio-dia",
+      });
+      later();
+      await bastion.turn("chief", REQUEST, { calls: [SALES, SAVE], answer: "Está em report.md." });
+      const [made] = await jobsWhen(bastion, (jobs) => jobs.length > 0);
+      expect(made).toMatchObject({ ended: "finished", steps: 2, provider: name, zone: ZONE });
+      expect(made?.request).toBe(REQUEST);
+      expect(made?.body).toContain("Asked by the person.\nHow it ended: the agent finished");
+      expect(made?.body).toMatch(
+        /1\. scenario\.sales \{"week":"2026-W53"\} -> done: "loja A 120" \(#\d+, #\d+\)\n/,
+      );
+      expect(made?.body).toContain('"Está em report.md."\nThe person said nothing after it.');
+
+      later(15);
+      await bastion.turn("chief", CORRECTION, { calls: [SAVE], answer: "Corrigi." });
+      const jobs = await jobsWhen(bastion, ([job]) => job?.body.includes("Corrigi.") === true);
+      expect(numbers(jobs)).toEqual([made?.number]);
+      expect(jobs[0]?.number).toBeLessThan(0);
+      expect(jobs[0]?.body).toMatch(
+        new RegExp(`- 2027-01-04 09:16 Mon \\(#\\d+\\): "${CORRECTION}" You then did 1 step: `),
+      );
+      expect(jobs[0]?.lastSaid).toBeGreaterThan(jobs[0]?.id ?? 0);
+      // What was told of it: codes and numbers.
+      expect(observed.map(({ kind, botId }) => [kind, botId])).toEqual([
+        ["jobs", "chief"],
+        ["jobs", "chief"],
+      ]);
+      expect(observed.flatMap(({ jobs }) => jobs)).toEqual([
+        {
+          id: made?.number,
+          rebuilt: false,
+          steps: 2,
+          ended: "finished",
+          chars: made?.body.length,
+          entries: made?.sources.length,
+        },
+        {
+          id: made?.number,
+          rebuilt: true,
+          steps: 2,
+          ended: "finished",
+          chars: jobs[0]?.body.length,
+          entries: jobs[0]?.sources.length,
+        },
+      ]);
+      expect(warned).toEqual([]);
+    });
+
+    it("says how the turn ended when it failed", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await start(provider);
+      await bastion.agent("chief");
+      await said(bastion, REQUEST, "failed", {
+        calls: [SALES, SAVE],
+        answer: "Vejo que",
+        fails: "Overloaded",
+      });
+      const [job] = await jobsWhen(bastion, (jobs) => jobs.length > 0);
+      expect(job).toMatchObject({ ended: "failed", steps: 2 });
+      expect(job?.body).toContain("How it ended: NOT FINISHED: the turn failed.\n");
+    });
+
+    it("says so when the provider died", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await start(provider);
+      await bastion.agent("chief");
+      await said(bastion, REQUEST, "interrupted", { calls: [SALES, SAVE], exits: true });
+      const [job] = await jobsWhen(bastion, (jobs) => jobs.length > 0);
+      expect(job?.ended).not.toBe("finished");
+      expect(job?.body).toContain("How it ended: NOT FINISHED: ");
+    });
+
+    it.each(["stop", "restart", "switch", "compaction"] as const)(
+      "is one, with the same number, when the person only says to go on after a %s",
+      async (interruption) => {
+        const provider = await bench.provider(name);
+        const other = await bench.provider(name === "claude" ? "codex" : "claude");
+        const both = { providers: { ...provider.options.providers, ...other.options.providers } };
+        let bastion = await start(provider, both);
+        await bastion.agent("chief");
+        await stopped(bastion, REQUEST);
+        const [before] = await jobsWhen(bastion, (jobs) => jobs.length > 0);
+        expect(before?.ended).not.toBe("finished");
+        expect(before?.body).toContain("How it ended: NOT FINISHED: ");
+        if (interruption === "restart") bastion = await restarted(bastion, both);
+        const goesTo = interruption === "switch" ? other : provider;
+        if (interruption === "switch") {
+          await bastion.agents.updateBot({ botId: "chief", model: other.model });
+        }
+        later();
+        await bastion.turn(
+          "chief",
+          "continue",
+          {
+            calls: [...(interruption === "compaction" ? provider.compaction("c-1") : []), SAVE],
+            answer: "Agora sim.",
+          },
+          goesTo,
+        );
+        const jobs = await jobsWhen(bastion, ([job]) => job?.steps === 3);
+        expect(numbers(jobs)).toEqual([before?.number]);
+        expect(jobs[0]).toMatchObject({ ended: "finished", request: REQUEST });
+        expect(jobs[0]?.body).toContain("- The person (#");
+      },
+    );
+  });
+
+  it("is of the job alone when Bastion closes in the middle of it, and is made by the next turn", async () => {
+    const provider = await bench.provider("claude");
+    let bastion = await start(provider);
+    await bastion.agent("chief");
+    await provider.script({ when: REQUEST, calls: [SALES, SAVE], hold: true });
+    await bastion.agents.sendMessage({ botId: "chief", text: REQUEST });
+    await waitFor(async () => (await provider.answers()).length === 2);
+    expect(await bastion.agents.jobMemories("chief")).toEqual([]);
+    bastion = await restarted(bastion);
+    await bastion.turn("chief", "Bom dia");
+    const [job] = await jobsWhen(bastion, (jobs) => jobs.length > 0);
+    expect(job).toMatchObject({ steps: 2, request: REQUEST });
+    expect(job?.body).toContain("NOT FINISHED");
+  });
+
+  it("is kept by an agent and by a standalone thread, each its own, and by nobody else", async () => {
+    const provider = await bench.provider("codex");
+    const bastion = await bench.start(
+      provider,
+      { clock: () => now, timeZone: ZONE, extraTools: scenario },
+      attachHelpers,
+    );
+    await bastion.agent("chief");
+    await bastion.agent("sales");
+    const thread = await bastion.thread();
+    await bastion.turn("chief", REQUEST, { calls: [SALES, SAVE] });
+    await bastion.turn("sales", "Só da Vendas", { calls: [SALES, SAVE] });
+    await bastion.turn(thread, "Só da conversa", { calls: [SALES, SAVE] });
+    await runWorkflowStep(bastion, "chief", "Resume the survey");
+    for (const [botId, request] of [
+      ["chief", REQUEST],
+      ["sales", "Só da Vendas"],
+      [thread, "Só da conversa"],
+    ] as const) {
+      const jobs = await jobsWhen(bastion, (found) => found.length > 0, botId);
+      expect(jobs.map((job) => job.request)).toEqual([request]);
+    }
+  });
+
+  it("is made of no job from before it was switched on, and of the first one after", async () => {
+    const provider = await bench.provider("claude");
+    let bastion = await start(provider, { memory: { processes: false } });
+    await bastion.agent("chief");
+    await bastion.turn("chief", REQUEST, { calls: [SALES, SAVE] });
+    // A record as phase 02 left it: with no word of jobs in it.
+    bastion = await restarted(bastion);
+    await bastion.turn("chief", "Bom dia");
+    expect(await bastion.agents.buildJobMemories("chief")).toEqual({ built: 0, rebuilt: 0 });
+    expect(await bastion.agents.jobMemories("chief")).toEqual([]);
+    await bastion.turn("chief", "Outro relatório", { calls: [SALES, SAVE] });
+    const jobs = await jobsWhen(bastion, (found) => found.length > 0);
+    expect(jobs.map(({ request }) => request)).toEqual(["Outro relatório"]);
+  });
+
+  it("is made of planted history only when the seam asks, with its dates", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await start(provider);
+    await bastion.agent("chief");
+    await bastion.agents.seedMemory("chief", PLANTED);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await bastion.agents.jobMemories("chief")).toEqual([]);
+    expect(await bastion.agents.buildJobMemories("chief")).toEqual({ built: 2, rebuilt: 0 });
+    const jobs = await bastion.agents.jobMemories("chief");
+    expect(jobs.map(({ origin, startedAt }) => [origin, startedAt])).toEqual([
+      ["seed", Date.parse("2026-11-02T13:00:00Z")],
+      ["seed", Date.parse("2026-11-09T13:00:00Z")],
+    ]);
+    expect(jobs[0]?.body).toContain("When: 2026-11-02 10:00 Mon to 10:05 (America/Sao_Paulo)");
+    expect(await bastion.agents.buildJobMemories("chief")).toEqual({ built: 0, rebuilt: 0 });
+  });
+
+  it.each([{ processes: false }, { notebook: false }, { mode: "off" as const }])(
+    "is not made with %j: no table of theirs is read or written",
+    async (memory) => {
+      const provider = await bench.provider("claude");
+      const bastion = await start(provider, { memory });
+      await bastion.agent("chief");
+      const open = MemoryStore.prototype.registro;
+      const used: string[] = [];
+      vi.spyOn(MemoryStore.prototype, "registro").mockImplementation(async function (
+        this: MemoryStore,
+        botId,
+      ) {
+        const registro = await open.call(this, botId);
+        return new Proxy(registro, {
+          get: (target, key) => {
+            if (/process|eventParts|changeLabels/i.test(String(key))) used.push(String(key));
+            const value = Reflect.get(target, key);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      });
+      await bastion.turn("chief", REQUEST, { calls: [SALES, SAVE] });
+      await bastion.turn("chief", CORRECTION, { calls: [SAVE] });
+      expect(await bastion.agents.buildJobMemories("chief")).toEqual({ built: 0, rebuilt: 0 });
+      expect(await bastion.agents.jobMemories("chief")).toEqual([]);
+      expect(observed).toEqual([]);
+      expect(used).toEqual([]);
+      await bastion.agents.stop();
+      vi.mocked(MemoryStore.prototype.registro).mockRestore();
+      const store = new MemoryStore(bench.userData);
+      const registro = await store.registro("chief");
+      expect(await registro.processState()).toMatchObject({ state: null });
+      expect(await registro.processHeads()).toEqual([]);
+      await store.close();
+    },
+  );
+
+  it("is not made while its index is damaged, says so once without a word of it, and is made later", async () => {
+    const provider = await bench.provider("claude");
+    let bastion = await start(provider);
+    await bastion.agent("chief");
+    await bastion.turn("chief", "Primeiro relatório", { calls: [SALES, SAVE] });
+    const [first] = await jobsWhen(bastion, (jobs) => jobs.length > 0);
+    await bastion.agents.stop();
+    const path = registroPath(bench.userData, "chief");
+    const whole = join(bench.root, "whole.sqlite");
+    await copyFile(path, whole);
+    breakProcessIndex(path);
+    bastion = await start(provider);
+    await bastion.turn("chief", REQUEST, { calls: [SALES, SAVE], answer: "Está em report.md." });
+    await waitFor(() => warned.length > 0);
+    await bastion.turn("chief", CORRECTION, { calls: [SAVE] });
+    await expect(bastion.agents.buildJobMemories("chief")).rejects.toThrow(
+      "The memories of jobs were not made (corrupt).",
+    );
+    expect(warned).toEqual(["Job memory not made (corrupt)."]);
+    expect(await bastion.agents.jobMemories("chief")).toEqual([first]);
+    expect(bastion.errors()).toEqual([]);
+    // The conversation is whole.
+    expect((await bastion.agents.memoryEvents("chief")).map(({ text }) => text)).toEqual(
+      expect.arrayContaining([REQUEST, "Está em report.md.", CORRECTION]),
+    );
+  });
+
+  it("is made by the next turn when a write failed", async () => {
+    const provider = await bench.provider("codex");
+    const bastion = await start(provider);
+    await bastion.agent("chief");
+    const open = MemoryStore.prototype.registro;
+    let failing = true;
+    vi.spyOn(MemoryStore.prototype, "registro").mockImplementation(async function (
+      this: MemoryStore,
+      botId,
+    ) {
+      const registro = await open.call(this, botId);
+      return new Proxy(registro, {
+        get: (target, key) => {
+          if (key === "writeProcesses" && failing) {
+            return () => Promise.reject(new Error(`disk full: ${REQUEST}`));
+          }
+          const value = Reflect.get(target, key);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    });
+    await bastion.turn("chief", REQUEST, { calls: [SALES, SAVE] });
+    await waitFor(() => warned.length > 0);
+    expect(warned).toEqual(["Job memory not made (internal)."]);
+    expect(await bastion.agents.jobMemories("chief")).toEqual([]);
+    failing = false;
+    await bastion.turn("chief", "obrigada");
+    const [job] = await jobsWhen(bastion, (jobs) => jobs.length > 0);
+    expect(job?.body).toContain('"obrigada"');
+    expect(bastion.errors()).toEqual([]);
+  });
+
+  it("goes with a backup and comes back with it, and leaves with its agent", async () => {
+    const provider = await bench.provider("codex");
+    let bastion = await start(provider);
+    await bastion.agent("chief");
+    await bastion.agent("sales");
+    await bastion.turn("chief", REQUEST, { calls: [SALES, SAVE] });
+    await bastion.turn("sales", "Só da Vendas", { calls: [SALES, SAVE] });
+    const kept = await jobsWhen(bastion, (jobs) => jobs.length > 0);
+    const others = await jobsWhen(bastion, (jobs) => jobs.length > 0, "sales");
+    // The copy a backup of the profile makes, while the agents go on.
+    const path = registroPath(bench.userData, "chief");
+    const backup = join(bench.root, "backup", "registro.sqlite");
+    await snapshotRegistro(path, backup);
+    await bastion.turn("chief", "Depois da cópia", { calls: [SALES, SAVE] });
+    await jobsWhen(bastion, (jobs) => jobs.length === 2);
+    await bastion.agents.stop();
+    for (const suffix of ["", "-wal", "-shm"]) await rm(`${path}${suffix}`, { force: true });
+    await copyFile(backup, path);
+    bastion = await start(provider);
+    expect(await bastion.agents.jobMemories("chief")).toEqual(kept);
+    // It goes on from where the copy was made.
+    await bastion.turn("chief", "obrigada");
+    const [job] = await jobsWhen(bastion, ([first]) => first?.body.includes("obrigada") === true);
+    expect(job?.number).toBe(kept[0]?.number);
+
+    await bastion.agents.deleteBot("chief");
+    await expect(bastion.agents.jobMemories("chief")).rejects.toThrow();
+    await bastion.agent("chief");
+    expect(await bastion.agents.jobMemories("chief")).toEqual([]);
+    expect(await bastion.agents.jobMemories("sales")).toEqual(others);
+  });
+
+  it("is written when Bastion closes right after the turn", async () => {
+    const provider = await bench.provider("codex");
+    let bastion = await start(provider);
+    await bastion.agent("chief");
+    await bastion.turn("chief", REQUEST, { calls: [SALES, SAVE] });
+    bastion = await restarted(bastion);
+    expect((await bastion.agents.jobMemories("chief")).map(({ request }) => request)).toEqual([
+      REQUEST,
+    ]);
+  });
+});

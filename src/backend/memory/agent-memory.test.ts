@@ -119,6 +119,11 @@ function withAppend(
     changeNotes: (decide) => registro.changeNotes(decide),
     lastEventId: () => registro.lastEventId(),
     notebookProblem: () => registro.notebookProblem(),
+    eventParts: (...args) => registro.eventParts(...args),
+    startProcesses: (first) => registro.startProcesses(first),
+    processHeads: () => registro.processHeads(),
+    processes: (ids) => registro.processes(ids),
+    writeProcesses: (write) => registro.writeProcesses(write),
   };
 }
 
@@ -4108,5 +4113,298 @@ describe("MemoryUpkeep", () => {
     } finally {
       await upkeep.stop();
     }
+  });
+});
+
+describe("AgentMemory memories of jobs", () => {
+  type Method = "startProcesses" | "eventsAfter" | "eventParts" | "processes" | "writeProcesses";
+  let calls: string[];
+  /** What comes before a call to the record: it may wait, or reject. */
+  let before: (method: Method, count: number) => Promise<void> | void;
+  let told: string[];
+  let jobs: AgentMemory;
+
+  beforeEach(() => {
+    calls = [];
+    told = [];
+    before = () => undefined;
+    const watched = new Set<PropertyKey>([
+      "startProcesses",
+      "eventsAfter",
+      "eventParts",
+      "processes",
+      "writeProcesses",
+    ]);
+    // One for each open record, as the store itself gives: a new one would be opened again.
+    const given = new WeakMap<Registro, Registro>();
+    const watchedOver = (registro: Registro) => {
+      const known = given.get(registro);
+      if (known) return known;
+      const proxy = new Proxy(registro, {
+        get: (target, key) => {
+          const value = Reflect.get(target, key);
+          if (typeof value !== "function") return value;
+          if (!watched.has(key)) return value.bind(target);
+          return async (...args: unknown[]) => {
+            calls.push(String(key));
+            await before(key as Method, calls.filter((call) => call === key).length);
+            return value.apply(target, args);
+          };
+        },
+      });
+      given.set(registro, proxy);
+      return proxy;
+    };
+    jobs = memoryOver(
+      {
+        registro: async (botId) => watchedOver(await store.registro(botId)),
+        delete: (botId, request) => store.delete(botId, request),
+        close: () => store.close(),
+      },
+      {
+        notebook: true,
+        processes: true,
+        now: () => clock,
+        onJobsBuilt: (botId, built) =>
+          told.push(...built.map(({ id, rebuilt }) => `${botId} ${id}${rebuilt ? " again" : ""}`)),
+      },
+    );
+  });
+  afterEach(() => jobs.close());
+
+  const said = (id: string, text: string, botId = "chief") => {
+    clock += MINUTE;
+    jobs.message(delivery({ id, text, recipientBotId: botId }));
+  };
+  const worked = (id: string, steps: number, botId = "chief") => {
+    for (let step = 0; step < steps; step += 1) {
+      const made = call({ turnId: `turn-${id}`, callId: `call-${step}` });
+      jobs.toolCalled(botId, made);
+      jobs.toolAnswered(botId, made, {
+        contentItems: [{ type: "inputText", text: "ok" }],
+        success: true,
+      });
+    }
+  };
+  const ended = (id: string, botId = "chief") => {
+    jobs.answer(botId, `turn-${id}`, answer({ id: `answer-${id}`, text: `fim de ${id}` }));
+    jobs.headSettled(botId, id, `turn-${id}`, "completed");
+  };
+  const turn = (id: string, text: string, steps = 2, botId = "chief") => {
+    said(id, text, botId);
+    worked(id, steps, botId);
+    ended(id, botId);
+  };
+  const bodies = async (botId = "chief") => (await jobs.jobMemories(botId)).map(({ body }) => body);
+  const count = (method: Method) => calls.filter((made) => made === method).length;
+  const logged = () => vi.mocked(console.warn).mock.calls.map((line) => line.join(" "));
+  const HEAD: TurnHeadRequest = { lastTurn: null, waiting: 0, session: "thread-1" };
+
+  it("does not keep the next head waiting while a build goes on", async () => {
+    // A record of 3,000 entries, each read of which takes 30 ms: the build takes far longer.
+    said("d-0", "Um trabalho longo");
+    worked("d-0", 1_500);
+    await jobs.settled();
+    let slow = true;
+    before = (method) =>
+      slow && method === "eventsAfter"
+        ? new Promise((resolve) => setTimeout(resolve, 30))
+        : undefined;
+    let built = false;
+    ended("d-0");
+    void jobs.buildJobs("chief").then(() => {
+      built = true;
+    });
+    await vi.waitFor(() => expect(count("eventsAfter")).toBeGreaterThan(1));
+    const from = performance.now();
+    const head = await jobs.turnHead("chief", HEAD);
+    const took = performance.now() - from;
+    expect(built).toBe(false);
+    // One step of the build at most stood before it.
+    expect(took).toBeLessThan(200);
+    expect(head === null || head.notebook === null).toBe(true);
+    slow = false;
+    expect((await jobs.jobMemories("chief")).map(({ steps }) => steps)).toEqual([1_500]);
+  });
+
+  it("builds once for what is asked before a build begins, and once more for all asked during it", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    before = (method, made) => (method === "processes" && made === 1 ? held : undefined);
+    turn("d-1", "Monte o relatório");
+    await vi.waitFor(() => expect(count("processes")).toBe(1));
+    // One as the record opened, and one for the build.
+    expect(count("startProcesses")).toBe(2);
+    const asked = [jobs.buildJobs("chief"), jobs.buildJobs("chief"), jobs.buildJobs("chief")];
+    turn("d-2", "obrigada", 0);
+    release();
+    expect(await Promise.all(asked)).toEqual(
+      asked.map(() => ({ built: 0, rebuilt: 1, code: null })),
+    );
+    await jobs.settled();
+    expect(count("startProcesses")).toBe(3);
+    expect(told).toEqual(["chief -1", "chief -1 again"]);
+  });
+
+  it("does not build a turn that began while a build waited, until that turn ends", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // The second time: the first is the opening of the record.
+    before = (method, made) => (method === "startProcesses" && made === 2 ? held : undefined);
+    turn("d-1", "Primeiro");
+    await vi.waitFor(() => expect(count("startProcesses")).toBe(2));
+    said("d-2", "Segundo");
+    worked("d-2", 2);
+    const second = jobs.buildJobs("chief");
+    release();
+    await second;
+    expect(told).toEqual(["chief -1"]);
+    expect((await bodies())[0]).toContain("The person said nothing after it.");
+    ended("d-2");
+    expect(await bodies()).toHaveLength(2);
+    expect(told).toEqual(["chief -1", "chief -1 again", "chief -7"]);
+  });
+
+  it("takes up a message whose turn the provider refused with the next build", async () => {
+    turn("d-1", "Primeiro");
+    await jobs.buildJobs("chief");
+    said("d-2", "e agora?");
+    jobs.headDropped("chief", "d-2");
+    await jobs.buildJobs("chief");
+    expect((await bodies())[0]).toContain('"e agora?"');
+  });
+
+  it("says once per episode that it failed, with a code and no text, and is made afterwards", async () => {
+    let error: Error | null = new MemoryUnavailableError("io");
+    before = (method) => {
+      if (method === "writeProcesses" && error) throw error;
+    };
+    turn("d-1", "Relatório sigiloso");
+    expect(await jobs.buildJobs("chief")).toEqual({ built: 0, rebuilt: 0, code: "io" });
+    error = new Error("Relatório sigiloso /home/ana");
+    expect(await jobs.buildJobs("chief")).toEqual({ built: 0, rebuilt: 0, code: "internal" });
+    expect(logged()).toEqual(["Job memory not made (io)."]);
+    expect(await bodies()).toEqual([]);
+    error = null;
+    expect(await jobs.buildJobs("chief")).toEqual({ built: 1, rebuilt: 0, code: null });
+    error = new Error("Relatório sigiloso");
+    turn("d-2", "faltou uma coluna", 1);
+    await jobs.buildJobs("chief");
+    expect(logged()).toEqual(["Job memory not made (io).", "Job memory not made (internal)."]);
+    expect(warned).toEqual([]);
+  });
+
+  it("keeps recording when the state cannot be set as the record opens", async () => {
+    before = (method, made) => {
+      if (method === "startProcesses" && made <= 1) throw new MemoryUnavailableError("io");
+    };
+    turn("d-1", "Primeiro");
+    // The build sets it: what was said until then makes no memory.
+    expect(await jobs.buildJobs("chief")).toMatchObject({ built: 0, code: null });
+    turn("d-2", "Segundo");
+    await jobs.buildJobs("chief");
+    expect(told).toEqual(["chief -7"]);
+    expect(warned).toEqual([]);
+  });
+
+  it("stops without a word when its agent is forgotten, and leaves nothing for the next", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    before = (method, made) => (method === "eventParts" && made === 1 ? held : undefined);
+    turn("d-1", "Do agente que sai");
+    await vi.waitFor(() => expect(count("eventParts")).toBe(1));
+    const asked = jobs.buildJobs("chief");
+    const forgotten = jobs.forget("chief");
+    release();
+    expect(await forgotten).toBe(true);
+    expect(await asked).toEqual({ built: 0, rebuilt: 0, code: "gone" });
+    expect(count("writeProcesses")).toBe(0);
+    expect(told).toEqual([]);
+    expect(logged()).toEqual([]);
+    turn("d-1", "Do agente que chega");
+    expect((await bodies()).map((body) => body.includes("Do agente que chega"))).toEqual([true]);
+  });
+
+  it("goes on when the removal of the record is refused", async () => {
+    turn("d-1", "Primeiro");
+    await jobs.buildJobs("chief");
+    vi.spyOn(store, "delete").mockRejectedValueOnce(new MemoryUnavailableError("io"));
+    turn("d-2", "faltou uma coluna", 1);
+    expect(await jobs.forget("chief")).toBe(false);
+    await jobs.buildJobs("chief");
+    expect((await bodies())[0]).toContain('"faltou uma coluna"');
+  });
+
+  it("is over before the records close", async () => {
+    before = () => new Promise((resolve) => setTimeout(resolve, 5));
+    turn("d-1", "Primeiro");
+    await jobs.close();
+    const made = calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(calls).toHaveLength(made);
+    expect(await (await store.registro("chief")).processHeads()).toHaveLength(1);
+  });
+
+  it("does not hold a stop for long when a build is stuck", async () => {
+    const stuck = memoryOver(
+      {
+        registro: async (botId) =>
+          new Proxy(await store.registro(botId), {
+            get: (target, key) => {
+              if (key === "processes") return () => new Promise(() => undefined);
+              const value = Reflect.get(target, key);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          }),
+        delete: (botId) => store.delete(botId),
+        close: () => store.close(),
+      },
+      { notebook: true, processes: true, settleWaitMs: 50 },
+    );
+    jobs = stuck;
+    turn("d-1", "Primeiro");
+    const from = performance.now();
+    await stuck.close();
+    expect(performance.now() - from).toBeLessThan(1_000);
+  });
+
+  it("is each agent's own, and nobody's when there is no such agent", async () => {
+    turn("d-1", "Do chefe");
+    turn("d-2", "Do batedor", 2, "scout");
+    expect((await bodies())[0]).toContain('"Do chefe"');
+    expect(await bodies("scout")).toHaveLength(1);
+    expect((await bodies("scout"))[0]).toContain('"Do batedor"');
+    expect(await jobs.buildJobs("nobody")).toEqual({ built: 0, rebuilt: 0, code: null });
+    expect(await jobs.jobMemories("nobody")).toEqual([]);
+    expect(await exists(registroPath(root, "nobody"))).toBe(false);
+  });
+
+  it("needs the notebook, and is off unless it is asked for", async () => {
+    for (const options of [{ notebook: true }, { notebook: false, processes: true }]) {
+      jobs = memoryOver(store, options);
+      turn("d-1", "Primeiro");
+      expect(await jobs.buildJobs("chief")).toEqual({ built: 0, rebuilt: 0, code: null });
+      expect(await jobs.jobMemories("chief")).toEqual([]);
+      expect(await (await store.registro("chief")).processState()).toMatchObject({ state: null });
+    }
+  });
+
+  it("is made though whoever watches throws", async () => {
+    jobs = memoryOver(store, {
+      notebook: true,
+      processes: true,
+      onJobsBuilt: () => {
+        throw new Error("no");
+      },
+    });
+    turn("d-1", "Primeiro");
+    expect(await bodies()).toHaveLength(1);
+    expect(logged()).toEqual([]);
   });
 });

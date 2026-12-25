@@ -1,0 +1,667 @@
+// @vitest-environment node
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { MemoryEventInput } from "./events";
+import { PROCESS_TEXT_CHARS } from "./process-body";
+import {
+  type BuiltJob,
+  buildProcesses,
+  firstProcessState,
+  PROCESS_REREAD,
+  type ProcessBuildPass,
+  type ProcessBuildRegistro,
+} from "./process-builder";
+import { PROCESS_AFTER_MS } from "./process-jobs";
+import type { ProcessRow } from "./process-types";
+import { MemoryStore, type Registro } from "./registro";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const MONDAY = Date.parse("2027-01-04T12:00:00Z");
+const ZONE = "America/Sao_Paulo";
+
+let root: string;
+let store: MemoryStore;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "openbot-process-builder-"));
+  store = new MemoryStore(root);
+});
+afterEach(async () => {
+  await store.close();
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+});
+
+/** What is said and done, as the service records it: each message begins a turn. */
+class Talk {
+  at = MONDAY;
+  events: MemoryEventInput[] = [];
+  #count = 0;
+  turn = "t0";
+
+  add(event: Partial<MemoryEventInput>): MemoryEventInput {
+    this.#count += 1;
+    this.at += 20_000;
+    const whole: MemoryEventInput = {
+      key: `e:${this.#count}`,
+      at: this.at,
+      kind: "message",
+      actor: "person",
+      visibility: "search",
+      provider: "codex",
+      text: "",
+      ...event,
+    };
+    this.events.push(whole);
+    return whole;
+  }
+  say(text: string, more: Partial<MemoryEventInput> = {}): string {
+    this.turn = `t${this.#count + 1}`;
+    return this.add({ key: `msg:${this.#count + 1}`, text, ...more }).key;
+  }
+  call(text = '{"a":1}', turnId = this.turn): string {
+    const callId = `c${this.#count + 1}`;
+    this.add({ kind: "tool_call", actor: "agent", tool: "scenario.x", turnId, callId, text });
+    return callId;
+  }
+  result(callId: string, text = "ok", turnId = this.turn): void {
+    this.add({ kind: "tool_result", actor: "tool", tool: "scenario.x", turnId, callId, text });
+  }
+  work(steps = 2): void {
+    for (let step = 0; step < steps; step += 1) {
+      const id = this.call(`{"step":${step}}`);
+      this.result(id, `result ${step}`);
+    }
+  }
+  answer(text = "Pronto.", meta: MemoryEventInput["meta"] = {}): void {
+    this.add({ kind: "answer", actor: "agent", turnId: this.turn, text, meta });
+  }
+  job(text: string, steps = 2): string {
+    const key = this.say(text);
+    this.work(steps);
+    this.answer(`${text}: feito.`);
+    return key;
+  }
+  /** What was added since the last time. */
+  take(): MemoryEventInput[] {
+    return this.events.splice(0);
+  }
+}
+
+interface Way {
+  now?: number;
+  underWay?: string | null;
+  zone?: string;
+  registro?: Partial<ProcessBuildRegistro>;
+}
+
+/** An agent's record and its passes. */
+class Record {
+  now = MONDAY;
+  constructor(readonly registro: Registro) {}
+
+  static async open(name: string): Promise<Record> {
+    const record = new Record(await store.registro(name));
+    await record.registro.startProcesses(firstProcessState);
+    return record;
+  }
+  async write(events: MemoryEventInput[]): Promise<void> {
+    for (let from = 0; from < events.length; from += 500) {
+      await this.registro.appendMany(events.slice(from, from + 500));
+    }
+    this.now = events.at(-1)?.at ?? this.now;
+  }
+  build({
+    now = this.now,
+    underWay = null,
+    zone = ZONE,
+    registro,
+  }: Way = {}): Promise<BuiltJob[] | null> {
+    const own = this.registro;
+    const pass: ProcessBuildPass = {
+      registro: {
+        eventsAfter: (query) => own.eventsAfter(query),
+        eventParts: (...args) => own.eventParts(...args),
+        processes: (ids) => own.processes(ids),
+        writeProcesses: (write) => own.writeProcesses(write),
+        ...registro,
+      },
+      start: async () => ({ ...(await own.startProcesses(firstProcessState)), underWay }),
+      now: () => now,
+      timeZone: zone,
+    };
+    return buildProcesses(pass);
+  }
+  async state(): Promise<{ read: number; open: number }> {
+    return JSON.parse((await this.registro.processState()).state ?? "null");
+  }
+  /** Every memory without the time it was built. */
+  async jobs(): Promise<Array<Omit<ProcessRow, "builtAt">>> {
+    const ids = (await this.registro.processHeads()).map(({ id }) => id).reverse();
+    const rows: ProcessRow[] = [];
+    for (let from = 0; from < ids.length; from += 10) {
+      rows.push(...(await this.registro.processes(ids.slice(from, from + 10))));
+    }
+    return rows.map(({ builtAt: _, ...row }) => row);
+  }
+  async body(index = 0): Promise<string> {
+    return (await this.jobs())[index]?.body ?? "";
+  }
+}
+
+/** The memories of the same turns, built in one pass and built after each of them. */
+async function bothWays(turns: MemoryEventInput[][]) {
+  const [one, several] = [await Record.open("one"), await Record.open("several")];
+  for (const turn of turns) {
+    await one.write(turn);
+    await several.write(turn);
+    await several.build();
+  }
+  await one.build();
+  return { one, several };
+}
+
+describe("a pass", () => {
+  it("makes the memory of a job, and puts what she says next in the same one", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.job("Monte o relatório semanal");
+    await record.write(talk.take());
+    expect(await record.build()).toEqual([
+      {
+        id: -1,
+        rebuilt: false,
+        steps: 2,
+        ended: "finished",
+        chars: expect.any(Number),
+        entries: 6,
+      },
+    ]);
+    expect(await record.body()).toContain("The person said nothing after it.");
+    talk.say("faltou a coluna de variação");
+    talk.work(1);
+    talk.answer("Corrigi.");
+    await record.write(talk.take());
+    expect(await record.build()).toMatchObject([{ id: -1, rebuilt: true, entries: 10 }]);
+    expect(await record.jobs()).toHaveLength(1);
+    expect(await record.body()).toContain('"faltou a coluna de variação" You then did 1 step');
+    // Nothing new: nothing is written, not even the state.
+    let writes = 0;
+    const writeProcesses: Registro["writeProcesses"] = (write) => {
+      writes += 1;
+      return record.registro.writeProcesses(write);
+    };
+    expect(await record.build({ registro: { writeProcesses } })).toEqual([]);
+    expect(writes).toBe(0);
+  });
+
+  it("makes nothing of what was there before, nor of what is imported", async () => {
+    const [talk, record] = [new Talk(), new Record(await store.registro("a"))];
+    talk.job("Antes");
+    await record.write(talk.take());
+    // No state was ever set: the pass sets one, and there is no backlog.
+    expect(await record.build()).toEqual([]);
+    talk.job("Importado");
+    await record.write(talk.take().map((event) => ({ ...event, origin: "import" as const })));
+    expect(await record.build()).toEqual([]);
+    talk.job("Depois");
+    await record.write(talk.take());
+    expect(await record.build()).toMatchObject([{ id: -13, rebuilt: false }]);
+  });
+
+  it("begins again at the last entry when its state cannot be read", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.job("Antes");
+    await record.write(talk.take());
+    for (const broken of ["{", "null", '{"read":-1,"open":4}', '{"read":5,"open":2}', '"x"']) {
+      await record.registro.setMeta("processes.state", broken);
+      expect(await record.build()).toEqual([]);
+      expect(await record.state()).toEqual({ read: 6, open: 7 });
+    }
+  });
+
+  it("keeps the zone a body was first written in", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.job("Monte o relatório");
+    await record.write(talk.take());
+    await record.build();
+    talk.say("obrigada");
+    await record.write(talk.take());
+    expect(await record.build({ zone: "Asia/Tokyo" })).toMatchObject([{ rebuilt: true }]);
+    const [job] = await record.jobs();
+    expect(job).toMatchObject({ zone: ZONE });
+    expect(job?.body).toContain(`2027-01-04 09:00 Mon to 09:02 (${ZONE})`);
+    talk.job("Outro");
+    await record.write(talk.take());
+    await record.build({ zone: "Asia/Tokyo" });
+    expect((await record.jobs()).map(({ zone }) => zone)).toEqual([ZONE, "Asia/Tokyo"]);
+  });
+
+  it("leaves everything as it was when a read or the write fails, and is made by the next", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.job("Monte o relatório");
+    await record.write(talk.take());
+    const before = await record.state();
+    const fails = () => Promise.reject(new Error("no"));
+    for (const call of ["eventsAfter", "eventParts", "processes", "writeProcesses"] as const) {
+      await expect(record.build({ registro: { [call]: fails } })).rejects.toThrow("no");
+      expect(await record.jobs()).toEqual([]);
+      expect(await record.state()).toEqual(before);
+    }
+    expect(await record.build()).toHaveLength(1);
+  });
+
+  it("goes on after a write that fails among many, with no memory twice and none missing", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    for (let job = 0; job < 60; job += 1) talk.job(`Trabalho ${job}`);
+    await record.write(talk.take());
+    const before = await record.state();
+    let writes = 0;
+    const writeProcesses: Registro["writeProcesses"] = async (write) => {
+      writes += 1;
+      if (writes === 2) throw new Error("no");
+      return record.registro.writeProcesses(write);
+    };
+    await expect(record.build({ registro: { writeProcesses } })).rejects.toThrow("no");
+    // Those that were written are whole, and the state says that more is to come.
+    const some = await record.jobs();
+    expect(some).toHaveLength(25);
+    expect(await record.state()).toEqual(before);
+    expect(await record.build({ registro: { writeProcesses } })).toHaveLength(35);
+    const all = await record.jobs();
+    expect(all).toHaveLength(60);
+    expect(all.slice(0, 25)).toEqual(some);
+    expect((await record.state()).open).toBeGreaterThan(before.open);
+  });
+
+  it("begins again when another pass wrote meanwhile, and gives up the second time", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.job("Monte o relatório");
+    await record.write(talk.take());
+    let overtaken = 0;
+    const writeProcesses: Registro["writeProcesses"] = async (write) => {
+      overtaken += 1;
+      return overtaken === 1 ? false : record.registro.writeProcesses(write);
+    };
+    expect(await record.build({ registro: { writeProcesses } })).toHaveLength(1);
+    talk.say("obrigada");
+    await record.write(talk.take());
+    expect(await record.build({ registro: { writeProcesses: async () => false } })).toBeNull();
+  });
+
+  it("reads long texts some at a time, and no more than 500 entries in a call", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.say("Leia tudo");
+    for (let step = 0; step < 7; step += 1) talk.result(talk.call(), "x".repeat(400_000));
+    talk.answer();
+    talk.job("Muitos passos", 300);
+    await record.write(talk.take());
+    const calls: number[][] = [];
+    const lengths = new Map(
+      (await record.registro.recorded()).map((event) => [event.key, event.text?.length ?? 0]),
+    );
+    expect(lengths.size).toBeGreaterThan(600);
+    await record.build({
+      registro: {
+        eventParts: async (ids, ends) => {
+          expect(ends).toEqual(PROCESS_TEXT_CHARS);
+          const parts = await record.registro.eventParts(ids, ends);
+          expect(ids.length).toBeLessThanOrEqual(500);
+          calls.push(parts.map(({ length }) => length));
+          return parts;
+        },
+      },
+    });
+    for (const call of calls) {
+      expect(call.length === 1 || call.reduce((sum, next) => sum + next, 0) <= 1_000_000).toBe(
+        true,
+      );
+    }
+    // Two of the seven long results fit in a call.
+    expect(calls.length).toBeGreaterThanOrEqual(5);
+    expect(await record.jobs()).toHaveLength(2);
+  });
+});
+
+describe("a turn that is under way", () => {
+  it("is not built, and the job before it is, as it stood", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.job("Primeiro");
+    const first = await Record.open("same");
+    await first.write([...talk.events]);
+    await first.build();
+    const underWay = talk.say("Segundo");
+    talk.work();
+    await record.write(talk.take());
+    expect(await record.build({ underWay })).toMatchObject([{ id: -1 }]);
+    expect(await record.jobs()).toEqual(await first.jobs());
+    talk.answer();
+    await record.write(talk.take());
+    expect(await record.build()).toMatchObject([
+      { id: -1, rebuilt: true },
+      { id: -7, rebuilt: false, ended: "finished" },
+    ]);
+  });
+
+  it("keeps what came late of the turn before it", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.say("Primeiro");
+    talk.work(1);
+    const { turn } = talk;
+    const late = talk.call();
+    talk.answer();
+    const underWay = talk.say("Segundo");
+    talk.call();
+    talk.result(late, "tarde", turn);
+    await record.write(talk.take());
+    expect(await record.build({ underWay })).toMatchObject([{ id: -1, steps: 2 }]);
+    expect(await record.body()).toContain('-> done: "tarde"');
+  });
+
+  it("leaves an interrupted job as it is until the one that goes on with it ends", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.say("Primeiro");
+    talk.work();
+    talk.answer("Pela met", { status: "interrupted" });
+    await record.write(talk.take());
+    await record.build();
+    const before = await record.jobs();
+    const underWay = talk.say("continue");
+    talk.work();
+    await record.write(talk.take());
+    expect(await record.build({ underWay })).toEqual([]);
+    expect(await record.jobs()).toEqual(before);
+    talk.answer("Pronto.");
+    await record.write(talk.take());
+    expect(await record.build()).toMatchObject([{ id: -1, rebuilt: true, steps: 4 }]);
+  });
+
+  it("does not move past the first message of a record", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    const underWay = talk.say("Primeiro");
+    talk.work(1);
+    await record.write(talk.take());
+    expect(await record.build({ underWay })).toEqual([]);
+    talk.work(1);
+    talk.answer();
+    await record.write(talk.take());
+    expect(await record.build()).toMatchObject([{ id: -1, steps: 2 }]);
+  });
+});
+
+describe("one pass or several", () => {
+  it("give the same bytes, with requests of routines between her words and the job", async () => {
+    const talk = new Talk();
+    const turns: MemoryEventInput[][] = [];
+    const turn = (run: () => void) => {
+      run();
+      turns.push(talk.take());
+    };
+    turn(() => {
+      talk.say("Os números estão na planilha nova");
+      talk.answer("Certo.");
+    });
+    turn(() => {
+      talk.say("A loja C entra também");
+      talk.answer("Anotado.");
+    });
+    for (let round = 0; round < 5; round += 1) {
+      turn(() => {
+        talk.say(`Rotina ${round}`, { actor: "routine" });
+        talk.work(1);
+        talk.answer("Nada de novo.");
+      });
+    }
+    turn(() => talk.job("Monte o relatório"));
+    turn(() => {
+      talk.say("perfeito");
+      talk.answer("De nada.");
+    });
+    const { one, several } = await bothWays(turns);
+    const jobs = await one.jobs();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.body).toContain('"Os números estão na planilha nova"');
+    expect(jobs[0]?.body).toContain('"A loja C entra também"');
+    expect(await several.jobs()).toEqual(jobs);
+  });
+
+  it("give the same bytes when the sixth message after a job goes on growing", async () => {
+    const talk = new Talk();
+    const turns: MemoryEventInput[][] = [];
+    talk.job("Monte o relatório");
+    turns.push(talk.take());
+    for (let message = 1; message <= 5; message += 1) {
+      talk.say(`observação ${message}`);
+      talk.answer("Certo.");
+      turns.push(talk.take());
+    }
+    talk.say("agora gere o PDF");
+    talk.work(1);
+    talk.answer("Pela met", { status: "interrupted" });
+    turns.push(talk.take());
+    talk.say("continue");
+    talk.work(3);
+    talk.answer("Gerado.");
+    turns.push(talk.take());
+    const { one, several } = await bothWays(turns);
+    expect(await one.body()).toContain('"agora gere o PDF" You then did 4 steps: job -');
+    expect(await several.jobs()).toEqual(await one.jobs());
+  });
+
+  it("give the same bytes for any conversation", async () => {
+    // A small generator with a seed: a failure can be run again.
+    let seed = 1;
+    const random = (below: number) => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed % below;
+    };
+    for (let round = 1; round <= 25; round += 1) {
+      seed = round;
+      const talk = new Talk();
+      const turns: MemoryEventInput[][] = [];
+      for (let turn = 0; turn < 45; turn += 1) {
+        talk.at += [0, MINUTE, 30 * MINUTE, 3 * HOUR, 20 * HOUR][random(5)] ?? 0;
+        const kind = random(10);
+        if (kind < 4) talk.say(`pedido ${turn}`);
+        else if (kind < 6) talk.say("continue");
+        else if (kind === 6) talk.say("/compact");
+        else if (kind === 7) talk.say(`rotina ${turn}`, { actor: "routine" });
+        else if (kind === 8) talk.say(`agente ${turn}`, { actor: "other_agent" });
+        else talk.say(`resposta ${turn}`, { actor: "research" });
+        talk.work(random(4));
+        const status = [undefined, undefined, "failed", "interrupted"][random(4)];
+        if (random(6)) talk.answer(`fim ${turn}`, status ? { status } : {});
+        turns.push(talk.take());
+      }
+      const names = [`one-${round}`, `several-${round}`] as const;
+      const [one, several] = [await Record.open(names[0]), await Record.open(names[1])];
+      for (const turn of turns) {
+        await one.write(turn);
+        await several.write(turn);
+        if (random(4)) await several.build();
+      }
+      await one.build();
+      await several.build();
+      const expected = await one.jobs();
+      expect(expected.length, `round ${round}`).toBeGreaterThan(3);
+      expect(await several.jobs(), `round ${round}`).toEqual(expected);
+    }
+  }, 60_000);
+});
+
+describe("a late entry of a turn that began before what is read again", () => {
+  it("changes no job when it is a result", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.say("Um pedido antigo");
+    const { turn } = talk;
+    const late = talk.call();
+    talk.answer("Está rodando.");
+    await record.write(talk.take());
+    await record.build();
+    // Hours later, so that what is read again begins after that turn.
+    talk.at += 5 * HOUR;
+    talk.job("Primeiro");
+    await record.write(talk.take());
+    await record.build();
+    talk.at += 5 * DAY;
+    talk.job("Segundo");
+    await record.write(talk.take());
+    await record.build();
+    const before = await record.jobs();
+    expect((await record.state()).read).toBeGreaterThan(1);
+    talk.result(late, "tarde demais", turn);
+    await record.write(talk.take());
+    expect(await record.build()).toEqual([]);
+    expect(await record.jobs()).toEqual(before);
+    // The job that is open is still built, without it.
+    talk.say("obrigada");
+    await record.write(talk.take());
+    await record.build();
+    const jobs = await record.jobs();
+    expect(jobs.at(-1)?.body).toContain('"obrigada"');
+    for (const { sources, body } of jobs) {
+      expect(sources.map(({ eventId }) => eventId)).not.toContain(16);
+      expect(body).not.toContain("tarde demais");
+    }
+  });
+});
+
+describe("a job closes", () => {
+  it("four days after it ended, and not while her last words still get their answer", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.job("Monte o relatório");
+    await record.write(talk.take());
+    await record.build();
+    const ended = talk.at;
+    talk.at = ended + PROCESS_AFTER_MS - MINUTE;
+    const underWay = talk.say("faltou uma coluna");
+    await record.write(talk.take());
+    // A build in the middle of that turn, when the four days are over.
+    talk.at = ended + PROCESS_AFTER_MS + MINUTE;
+    await record.build({ underWay, now: talk.at });
+    talk.work(1);
+    talk.answer("Corrigi.");
+    await record.write(talk.take());
+    await record.build();
+    expect(await record.body()).toContain('"faltou uma coluna" You then did 1 step');
+    const closed = await record.jobs();
+    talk.job("Outro");
+    talk.say("e obrigada pelo primeiro");
+    await record.write(talk.take());
+    await record.build();
+    // It is closed: what she says from here on is not in it.
+    expect((await record.jobs())[0]).toEqual(closed[0]);
+    expect((await record.state()).open).toBeGreaterThan(1);
+  });
+
+  it("when more follows it than is read again, the oldest first and never the last", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.say("O valor é em reais");
+    talk.answer("Certo.");
+    talk.job("Primeiro");
+    talk.job("Segundo", 600);
+    const second = talk.job("Terceiro", 1_100);
+    await record.write(talk.take());
+    expect(await record.build()).toHaveLength(3);
+    const third = (await record.registro.eventId(second)) as number;
+    // 1,200 and 2,200 entries: the first two close.
+    expect((await record.state()).open).toBe(third);
+    talk.say("Quarto");
+    talk.work(1_600);
+    talk.answer();
+    await record.write(talk.take());
+    expect(await record.build()).toMatchObject([
+      { id: -third, rebuilt: true },
+      { rebuilt: false, steps: 1_600 },
+    ]);
+    const { read, open } = await record.state();
+    expect(open).toBeGreaterThan(third);
+    expect((await record.registro.lastEventId()) - read).toBeGreaterThan(PROCESS_REREAD);
+    talk.say("obrigada");
+    await record.write(talk.take());
+    // It was the last exchange, longer than what is read again: it got her words all the same.
+    expect(await record.build()).toMatchObject([{ rebuilt: true, steps: 1_600 }]);
+    expect(await record.body(0)).toContain('"O valor é em reais"');
+  });
+
+  it("does not lose what stood before it when it is built again", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.say("O valor é em reais");
+    talk.answer("Certo.");
+    talk.job("Monte o relatório");
+    await record.write(talk.take());
+    await record.build();
+    expect(await record.state()).toEqual({ read: 0, open: 3 });
+    for (let round = 0; round < 3; round += 1) {
+      talk.at += DAY;
+      talk.say(`observação ${round}`);
+      talk.answer("Certo.");
+      await record.write(talk.take());
+      expect(await record.build()).toHaveLength(1);
+      expect(await record.body()).toContain('"O valor é em reais"');
+      expect(await record.body()).toContain(`"observação ${round}"`);
+    }
+  });
+});
+
+describe("the steps of a pass", () => {
+  it("are each short in a record of 20,000 entries, with four busy days open", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    const long = "Um texto de uma ferramenta, como tantos outros. ".repeat(40);
+    for (let job = 0; job < 1_250; job += 1) {
+      talk.at += 20 * MINUTE;
+      // Jobs of a routine: with no word of hers after them they stay open for four days.
+      talk.say(`Pedido ${job}`, { actor: "routine" });
+      for (let step = 0; step < 7; step += 1) talk.result(talk.call(), long);
+      talk.answer(long);
+      if (job % 125 === 124) {
+        await record.write(talk.take());
+        await record.build();
+      }
+    }
+    expect(await record.registro.lastEventId()).toBe(20_000);
+    const times: { [name: string]: number[] } = {};
+    const timed =
+      <A extends unknown[], T>(name: string, step: (...args: A) => Promise<T>) =>
+      async (...args: A): Promise<T> => {
+        const from = performance.now();
+        const given = await step(...args);
+        times[name] = [...(times[name] ?? []), performance.now() - from];
+        return given;
+      };
+    const own = record.registro;
+    const registro: ProcessBuildRegistro = {
+      eventsAfter: timed("eventsAfter", (query) => own.eventsAfter(query)),
+      eventParts: timed("eventParts", (...args) => own.eventParts(...args)),
+      processes: timed("processes", (ids) => own.processes(ids)),
+      writeProcesses: timed("writeProcesses", (write) => own.writeProcesses(write)),
+    };
+    for (let turn = 0; turn < 10; turn += 1) {
+      talk.at += 20 * MINUTE;
+      // What she says every other time is said after each of the open ones.
+      if (turn % 2) talk.job(`Mais um ${turn}`);
+      else {
+        talk.say(`Rotina ${turn}`, { actor: "routine" });
+        talk.work();
+        talk.answer();
+      }
+      await record.write(talk.take());
+      await timed("the whole pass", () => record.build({ registro }))();
+    }
+    if (process.env.OPENBOT_SHOW_READ_TIMES) {
+      for (const [name, values] of Object.entries(times)) {
+        const sorted = [...values].sort((left, right) => left - right);
+        const at = (part: number) => sorted[Math.floor((sorted.length - 1) * part)]?.toFixed(2);
+        console.log(`${name}: ${sorted.length} times, median ${at(0.5)} ms, longest ${at(1)} ms`);
+      }
+    }
+    // Medians, and far from what they are: the machine does other things too.
+    for (const [name, values] of Object.entries(times)) {
+      if (name === "the whole pass") continue;
+      const sorted = [...values].sort((left, right) => left - right);
+      expect(sorted[Math.floor(sorted.length / 2)], name).toBeLessThan(100);
+    }
+  }, 120_000);
+});

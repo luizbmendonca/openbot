@@ -246,6 +246,13 @@ const nextScriptedCall = (turnId, index) => {
   }
   if (step.exits) process.exit(3);
   if (step.hold) return;
+  if (step.fails) {
+    // What it had said by then was never completed: the start of a turn streams it.
+    turns.get(turnId).status = "failed";
+    saveTurns();
+    write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "failed", error: { message: step.fails } } } });
+    return;
+  }
   const item = { type: "agentMessage", id: "message-" + turnId, text: step.answer, phase: "final_answer" };
   const turn = turns.get(turnId);
   turn.status = "completed";

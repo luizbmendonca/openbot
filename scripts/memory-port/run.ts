@@ -473,7 +473,7 @@ class Run {
         },
         observeMemory: (event) => {
           if (event.kind === "head") this.#traffic.head(event);
-          else {
+          else if (event.kind === "upkeep") {
             this.#upkeepRuns.push(event);
             this.#upkeepEnded += 1;
             this.#upkeepWatch?.(event);

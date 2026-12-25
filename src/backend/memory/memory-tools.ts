@@ -210,6 +210,8 @@ export interface MemoryToolContext {
   timeZone: string;
   /** The most characters an answer may have: MEMORY_OUTPUT_MAX_CHARS when absent. For tests. */
   maxChars?: number;
+  /** `true`: the record keeps memories of the agent's jobs, which these tools may give. */
+  processes?: boolean;
 }
 
 export interface MemoryToolOutcome {

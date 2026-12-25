@@ -13,6 +13,11 @@ export * from "./history-import";
 export * from "./notebook";
 export * from "./notebook-block";
 export * from "./notebook-tools";
+export * from "./process-body";
+export * from "./process-builder";
+export * from "./process-groups";
+export * from "./process-jobs";
+export * from "./process-types";
 export * from "./profile";
 export {
   MEMORY_INDEXED_CHARS,
@@ -58,6 +63,23 @@ export {
   NotebookUnavailableError,
   type NoteChange,
   type NoteWritten,
+  PROCESS_CHANGE_MAX,
+  PROCESS_HEADS_MAX,
+  PROCESS_PARTS_MAX,
+  PROCESS_ROWS_MAX,
+  PROCESS_SEARCH_LIMIT,
+  PROCESS_SEARCH_LIMIT_MAX,
+  PROCESSES_STATE_KEY,
+  PROCESSES_VERSION,
+  PROCESSES_VERSION_KEY,
+  type ProcessesProblem,
+  ProcessesUnavailableError,
+  type ProcessesWrite,
+  type ProcessLabelChange,
+  type ProcessLabelWrite,
+  type ProcessSearchQuery,
+  type ProcessSearchResult,
+  type ProcessState,
   type Registro,
   registroPath,
 } from "./registro";

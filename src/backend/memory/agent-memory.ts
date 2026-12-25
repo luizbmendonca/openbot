@@ -32,6 +32,7 @@ import {
   type MemoryMeta,
   type MemoryPosition,
   markerKey,
+  messageKey,
   normalizeMemoryEvent,
   promptKey,
   toolCallKey,
@@ -81,10 +82,18 @@ import {
   runNotebookTool,
 } from "./notebook-tools";
 import {
+  type BuiltJob,
+  buildProcesses,
+  firstProcessState,
+  type ProcessBuildRegistro,
+} from "./process-builder";
+import type { ProcessRow } from "./process-types";
+import {
   type MemoryEventFilter,
   type MemoryRecentPage,
   type MemoryRemoval,
   MemoryUnavailableError,
+  PROCESS_ROWS_MAX,
   type Registro,
 } from "./registro";
 import {
@@ -121,6 +130,9 @@ import type {
  * The agent's notebook lives in the same record: `notebook` answers its tools, and `turnHead` gives
  * what a turn is told of it. `MemoryUpkeep`, at the end of this file, adds notes to it while the
  * agent is idle.
+ *
+ * And so do the memories of its jobs: after each turn that ends, `buildJobs` makes them from what
+ * was recorded, beside the conversation and without a model. See process-builder.
  */
 
 /** The code of the error event that says an agent's memory record cannot be written, or read. */
@@ -255,6 +267,11 @@ export type AgentMemoryRegistro = Pick<
   | "changeNotes"
   | "lastEventId"
   | "notebookProblem"
+  | "eventParts"
+  | "startProcesses"
+  | "processHeads"
+  | "processes"
+  | "writeProcesses"
 >;
 
 /** What AgentMemory needs of the memory store; MemoryStore provides it. */
@@ -307,6 +324,13 @@ export interface AgentMemoryOptions {
    */
   upkeep?: boolean;
   /**
+   * `true`, with the notebook on: a memory is kept of each job the agent does from here on, made
+   * after the turns that end. Otherwise no table of them is read or written.
+   */
+  processes?: boolean;
+  /** Told of the memories of jobs that a build has just written: numbers and codes only. */
+  onJobsBuilt?: (botId: string, jobs: BuiltJob[]) => void;
+  /**
    * The longest `turnHead` waits; TURN_HEAD_TIMEOUT_MS when absent. In the middle of a turn never
    * longer than MID_TURN_HEAD_TIMEOUT_MS.
    */
@@ -333,6 +357,24 @@ export interface MemoryTurnLookups {
 }
 
 export type { MemoryMessageDetails };
+
+/** What one build of the memories of jobs did. */
+export interface JobsBuild {
+  /** Memories written for the first time, and those written again. */
+  built: number;
+  rebuilt: number;
+  /**
+   * Why nothing could be written, or null. `gone`: the agent's record was being removed. The log
+   * said the others already.
+   */
+  code: string | null;
+}
+
+/** The memory of a job, with the number the agent knows it by. */
+export interface JobMemory extends ProcessRow {
+  /** Negative: minus the entry id of its request, which is `id`. */
+  number: number;
+}
 
 /** A prompt as it was asked: enough to record the question and, later, its answer. */
 export interface MemoryPrompt {
@@ -552,6 +594,17 @@ interface LookupLog {
   /** Settles when the reading under way ended, or took too long to wait for. Never rejects. */
   ready: Promise<void> | null;
 }
+
+/** The builds of the memories of an agent's jobs: one at a time, and one more when asked meanwhile. */
+interface JobBuilds {
+  current: Promise<JobsBuild> | null;
+  /** Begins when the current one is over. */
+  next: Promise<JobsBuild> | null;
+  /** The record is gone: nothing more is read or written for it. */
+  cancelled: boolean;
+}
+
+const NOTHING_BUILT: Readonly<JobsBuild> = { built: 0, rebuilt: 0, code: null };
 
 const NO_LOOKUPS: ReadonlyMap<string, MemoryTurnLookups> = new Map();
 
@@ -820,6 +873,13 @@ function planSteps(plan: unknown): Array<{ step: string; status: string }> {
     );
 }
 
+/** The record a step was for is removed, or is being: there is nothing to say of it. */
+class RecordGoneError extends Error {
+  constructor() {
+    super("The agent's record is gone.");
+  }
+}
+
 /** An event was dropped because too much already waits to be written. */
 class PendingLimitError extends Error {}
 
@@ -922,6 +982,8 @@ export class AgentMemory {
   readonly #notice: boolean;
   readonly #notebook: boolean;
   readonly #upkeep: boolean;
+  readonly #processes: boolean;
+  readonly #onJobsBuilt: AgentMemoryOptions["onJobsBuilt"] | null;
   readonly #lookupTimeoutMs: number;
   readonly #lookupsReadWaitMs: number;
   readonly #settleWaitMs: number;
@@ -953,6 +1015,11 @@ export class AgentMemory {
   readonly #workRecords = new Map<string, MemoryWorkRegistro>();
   /** Per agent, what gives up the steps of upkeep that wait for its record. */
   readonly #workSteps = new Map<string, Set<() => void>>();
+  /** The key of the message whose turn is under way, for each agent that has one. */
+  readonly #underWay = new Map<string, string>();
+  readonly #jobBuilds = new Map<string, JobBuilds>();
+  /** The agents whose last build failed: the log says it once. */
+  readonly #jobsUnmade = new Set<string>();
   /** The plan updates of each agent's latest turn that had any. */
   readonly #plans = new Map<string, { turnId: string; updates: number }>();
   /** The records are being closed: an import or a sweep under way stops and runs again later. */
@@ -969,6 +1036,8 @@ export class AgentMemory {
     this.#notice = options.notice !== false;
     this.#notebook = options.notebook !== false;
     this.#upkeep = options.upkeep === true;
+    this.#processes = this.#notebook && options.processes === true;
+    this.#onJobsBuilt = options.onJobsBuilt ?? null;
     this.#turnHeadTimeoutMs = waitOf(options.turnHeadTimeoutMs, TURN_HEAD_TIMEOUT_MS);
     this.#lookupTimeoutMs = waitOf(options.lookupTimeoutMs, MEMORY_LOOKUP_TIMEOUT_MS);
     this.#lookupsReadWaitMs = waitOf(options.lookupsReadWaitMs, MEMORY_LOOKUPS_READ_WAIT_MS);
@@ -986,7 +1055,11 @@ export class AgentMemory {
    * provider. Call it before the turn starts, so it comes before what the turn says.
    */
   message(delivery: QueueDelivery, details: MemoryMessageDetails = {}): void {
-    this.#record(delivery?.recipientBotId, (stamp) => messageEvent(delivery, details, stamp));
+    this.#record(delivery?.recipientBotId, (stamp) => {
+      const event = messageEvent(delivery, details, stamp);
+      this.#underWay.set(delivery.recipientBotId, event.key);
+      return event;
+    });
   }
 
   /**
@@ -1384,15 +1457,26 @@ export class AgentMemory {
 
   /** The provider refused the turn of this delivery: nobody received anything. */
   headDropped(botId: string, deliveryId: string): void {
+    this.#turnOver(botId, deliveryId);
     if (this.#receipts.get(botId)?.deliveryId === deliveryId) this.#receipts.delete(botId);
+  }
+
+  /** The turn of this delivery is not under way any more; a newer one stays as it is. */
+  #turnOver(botId: string, deliveryId: string): void {
+    if (this.#underWay.get(botId) === messageKey(deliveryId)) this.#underWay.delete(botId);
   }
 
   /**
    * The turn of this delivery ended, or its provider died. It received what it was told when it
    * completed, or when the record holds an answer or a tool call of it: what was pending is then
    * settled. Otherwise it stays pending. Call it once everything of the turn was captured.
+   *
+   * Whatever the turn was told, a job may have ended with it: its memory is made from here, and
+   * nothing waits for that.
    */
   headSettled(botId: string, deliveryId: string, turnId: string, status: string): void {
+    this.#turnOver(botId, deliveryId);
+    void this.buildJobs(botId);
     const sent = this.#receipts.get(botId);
     if (sent?.deliveryId !== deliveryId) return;
     this.#receipts.delete(botId);
@@ -1550,6 +1634,11 @@ export class AgentMemory {
       this.#headsUnread.delete(botId);
       this.#plans.delete(botId);
       this.#workRecords.delete(botId);
+      this.#underWay.delete(botId);
+      this.#jobsUnmade.delete(botId);
+      const builds = this.#jobBuilds.get(botId);
+      if (builds) builds.cancelled = true;
+      this.#jobBuilds.delete(botId);
       for (const giveUp of this.#workSteps.get(botId) ?? []) giveUp();
       this.#workSteps.delete(botId);
     };
@@ -1635,6 +1724,13 @@ export class AgentMemory {
     }
     try {
       await this.settled();
+      // What a turn that has just ended is remembered by: a few more short steps.
+      while (this.#jobBuilds.size) {
+        await Promise.all(
+          [...this.#jobBuilds.values()].map(({ current, next }) => next ?? current),
+        );
+        await this.settled();
+      }
       await this.#store.close();
     } catch {
       // Closing memory never fails a stop.
@@ -1815,6 +1911,13 @@ export class AgentMemory {
       // After the import and before the first live write: what was there is never upkeep's.
       await startWorkCursor(registro).catch((error) => {
         // Whatever fails, a pass that finds no cursor sets one and reads nothing.
+        if (isClosed(error)) throw error;
+      });
+    }
+    if (this.#processes) {
+      // The same for the memories of jobs: there is no backlog.
+      await registro.startProcesses(firstProcessState).catch((error) => {
+        // A build that finds no state sets one too, and reads nothing.
         if (isClosed(error)) throw error;
       });
     }
@@ -2321,7 +2424,7 @@ export class AgentMemory {
   #inLane<T>(botId: string, work: (registro: AgentMemoryRegistro) => Promise<T>): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       // The jobs of a lane that is set aside for good never run.
-      const giveUp = () => reject(new Error("The agent's record is gone."));
+      const giveUp = () => reject(new RecordGoneError());
       const steps = this.#workSteps.get(botId) ?? new Set();
       this.#workSteps.set(botId, steps);
       steps.add(giveUp);
@@ -2343,6 +2446,121 @@ export class AgentMemory {
     });
   }
 
+  // --- Memories of jobs --------------------------------------------------------------------------
+
+  /**
+   * Makes the memories of the agent's jobs that are missing or have changed, from what is recorded
+   * by now. One build at a time: when one is under way, one more follows it, however often this is
+   * asked meanwhile. It is asked at the end of every turn; whoever needs the memories as the record
+   * tells them now asks too.
+   *
+   * It settles when they are written and never rejects: a build that fails writes nothing, says so
+   * in one log line per episode, and the next one begins at the same place. Nothing of the
+   * conversation waits for it: each of its reads and writes is a short step of its own in the
+   * agent's lane.
+   */
+  buildJobs(botId: string): Promise<JobsBuild> {
+    try {
+      if (!this.#processes || this.#providerOf(botId) === null) {
+        return Promise.resolve(NOTHING_BUILT);
+      }
+    } catch {
+      return Promise.resolve(NOTHING_BUILT);
+    }
+    const builds = this.#jobBuilds.get(botId) ?? { current: null, next: null, cancelled: false };
+    this.#jobBuilds.set(botId, builds);
+    if (!builds.current) return builds.next ?? this.#startBuild(botId, builds);
+    builds.next ??= builds.current.then(() => {
+      builds.next = null;
+      return this.#startBuild(botId, builds);
+    });
+    return builds.next;
+  }
+
+  #startBuild(botId: string, builds: JobBuilds): Promise<JobsBuild> {
+    builds.current = this.#buildOnce(botId, builds).then((build) => {
+      builds.current = null;
+      if (!builds.next && this.#jobBuilds.get(botId) === builds) this.#jobBuilds.delete(botId);
+      return build;
+    });
+    return builds.current;
+  }
+
+  /** Never rejects. */
+  async #buildOnce(botId: string, builds: JobBuilds): Promise<JobsBuild> {
+    // The end of a turn goes on first.
+    await Promise.resolve();
+    const step = async <T>(work: (registro: AgentMemoryRegistro) => Promise<T>): Promise<T> => {
+      if (builds.cancelled) throw new RecordGoneError();
+      const given = await this.#inLane(botId, work);
+      await breathe();
+      return given;
+    };
+    const registro: ProcessBuildRegistro = {
+      eventsAfter: (query) => step((record) => record.eventsAfter(query)),
+      eventParts: (...args) => step((record) => record.eventParts(...args)),
+      processes: (ids) => step((record) => record.processes(ids)),
+      writeProcesses: (write) => step((record) => record.writeProcesses(write)),
+    };
+    let code = "overtaken";
+    try {
+      const jobs = await buildProcesses({
+        registro,
+        start: () =>
+          step(async (record) => {
+            // Asked first: a message captured from here on is written after this step.
+            const underWay = this.#underWay.get(botId) ?? null;
+            return { ...(await record.startProcesses(firstProcessState)), underWay };
+          }),
+        now: this.#now,
+        timeZone: this.#timeZone,
+      });
+      if (jobs) {
+        this.#jobsUnmade.delete(botId);
+        if (jobs.length) this.#tellJobs(botId, jobs);
+        const rebuilt = jobs.filter((job) => job.rebuilt).length;
+        return { built: jobs.length - rebuilt, rebuilt, code: null };
+      }
+    } catch (error) {
+      if (builds.cancelled || error instanceof RecordGoneError) {
+        return { ...NOTHING_BUILT, code: "gone" };
+      }
+      code = error instanceof MemoryUnavailableError ? error.code : "internal";
+    }
+    if (!this.#jobsUnmade.has(botId)) {
+      this.#jobsUnmade.add(botId);
+      console.warn(`Job memory not made (${code}).`);
+    }
+    return { ...NOTHING_BUILT, code };
+  }
+
+  #tellJobs(botId: string, jobs: BuiltJob[]): void {
+    try {
+      this.#onJobsBuilt?.(botId, jobs);
+    } catch {
+      // Whoever watches never changes what is watched.
+    }
+  }
+
+  /**
+   * Test seam: the memories of the agent's jobs as they are written, oldest first, once the builds
+   * asked for so far are over. It asks for none.
+   */
+  async jobMemories(botId: string): Promise<JobMemory[]> {
+    if (!this.#processes || this.#providerOf(botId) === null) return [];
+    const builds = this.#jobBuilds.get(botId);
+    await (builds?.next ?? builds?.current);
+    const heads = await this.#inLane(botId, (registro) => registro.processHeads());
+    const ids = heads.map(({ id }) => id).reverse();
+    const jobs: JobMemory[] = [];
+    for (let from = 0; from < ids.length; from += PROCESS_ROWS_MAX) {
+      const page = ids.slice(from, from + PROCESS_ROWS_MAX);
+      const rows = await this.#inLane(botId, (registro) => registro.processes(page));
+      jobs.push(...rows.map((row) => ({ ...row, number: -row.id })));
+    }
+    return jobs;
+  }
+
   // --- Lookups -----------------------------------------------------------------------------------
 
   /** What a memory tool answers from the agent's record. Never rejects. */
@@ -2360,6 +2578,7 @@ export class AgentMemory {
       registro,
       now: this.#now,
       timeZone: this.#timeZone,
+      processes: this.#processes,
     });
   }
 
