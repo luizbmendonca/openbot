@@ -4227,6 +4227,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       throw isGoneOnResume(client.provider, error, threadId) ? new SessionGoneError(error) : error;
     }
     this.#loadedThreads.add(bot.threadId);
+    // Open now, so its old tools are at hand: they are asked for also if the agent leaves the
+    // session before this turn ends, or if the turn is refused.
+    const opened = storedSessionKey({ botId: bot.id, provider: client.provider, threadId });
+    this.#recoverySettled.get(client.provider)?.delete(earlierSessionKey(opened));
     // An ACP agent that lost the session goes on in a new one under the same thread id. The marker
     // names the sessions: by the thread id, a second loss would look like the first told again.
     const replaced = getRecord(answer, "sessionReplaced");
