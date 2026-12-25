@@ -789,7 +789,7 @@ function requestLines(
   }
   const last = messages.find((message) => isPersons(message) && !isPromptAnswer(message));
   if (last && isBareContinuation(last.head)) {
-    lines.push(`- ${stamp(last)}: only ${quoted(last, 60)}`);
+    lines.push(`- ${stamp(last)}: only ${quoted(last, 60)}${mark(last)}`);
   }
   const requests = messages.filter(isRequest).slice(0, REQUESTS_SHOWN);
   for (const [index, request] of requests.entries()) {

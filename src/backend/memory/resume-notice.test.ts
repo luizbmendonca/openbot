@@ -325,6 +325,22 @@ describe("the requests", () => {
     ]);
   });
 
+  it("marks a bare continuation too, which is the same line when no note of it ended", () => {
+    const messages = [said("sim"), said("o teto é 35 mil")];
+    const [bare, request] = messages.map(({ id }) => id) as [number, number];
+    const quoted = `- 2026-12-24 14:05 (#${request}): "o teto é 35 mil"`;
+    const lines = (endedNotes?: ResumeNoticeInput["endedNotes"]) =>
+      requests(notice({ messages, endedNotes }));
+    expect(lines(new Map([[bare, ended("expired")]]))).toEqual([
+      '- 2026-12-24 14:05: only "sim" [note from this message: n1 expired]',
+      quoted,
+      NO_PROOF,
+    ]);
+    const plain = ['- 2026-12-24 14:05: only "sim"', quoted];
+    expect(lines()).toEqual(plain);
+    expect(lines(new Map([[bare, ended()]]))).toEqual(plain);
+  });
+
   it("marks nothing that another said, and is the same text when no quote has a mark", () => {
     const messages = [said("the report?", { actor: "routine" }), said("Do it")];
     const facts = { markers: [marker("compaction")], messages };

@@ -554,6 +554,39 @@ describe.sequential("the resume notice", () => {
       expect(quoteLine(withdrawn, forget)).toMatch(/azul"$/);
     });
 
+    it("has a mark on a bare yes whose note expired, in a probe as in the next turn", async () => {
+      const provider = await bench.provider("codex");
+      let bastion = await start(provider, withNotebook);
+      await bastion.agent("chief");
+      const proposal = "Fecho o teto em R$ 35 mil até hoje?";
+      await bastion.turn("chief", "Qual teto você sugere?", { answer: proposal });
+      const asked = (await bastion.agents.memoryEvents("chief")).find(
+        ({ text }) => text === proposal,
+      );
+      const agreed = { quote: "sim", refers_to_id: `#${asked?.id}`, refers_to_quote: proposal };
+      await bastion.turn("chief", "sim", {
+        calls: [notebook("note", { text: "Teto: R$ 35 mil", ...agreed, until: "2026-12-24" })],
+        answer: "Anotado: teto de R$ 35 mil até hoje.",
+      });
+      await bastion.agents.stop();
+      later(24 * 60);
+      let probes: ReturnType<Bastion["agents"]["attachProbes"]> | undefined;
+      bastion = await bench.start(provider, options(withNotebook), ({ agents }) => {
+        probes = agents.attachProbes();
+      });
+      const marked = `- 2026-12-24 14:00: only "sim" [note from this message: n1 expired]\n`;
+      await probes?.probe("chief", "Qual é o teto?");
+      const probed = await lastNotice(provider);
+      expect(probed).toContain(marked);
+      expect(probed).toContain(NO_PROOF);
+
+      await bastion.turn("chief", "Bom dia");
+      const notice = await lastNotice(provider);
+      expect(notice).toContain(marked);
+      expect(notice).toContain(NO_PROOF);
+      expect(notice).toContain('ended with: "Anotado: teto de R$ 35 mil até hoje."');
+    });
+
     it("has a mark after a correction, which has none, while the notebook can be read", async () => {
       const provider = await bench.provider("claude");
       let bastion = await start(provider, withNotebook);
