@@ -2058,8 +2058,6 @@ describe("AcpAgentClient native tools", () => {
 
 describe("AcpAgentClient stored tools", () => {
   const LS = "run_shell_command-1765700000000-1";
-  const EARLIER = { current: false };
-  const CURRENT = { current: true };
 
   /** An agent that has a session from before this process, with this history. */
   function agentWith(history: FakeSession["history"]) {
@@ -2123,44 +2121,37 @@ describe("AcpAgentClient stored tools", () => {
     return reading.turns;
   }
 
+  /** The tools of a session that the screen's reading opened. */
+  async function toolsOf(h: Awaited<ReturnType<typeof harness>>, threadId = "old") {
+    await h.client.request("thread/read", { threadId });
+    return turnsOf(await h.client.readStoredTools(threadId));
+  }
+
   const methods = (agent: FakeAcpAgent) => agent.requests.map((request) => request.method);
 
-  it("reads an earlier session without tools, a config, a prompt or a word to anyone", async () => {
+  it("never loads a session for its tools, and says nothing to anyone", async () => {
     const agent = small();
     const h = await harness({ agent });
-    const models = await h.client.request("model/list", {});
-    await expect(h.client.readStoredTools("old", EARLIER)).resolves.toEqual({
-      state: "read",
-      turns: SMALL,
-    });
-    expect(methods(agent)).toEqual(["initialize", "session/load"]);
-    expect(agent.requests.at(-1)?.params).toEqual({
-      sessionId: "old",
-      cwd: homedir(),
-      mcpServers: [],
-    });
+    await expect(h.client.readStoredTools("old")).resolves.toEqual({ state: "later" });
+    // Nor one that the agent does not have.
+    await expect(h.client.readStoredTools("lost")).resolves.toEqual({ state: "later" });
+    expect(methods(agent)).toEqual(["initialize"]);
     expect(h.notifications).toEqual([]);
     expect(h.requests).toEqual([]);
-    expect(await h.client.request("model/list", {})).toEqual(models);
-    // It left no open thread behind: a read of the conversation loads it as it always did.
-    await h.client.request("thread/read", { threadId: "old" });
-    expect(methods(agent).filter((method) => method === "session/load")).toHaveLength(2);
   });
 
-  it("gives of the current session only what an opening replayed, once", async () => {
+  it("gives only what an opening replayed, once", async () => {
     const agent = small();
     const h = await harness({ agent });
-    await expect(h.client.readStoredTools("old", CURRENT)).resolves.toEqual({ state: "later" });
+    await expect(h.client.readStoredTools("old")).resolves.toEqual({ state: "later" });
     expect(methods(agent)).toEqual(["initialize"]);
 
     await h.client.request("thread/resume", { threadId: "old", ...startParams() });
-    await expect(h.client.readStoredTools("old", CURRENT)).resolves.toEqual({
+    await expect(h.client.readStoredTools("old")).resolves.toEqual({
       state: "read",
       turns: SMALL,
     });
-    await expect(h.client.readStoredTools("old", CURRENT)).resolves.toEqual({ state: "later" });
-    // Nor is an open session loaded again as an earlier one: it would lose its tools.
-    await expect(h.client.readStoredTools("old", EARLIER)).resolves.toEqual({ state: "later" });
+    await expect(h.client.readStoredTools("old")).resolves.toEqual({ state: "later" });
     expect(methods(agent).filter((method) => method === "session/load")).toHaveLength(1);
   });
 
@@ -2185,7 +2176,7 @@ describe("AcpAgentClient stored tools", () => {
       },
     });
     // The reading was an opening too, and gives its tools.
-    expect(turnsOf(await h.client.readStoredTools("old", CURRENT))).toEqual(SMALL);
+    expect(turnsOf(await h.client.readStoredTools("old"))).toEqual(SMALL);
     expect(await h.client.request("thread/read", { threadId: "old" })).toEqual(read);
   });
 
@@ -2195,10 +2186,10 @@ describe("AcpAgentClient stored tools", () => {
     try {
       await h.client.request("thread/read", { threadId: "old" });
       vi.advanceTimersByTime(10 * 60_000 - 1);
-      expect((await h.client.readStoredTools("old", CURRENT)).state).toBe("read");
+      expect((await h.client.readStoredTools("old")).state).toBe("read");
       await h.client.request("thread/resume", { threadId: "old", ...startParams() });
       vi.advanceTimersByTime(10 * 60_000);
-      expect(await h.client.readStoredTools("old", CURRENT)).toEqual({ state: "later" });
+      expect(await h.client.readStoredTools("old")).toEqual({ state: "later" });
     } finally {
       vi.useRealTimers();
     }
@@ -2208,12 +2199,12 @@ describe("AcpAgentClient stored tools", () => {
     const h = await harness({ agent: small() });
     await h.client.request("thread/read", { threadId: "old" });
     await h.client.forgetThread("old");
-    await expect(h.client.readStoredTools("old", CURRENT)).resolves.toEqual({ state: "later" });
+    await expect(h.client.readStoredTools("old")).resolves.toEqual({ state: "later" });
     await h.client.request("thread/resume", {
       threadId: "old",
       ...startParams({ toolProfile: "workflow-step" }),
     });
-    await expect(h.client.readStoredTools("old", CURRENT)).resolves.toEqual({ state: "later" });
+    await expect(h.client.readStoredTools("old")).resolves.toEqual({ state: "later" });
   });
 
   it("answers later for an agent that replays nothing", async () => {
@@ -2222,34 +2213,20 @@ describe("AcpAgentClient stored tools", () => {
       agentCapabilities: { loadSession: false, sessionCapabilities: { resume: {} } },
     };
     const h = await harness({ agent });
-    await expect(h.client.readStoredTools("old", EARLIER)).resolves.toEqual({ state: "later" });
+    await expect(h.client.readStoredTools("old")).resolves.toEqual({ state: "later" });
     await h.client.request("thread/resume", { threadId: "old", ...startParams() });
-    await expect(h.client.readStoredTools("old", CURRENT)).resolves.toEqual({ state: "later" });
+    await expect(h.client.readStoredTools("old")).resolves.toEqual({ state: "later" });
     expect(methods(agent)).toContain("session/resume");
     expect(methods(agent)).not.toContain("session/load");
 
     const silent = await harness({ agent: agentWith([]) });
-    await expect(silent.client.readStoredTools("old", EARLIER)).resolves.toEqual({
-      state: "later",
-    });
-    await silent.client.stop();
-    await expect(silent.client.readStoredTools("old", EARLIER)).resolves.toEqual({
-      state: "later",
-    });
-  });
+    await silent.client.request("thread/read", { threadId: "old" });
+    await expect(silent.client.readStoredTools("old")).resolves.toEqual({ state: "later" });
 
-  it("tells a session that is gone from an error, and reports neither to the person", async () => {
-    const agent = new FakeAcpAgent();
-    const h = await harness({ agent });
-    await expect(h.client.readStoredTools("old", EARLIER)).resolves.toEqual({ state: "gone" });
-    agent.missingSession = { code: -32000, message: "Authentication required" };
-    await expect(h.client.readStoredTools("old", EARLIER)).rejects.toThrow(
-      "Authentication required",
-    );
-    expect(h.notifications).toEqual([]);
-    // Nothing is left under way that an opening would wait for.
-    agent.sessions.set("old", small().sessions.get("old") as FakeSession);
-    expect(turnsOf(await h.client.readStoredTools("old", EARLIER))).toEqual(SMALL);
+    const stopped = await harness({ agent: small() });
+    await stopped.client.request("thread/read", { threadId: "old" });
+    await stopped.client.stop();
+    await expect(stopped.client.readStoredTools("old")).resolves.toEqual({ state: "later" });
   });
 
   it("names each turn as live capture does, and keeps a call the turn cut off without a result", async () => {
@@ -2277,7 +2254,7 @@ describe("AcpAgentClient stored tools", () => {
     await first.client.stop();
 
     const second = await harness({ agent });
-    const turns = turnsOf(await second.client.readStoredTools(threadId, EARLIER));
+    const turns = await toolsOf(second, threadId);
     expect(turns.map(({ turnId }) => turnId)).toEqual(["delivery-1", "delivery-2"]);
     expect(
       turns.flatMap(({ turnId, tools }) => tools.map(({ item }) => ({ threadId, turnId, item }))),
@@ -2298,7 +2275,7 @@ describe("AcpAgentClient stored tools", () => {
         toolCallChanged(LS, { status: "completed", content: [toolCallText("again")] }),
       ]),
     });
-    const [first, second] = turnsOf(await h.client.readStoredTools("old", EARLIER));
+    const [first, second] = await toolsOf(h);
     expect(first.tools.map(({ item }) => item)).toMatchObject([
       { type: "toolCall", id: LS },
       { type: "toolResult", callId: LS, output: "killed", isError: true },
@@ -2324,7 +2301,7 @@ describe("AcpAgentClient stored tools", () => {
         }),
       ]),
     });
-    const [{ tools }] = turnsOf(await h.client.readStoredTools("old", EARLIER));
+    const [{ tools }] = await toolsOf(h);
     const outputs = tools.flatMap(({ item }) => (item.type === "toolResult" ? [item.output] : []));
     expect(outputs[0]).toMatch(/image/);
     expect(outputs[0]).not.toContain(data.slice(0, 50));
@@ -2375,7 +2352,7 @@ describe("AcpAgentClient stored tools", () => {
           ]),
         ]),
       });
-      const [{ tools }] = turnsOf(await h.client.readStoredTools("old", EARLIER));
+      const [{ tools }] = await toolsOf(h);
       const geminiOnly = /^mcp_bastion(?:-app(?:-2)?)?_/;
       for (const [id, , own] of cases) {
         // Grok never writes Gemini's prefix.
@@ -2408,7 +2385,7 @@ describe("AcpAgentClient stored tools", () => {
         toolCallStarted("c4", { title: "ls", kind: "execute", status: "completed" }),
       ]),
     });
-    const events = recoveredEvents(turnsOf(await h.client.readStoredTools("old", EARLIER)), {
+    const events = recoveredEvents(await toolsOf(h), {
       provider: "gemini",
       recorded: [
         { key: "m", kind: "message", at: 1_000, turnId: "old:turn:0", origin: "import" } as never,
@@ -2429,7 +2406,7 @@ describe("AcpAgentClient stored tools", () => {
     expect(events.every(({ at, meta }) => at === 1_000 && meta?.approximateTime)).toBe(true);
   });
 
-  it("lets the person go back to a session while it is read, each opening on its own", async () => {
+  it("lets the person go back to a session while the screen loads it, each opening on its own", async () => {
     const agent = small();
     // What the agent says can be held on its way.
     let held: Promise<void> | null = null;
@@ -2450,8 +2427,8 @@ describe("AcpAgentClient stored tools", () => {
     held = new Promise((resolve) => {
       release = resolve;
     });
-    const reading = h.client.readStoredTools("old", EARLIER);
-    // The turn's opening is first in line, and the screen reads the same conversation.
+    const reading = h.client.request("thread/read", { threadId: "old" });
+    // The turn's opening is first in line, and the screen reads the same conversation again.
     const resumed = h.client.request("thread/resume", { threadId: "old", ...startParams() });
     const screen = h.client.request<{ thread: { turns: Array<{ id: string; items: unknown[] }> } }>(
       "thread/read",
@@ -2464,9 +2441,11 @@ describe("AcpAgentClient stored tools", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(loads()).toHaveLength(1);
     release();
-    expect(turnsOf(await reading)).toEqual(SMALL);
     await resumed;
     const { turns } = (await screen).thread;
+    expect(await reading).toEqual(await screen);
+    // One replay did not mix with the other.
+    expect(turnsOf(await h.client.readStoredTools("old"))).toEqual(SMALL);
     expect(turns.map(({ id }) => id)).toEqual(["old:turn:0", "old:turn:1"]);
     // Read, then opened with its tools; reading it for the screen did not take them away.
     expect(
@@ -2476,56 +2455,6 @@ describe("AcpAgentClient stored tools", () => {
       await context.listTools();
       return "end_turn";
     };
-    await h.client.request("turn/start", turnStart("old", "Go on", "delivery-9"));
-    await waitFor(() => Boolean(completion(h, "delivery-9")));
-    expect(completion(h, "delivery-9")?.params).toMatchObject({ turn: { status: "completed" } });
-  });
-
-  it("makes an opening wait thirty seconds at most for a load made only for old tools", async () => {
-    const agent = small();
-    const loads = () => agent.requests.filter((request) => request.method === "session/load");
-    let wake: () => void = () => undefined;
-    agent.loadGate = new Promise((resolve) => {
-      wake = resolve;
-    });
-    const h = await harness({ agent });
-    const reading = h.client.readStoredTools("old", EARLIER);
-    await waitFor(() => loads().length === 1);
-    // Only that load hangs.
-    agent.loadGate = null;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const resumed = h.client.request("thread/resume", { threadId: "old", ...startParams() });
-      // It reads its ledger first, on the disk. The date is the real one.
-      const deadline = Date.now() + 3_000;
-      while (vi.getTimerCount() === 0 && Date.now() < deadline) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-      expect(vi.getTimerCount()).toBe(1);
-      vi.advanceTimersByTime(29_999);
-      expect(vi.getTimerCount()).toBe(1);
-      expect(loads()).toHaveLength(1);
-      vi.advanceTimersByTime(1);
-      await resumed;
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(
-      loads().map(({ params }) => (params as { mcpServers: unknown[] }).mcpServers.length),
-    ).toEqual([0, 1]);
-    // What the agent replayed went to the opening, not to the load that was given up.
-    const screen = await h.client.request<{ thread: { turns: Array<{ id: string }> } }>(
-      "thread/read",
-      { threadId: "old" },
-    );
-    expect(screen.thread.turns.map(({ id }) => id)).toEqual(["old:turn:0", "old:turn:1"]);
-    expect(turnsOf(await h.client.readStoredTools("old", CURRENT))).toEqual(SMALL);
-
-    // The one given up ends after all, with no turn running: it changes nothing.
-    wake();
-    await expect(reading).resolves.toEqual({ state: "later" });
-    expect(await h.client.request("thread/read", { threadId: "old" })).toEqual(screen);
-    expect(h.notifications).toEqual([]);
     await h.client.request("turn/start", turnStart("old", "Go on", "delivery-9"));
     await waitFor(() => Boolean(completion(h, "delivery-9")));
     expect(completion(h, "delivery-9")?.params).toMatchObject({ turn: { status: "completed" } });

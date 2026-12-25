@@ -152,9 +152,7 @@ const reads = async (threadId?: string) =>
   ).length;
 
 /** The Claude fake, with a way to give the tools of its sessions, as an adapter has one. */
-async function claudeWithTools(
-  read: (threadId: string, options: { current: boolean }) => Promise<StoredToolsReading>,
-) {
+async function claudeWithTools(read: (threadId: string) => Promise<StoredToolsReading>) {
   const fake = fakeClaudeRuntime(bench.root);
   fake.onTurn = async (turnId, params) => {
     const { client } = fake;
@@ -168,7 +166,7 @@ async function claudeWithTools(
   };
   const { runtime } = fake;
   if (!runtime) throw new Error("The fake has no runtime.");
-  const calls: Array<{ threadId: string; current: boolean }> = [];
+  const calls: Array<{ threadId: string }> = [];
   const provider: MemoryProvider = {
     ...(await bench.provider("claude")),
     options: {
@@ -177,9 +175,9 @@ async function claudeWithTools(
           ...runtime,
           createClient: (...args) =>
             Object.assign(runtime.createClient(...args), {
-              readStoredTools: (threadId: string, options: { current: boolean }) => {
-                calls.push({ threadId, ...options });
-                return read(threadId, options);
+              readStoredTools: (threadId: string) => {
+                calls.push({ threadId });
+                return read(threadId);
               },
             }),
         },
@@ -386,7 +384,7 @@ describe.sequential("AgentService: tool results from before the memory record", 
         expect.objectContaining({ provider: "claude", state: "done", calls: 1, results: 1 }),
       ]),
     );
-    expect(calls).toEqual([{ threadId: "claude-thread", current: true }]);
+    expect(calls).toEqual([{ threadId: "claude-thread" }]);
     const texts = recovered(await bench.record("chief")).map(({ provider: from, text }) => [
       from,
       text,
@@ -686,12 +684,12 @@ describe.sequential("AgentService: when a stored session is read, and when again
   const ofClaude = () =>
     recoveries.filter(({ provider }) => provider === "claude").map(({ state }) => state);
 
-  it("tells the adapter that a session is an earlier one", async () => {
+  it("reads an earlier session on Claude at the start, with the agent on Codex", async () => {
     const claude = await claudeWithTools(async () => storedProtocol("old-claude"));
     const { threadId } = await leftClaude(claude);
     const bastion = await start(claude.provider);
     await bastion.agents.toolsRecovered();
-    expect(claude.calls).toEqual([{ threadId, current: false }]);
+    expect(claude.calls).toEqual([{ threadId }]);
     expect(ofClaude()).toEqual(["done"]);
     expect(await texts("chief")).toContain("Protocolo 4410-CL");
   });
@@ -706,7 +704,7 @@ describe.sequential("AgentService: when a stored session is read, and when again
       await bastion.turn("chief", text, { answer: "Certo." }, codex);
       await askedAgain(bastion);
     }
-    expect(claude.calls).toEqual([{ threadId, current: false }]);
+    expect(claude.calls).toEqual([{ threadId }]);
 
     await claudeConnectsAgain(claude);
     await waitFor(() => ofClaude().length > 1);
@@ -774,7 +772,7 @@ describe.sequential("AgentService: when a stored session is read, and when again
 const OTHER_PROVIDERS = [
   // A session is a file, which is read whether or not the session is open.
   { name: "claude", shell: "Bash", atStart: "done", isDated: true },
-  // Opening the current session could keep a turn waiting: it is read once Bastion opened it.
+  // A session is never opened for this: it is read once Bastion opened it for its own reasons.
   { name: "copilot", shell: "bash", atStart: "later", isDated: true },
   { name: "gemini", shell: "Shell", atStart: "later", isDated: false },
   { name: "grok", shell: "Shell", atStart: "later", isDated: false },
@@ -783,6 +781,8 @@ const OTHER_PROVIDERS = [
 const RECOVERING = OTHER_PROVIDERS;
 /** ACP dates nothing: an old tool of Gemini or Grok takes the time of the message of its turn. */
 const UNDATED = OTHER_PROVIDERS.filter(({ isDated }) => !isDated);
+/** Those that give a session only when Bastion opened it for its own reasons. */
+const WHEN_OPENED = OTHER_PROVIDERS.filter(({ atStart }) => atStart === "later");
 type OtherProvider = (typeof OTHER_PROVIDERS)[number]["name"];
 
 const CODE = "Protocolo 7731-QX";
@@ -956,19 +956,74 @@ describe.sequential("AgentService: old tool results through each provider's adap
     expect(tools(await bench.record("chief"))).toEqual(oldTools("bash"));
   });
 
-  it.each(RECOVERING.filter(({ atStart }) => atStart === "later"))(
-    "recovers an earlier session on $name at the start, for the provider that follows it",
+  it.each(WHEN_OPENED)(
+    "opens no earlier session on $name, and recovers it once the agent went back to it",
     async ({ name, shell: shellName, isDated }) => {
-      const { bastion, codex } = await answersDuringAnEarlierRead(name);
-      expect(recoveries).toContainEqual(doneFor(name));
+      const { provider, codex, threadId, openings } = await leftForCodex(name);
+      const openedBefore = await openings();
+      const bastion = await start(provider);
+      await bastion.agents.toolsRecovered();
+      for (const text of ["E agora?", "E depois?"]) {
+        await bastion.turn("chief", text, { answer: `${text} Sim.` }, codex);
+        expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe(`${text} Sim.`);
+        await bastion.agents.readConversation("chief");
+        await bastion.agents.toolsRecovered();
+      }
+      // Asked once, and never opened: nothing says that it was read.
+      expect(statesOf(name)).toEqual(["later"]);
+      expect(await openings()).toBe(openedBefore);
+      expect(recovered(await bench.record("chief"))).toEqual([]);
+      expect(await markOf(name, threadId)).toBeNull();
+
+      await bastion.agents.updateBot({ botId: "chief", model: provider.model });
+      await bastion.turn("chief", "De volta", { answer: "Oi de novo." });
+      await waitFor(() => statesOf(name).length > 1);
+      await bastion.agents.toolsRecovered();
+      expect(recoveries.at(-1)).toEqual(doneFor(name));
+      // The turn's opening, and no other.
+      expect(await openings()).toBe(openedBefore + 1);
+      expect(JSON.parse(String(await markOf(name, threadId)))).toMatchObject({ state: "done" });
       const record = await bench.record("chief");
       expect(tools(record)).toEqual(oldTools(shellName));
-      for (const { meta, provider } of recovered(record)) {
-        expect(provider).toBe(name);
+      for (const { meta, provider: from } of recovered(record)) {
+        expect(from).toBe(name);
         expect(meta.approximateTime).toBe(isDated ? undefined : true);
       }
-      // The new provider reaches what the old one kept.
+      await findsTheCode(bastion, provider);
+      // Another provider reaches what this one kept.
+      await bastion.agents.updateBot({ botId: "chief", model: codex.model });
       await findsTheCode(bastion, codex);
+      expect(failures(bastion)).toEqual([]);
+    },
+  );
+
+  it.each(WHEN_OPENED)(
+    "reads an earlier session on $name that is at hand, because the agent was on it in the same run",
+    async ({ name, shell: shellName }) => {
+      const { provider, codex, openings } = await leftForCodex(name);
+      const bastion = await start(provider);
+      await bastion.agents.toolsRecovered();
+      expect(statesOf(name)).toEqual(["later"]);
+
+      // Back on it, the screen opens it, but it is not read while a message waits; and the agent
+      // leaves it again, with that message.
+      await bastion.agents.setQueuePaused("chief", true);
+      await bastion.agents.updateBot({ botId: "chief", model: provider.model });
+      await codex.script({ when: "Espere", answer: "Pronto." });
+      const { deliveries } = await bastion.agents.sendMessage({ botId: "chief", text: "Espere" });
+      await bastion.agents.readConversation("chief");
+      await bastion.agents.toolsRecovered();
+      expect(statesOf(name)).toEqual(["later"]);
+      const opened = await openings();
+      await bastion.agents.updateBot({ botId: "chief", model: codex.model });
+      await bastion.agents.setQueuePaused("chief", false);
+      await bastion.ended("chief", deliveries[0]?.id);
+
+      await waitFor(() => statesOf(name).length > 1);
+      await bastion.agents.toolsRecovered();
+      expect(recoveries.at(-1)).toEqual(doneFor(name));
+      expect(await openings()).toBe(opened);
+      expect(tools(await bench.record("chief"))).toEqual(oldTools(shellName));
       expect(failures(bastion)).toEqual([]);
     },
   );
@@ -1025,19 +1080,11 @@ describe.sequential("AgentService: old tool results through each provider's adap
     expect(provider.stored.reads()).toBe(readBefore + 1);
   });
 
-  it.each(UNDATED)(
-    "answers a turn on Codex while an earlier session on $name is loaded",
-    async ({ name }) => {
-      const { bastion } = await answersDuringAnEarlierRead(name);
-      expect(recoveries).toContainEqual(expect.objectContaining({ provider: name, state: "done" }));
-      expect(failures(bastion)).toEqual([]);
-    },
-  );
-
-  /** The agent moved to Codex: its session on this provider is read while a turn goes on there. */
-  async function answersDuringAnEarlierRead(name: OtherProvider) {
+  /** The agent moved from this provider to Codex before the update. */
+  async function leftForCodex(name: OtherProvider) {
     const provider = await storing(name);
     await oldAgentOn(provider);
+    const threadId = await threadOf("chief");
     const codex = await bench.provider("codex");
     const moved = await start(provider);
     await moved.agents.updateBot({ botId: "chief", model: codex.model });
@@ -1046,20 +1093,23 @@ describe.sequential("AgentService: old tool results through each provider's adap
     // Also this conversation is from before the update.
     await forgetRecords();
     recoveries = [];
+    /** How often a session of the provider was opened: the fake of ACP counts the loads as reads. */
+    const openings = async () =>
+      name === "copilot" ? (await provider.sessions()).length : provider.stored.reads();
+    return { provider, codex, threadId, openings };
+  }
 
-    const { held, release } = gate();
-    provider.stored.hold(held);
-    const readBefore = provider.stored.reads();
-    const bastion = await start(provider);
-    await waitFor(() => provider.stored.reads() > readBefore);
-    await bastion.turn("chief", "E agora?", { answer: "Agora sim." }, codex);
-    expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("Agora sim.");
-    expect(recoveries.filter((recovery) => recovery.provider === name)).toEqual([]);
-    const shown = messages(await bastion.agents.readConversation("chief"));
-    release();
-    await bastion.agents.toolsRecovered();
-    expect(messages(await bastion.agents.readConversation("chief"))).toEqual(shown);
-    return { bastion, codex };
+  const statesOf = (name: OtherProvider) =>
+    recoveries.filter(({ provider }) => provider === name).map(({ state }) => state);
+
+  /** What the agent's record says of the recovery of this session, if it says anything. */
+  async function markOf(name: OtherProvider, threadId: string) {
+    const store = new MemoryStore(bench.userData);
+    try {
+      return await (await store.registro("chief")).getMeta(`tools_recovered:${name}:${threadId}`);
+    } finally {
+      await store.close();
+    }
   }
 });
 

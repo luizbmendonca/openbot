@@ -1079,12 +1079,17 @@ describe("recall", () => {
         (text, index) => [index + 1, { kind: "answer" as const, text }] as const,
       ),
     );
+    // There is no entry 5.
+    events.set(6, { kind: "answer", text: "Contrato CT-1" });
+    events.set(7, { kind: "answer", text: "Contrato CT-2" });
     const answer = [
       "#1 [2026-01-12 10:05 Mon] agent: [failed] …portão 14…",
       "#2 [2026-01-12 10:05 Mon] agent: [error] do disco",
       "#3 [2026-01-12 10:05 Mon] agent: [interrupted] (empty)",
       "#4 [2026-01-12 10:05 Mon] agent: Lista: a, b…",
       "#5 [2026-01-12 10:05 Mon] agent: not in the record",
+      "#6 [2026-01-12 10:05 Mon] tool shell result: [recovered] Contrato CT-1",
+      "#7 [2026-01-12 10:05 Mon] tool shell result: [recovered, approximate time] [error] Contrato CT-2",
     ].join("\n");
 
     expect(returnedEntries(answer, events)).toEqual([
@@ -1093,6 +1098,8 @@ describe("recall", () => {
       { id: 3, text: "" },
       { id: 4, text: "Lista: a, b…" },
       { id: 5, text: "" },
+      { id: 6, text: "Contrato CT-1" },
+      { id: 7, text: "Contrato CT-2" },
     ]);
   });
 

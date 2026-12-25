@@ -9,7 +9,7 @@ import {
   type SessionConfig,
   type SessionEvent,
 } from "@github/copilot-sdk";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { providerUpdateCommand } from "../shared/providers";
 import { isMissingSession } from "./agent-service";
 import { OPENBOT_BROWSER_NAMESPACE } from "./browser-tools";
@@ -37,7 +37,7 @@ import {
   copilotCompaction as compaction,
   copilotEvent as event,
   FakeCopilotSdk as FakeSdk,
-  FakeCopilotSession as FakeSession,
+  type FakeCopilotSession as FakeSession,
   copilotModelCall as modelCall,
   copilotToolComplete as toolComplete,
   copilotToolStart as toolStart,
@@ -1667,7 +1667,8 @@ describe("CopilotAgentClient stored tools", () => {
 
     const own = { namespace: "bastion_connections", tool: "list_connections" };
     const name = "bastion_connections__list_connections";
-    const reading = await client.readStoredTools("old", { current: false });
+    await client.request("thread/read", { threadId: "old" });
+    const reading = await client.readStoredTools("old");
     expect(reading).toEqual({
       state: "read",
       turns: [
@@ -1767,7 +1768,7 @@ describe("CopilotAgentClient stored tools", () => {
       .filter(({ item }) => item.type === "toolCall" || item.type === "toolResult")
       .map(({ turnId, item }) => ({ turnId, item }));
     expect(live.map(({ item }) => item.id)).toEqual(["late", "task", "task:result"]);
-    const turns = await storedTurns(client, threadId, true);
+    const turns = await storedTurns(client, threadId);
     expect(
       turns.flatMap(({ turnId, tools }) => tools.map(({ item }) => ({ turnId, item }))),
     ).toEqual(live);
@@ -1829,7 +1830,7 @@ describe("CopilotAgentClient stored tools", () => {
     ]);
   });
 
-  it("opens an earlier session only to read it, sends nothing and closes it", async () => {
+  it("never opens a session that is not open, and leaves an open one as it is", async () => {
     const { client, sdk, notifications, requests } = await createHarness();
     sdk.history = [
       event("user.message", { content: "First", clientTurnId: "d1" }),
@@ -1838,17 +1839,16 @@ describe("CopilotAgentClient stored tools", () => {
       event("assistant.message", { messageId: "m1", content: "Done" }),
     ];
     const screen = await client.request("thread/read", { threadId: "other" });
-    const turns = await storedTurns(client, "old");
-    expect(turns[0]?.tools).toHaveLength(2);
-    expect(sdk.resumed).toHaveLength(2);
-    expect(sdk.resumed[1]).toMatchObject({
-      id: "old",
-      config: { continuePendingWork: false, suppressResumeEvent: true, memory: { enabled: false } },
-    });
-    expect(sdk.resumed[1]?.config).not.toHaveProperty("tools");
-    await vi.waitFor(() => expect(sdk.sessions[1]?.disconnected).toBe(true));
-    // What is on screen is as before, and its session stays open.
+    await expect(client.readStoredTools("old")).resolves.toEqual({ state: "later" });
+    expect(sdk.resumed.map(({ id }) => id)).toEqual(["other"]);
+    expect(sdk.sessions[0]?.disconnected).toBe(false);
+
+    // Opened for the screen, it is read, and neither opened again nor closed.
+    const reading = await client.readStoredTools("other");
+    if (reading.state !== "read") throw new Error("The session was not read.");
+    expect(reading.turns[0]?.tools).toHaveLength(2);
     expect(await client.request("thread/read", { threadId: "other" })).toEqual(screen);
+    expect(sdk.resumed).toHaveLength(1);
     expect(sdk.sessions[0]?.disconnected).toBe(false);
     expect(sdk.sessions.flatMap(({ sent }) => sent)).toEqual([]);
     expect(sdk.created).toEqual([]);
@@ -1859,7 +1859,7 @@ describe("CopilotAgentClient stored tools", () => {
   it("never opens the agent's current session, nor waits for its opening", async () => {
     const { client, sdk } = await createHarness();
     const later = { state: "later" };
-    await expect(client.readStoredTools("now", { current: true })).resolves.toEqual(later);
+    await expect(client.readStoredTools("now")).resolves.toEqual(later);
     expect(sdk.resumed).toEqual([]);
 
     const opening = deferred<void>();
@@ -1869,11 +1869,11 @@ describe("CopilotAgentClient stored tools", () => {
       return resume(id, config);
     };
     const resumed = client.request("thread/resume", { threadId: "now", cwd: "/w" });
-    await expect(client.readStoredTools("now", { current: true })).resolves.toEqual(later);
+    await expect(client.readStoredTools("now")).resolves.toEqual(later);
     opening.resolve();
     await resumed;
 
-    await expect(client.readStoredTools("now", { current: true })).resolves.toMatchObject({
+    await expect(client.readStoredTools("now")).resolves.toMatchObject({
       state: "read",
     });
     expect(sdk.resumed).toHaveLength(1);
@@ -1885,19 +1885,22 @@ describe("CopilotAgentClient stored tools", () => {
       event("user.message", { content: "", clientTurnId: "t1" }),
       toolStart("c1", "bash", {}),
     ];
-    const turns = await storedTurns(client, "now", true);
+    const turns = await storedTurns(client, "now");
     expect(turns.map(({ running }) => running)).toEqual([false, true]);
   });
 
   it("says a session is gone only when the runtime says so, and passes on any other error", async () => {
     const { client, sdk } = await createHarness();
+    await client.request("thread/read", { threadId: "old" });
     const refuse = (message: string) => {
-      sdk.resumeSession = async () => {
+      const [session] = sdk.sessions;
+      if (!session) throw new Error("The session is not open.");
+      session.getEvents = async () => {
         throw new Error(message);
       };
-      return client.readStoredTools("old", { current: false });
+      return client.readStoredTools("old");
     };
-    const prefix = "Request session.resume failed with message: ";
+    const prefix = "Request session.getMessages failed with message: ";
     await expect(refuse(`${prefix}Session not found: old`)).resolves.toEqual({ state: "gone" });
     await expect(refuse(`${prefix}MCP server: Session not found`)).rejects.toThrow("MCP server");
     expect(client.running).toBe(true);
@@ -1931,23 +1934,23 @@ describe("CopilotAgentClient stored tools", () => {
     const { client, sdk } = await createHarness();
     const exits: Error[] = [];
     client.on("exit", (error) => exits.push(error));
+    await client.request("thread/read", { threadId: "old" });
     const read = heldRead(sdk);
-    const reading = client.readStoredTools("old", { current: false });
+    const reading = client.readStoredTools("old");
     reading.catch(() => undefined);
     await read.started;
     read.reject(rpcError(-32097, "Pending response rejected since connection got disposed"));
     await expect(reading).rejects.toThrow("disposed");
     expect(exits).toHaveLength(1);
     // Until it runs again there is nothing to read from.
-    await expect(client.readStoredTools("old", { current: false })).resolves.toEqual({
-      state: "later",
-    });
+    await expect(client.readStoredTools("old")).resolves.toEqual({ state: "later" });
   });
 
   it("fails too when the death was reported, and the client stopped, before the read ended", async () => {
     const { client, sdk } = await createHarness();
+    await client.request("thread/read", { threadId: "old" });
     const read = heldRead(sdk);
-    const reading = client.readStoredTools("old", { current: false });
+    const reading = client.readStoredTools("old");
     reading.catch(() => undefined);
     await read.started;
     sdk.exit();
@@ -1964,8 +1967,9 @@ describe("CopilotAgentClient stored tools", () => {
         client.request("thread/resume", { threadId: "old", cwd: "/w" }),
     ]) {
       const { client, sdk } = await createHarness();
+      await client.request("thread/read", { threadId: "old" });
       const read = heldRead(sdk);
-      const reading = client.readStoredTools("old", { current: false });
+      const reading = client.readStoredTools("old");
       await read.started;
       await interrupt(client);
       read.reject(
@@ -1977,132 +1981,34 @@ describe("CopilotAgentClient stored tools", () => {
     }
   });
 
-  it("leaves the session open for a read of the conversation that is under way", async () => {
-    const { client, sdk } = await createHarness();
-    const read = heldRead(sdk);
-    const reading = client.readStoredTools("old", { current: false });
-    await read.started;
-    const screen = heldRead(sdk);
-    const shown = client.request("thread/read", { threadId: "old" });
-    await screen.started;
-    read.resolve([]);
-    await expect(reading).resolves.toEqual({ state: "read", turns: [] });
-    expect(sdk.sessions[0]?.disconnected).toBe(false);
-    screen.resolve([]);
-    await shown;
-    expect(sdk.sessions).toHaveLength(1);
-    expect(sdk.sessions[0]?.disconnected).toBe(false);
-  });
-
-  it("does not close it either under a turn's opening that is under way", async () => {
-    const h = await createHarness();
-    const { client, sdk } = h;
-    const read = heldRead(sdk);
-    const openings = holdOpenings(sdk, 2);
-    const reading = client.readStoredTools("old", { current: false });
-    await goOn();
-    const resumed = client.request("thread/resume", RESUME);
-    openings.letThrough(0);
-    await read.started;
-    await goOn();
-    read.resolve([]);
-    await expect(reading).resolves.toEqual({ state: "read", turns: [] });
-    // The runtime knows both by one id: closing the first now could close the turn's.
-    expect(openings.asked).toHaveLength(2);
-    expect(sdk.sessions).toHaveLength(1);
-    expect(sdk.sessions[0]?.disconnected).toBe(false);
-    openings.letThrough(1);
-    await resumed;
-    await expectTurnWithTools(h);
-  });
-
-  it("opens the session again only after the read has closed it", async () => {
-    const { client, sdk } = await createHarness();
-    const closed = deferred<void>();
-    const closing = deferred<void>();
-    const disconnect = vi
-      .spyOn(FakeSession.prototype, "disconnect")
-      .mockImplementationOnce(async () => {
-        closing.resolve();
-        await closed.promise;
-      });
-    try {
-      await storedTurns(client, "old");
-      await closing.promise;
-      const resumed = client.request("thread/resume", { threadId: "old", cwd: "/w" });
-      // Only to see that it does not open meanwhile.
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(sdk.resumed).toHaveLength(1);
-      closed.resolve();
-      await resumed;
-      expect(sdk.resumed).toHaveLength(2);
-      await client.request("turn/start", { threadId: "old", clientUserMessageId: "t", input: [] });
-      expect(sdk.sessions[1]?.sent).toHaveLength(1);
-    } finally {
-      closed.resolve();
-      disconnect.mockRestore();
-    }
-  });
-
-  it.each(["opened", "closed"])(
-    "makes a turn wait five seconds at most for a session being %s only for its old tools",
-    async (phase) => {
-      const h = await createHarness();
-      const { client, sdk } = h;
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        // The first is never let through; the count of the openings asked for goes on.
-        const { asked } = holdOpenings(sdk, phase === "opened" ? 1 : 0);
-        if (phase === "opened") {
-          void client.readStoredTools("old", { current: false });
-          await goOn();
-        } else {
-          holdClosing(sdk);
-          await storedTurns(client, "old");
-        }
-        const resumed = client.request("thread/resume", RESUME);
-        await goOn();
-        vi.advanceTimersByTime(4_999);
-        await goOn();
-        expect(asked).toHaveLength(1);
-        vi.advanceTimersByTime(1);
-        await resumed;
-        expect(asked).toHaveLength(2);
-        await expectTurnWithTools(h);
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
-
-  // The screen and the turn both wait for the opening, or the closing, of the read.
+  // The screen and the turn both wait for an opening for the screen, which ends well or not.
   it.each(
-    ["opened", "closed"].flatMap((phase) =>
+    ["opened", "refused"].flatMap((end) =>
       ["turn", "screen"].flatMap((first) =>
-        ["turn", "screen"].map((slower) => ({ phase, first, slower })),
+        ["turn", "screen"].map((slower) => ({ end, first, slower })),
       ),
     ),
   )(
-    "opens one at a time, and the turn has its tools: being $phase, $first first, $slower slower",
-    async ({ phase, first, slower }) => {
+    "opens one at a time, and the turn has its tools: being $end, $first first, $slower slower",
+    async ({ end, first, slower }) => {
       const h = await createHarness();
       const { client, sdk } = h;
-      let release: () => void;
-      let reading: Promise<unknown>;
-      if (phase === "opened") {
-        const { letThrough } = holdOpenings(sdk, 1);
-        release = () => letThrough(0);
-        reading = client.readStoredTools("old", { current: false });
-        await goOn();
-      } else {
-        release = holdClosing(sdk);
-        reading = storedTurns(client, "old");
-        await reading;
+      const resume = sdk.resumeSession.bind(sdk);
+      if (end === "refused") {
+        sdk.resumeSession = async () => {
+          throw new Error("Not now.");
+        };
       }
+      const { letThrough } = holdOpenings(sdk, 1);
+      const reading = client.request("thread/read", { threadId: "old" });
+      const isRead = reading.then(
+        () => true,
+        () => false,
+      );
+      await goOn();
       const opened: string[] = [];
       let underWay = 0;
       let mostUnderWay = 0;
-      const resume = sdk.resumeSession.bind(sdk);
       sdk.resumeSession = async (id, config) => {
         underWay += 1;
         mostUnderWay = Math.max(mostUnderWay, underWay);
@@ -2120,11 +2026,16 @@ describe("CopilotAgentClient stored tools", () => {
       if (first === "screen") asks.reverse();
       const answers = asks.map((ask) => ask());
       await goOn();
-      release();
-      await Promise.all([...answers, reading]);
+      expect(opened).toEqual([]);
+      letThrough(0);
+      await Promise.all(answers);
+      expect(await isRead).toBe(end === "opened");
       expect(mostUnderWay).toBe(1);
-      // After the turn's, the screen reads that one: another opening would take the tools away.
-      expect(opened).toEqual(first === "turn" ? ["turn"] : ["screen", "turn"]);
+      // The screen reads a session that is open, whoever opened it: another opening would take the
+      // tools away.
+      expect(opened).toEqual(
+        end === "refused" && first === "screen" ? ["screen", "turn"] : ["turn"],
+      );
       await expectTurnWithTools(h);
     },
   );
@@ -2133,22 +2044,18 @@ describe("CopilotAgentClient stored tools", () => {
     const h = await createHarness();
     const { client, sdk } = h;
     const { letThrough } = holdOpenings(sdk, 1);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const reading = client.readStoredTools("old", { current: false });
-      await goOn();
-      const resumed = client.request("thread/resume", RESUME);
-      await goOn();
-      vi.advanceTimersByTime(5_000);
-      await resumed;
-      expect(sdk.sessions).toHaveLength(1);
-      letThrough(0);
-      await expect(reading).resolves.toEqual({ state: "read", turns: [] });
-      expect(sdk.sessions).toHaveLength(2);
-      await expectTurnWithTools(h);
-    } finally {
-      vi.useRealTimers();
-    }
+    const reading = client.request("thread/read", { threadId: "old" });
+    await goOn();
+    // The client is stopped and started again: nothing waits for that opening any more.
+    await client.stop();
+    client.start();
+    await client.request("initialize", {});
+    await client.request("thread/resume", RESUME);
+    expect(sdk.sessions).toHaveLength(1);
+    letThrough(0);
+    await reading;
+    expect(sdk.sessions).toHaveLength(2);
+    await expectTurnWithTools(h);
   });
 
   it("knows every namespace of Bastion's tools", () => {
@@ -2166,12 +2073,10 @@ describe("CopilotAgentClient stored tools", () => {
   });
 });
 
-async function storedTurns(
-  client: CopilotAgentClient,
-  threadId: string,
-  current = false,
-): Promise<StoredTurn[]> {
-  const reading = await client.readStoredTools(threadId, { current });
+/** The tools of a session that the screen's reading opened. */
+async function storedTurns(client: CopilotAgentClient, threadId: string): Promise<StoredTurn[]> {
+  await client.request("thread/read", { threadId });
+  const reading = await client.readStoredTools(threadId);
   if (reading.state !== "read") throw new Error(`The session was not read: ${reading.state}`);
   return reading.turns;
 }
@@ -2205,21 +2110,6 @@ function holdOpenings(sdk: FakeSdk, count: number) {
     return resume(id, config);
   };
   return { asked, letThrough: (index: number) => gates[index]?.resolve() };
-}
-
-/** Holds the closing of the next session that is opened, until the returned function is called. */
-function holdClosing(sdk: FakeSdk): () => void {
-  const closed = deferred<void>();
-  const resume = sdk.resumeSession.bind(sdk);
-  let isFirst = true;
-  sdk.resumeSession = async (id, config) => {
-    const session = await resume(id, config);
-    if (!isFirst) return session;
-    isFirst = false;
-    session.disconnect = () => closed.promise;
-    return session;
-  };
-  return closed.resolve;
 }
 
 const RESUME = {

@@ -68,8 +68,8 @@ export type StoredToolsReading =
 
 /** An adapter that can give them. Codex has none: its `thread/read` holds them. */
 export interface StoredToolsClient {
-  /** `current`: the session the agent is on now. */
-  readStoredTools(threadId: string, options: { current: boolean }): Promise<StoredToolsReading>;
+  /** Reads only what is at hand: it opens no session of the provider. */
+  readStoredTools(threadId: string): Promise<StoredToolsReading>;
 }
 
 /*

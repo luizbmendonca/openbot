@@ -177,8 +177,6 @@ interface ThreadRuntime {
   activeTurn: ActiveTurn | null;
   /** The names Bastion's tools have in the session; a call to one is not Copilot's own tool. */
   ownTools: Set<string>;
-  /** How many reads of the session's history are under way. */
-  historyReads: number;
   /** The last compaction attempt that failed, so it reported nothing. */
   failedCompactionId?: string;
 }
@@ -211,8 +209,6 @@ export const COPILOT_OWN_NAMESPACES = [
   "bastion_notebook",
   "bastion_setup",
 ] as const;
-/** How long an opening waits for one that was made, or is being closed, only to read old tools. */
-const TOOLS_OPENING_WAIT_MS = 5_000;
 const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 15_000;
 const SUPPORTED_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 /** Copilot's own model routing; every plan, Copilot Free included, offers it. */
@@ -271,8 +267,6 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
   readonly #healthCheckIntervalMs: number;
   readonly #threads = new Map<string, ThreadRuntime>();
   readonly #threadOpenings = new Map<string, Promise<ThreadRuntime>>();
-  /** Those of them that are only for the agent's memory: a turn does not wait long for one. */
-  readonly #toolsOpenings = new WeakSet<Promise<ThreadRuntime>>();
   readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
   readonly #models = new Map<string, ModelInfo>();
   /** The model catalog was read; until then no model is known to be unavailable. */
@@ -422,30 +416,18 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
   }
 
   /**
-   * The tool calls and results a stored session holds, for the agent's memory. It sends no prompt.
-   * A turn waits for an opening of its session that is under way, so the agent's current session
-   * is read only when it is open already. Another one is opened as for its history, then released.
+   * The tool calls and results a stored session holds, for the agent's memory. Only a session that
+   * is open already, for a turn or for the screen, is read. None is opened for this: the SDK opens
+   * a session one at a time, so a turn would wait for it. Nor is one closed.
    */
-  async readStoredTools(
-    threadId: string,
-    { current }: { current: boolean },
-  ): Promise<StoredToolsReading> {
+  async readStoredTools(threadId: string): Promise<StoredToolsReading> {
     const sdk = this.#sdk;
     if (!this.#running || !sdk || sdk === this.#failedSdk) return { state: "later" };
-    let runtime = this.#threads.get(threadId);
-    if (!runtime && current) return { state: "later" };
-    let opened = false;
+    const runtime = this.#threads.get(threadId);
+    if (!runtime) return { state: "later" };
     try {
-      if (!runtime) {
-        await this.#threadOpenings.get(threadId)?.catch(() => undefined);
-        runtime = this.#threads.get(threadId);
-      }
-      if (!runtime) {
-        runtime = await this.#createRuntime(threadId, null, true, true);
-        opened = true;
-      }
       const running = [runtime.activeTurn?.id];
-      const events = await this.#readHistory(runtime);
+      const events = await runtime.session.getEvents();
       running.push(runtime.activeTurn?.id);
       const turns = copilotStoredTurns(events).map((turn) => ({
         ...turn,
@@ -456,39 +438,11 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
       // Its session was opened again or the client was stopped, which ends a read under way: that
       // the runtime then knows no such session says nothing about the stored one. A runtime that
       // died is an error, so that a session that kills it is not read again for ever.
-      const isTaken = runtime !== undefined && this.#threads.get(threadId) !== runtime;
+      const isTaken = this.#threads.get(threadId) !== runtime;
       if (this.#failedSdk !== sdk && (isTaken || this.#sdk !== sdk)) return { state: "later" };
       if (isConnectionClosed(error)) this.#fail(asError(error));
       if (isMissingCopilotSession(error, threadId)) return { state: "gone" };
       throw error;
-    } finally {
-      if (opened && runtime) void this.#releaseRead(runtime);
-    }
-  }
-
-  /** Closes a session opened only to be read, unless something else came to use it. */
-  async #releaseRead(runtime: ThreadRuntime): Promise<void> {
-    const { id } = runtime;
-    const isInUse = runtime.historyReads > 0 || this.#threadOpenings.has(id);
-    if (isInUse || this.#threads.get(id) !== runtime) return;
-    this.#threads.delete(id);
-    // Whoever opens the session next waits for this, as for an opening.
-    const closing = runtime.session.disconnect().then(
-      () => runtime,
-      () => runtime,
-    );
-    this.#toolsOpenings.add(closing);
-    this.#threadOpenings.set(id, closing);
-    await closing;
-    if (this.#threadOpenings.get(id) === closing) this.#threadOpenings.delete(id);
-  }
-
-  async #readHistory(runtime: ThreadRuntime): Promise<SessionEvent[]> {
-    runtime.historyReads += 1;
-    try {
-      return await runtime.session.getEvents();
-    } finally {
-      runtime.historyReads -= 1;
     }
   }
 
@@ -665,7 +619,6 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
     threadId: string,
     config: ThreadConfig | null,
     resume: boolean,
-    forTools = false,
   ): Promise<ThreadRuntime> {
     // One at a time, also when several waited for the same one.
     for (
@@ -673,17 +626,12 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
       pending;
       pending = this.#threadOpenings.get(threadId)
     ) {
-      if (!this.#toolsOpenings.has(pending)) await pending.catch(() => undefined);
-      else if (!(await settlesWithin(pending, TOOLS_OPENING_WAIT_MS))) {
-        // Nobody waits for it any more.
-        if (this.#threadOpenings.get(threadId) === pending) this.#threadOpenings.delete(threadId);
-      }
+      await pending.catch(() => undefined);
       const opened = this.#threads.get(threadId);
       // To read a thread that was opened meanwhile, it must not lose its tools to another opening.
       if (!config && opened && !this.#threadOpenings.has(threadId)) return opened;
     }
     const opening = this.#openSession(threadId, config, resume);
-    if (forTools) this.#toolsOpenings.add(opening);
     this.#threadOpenings.set(threadId, opening);
     try {
       return await opening;
@@ -705,7 +653,6 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
       session: null as unknown as CopilotSdkSession,
       activeTurn: null,
       ownTools: new Set(),
-      historyReads: 0,
     };
     const onPermissionRequest: PermissionHandler = (request) =>
       request.managedApprovalRequired === true
@@ -1075,7 +1022,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
   async #readThread(threadId: string): Promise<ThreadResponse> {
     const runtime =
       this.#threads.get(threadId) ?? (await this.#createRuntime(threadId, null, true));
-    const events = await this.#readHistory(runtime);
+    const events = await runtime.session.getEvents();
     const turns: NonNullable<ThreadResponse["thread"]["turns"]> = [];
     interface TurnState {
       record: (typeof turns)[number];
@@ -1284,23 +1231,6 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
  */
 function isPersonAgent(config: ThreadConfig | null): boolean {
   return config?.toolProfile === "agent" && !config.ephemeral;
-}
-
-/** Whether the promise settles, either way, within this time. */
-async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
-  let timer: NodeJS.Timeout | undefined;
-  const settled = promise.then(
-    () => true,
-    () => true,
-  );
-  const late = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(false), ms);
-  });
-  try {
-    return await Promise.race([settled, late]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /**

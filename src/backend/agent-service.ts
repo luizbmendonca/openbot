@@ -1974,7 +1974,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const key = storedSessionKey(session);
       const settled = this.#recoverySettled.get(session.provider);
       if (settled?.has(key)) continue;
-      if (settled?.has(earlierSessionKey(key)) && !this.#isCurrentSession(session)) continue;
+      // The agent is back on it: Bastion may open it, so it is asked for also if the agent leaves
+      // it again before it was read.
+      if (this.#isCurrentSession(session)) settled?.delete(earlierSessionKey(key));
+      if (settled?.has(earlierSessionKey(key))) continue;
       if (this.#storedToolsClient(session.provider)) queued.push([key, session]);
     }
     // An agent nobody talked to yet has nothing to recover, and no record.
@@ -2084,7 +2087,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         return turns.length ? { state: "read", turns } : { state: "later" };
       }
       const reading = await Promise.race([
-        client.readStoredTools(threadId, { current: this.#isCurrentSession(session) }),
+        client.readStoredTools(threadId),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
             () => reject(new Error("The stored session was not read in time.")),

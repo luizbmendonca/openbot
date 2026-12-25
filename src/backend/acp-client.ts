@@ -361,11 +361,6 @@ const COMPACTION_FALL = 0.6;
 /** How long the tools of a replayed session are kept for whoever may read them. */
 const REPLAYED_TOOLS_KEPT_MS = 10 * 60_000;
 /**
- * How long an opening waits for a load made only for old tools. Longer than a load takes: the
- * replays of two loads of one session at once would mix.
- */
-const TOOLS_LOAD_WAIT_MS = 30_000;
-/**
  * The namespaces of Bastion's own tools. A stored session is read without its tools being served,
  * so there are no routes to tell them by.
  */
@@ -401,10 +396,6 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> implements Stored
   readonly #threadOpenings = new Map<string, Promise<ThreadRuntime>>();
   /** The tools of the sessions replayed lately, by thread. */
   readonly #heldTools = new Map<string, HeldTools>();
-  /** Sessions being loaded only for their tools, by session id. They are no open threads. */
-  readonly #toolReadings = new Map<string, ThreadRuntime>();
-  /** The openings that are such loads: a turn does not wait for ever for one. */
-  readonly #toolsLoads = new WeakSet<Promise<ThreadRuntime>>();
   readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
   readonly #ledgers = new Map<string, Ledger>();
   readonly #routes = new WeakMap<ThreadRuntime, Map<string, ToolRoute>>();
@@ -465,7 +456,6 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> implements Stored
     for (const runtime of this.#threads.values()) runtime.bridge?.dispose();
     this.#threads.clear();
     this.#threadOpenings.clear();
-    this.#toolReadings.clear();
     for (const threadId of [...this.#heldTools.keys()]) this.#takeHeldTools(threadId);
     for (const pending of this.#pendingServerRequests.values()) {
       pending.reject(new Error(`${this.#profile.label} session stopped.`));
@@ -511,69 +501,15 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> implements Stored
   }
 
   /**
-   * The tool calls and results of a stored session, from the history session/load replays. ACP
-   * gives them no times. The session the agent is on is never loaded for this, because a turn waits
-   * for an opening under way: only what its last opening replayed is given, once, and otherwise
-   * `later`. An earlier session is loaded apart from the open threads, so nothing of it reaches the
-   * conversation on screen, the models or the person. An agent that replays nothing gives `later`:
-   * nothing says then that the session holds no tools.
+   * The tool calls and results of a stored session, from the history session/load replayed when the
+   * session was opened for a turn or for the screen. ACP gives them no times. They are given once,
+   * while they are kept, and otherwise the answer is `later`. No session is loaded for this: ACP
+   * does not say which load an update belongs to, so a late one would mix with the conversation.
+   * An agent that replays nothing gives `later`: nothing says then that the session holds no tools.
    */
-  async readStoredTools(
-    threadId: string,
-    options: { current: boolean },
-  ): Promise<StoredToolsReading> {
-    for (;;) {
-      const held = this.#takeHeldTools(threadId);
-      if (held) return { state: "read", turns: held };
-      const canLoad = this.#init?.agentCapabilities?.loadSession === true;
-      if (options.current || !this.#running || !this.#peer || !canLoad) return { state: "later" };
-      const opening = this.#threadOpenings.get(threadId);
-      if (!opening) break;
-      await opening.catch(() => undefined);
-    }
-    // Open with its tools: loading it again without them would take them from it.
-    if (this.#threads.get(threadId)?.config) return { state: "later" };
-    const reading = this.#loadForTools(threadId);
-    // A normal opening waits for it: two replays of one session at once would mix.
-    this.#toolsLoads.add(reading);
-    this.#threadOpenings.set(threadId, reading);
-    try {
-      const { replayedTools, transcript } = await reading;
-      return replayedTools && transcript.length
-        ? { state: "read", turns: storedTurns(transcript, replayedTools) }
-        : { state: "later" };
-    } catch (error) {
-      const cwd = this.#ledgers.get(threadId)?.cwd ?? homedir();
-      if (isMissingSession(error, this.#profile, cwd)) return { state: "gone" };
-      throw error;
-    } finally {
-      if (this.#threadOpenings.get(threadId) === reading) this.#threadOpenings.delete(threadId);
-    }
-  }
-
-  /** Loads a session that is not open, without tools or a config, for the tools of its replay. */
-  async #loadForTools(threadId: string): Promise<ThreadRuntime> {
-    const peer = this.#requirePeer();
-    const runtime = this.#newRuntime(threadId, null);
-    await this.#readLedger(threadId);
-    const ledger = this.#ledgers.get(threadId);
-    const sessionId = ledger?.sessionId ?? threadId;
-    runtime.sessionId = sessionId;
-    runtime.replaying = true;
-    runtime.replayedTools = newReplayedTools();
-    this.#toolReadings.set(sessionId, runtime);
-    try {
-      await peer.request("session/load", {
-        sessionId,
-        cwd: ledger?.cwd ?? homedir(),
-        mcpServers: [],
-      });
-      this.#mapReplay(runtime);
-      return runtime;
-    } finally {
-      runtime.replaying = false;
-      if (this.#toolReadings.get(sessionId) === runtime) this.#toolReadings.delete(sessionId);
-    }
+  async readStoredTools(threadId: string): Promise<StoredToolsReading> {
+    const held = this.#takeHeldTools(threadId);
+    return held ? { state: "read", turns: held } : { state: "later" };
   }
 
   /** Keeps the tools an opening replayed until they are read, or for ten minutes. */
@@ -938,14 +874,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> implements Stored
       pending;
       pending = this.#threadOpenings.get(threadId)
     ) {
-      if (!this.#toolsLoads.has(pending)) await pending.catch(() => undefined);
-      else if (!(await settlesWithin(pending, TOOLS_LOAD_WAIT_MS))) {
-        // Given up: what the agent says of the session from here on is for the opening.
-        if (this.#threadOpenings.get(threadId) === pending) this.#threadOpenings.delete(threadId);
-        for (const [sessionId, { id }] of this.#toolReadings) {
-          if (id === threadId) this.#toolReadings.delete(sessionId);
-        }
-      }
+      await pending.catch(() => undefined);
       const opened = this.#threads.get(threadId);
       // To read a thread that was opened meanwhile, it must not lose its tools to another load.
       if (!config && opened && !this.#threadOpenings.has(threadId)) return opened;
@@ -1324,8 +1253,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> implements Stored
 
   #handleAgentNotification(method: string, params: unknown): void {
     if (!this.#running || method !== "session/update" || !isRecord(params)) return;
-    const sessionId = getString(params, "sessionId");
-    const runtime = this.#toolReadings.get(sessionId ?? "") ?? this.#sessionRuntime(sessionId);
+    const runtime = this.#sessionRuntime(getString(params, "sessionId"));
     const update = isRecord(params.update) ? params.update : null;
     if (!runtime || !update) return;
     const kind = update.sessionUpdate;
@@ -2142,23 +2070,6 @@ function rememberToolCalls(runtime: ThreadRuntime, callIds: Iterable<string>): v
   for (const oldest of known) {
     if (known.size <= MAX_EARLIER_TOOL_CALLS) break;
     known.delete(oldest);
-  }
-}
-
-/** Whether the promise settles, either way, within this time. */
-async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
-  let timer: NodeJS.Timeout | undefined;
-  const settled = promise.then(
-    () => true,
-    () => true,
-  );
-  const late = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(false), ms);
-  });
-  try {
-    return await Promise.race([settled, late]);
-  } finally {
-    clearTimeout(timer);
   }
 }
 

@@ -3762,7 +3762,7 @@ describe("ClaudeAgentClient stored tools", () => {
     const stored = await readFile(file, "utf8");
     const screen = await client.request("thread/read", { threadId: SESSION });
 
-    await expect(client.readStoredTools(SESSION, { current: false })).resolves.toStrictEqual({
+    await expect(client.readStoredTools(SESSION)).resolves.toStrictEqual({
       state: "read",
       turns: [
         {
@@ -4052,11 +4052,11 @@ describe("ClaudeAgentClient stored tools", () => {
 
   it("says that a session without a file, or without messages, is gone", async () => {
     const { client } = await storedClient();
-    await expect(client.readStoredTools(SESSION, { current: false })).resolves.toEqual({
+    await expect(client.readStoredTools(SESSION)).resolves.toEqual({
       state: "gone",
     });
     await new StoredSession(SESSION).save();
-    await expect(client.readStoredTools(SESSION, { current: true })).resolves.toEqual({
+    await expect(client.readStoredTools(SESSION)).resolves.toEqual({
       state: "gone",
     });
     await client.stop();
@@ -4071,7 +4071,7 @@ describe("ClaudeAgentClient stored tools", () => {
     const turnId = "c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1";
     await startTurn(client, threadId, turnId);
 
-    await expect(client.readStoredTools(threadId, { current: true })).resolves.toEqual({
+    await expect(client.readStoredTools(threadId)).resolves.toEqual({
       state: "later",
     });
 
@@ -4079,7 +4079,7 @@ describe("ClaudeAgentClient stored tools", () => {
     session.assistant("m1", [toolUse("toolu_1", "Bash", { command: "ls" })]);
     await session.save();
     const states = async () =>
-      (await readTurns(client, threadId, true)).map((turn) => [turn.turnId, turn.running]);
+      (await readTurns(client, threadId)).map((turn) => [turn.turnId, turn.running]);
     await expect(states()).resolves.toEqual([
       [before, false],
       [turnId, true],
@@ -4116,8 +4116,8 @@ describe("ClaudeAgentClient stored tools", () => {
     return { client, queries };
   }
 
-  async function readTurns(client: ClaudeAgentClient, threadId: string, current = false) {
-    const reading = await client.readStoredTools(threadId, { current });
+  async function readTurns(client: ClaudeAgentClient, threadId: string) {
+    const reading = await client.readStoredTools(threadId);
     if (reading.state !== "read") throw new Error(`The session was not read: ${reading.state}`);
     return reading.turns;
   }

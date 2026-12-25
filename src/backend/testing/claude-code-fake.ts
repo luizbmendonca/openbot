@@ -51,13 +51,10 @@ export async function claudeCode(
     }
 
     /** Held with what it read, as a long file is: the agent may go on meanwhile. */
-    override async readStoredTools(
-      threadId: string,
-      options: { current: boolean },
-    ): Promise<StoredToolsReading> {
+    override async readStoredTools(threadId: string): Promise<StoredToolsReading> {
       reads += 1;
       const held = gate;
-      const reading = await super.readStoredTools(threadId, options);
+      const reading = await super.readStoredTools(threadId);
       await held;
       return reading;
     }

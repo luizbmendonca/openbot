@@ -1155,10 +1155,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> implements Sto
    * The tools of a stored session, for the agent's memory; the screen reads `thread/read`. It only
    * reads the session's file, so the session the agent is on now is read like any other.
    */
-  async readStoredTools(
-    threadId: string,
-    _options: { current: boolean },
-  ): Promise<StoredToolsReading> {
+  async readStoredTools(threadId: string): Promise<StoredToolsReading> {
     const before = this.#threads.get(threadId)?.activeTurn;
     // Without a folder: the agent's may have changed since, and an id is in one project only.
     const messages = await getSessionMessages(threadId);
