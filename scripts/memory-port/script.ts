@@ -15,6 +15,7 @@ export const ARMS = [
   "busca",
   "busca-retomada",
   "completo",
+  "completo-lembrancas",
   "nativo",
   "contexto-cheio",
   "oraculo",
@@ -28,22 +29,33 @@ export interface ArmMemory {
   notebook: boolean;
   /** Memory upkeep: notes proposed outside the conversation. */
   upkeep: boolean;
+  /** The memories of the jobs it did, their list in front of it, and their labels by upkeep. */
+  processes: boolean;
 }
 
-const NO_MEMORY: ArmMemory = { search: false, notice: false, notebook: false, upkeep: false };
+const NO_MEMORY: ArmMemory = {
+  search: false,
+  notice: false,
+  notebook: false,
+  upkeep: false,
+  processes: false,
+};
+const COMPLETE: ArmMemory = {
+  search: true,
+  notice: true,
+  notebook: true,
+  upkeep: true,
+  processes: false,
+};
 
 export const ARM_MEMORY: Readonly<Record<Arm, ArmMemory>> = {
   busca: { ...NO_MEMORY, search: true },
   "busca-retomada": { ...NO_MEMORY, search: true, notice: true },
-  completo: { search: true, notice: true, notebook: true, upkeep: true },
+  completo: COMPLETE,
+  "completo-lembrancas": { ...COMPLETE, processes: true },
   nativo: NO_MEMORY,
   "contexto-cheio": NO_MEMORY,
   oraculo: NO_MEMORY,
-};
-
-/** What each arm of a later phase waits for. */
-export const LATER_ARMS: Readonly<Record<string, string>> = {
-  "completo-lembrancas": "phase 03 (process memories)",
 };
 
 export const LATER_EVENTS: Readonly<Record<string, string>> = {
@@ -57,8 +69,8 @@ export type ProviderId = (typeof AGENT_PROVIDER_IDS)[number];
 export const SCENARIO_NAMESPACE = "scenario";
 export const ACTION_TOOL = "act";
 
-/** The memory tools a `recall` can ask. */
-export const RECALL_TOOLS = ["search", "open", "timeline"] as const;
+/** What a `recall` can ask: the memory tools, and `jobs`, the memories of jobs as they are kept. */
+export const RECALL_TOOLS = ["search", "open", "timeline", "jobs"] as const;
 
 /** What the fakes do in a turn, with `--fake` only. A real provider is never told of it. */
 export interface FakeStep {
@@ -85,10 +97,20 @@ export interface FakeCompaction {
 /** What the fakes answer the requests of memory upkeep in an `idle`, with `--fake` only. */
 export interface FakeWork {
   /**
-   * The operations proposed; one without `source_id` gets the number of the newest entry that
-   * holds its `quote`. A text is answered as it is. No operations when absent.
+   * A text is answered as it is to the requests for notes. No operations and no labels when absent.
+   * `operations`: those proposed; one without `source_id` gets the number of the newest entry that
+   * holds its `quote`.
+   * `labels`: those given to jobs. One without `job` gets the number of the newest job whose request
+   * holds its `request`, and what it says in `said` without `source_id` the number of the newest
+   * message about that job, or else the newest entry, that holds its `quote`. A text is answered as
+   * it is.
    */
-  answer?: string | { operations: Array<Record<string, unknown>> };
+  answer?:
+    | string
+    | {
+        operations?: Array<Record<string, unknown>>;
+        labels?: string | Array<Record<string, unknown>>;
+      };
   /** What the provider says it used; it says nothing when absent. */
   usage?: { inputTokens: number; outputTokens: number };
   /** The request fails. */
@@ -320,12 +342,21 @@ function readWork(reader: Reader): FakeWork | undefined {
   if (!isFields(fake)) return reader.fail('"fake" must be an object.');
   const work = new Reader(`${reader.where}, "fake"`, fake).only("answer", "usage", "fail");
   const { answer, usage, fail } = fake;
-  if (
-    answer !== undefined &&
-    typeof answer !== "string" &&
-    !(isFields(answer) && Array.isArray(answer.operations) && answer.operations.every(isFields))
-  ) {
-    work.fail('"answer" must be a text or an object with a list of "operations".');
+  if (answer !== undefined && typeof answer !== "string") {
+    const isList = (value: unknown) => Array.isArray(value) && value.every(isFields);
+    const { operations, labels } = isFields(answer) ? answer : {};
+    if (
+      (operations === undefined && labels === undefined) ||
+      !(operations === undefined || isList(operations)) ||
+      !(labels === undefined || typeof labels === "string" || isList(labels))
+    ) {
+      work.fail('"answer" must be a text or an object with a list of "operations" or "labels".');
+    }
+    for (const label of isList(labels) ? (labels as Fields[]) : []) {
+      const told = new Reader(`${reader.where}, a label`, label);
+      if (label.job === undefined) told.text("request");
+      if (label.said !== undefined && !isList(label.said)) told.fail('"said" must be a list.');
+    }
   }
   const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
   if (
@@ -428,6 +459,12 @@ export function readScript(file: string): { events: ScriptEvent[]; text: string 
         const known = RECALL_TOOLS.find((candidate) => candidate === tool);
         if (!known) return reader.fail(`"tool" must be one of ${RECALL_TOOLS.join(", ")}.`);
         if (!isFields(args)) return reader.fail('"args" must be an object.');
+        if (known === "jobs") {
+          const { job } = new Reader(`${reader.where}, "args"`, args).only("job").fields;
+          if (job !== undefined && !(Number.isSafeInteger(job) && (job as number) < 0)) {
+            reader.fail('"job" is the number of a job, with its minus sign.');
+          }
+        }
         const expected = value.expect === undefined ? [] : reader.list("expect");
         if (!expected.every((text) => typeof text === "string" && text.trim())) {
           reader.fail('"expect" must be a list of texts.');

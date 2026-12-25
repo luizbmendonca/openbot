@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
+  MemoryJobsObservation,
   MemoryUpkeepObservation,
   ProviderTraffic,
   TurnResult,
@@ -11,6 +12,7 @@ import { AgentService } from "../../src/backend/agent-service";
 import { BotStore } from "../../src/backend/bot-store";
 import type { BrowserHost } from "../../src/backend/browser-host";
 import { MailboxStore } from "../../src/backend/mailbox-store";
+import type { JobMemory } from "../../src/backend/memory/agent-memory";
 import { localTime } from "../../src/backend/memory/clock";
 import {
   MEMORY_WORK_CURSOR,
@@ -19,7 +21,7 @@ import {
   type MemoryWorkModel,
   memoryWorkModel,
 } from "../../src/backend/memory/consolidator";
-import type { MemoryEventInput } from "../../src/backend/memory/events";
+import type { MemoryEvent, MemoryEventInput } from "../../src/backend/memory/events";
 import { BASTION_MEMORY_NAMESPACE } from "../../src/backend/memory/memory-tools";
 import { MemoryStore } from "../../src/backend/memory/registro";
 import type { ProbeBridge, ProbeResult } from "../../src/backend/probe-bridge";
@@ -28,12 +30,23 @@ import { providerLabel, providerOfModel } from "../../src/shared/providers";
 import { canCompact, cannotKeepWhole, checkScenario, timeOf, unsupportedSwitch } from "./check";
 import { PortClock } from "./clock";
 import { RunCost } from "./cost";
+import {
+  builtJobs,
+  jobEntries,
+  jobLabels,
+  jobNumber,
+  jobsOpenedBy,
+  jobsText,
+  openedJobs,
+} from "./jobs";
+import { ScenarioMailbox, type SentAhead } from "./mailbox";
 import { type PortOptions, refuseRealProfile } from "./options";
 import {
   checkSettings,
   claudeSettings,
   codexSettings,
   FAKE_PROVIDERS,
+  type PlayedWork,
   type PortProviders,
   portProviders,
 } from "./providers";
@@ -42,10 +55,8 @@ import { Scenario } from "./scenario";
 import {
   ACTION_TOOL,
   ARM_MEMORY,
-  type Arm,
   type ArmMemory,
   type FakeWork,
-  LATER_ARMS,
   PortUsageError,
   type ProviderId,
   readScript,
@@ -118,20 +129,31 @@ const MARK_WAIT_MS = 5_000;
 const SENT_WAIT_MS = 5_000;
 
 /**
- * How long a seeded `idle` waits for a run that Bastion began by itself: as long as one request may
- * take, and some more for what is written around it.
+ * How long a seeded `idle` waits for a run that Bastion began by itself: as long as its requests may
+ * take, one for notes and one for the labels of jobs, and some more for what is written around them.
  */
-const OWN_RUN_WAIT_MS = MEMORY_WORK_TIMEOUT_MS + 15_000;
+const ownRunWait = ({ processes }: ArmMemory) =>
+  MEMORY_WORK_TIMEOUT_MS * (processes ? 2 : 1) + 15_000;
 
 const OWN_RUN_LOOK_MS = 50;
 
 /** How many times a seeded `idle` begins again when Bastion's own runs left it nothing to read. */
 const SEEDED_ROUNDS_IN_VAIN = 3;
 
+/** The events after which the record holds something new of what the agent did or was told. */
+const MAKES_JOBS: ReadonlySet<ScriptEvent["event"]> = new Set([
+  "seed",
+  "turn",
+  "action",
+  "compact",
+] as const);
+
 /** Why an `idle` sent no request, by the code Bastion gives for it. */
 const NOTHING_SENT: Partial<Record<MemoryWorkCode, string>> = {
   no_material: "No request was sent: nothing new by the person to read.",
   limit: "The daily limit was reached: no request was sent.",
+  share:
+    "No request was sent: one for the labels of jobs may not fit in their part of the daily limit.",
   off: "No request was sent: memory upkeep is switched off.",
   busy: "No request was sent: another run of memory upkeep is under way.",
   unusable:
@@ -207,6 +229,7 @@ class Run {
   readonly #hooks: PortHooks;
   readonly #say: (line: string) => void;
   readonly #clock = new PortClock();
+  readonly #sentAhead: SentAhead = new Map();
   readonly #traffic = new TrafficWatch();
   readonly #scenario: Scenario;
   readonly #counts = {
@@ -242,6 +265,8 @@ class Run {
   readonly #completed = new Set<string>();
   /** The last mark of a compaction in the agent's record that a trace record told of. */
   #lastMark = 0;
+  /** Builds of the memories of jobs that wrote some and have no record yet. */
+  #builds: MemoryJobsObservation[] = [];
   /** Runs of memory upkeep that ended and have no record yet. */
   #upkeepRuns: MemoryUpkeepObservation[] = [];
   /** The `idle` whose runs have no record yet, with the ids of those it sent once they are known. */
@@ -310,6 +335,7 @@ class Run {
         this.#checkInterrupted();
         await this.#hooks.before?.(event, this.#view());
         await this.#play(event);
+        await this.#jobsMade(event);
         await this.#traceUpkeep();
         await this.#hooks.after?.(event, this.#view());
         this.#checkFailures();
@@ -339,8 +365,11 @@ class Run {
         // One that came after the last call, as a compaction in the background does.
         if (this.#running) await this.#compactionsMarked().catch(() => []);
         await this.#close();
-        // A run that closing Bastion cut off has its cost as well.
-        if (this.#n > 0) await this.#traceUpkeep();
+        if (this.#n > 0) {
+          this.#traceJobs(event);
+          // A run that closing Bastion cut off has its cost as well.
+          await this.#traceUpkeep();
+        }
       } finally {
         this.#providers?.release();
       }
@@ -355,8 +384,12 @@ class Run {
   }
 
   get #gives(): ArmMemory {
-    // A later arm ends before anything is given.
-    return ARM_MEMORY[this.#options.arm as Arm] ?? ARM_MEMORY.nativo;
+    return ARM_MEMORY[this.#options.arm];
+  }
+
+  /** The agent has memories of its jobs now: with an `upgrade` in the script, from then on. */
+  get #remembersJobs(): boolean {
+    return this.#gives.processes && this.#memory === "search";
   }
 
   /** The model the configuration sets for memory upkeep, with the lowest effort it has. */
@@ -372,9 +405,6 @@ class Run {
 
   #unsupportedArm(): string | null {
     const { arm, provider, fake } = this.#options;
-    if (Object.hasOwn(LATER_ARMS, arm)) {
-      return `The arm "${arm}" comes with ${LATER_ARMS[arm]}, which is not built yet.`;
-    }
     if (fake && !FAKE_PROVIDERS.includes(provider)) {
       return `There is no fake for ${providerLabel(provider)}: --fake has ${FAKE_PROVIDERS.join(" and ")}.`;
     }
@@ -444,7 +474,10 @@ class Run {
     const userData = join(this.#root, "user-data");
     await mkdir(home, { recursive: true });
     this.#store = new BotStore(userData, home);
-    this.#mailbox = new MailboxStore(userData, this.#store.sharedRoot);
+    const { sharedRoot } = this.#store;
+    this.#mailbox = this.#gives.processes
+      ? new ScenarioMailbox(userData, sharedRoot, this.#clock.now, this.#sentAhead)
+      : new MailboxStore(userData, sharedRoot);
     this.#service = new AgentService(
       this.#store,
       this.#mailbox,
@@ -461,6 +494,7 @@ class Run {
           notice: this.#gives.notice,
           notebook: this.#gives.notebook,
           consolidator: this.#gives.upkeep,
+          processes: this.#gives.processes,
         },
         clock: this.#clock.now,
         timeZone,
@@ -477,7 +511,7 @@ class Run {
             this.#upkeepRuns.push(event);
             this.#upkeepEnded += 1;
             this.#upkeepWatch?.(event);
-          }
+          } else this.#builds.push(event);
         },
         extraTools: this.#scenario.extraTools,
         ...(arm === "contexto-cheio" ? { contextCompaction: false as const } : {}),
@@ -703,6 +737,7 @@ class Run {
       modelReply: result?.text ?? null,
       exposed: traffic.exposed,
       ...calls,
+      jobsOpened: jobsOpenedBy(calls.memoryToolCalls),
       ...(event.event === "action" ? heldAs(event.expect, calls.toolCalls, status) : {}),
       ...(status === "completed" ? {} : { reason: traffic.failure ?? this.#reason(status) }),
     });
@@ -733,6 +768,12 @@ class Run {
     const status = late.aborted ? "timeout" : probe.status;
     // What a provider tells of a copy that failed may be its source's: it is no use of its own.
     const own = status === "failed" ? { ...traffic, usage: null } : traffic;
+    const calls = splitToolCalls(
+      probe.toolCalls.map(({ callId, tool, args, success, text }) => {
+        const ms = probe.turnId ? this.#traffic.toolTime(probe.turnId, callId) : null;
+        return { tool, call: tracedToolCall(tool, args, { success, text }, ms) };
+      }),
+    );
     this.#call("probe", event, own, {
       turnId: probe.turnId,
       nativeThread: probe.threadId,
@@ -741,12 +782,8 @@ class Run {
       latencyMs,
       modelReply: probe.reply || null,
       exposed: traffic.exposed,
-      ...splitToolCalls(
-        probe.toolCalls.map(({ callId, tool, args, success, text }) => {
-          const ms = probe.turnId ? this.#traffic.toolTime(probe.turnId, callId) : null;
-          return { tool, call: tracedToolCall(tool, args, { success, text }, ms) };
-        }),
-      ),
+      ...calls,
+      jobsOpened: jobsOpenedBy(calls.memoryToolCalls),
       from: probe.from,
       ...(status === "completed"
         ? {}
@@ -858,6 +895,34 @@ class Run {
     return { ...traffic, compactions };
   }
 
+  // --- Memories of jobs ---------------------------------------------------------------------------
+
+  /**
+   * Waits for the memories of jobs that this event made or changed. Bastion makes them by itself
+   * after a turn, and this only waits for it and finds nothing more to write; planted events make
+   * none until they are asked for.
+   */
+  async #jobsMade(event: ScriptEvent): Promise<void> {
+    let reason: string | undefined;
+    if (this.#remembersJobs && MAKES_JOBS.has(event.event)) {
+      try {
+        await this.#orInterrupted(this.#service.buildJobMemories(PORT_AGENT));
+      } catch (error) {
+        if (error instanceof InterruptedError) throw error;
+        reason = error instanceof Error ? error.message : String(error);
+      }
+    }
+    this.#traceJobs(event, reason);
+  }
+
+  /** A record for each build that wrote something, and one for the reason that the last could not. */
+  #traceJobs(event: ScriptEvent | null, reason?: string): void {
+    const of = { line: event?.line, id: event?.id };
+    for (const { jobs } of this.#builds.splice(0))
+      this.#record("jobs", { ...of, ...builtJobs(jobs) });
+    if (reason) this.#record("jobs", { ...of, ...builtJobs([]), reason });
+  }
+
   // --- Memory upkeep ------------------------------------------------------------------------------
 
   /** Runs memory upkeep as if the agent had been left alone, without waiting for it. */
@@ -924,27 +989,30 @@ class Run {
   }
 
   /** What a scripted answer says, with the numbers of the entries its quotations are from. */
-  async #workOf({
-    answer,
-    ...work
-  }: FakeWork): Promise<Omit<FakeWork, "answer"> & { answer?: string }> {
+  async #workOf({ answer, ...work }: FakeWork): Promise<PlayedWork> {
     if (answer === undefined || typeof answer === "string") return { ...work, answer };
     const events = await this.#service.memoryEvents(PORT_AGENT, { visibility: ["search"] });
-    const operations = answer.operations.map((operation) => {
-      const { quote, source_id } = operation;
-      if (source_id !== undefined || typeof quote !== "string") return operation;
-      const holders = events.filter(({ text }) => text.includes(quote)).map(({ id }) => id);
-      return holders.length ? { ...operation, source_id: Math.max(...holders) } : operation;
-    });
-    return { ...work, answer: JSON.stringify({ operations }) };
+    const { operations, labels } = answer;
+    const played: PlayedWork = { ...work };
+    if (operations) {
+      const proposed = operations.map((operation) => withSource(operation, events));
+      played.answer = JSON.stringify({ operations: proposed });
+    }
+    if (typeof labels === "string") played.labels = labels;
+    else if (labels) {
+      const jobs = await this.#service.jobMemories(PORT_AGENT);
+      const given = labels.map((label) => labelFor(label, jobs, events));
+      played.labels = JSON.stringify({ labels: given });
+    }
+    return played;
   }
 
   /**
    * Waits until no run that Bastion began by itself is under way. False when one still is after
-   * OWN_RUN_WAIT_MS.
+   * `ownRunWait`.
    */
   async #ownRunOver(): Promise<boolean> {
-    const deadline = performance.now() + OWN_RUN_WAIT_MS;
+    const deadline = performance.now() + ownRunWait(this.#gives);
     const ended = this.#upkeepEnded;
     let seen = false;
     for (;;) {
@@ -1091,6 +1159,7 @@ class Run {
         ...(event ? { line: event.line, id: event.id } : {}),
         by: event ? "idle" : "itself",
         ...(event ? { seeded: event.seeded } : {}),
+        work: run.work,
         runId: run.runId,
         outcome: run.outcome,
         code: run.code,
@@ -1099,7 +1168,11 @@ class Run {
         estimated,
         accepted: run.accepted,
         discarded: run.discarded,
+        ...(run.work === "labels"
+          ? { labels: run.labels.map(numbered), refused: run.refused.map(numbered) }
+          : {}),
         entries: run.entries,
+        entryIds: run.entryIds,
         requestChars: run.requestChars,
         answerChars: run.answerChars,
         more: run.more,
@@ -1164,7 +1237,8 @@ class Run {
 
   /** Asks the record itself, with no model: whether the fact was there to be found. */
   async #recall(event: ScriptEvent & { event: "recall" }): Promise<void> {
-    const { tool, args, expect } = event;
+    const { tool, args } = event;
+    if (tool === "jobs") return this.#recallJobs(event);
     // It does not use the clock: nothing is said or recorded at its time.
     const started = performance.now();
     const answer = await this.#service.recallMemory(PORT_AGENT, {
@@ -1180,29 +1254,73 @@ class Run {
       .map((item) => (item.type === "inputText" ? item.text : "[image]"))
       .join("\n");
     const entries = answer.success ? await this.#entriesOf(text) : [];
+    this.#recalled(event, { success: answer.success, text, ms }, entries);
+  }
+
+  /** Asks for the memories of jobs as they are kept: for all of them, or for the one it names. */
+  async #recallJobs(event: ScriptEvent & { event: "recall" }): Promise<void> {
+    if (!this.#gives.processes) {
+      throw new UnsupportedError(`The arm "${this.#options.arm}" has no memories of jobs.`);
+    }
+    if (this.#memory === "off") {
+      throw new UnsupportedError("Before the upgrade the agent has no memories of jobs.");
+    }
+    const started = performance.now();
+    const asked = event.args.job;
+    const jobs = (await this.#service.jobMemories(PORT_AGENT)).filter(
+      ({ id }) => asked === undefined || jobNumber(id) === asked,
+    );
+    const ms = Math.round((performance.now() - started) * 10) / 10;
+    const success = asked === undefined || jobs.length > 0;
+    const text = success ? jobsText(jobs) : `No job ${asked} in memory.`;
+    const entries = jobEntries(
+      jobs.map(({ id, body }) => ({ job: jobNumber(id), lines: body.split("\n") })),
+      await this.#recorded(),
+    );
+    this.#recalled(event, { success, text, ms }, entries, { labels: jobLabels(jobs) });
+  }
+
+  /** The record of a `recall`, with which of what it returned holds each text that was expected. */
+  #recalled(
+    { line, id, tool, args, expect }: ScriptEvent & { event: "recall" },
+    { success, text, ms }: { success: boolean; text: string; ms: number },
+    entries: readonly ReturnedEntry[],
+    more: TraceFields = {},
+  ): void {
     const expected = expect.map((wanted) => {
       const holders = entries.filter((entry) => entry.text.includes(wanted)).map(({ id }) => id);
       return { text: wanted, found: holders.length > 0, in: holders };
     });
     this.#record("recall", {
-      line: event.line,
-      id: event.id,
+      line,
+      id,
       tool,
       args,
-      success: answer.success,
+      success,
       text,
       bytes: Buffer.byteLength(text),
       ms,
       entries: entries.map(({ id }) => id),
+      ...more,
       expected,
       allFound: expected.length ? expected.every(({ found }) => found) : null,
     });
   }
 
-  /** The entries a memory tool returned, each with what the answer shows of its text. */
+  /**
+   * The entries a memory tool returned, each with what the answer shows of its text; the memories
+   * of jobs, when it opened some.
+   */
   async #entriesOf(answer: string): Promise<ReturnedEntry[]> {
+    const events = await this.#recorded();
+    const jobs = openedJobs(answer);
+    return jobs.length ? jobEntries(jobs, events) : returnedEntries(answer, events);
+  }
+
+  /** The agent's record, by the numbers of its entries. */
+  async #recorded(): Promise<Map<number, MemoryEvent>> {
     const events = await this.#service.memoryEvents(PORT_AGENT);
-    return returnedEntries(answer, new Map(events.map((event) => [event.id, event])));
+    return new Map(events.map((event) => [event.id, event]));
   }
 
   #replaced(event: ScriptEvent, prior: string | null, reason: string): void {
@@ -1445,6 +1563,56 @@ function after(ms: number): Promise<null> {
 
 function elapsed(started: number): number {
   return Math.round(performance.now() - started);
+}
+
+/** The newest of these entries that holds this text. */
+function newestWith(text: string, among: readonly MemoryEvent[]): number | undefined {
+  const holders = among.filter((entry) => entry.text.includes(text)).map(({ id }) => id);
+  return holders.length ? Math.max(...holders) : undefined;
+}
+
+/** What a scripted answer quotes, with the number of the entry it is from unless it gives one. */
+function withSource(
+  quoted: Record<string, unknown>,
+  ...places: ReadonlyArray<readonly MemoryEvent[]>
+): Record<string, unknown> {
+  const { quote, source_id } = quoted;
+  if (source_id !== undefined || typeof quote !== "string") return quoted;
+  for (const place of places) {
+    const id = newestWith(quote, place);
+    if (id !== undefined) return { ...quoted, source_id: id };
+  }
+  return quoted;
+}
+
+/** A scripted label as the small model gives one: `request` only says which job it is for. */
+function labelFor(
+  { request, ...label }: Record<string, unknown>,
+  jobs: readonly JobMemory[],
+  events: readonly MemoryEvent[],
+): Record<string, unknown> {
+  const began = events.filter(({ id }) => jobs.some((job) => job.id === id));
+  const id = typeof request === "string" ? newestWith(request, began) : undefined;
+  const number = label.job ?? (id === undefined ? undefined : jobNumber(id));
+  const job = jobs.find((known) => known.number === number);
+  // Her words about the job come first: the agent may have repeated them, or she for another job.
+  const about = events.filter(
+    (entry) =>
+      job &&
+      entry.id > job.id &&
+      entry.kind === "message" &&
+      entry.actor === "person" &&
+      job.sources.some(({ eventId }) => eventId === entry.id),
+  );
+  const said = Array.isArray(label.said)
+    ? label.said.map((quoted) => withSource(quoted, about, events))
+    : label.said;
+  return { ...label, job: number, said };
+}
+
+/** What a run for labels says of a job, with the number the agent knows it by. */
+function numbered<T extends { job: number | null }>(told: T): T {
+  return { ...told, job: told.job === null ? null : jobNumber(told.job) };
 }
 
 /** Without a code the run was cut off, by a message or the end, before it asked for anything. */

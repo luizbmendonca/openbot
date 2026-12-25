@@ -1,4 +1,5 @@
 import type { MemoryHeadObservation } from "../../src/backend/agent-service";
+import { listedJobs } from "./jobs";
 
 /*
  * What a turn received from Bastion's memory, in sizes: a trace never repeats the texts. Tokens are
@@ -20,6 +21,12 @@ export interface Exposure {
   notebook: number | null;
   /** `full`: every note in force. `changes`: only what changed since the session was last told. */
   notebookBlock: "full" | "changes" | null;
+  /** The part of `notebook` that lists the jobs the agent did, in bytes; null without one. */
+  jobs: number | null;
+  /** The jobs it tells the agent to open, by their numbers, in its order. */
+  jobsListed: number[];
+  /** That part alone, which `estimatedTokens` holds too. */
+  jobsEstimatedTokens: number;
   commitments: number | null;
   /** The blocks together. */
   bytes: number;
@@ -33,6 +40,7 @@ export function exposureOf(
   const { midTurn, notice, notebook, commitments } = head;
   const texts = [notice, notebook, commitments].filter((text) => text !== null);
   if (!texts.length) return null;
+  const listed = listedJobs(notebook);
   const size = (text: string | null) => (text === null ? null : Buffer.byteLength(text));
   return {
     midTurn,
@@ -44,6 +52,9 @@ export function exposureOf(
         : notebook.startsWith("[Bastion notebook changes]")
           ? "changes"
           : "full",
+    jobs: size(listed?.text ?? null),
+    jobsListed: listed?.jobs ?? [],
+    jobsEstimatedTokens: listed ? estimatedTokens(listed.text) : 0,
     commitments: size(commitments),
     bytes: texts.reduce((sum, text) => sum + Buffer.byteLength(text), 0),
     estimatedTokens: estimatedTokens(...texts),

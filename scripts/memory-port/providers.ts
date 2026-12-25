@@ -46,10 +46,16 @@ export interface PortProviders {
   play: (step: FakeStep | undefined, late?: boolean, told?: boolean) => Promise<void>;
   /** The next turn is Claude Code's own `/compact`: the fake says that it compacted. */
   playCompact: () => Promise<void>;
-  /** What the fakes answer memory upkeep from now on: no operations when it is absent. */
-  playWork: (work: (Omit<FakeWork, "answer"> & { answer?: string }) | undefined) => Promise<void>;
+  /** What the fakes answer memory upkeep from now on: no operations, no labels when it is absent. */
+  playWork: (work: PlayedWork | undefined) => Promise<void>;
   /** Puts the environment back as it was. */
   release: () => void;
+}
+
+/** The answers of the small model as it gives them: to a request for notes, and to one for labels. */
+export interface PlayedWork extends Omit<FakeWork, "answer"> {
+  answer?: string;
+  labels?: string;
 }
 
 type ScriptedStep = NonNullable<ScriptedTurn["calls"]>[number];
@@ -188,14 +194,20 @@ export async function portProviders(
     },
     async playWork(work) {
       failure = null;
-      const { answer, usage, fail } = work ?? {};
+      const { answer, labels: labelled, usage, fail } = work ?? {};
+      // What else is told holds for both.
+      const labels = labelled === undefined ? undefined : { answer: labelled };
       const totalTokens = usage && { totalTokens: usage.inputTokens + usage.outputTokens };
       const told = { answer, fails: fail === true };
       await writeFile(
         `${script}.work`,
-        JSON.stringify({ ...told, ...(usage ? { usage: { ...usage, ...totalTokens } } : {}) }),
+        JSON.stringify({
+          ...told,
+          ...(usage ? { usage: { ...usage, ...totalTokens } } : {}),
+          labels,
+        }),
       );
-      await claude.work({ ...told, usage });
+      await claude.work({ ...told, usage, labels });
     },
     release() {
       putBackClaude();

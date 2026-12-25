@@ -15,7 +15,7 @@ import {
   isReasoningEffort,
 } from "../../src/shared/ipc";
 import { providerOfModel } from "../../src/shared/providers";
-import { ARMS, type Arm, LATER_ARMS, PortUsageError, type ProviderId, readModel } from "./script";
+import { ARMS, type Arm, PortUsageError, type ProviderId, readModel } from "./script";
 
 export const USAGE = `bun run memory:port -- --script <jsonl> --arm <arm> --provider <id> --model <id> --trace <jsonl>
   [--config <json file>] [--timezone <zone>] [--fake] [--keep]
@@ -48,8 +48,7 @@ export const UPKEEP_MODEL_PROVIDERS: readonly ProviderId[] = ["codex", "claude"]
 
 export interface PortOptions {
   script: string;
-  /** One of ARMS, or of LATER_ARMS: that one ends before any provider call. */
-  arm: Arm | string;
+  arm: Arm;
   provider: ProviderId;
   model: AgentModelId;
   trace: string;
@@ -91,10 +90,10 @@ export function parseArguments(argv: readonly string[], repository: string): Por
   }
   const needed = (name: string): string =>
     values.get(name) ?? usageError.fail(`${name} is missing.\n${USAGE}`);
-  const arm = values.get("--arm") ?? "busca";
-  if (!(ARMS as readonly string[]).includes(arm) && !Object.hasOwn(LATER_ARMS, arm)) {
-    usageError.fail(`Unknown arm "${arm}". The arms are ${ARMS.join(", ")}.`);
-  }
+  const named = values.get("--arm") ?? "busca";
+  const arm =
+    ARMS.find((known) => known === named) ??
+    usageError.fail(`Unknown arm "${named}". The arms are ${ARMS.join(", ")}.`);
   const timeZone = values.get("--timezone") ?? systemTimeZone();
   if (!isTimeZone(timeZone)) usageError.fail("Unknown time zone.");
   const script = resolve(needed("--script"));

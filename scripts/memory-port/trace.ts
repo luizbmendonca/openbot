@@ -9,6 +9,7 @@ import type { CallUsage, Compaction } from "./traffic";
 export const TRACE_KINDS = [
   "start",
   "seed",
+  "jobs",
   "turn",
   "probe",
   "action",
@@ -56,6 +57,7 @@ export interface TraceFields {
   memoryToolCalls?: TracedToolCall[];
   notebookToolCalls?: TracedToolCall[];
   toolCalls?: TracedToolCall[];
+  jobsOpened?: number[];
   prior?: string | null;
   current?: string | null;
   reason?: string;

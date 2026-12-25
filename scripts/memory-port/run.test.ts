@@ -442,20 +442,16 @@ describe("the arms", () => {
     ]);
   });
 
-  it.each([["completo-lembrancas", "phase 03"]])(
-    "%s ends before anything is asked of a provider",
-    async (arm, phase) => {
-      const { exitCode, records, sent } = await play([READ, TOOL].reverse(), {
-        args: [...CODEX, "--arm", arm],
-      });
+  it("completo-lembrancas runs as the others do", async () => {
+    const { exitCode, records, sent } = await play([TOOL, READ], {
+      args: [...CODEX, "--arm", "completo-lembrancas"],
+    });
 
-      expect(exitCode).toBe(EXIT.unsupportedArm);
-      expect(records.map(({ kind }) => kind)).toEqual(["start", "unsupported", "end"]);
-      expect(records[1].reason).toContain(phase);
-      expect(records[2]).toMatchObject({ status: "unsupported", calls: 0 });
-      expect(sent("initialize")).toEqual([]);
-    },
-  );
+    expect(exitCode).toBe(EXIT.done);
+    expect(records.map(({ kind }) => kind)).toEqual(["start", "turn", "end"]);
+    expect(records[2]).toMatchObject({ status: "completed", unsupported: 0, calls: 1 });
+    expect(sent("initialize")).toHaveLength(1);
+  });
 });
 
 describe("the events", () => {
