@@ -3,6 +3,7 @@ import {
   isMemoryTime,
   type MemoryEventInput,
   type MemoryMeta,
+  messageKey,
   toolCallKey,
   toolResultKey,
   visibilityFor,
@@ -231,6 +232,9 @@ function usableTime(at: unknown): number | null {
   return isMemoryTime(at) && at >= 1 ? Math.trunc(at) : null;
 }
 
+/** How the key of a message begins, before its id. */
+const MESSAGE_KEY = messageKey("");
+
 /** What the record tells of the tools already in it. */
 function recordedTools(recorded: readonly RecordedEvent[], provider: string) {
   const keys = new Set<string>();
@@ -239,8 +243,13 @@ function recordedTools(recorded: readonly RecordedEvent[], provider: string) {
   const importedTurns = new Set<string>();
   const messageAt = new Map<string, number>();
   for (const event of recorded) {
-    const { key, kind, turnId, origin } = event;
+    const { key, kind, origin } = event;
     keys.add(key);
+    // A delivered message names no turn. Its key holds its id, which is that of the turn it opened
+    // on every provider but Codex.
+    const turnId =
+      event.turnId ??
+      (kind === "message" && key.startsWith(MESSAGE_KEY) ? key.slice(MESSAGE_KEY.length) : null);
     if (!turnId) continue;
     if (kind === "message") {
       messageAt.set(turnId, Math.min(event.at, messageAt.get(turnId) ?? event.at));
