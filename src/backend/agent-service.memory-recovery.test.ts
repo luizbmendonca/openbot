@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationSnapshot } from "../shared/ipc";
 import type { AgentServiceOptions, MemoryRecoveryObservation } from "./agent-service";
+import { CodexAppServerClient } from "./app-server-client";
 import type { MemoryEvent } from "./memory";
 import { messageKey } from "./memory/events";
 import { nativeToolCall, nativeToolResult } from "./memory/native-tools";
@@ -416,6 +417,34 @@ describe.sequential("AgentService: tool results from before the memory record", 
     await bastion.agents.toolsRecovered();
     expect(calls).toHaveLength(2);
     expect(recovered(await bench.record("chief"))).toHaveLength(2);
+  });
+
+  it("asks Codex again after the next turn when it gave the session without any turn", async () => {
+    const codex = await bench.provider("codex");
+    await oldAgent(codex);
+    // As 0.177.4 and 0.180.0 answer for a session missing from their history database, until it is
+    // resumed: no turns, and no error.
+    let isResumed = false;
+    const { request } = CodexAppServerClient.prototype;
+    vi.spyOn(CodexAppServerClient.prototype, "request").mockImplementation(async function (
+      this: CodexAppServerClient,
+      method: string,
+      params: unknown,
+      timeoutMs?: number,
+    ): Promise<unknown> {
+      const given = await request.call(this, method, params, timeoutMs);
+      if (method === "turn/start") isResumed = true;
+      return method === "thread/read" && !isResumed ? { thread: { id: "any", turns: [] } } : given;
+    } as typeof request);
+    const bastion = await start(codex);
+    await bastion.agents.toolsRecovered();
+    const states = () =>
+      recoveries.filter(({ botId }) => botId === "chief").map(({ state }) => state);
+    expect(states()).toEqual(["later"]);
+    await bastion.turn("chief", "Tudo bem?", { answer: "Tudo." });
+    await waitFor(() => states().includes("done"));
+    const texts = recovered(await bench.record("chief")).map(({ text }) => text);
+    expect(texts).toContain("Protocolo 7731-QX\n");
   });
 
   it("names the last live time after a restart, not that of what was recovered", async () => {

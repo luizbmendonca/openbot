@@ -2068,7 +2068,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         // A plain request: a thread the person archived stays archived.
         const params = { threadId, includeTurns: true };
         const { thread } = await client.request<ThreadResponse>("thread/read", params);
-        return { state: "read", turns: codexStoredTurns(thread) };
+        const turns = codexStoredTurns(thread);
+        // Codex answers with no turns, and no error, for a session that its history database lacks,
+        // until the session is resumed: the end of the next turn asks again.
+        return turns.length ? { state: "read", turns } : { state: "later" };
       }
       const reading = await Promise.race([
         client.readStoredTools(threadId, { current: this.#isCurrentSession(session) }),

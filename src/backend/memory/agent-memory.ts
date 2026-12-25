@@ -1787,9 +1787,14 @@ export class AgentMemory {
       // Read after the session, so that whatever live capture took of it is there.
       const recorded = await step((registro) => registro.recorded());
       let firstLiveAt: number | null = null;
+      let lastImportAt = 0;
       for (const { origin, at } of this.#systemClock ? recorded : []) {
         if (origin === "live" && (firstLiveAt === null || at < firstLiveAt)) firstLiveAt = at;
+        if (origin === "import") lastImportAt = Math.max(lastImportAt, at);
       }
+      // What was imported was said before live capture began: a live entry dated before it comes
+      // from a clock that was behind, and would leave out all there is to recover.
+      if (firstLiveAt !== null) firstLiveAt = Math.max(firstLiveAt, lastImportAt);
       const events = recoveredEvents(reading.turns, {
         provider,
         recorded,

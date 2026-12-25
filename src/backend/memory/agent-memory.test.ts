@@ -1045,6 +1045,32 @@ describe("AgentMemory recovery of old tool results", () => {
     expect(await exists(dirname(registroPath(root, "ghost")))).toBe(false);
   });
 
+  it("recovers also when a live entry has the time of a clock that was far behind", async () => {
+    let time = NOON;
+    const said: MemoryEventInput = {
+      key: "msg:old",
+      at: LONG_AGO + MINUTE,
+      kind: "message",
+      actor: "person",
+      visibility: "search",
+      origin: "import",
+      turnId: "old-0",
+      text: "Rode",
+    };
+    memory = memoryOver(store, { now: () => time, systemClock: true, history: () => [said] });
+    memory.message(delivery());
+    await memory.settled();
+    time = Date.UTC(2020, 0, 1);
+    memory.message(delivery({ id: "delivery-2", messageId: "message-2" }));
+    await memory.settled();
+    time = NOON + MINUTE;
+    expect(await memory.recoverTools("chief", session, stored(2))).toEqual({
+      state: "done",
+      calls: 2,
+      results: 2,
+    });
+  });
+
   it("does not count as something that happened to the agent now", async () => {
     let time = NOON;
     memory = memoryOver(store, { now: () => time });
