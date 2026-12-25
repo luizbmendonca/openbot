@@ -30,8 +30,8 @@ export type ProcessEntry = Omit<MemoryEventPart, "tail">;
 export interface ProcessExchange {
   request: ProcessEntry;
   own: ProcessEntry[];
-  /** The agent called its memory or its notebook in it: such a call is not read, and not in `own`. */
-  lookedUp?: true;
+  /** The agent wrote in its notebook in it: such a call is not read, and not in `own`. */
+  noted?: true;
   /** What it was made of when a message to go on was last joined to it: that message's id is `by`. */
   joined?: { by: number; from: ProcessExchange[] };
 }
@@ -76,6 +76,10 @@ export interface ProcessJob {
 
 /** Bastion's memory and notebook: looking something up or noting it down is no part of the work. */
 const MEMORY_NAMESPACES = ["bastion_memory.", "bastion_notebook."];
+/** Those that write in the notebook. A request can begin with a lookup, and seldom with one of these. */
+const NOTEBOOK_WRITERS = new Set(
+  ["note", "replace", "withdraw", "done"].map((name) => `bastion_notebook.${name}`),
+);
 /** Calls that keep a plan, ask, look for a tool or wait for one: a plain question can need them. */
 const HOUSEKEEPING = new Set([
   "ask_user",
@@ -205,7 +209,9 @@ function requestsIn(entries: readonly ProcessEntry[]): ProcessExchange[] {
     if (isUnread(entry)) {
       // Not read, but it can be the first of its turn: a late entry of that turn is then known.
       const exchange = current?.request.origin === entry.origin ? place(entry) : null;
-      if (exchange && entry.kind === "tool_call" && isOfMemory(entry)) exchange.lookedUp = true;
+      if (exchange && entry.kind === "tool_call" && NOTEBOOK_WRITERS.has(entry.tool ?? "")) {
+        exchange.noted = true;
+      }
       continue;
     }
     // Planted history and what is said now are never one exchange.
@@ -296,11 +302,11 @@ function joinedPlace(recent: readonly ProcessExchange[]): number {
 
 /**
  * Whether something the person said is a note she gave on the way ("Lembre que o teto é R$ 57 mil"),
- * and not a request: it finished, the agent did no step for it, and called its memory or its
- * notebook. Without such a call it is not told from a request that waits for her to say go on.
+ * and not a request: it finished, the agent did no step for it, and wrote in its notebook.
+ * Without such a call it is not told from a request that waits for her to say go on.
  */
 const isNote = (exchange: ProcessExchange): boolean =>
-  exchange.lookedUp === true &&
+  exchange.noted === true &&
   exchange.request.actor === "person" &&
   !isContinuation(exchange) &&
   !exchange.own.some(isProcessStep) &&
@@ -402,7 +408,7 @@ export function exchangesIn(entries: readonly ProcessEntry[]): ProcessExchange[]
           own: [...target.own, ...others.flatMap((joined) => [joined.request, ...joined.own])].sort(
             (left, right) => left.id - right.id,
           ),
-          ...([target, ...others].some(({ lookedUp }) => lookedUp) ? { lookedUp: true } : {}),
+          ...([target, ...others].some(({ noted }) => noted) ? { noted: true } : {}),
           joined: { by: request.id, from: [target, ...others.slice(0, -1)] },
         });
         continue;

@@ -1297,7 +1297,7 @@ describe("a message to go on after a note she gave on the way (O51)", () => {
       ?.own.map((entry) => entry.id);
 
   it("goes on with the job she asked for, and leaves the note where it was", () => {
-    for (const tool of ["bastion_notebook.note", "bastion_memory.search"]) {
+    for (const tool of ["bastion_notebook.note", "bastion_notebook.replace"]) {
       const l = new Log();
       inSteps(l);
       const noted = note(l, tool);
@@ -1312,9 +1312,11 @@ describe("a message to go on after a note she gave on the way (O51)", () => {
     }
   });
 
-  it("knows a lookup that is kept as a trace, and no other trace or mark", () => {
+  it("does not pass over a request that began with a lookup, and waits for her to say go on", () => {
     for (const [write, isNote] of [
-      [(l: Log) => l.call("bastion_memory.open", { visibility: "trace" }), true],
+      [(l: Log) => l.call("bastion_notebook.note"), true],
+      [(l: Log) => l.call("bastion_memory.open", { visibility: "trace" }), false],
+      [(l: Log) => l.call("bastion_notebook.list"), false],
       [(l: Log) => l.call("mcp__other__open", { visibility: "trace" }), false],
       [(l: Log) => l.marker({ marker: "compaction" }), false],
     ] as const) {
