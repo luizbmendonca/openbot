@@ -47,6 +47,8 @@ import type { MemorySwitchOn } from "./work-store";
 export const PROCESS_LABEL_TRIES = 3;
 /** A job waits this long after its end, and after the last word on it. */
 export const PROCESS_LABEL_WAIT_MS = 60 * 60_000;
+/** A job waits this long after the second try of three: an outage may last an hour or two. */
+export const PROCESS_LABEL_LAST_WAIT_MS = 4 * 60 * 60_000;
 /** With this many waiting for a label, none of them waits longer. */
 export const PROCESS_LABEL_TOGETHER = 3;
 /** Jobs in one request. */
@@ -187,6 +189,30 @@ function isPending({ origin, label, tries, lastSaid, lastSaidAt }: ProcessHead, 
   return tries.count > PROCESS_LABEL_TRIES || lastSaidAt > tries.at;
 }
 
+/** Whether the next try is the last of its three: the third, or the sixth. */
+function isLastNext({ count }: ProcessTries): boolean {
+  return count % PROCESS_LABEL_TRIES === PROCESS_LABEL_TRIES - 1;
+}
+
+/** How long a job waits after a try, whatever became of that one. */
+function waitAfter(tries: ProcessTries): number {
+  return isLastNext(tries) ? PROCESS_LABEL_LAST_WAIT_MS : MEMORY_WORK_RETRY_MS;
+}
+
+/** The model took too long, or answered with nothing to use: a job of its request may be why. */
+const ANSWERED_BADLY: ReadonlySet<string> = new Set(["timeout", "answer_invalid", "answer_empty"]);
+
+/**
+ * Whether a job goes alone in its next request, so that one that makes requests fail does not cost
+ * the others their label. When no answer came at all it is the provider or the network that failed:
+ * then only the last try of three is alone.
+ */
+function goesAlone(tries: ProcessTries | null): boolean {
+  if (!tries) return false;
+  if (ANSWERED_BADLY.has(tries.code)) return true;
+  return tries.code === "generation_failed" && isLastNext(tries);
+}
+
 /** Which of these jobs are due: `labelsDue` for heads already read. */
 export function dueAmong(
   heads: readonly ProcessHead[],
@@ -196,7 +222,7 @@ export function dueAmong(
     .filter((head) => isPending(head, includeSeeds))
     .sort((left, right) => right.id - left.id)
     .map((head) => {
-      const retry = head.tries ? waitEnds(head.tries.at, MEMORY_WORK_RETRY_MS, now) : now;
+      const retry = head.tries ? waitEnds(head.tries.at, waitAfter(head.tries), now) : now;
       const lastWord = Math.max(head.endedAt, head.lastSaidAt);
       return {
         head,
@@ -272,6 +298,12 @@ export interface LabelJob {
   after: ReadonlySet<number>;
 }
 
+/** A line of the person's words in a request, as the model sees them, without the `…` of a cut. */
+export interface SaidLine {
+  text: string;
+  isCut: boolean;
+}
+
 /** A try, by the job and what became of it. */
 export interface LabelTry {
   job: number;
@@ -285,6 +317,11 @@ export interface LabelRequest {
   jobs: LabelJob[];
   /** The entries of which a text is in the request, by id. */
   entryIds: number[];
+  /**
+   * What was sent of each entry that can be quoted, by its id: the person's words and nothing else,
+   * so that an exact copy of a line is a quotation of hers.
+   */
+  lines: ReadonlyMap<number, readonly SaidLine[]>;
   /** Characters of both texts, and the tokens to set aside for them. */
   chars: number;
   estimate: number;
@@ -296,13 +333,16 @@ export interface LabelRequest {
 interface JobLines {
   job: LabelJob;
   lines: string[];
+  /** Of its lines, those of what the person said after it, by entry. */
+  said: ReadonlyMap<number, readonly SaidLine[]>;
   entryIds: number[];
 }
 
 /**
  * The request for the first PROCESS_LABEL_JOBS of these jobs that may be sent at all. A job goes
  * whole or not: when one of its entries is from before upkeep was last switched on, nothing of it
- * does. Rejects as the record does.
+ * does. The first decides whether the request holds one job that goes alone, or only jobs that need
+ * not: the others stay due. Rejects as the record does.
  */
 export async function labelRequest(
   registro: LabelRegistro,
@@ -313,15 +353,18 @@ export async function labelRequest(
   const early = saidEarly(registro, options.switchedOn);
   const sent: JobLines[] = [];
   const withheld: LabelTry[] = [];
-  for (const { id } of due.jobs) {
+  for (const { id, tries } of due.jobs) {
     if (sent.length === PROCESS_LABEL_JOBS || withheld.length === WITHHELD_AT_ONCE) break;
     if (signal?.aborted) break;
+    const isAlone = goesAlone(tries);
+    if (isAlone && sent.length) continue;
     const [row] = await registro.processes([id]);
     // Gone, or labelled, since it was found to be due.
     if (!row || !isPending(row, includeSeeds)) continue;
     const read = await readJob(registro, row, options, early);
     if (typeof read === "string") withheld.push({ job: id, code: read });
     else sent.push(read);
+    if (isAlone && sent.length) break;
     // A long job is many reads: the app's own work goes on in between.
     await turnOfTheLoop();
   }
@@ -345,6 +388,8 @@ export async function labelRequest(
     prompt,
     jobs: sent.map(({ job }) => job),
     entryIds: [...new Set(sent.flatMap(({ entryIds }) => entryIds))].sort((a, b) => a - b),
+    // An entry that stands after two of the jobs has the same lines in both.
+    lines: new Map(sent.flatMap(({ said }) => [...said])),
     chars,
     estimate: prompt ? tokensFor(chars) + MEMORY_WORK_OVERHEAD_TOKENS : 0,
     withheld: { labels: [], tries: withheld },
@@ -364,6 +409,14 @@ async function partsOf(
     parts.push(...(await registro.eventParts(some, { headChars, tailChars: 0 })));
   }
   return parts;
+}
+
+/**
+ * Whether the person sent this before the job ended, so without seeing its result: a message queued
+ * while the agent worked is recorded after the answer. One without a time of its own is not told.
+ */
+function sentBeforeEnd({ meta }: MemoryEventPart, endedAt: number): boolean {
+  return typeof meta.sentAt === "number" && meta.sentAt < endedAt;
 }
 
 /** The lines of a job, or why it is never sent. */
@@ -396,18 +449,24 @@ async function readJob(
   const saidAfter: MemoryEventPart[] = [];
   for (const entry of entries) {
     if (!isAround(entry) || entry.id <= row.id || !isHers(entry) || !mayGo(entry)) continue;
-    if (!(await early(entry))) saidAfter.push(entry);
+    if (!(await early(entry)) && !sentBeforeEnd(entry, row.endedAt)) saidAfter.push(entry);
   }
-  const after = saidAfter.slice(-SAID_SENT);
+  const said = new Map<number, SaidLine[]>();
+  const latest = saidAfter.slice(-SAID_SENT).map(({ id }) => id);
+  for (const part of await partsOf(registro, latest, TEXT_CHARS)) {
+    const own = await saidLines(registro, part);
+    // Of a file sent without a word, or of a password, there is nothing to quote.
+    if (own.length) said.set(part.id, own);
+  }
   const answer = going.find((entry) => roleOf(entry) === "result");
   // What a tool was given under another provider never goes to this one.
   const ownSteps = shownSteps.filter((step) => !isToolEntry(step) || step.provider === provider);
 
   const request = going.filter(({ id }) => id === row.id);
-  const shown = [...request, ...before, ...ownSteps, ...(answer ? [answer] : []), ...after];
-  const entryIds = shown.map(({ id }) => id).sort((a, b) => a - b);
+  const shown = [...request, ...before, ...ownSteps, ...(answer ? [answer] : [])];
+  const shownIds = shown.map(({ id }) => id);
   const texts = new Map(
-    (await partsOf(registro, entryIds, TEXT_CHARS)).map((part) => [part.id, part]),
+    (await partsOf(registro, shownIds, TEXT_CHARS)).map((part) => [part.id, part]),
   );
   const textOf = (entry: MemoryEventPart, limit: number) => startOf(texts.get(entry.id), limit);
 
@@ -427,10 +486,10 @@ async function readJob(
     ...request.map((entry) => `request: ${textOf(entry, REQUEST_CHARS)}`),
     `steps: ${listed.join("; ")}`,
     ...(answer ? [`answer: ${textOf(answer, ANSWER_CHARS)}`] : []),
-    ...after.map((entry) => {
+    ...[...said].flatMap(([id, own]) => {
       // Past the newest that is not, all she said came after another job had begun.
-      const when = entry.id > row.lastSaid ? "later" : "after";
-      return `person ${when} #${entry.id}: ${textOf(entry, AFTER_CHARS)}`;
+      const when = id > row.lastSaid ? "later" : "after";
+      return own.map(({ text, isCut }) => `person ${when} #${id}: ${text}${isCut ? "…" : ""}`);
     }),
   ];
   return {
@@ -438,10 +497,11 @@ async function readJob(
       id: row.id,
       relabel: row.label !== null,
       saidTo: row.lastSaid,
-      after: new Set(after.map(({ id }) => id)),
+      after: new Set(said.keys()),
     },
     lines: lines.map((line) => asData(line, TAGS)),
-    entryIds,
+    said,
+    entryIds: [...shownIds, ...said.keys()].sort((a, b) => a - b),
   };
 }
 
@@ -468,6 +528,83 @@ function startOf(entry: MemoryEventPart | undefined, limit: number): string {
   return isCut ? `${start.trimEnd()}…` : start;
 }
 
+/** How the last line of a message begins when files came with it: see messageText(). */
+const ATTACHED_LINE = "[attached: ";
+/** A cut goes back to the end of a word this far at most: some texts have no spaces. */
+const WORD_CHARS = 40;
+
+/**
+ * The lines a request holds of a message of the person: her words and nothing of Bastion's or of
+ * the agent's, so that a copy of a line can be taken for a quotation of hers. An answer to several
+ * questions is a line for each answer, which share the limit when they do not fit in it together.
+ */
+async function saidLines(registro: LabelRegistro, part: MemoryEventPart): Promise<SaidLine[]> {
+  const { texts, isWhole } = isPromptEntry(part)
+    ? { texts: await answersOf(registro, part), isWhole: true }
+    : await withoutFiles(registro, part);
+  const lines = texts.map((text) => [...asData(text, TAGS)]).filter(({ length }) => length > 0);
+  const total = lines.reduce((sum, { length }) => sum + length, 0);
+  const limit = total > AFTER_CHARS ? Math.ceil(AFTER_CHARS / lines.length) : AFTER_CHARS;
+  return lines.map((characters) => {
+    const isCut = characters.length > limit || !isWhole;
+    if (!isCut) return { text: characters.join(""), isCut };
+    const start = characters.slice(0, limit).join("");
+    // A piece of a word or of a number (40 of 40.000) is not what she said.
+    const space = characters[limit] === " " ? -1 : start.lastIndexOf(" ");
+    const isNear = space > 0 && start.length - space <= WORD_CHARS;
+    return { text: (isNear ? start.slice(0, space) : start).trimEnd(), isCut };
+  });
+}
+
+/** What she wrote in a message, without the last line, which names the files that came with it. */
+async function withoutFiles(
+  registro: LabelRegistro,
+  { id, head, length }: MemoryEventPart,
+): Promise<{ texts: string[]; isWhole: boolean }> {
+  let text = head;
+  if (length > [...head].length) {
+    // Where the text was cut that line may have begun, and only the whole text tells.
+    if (!/(?:^|\n)\[[^\n]*$/.test(head)) return { texts: [head], isWhole: false };
+    text = (await registro.eventsByIds([id]))[0]?.text ?? "";
+  }
+  const line = text.lastIndexOf("\n") + 1;
+  const hasFiles = text.startsWith(ATTACHED_LINE, line) && text.endsWith("]");
+  return { texts: [hasFiles ? text.slice(0, line) : text], isWhole: true };
+}
+
+/**
+ * Her answers to the agent's questions, each alone. Each of several stands after its question's
+ * header, which is the agent's text. `holdsQuote`, which reads such an entry for the notebook, has
+ * the last word on what is hers: what it does not find in one answer is left out, as what stands for
+ * a password is, and everything is when the question is not known.
+ */
+async function answersOf(registro: LabelRegistro, { id, key }: MemoryEventPart): Promise<string[]> {
+  const questionId = await registro.eventId(key.replace(/:a$/, ":q"));
+  if (questionId === null) return [];
+  const entries = await registro.eventsByIds([id, questionId]);
+  const entry = entries.find((one) => one.id === id);
+  const question = entries.find((one) => one.id === questionId);
+  if (!entry || !question) return [];
+  const headers = headersIn(question.text);
+  let answers = [entry.text];
+  if (headers.length > 1) {
+    // The longest first: one header can begin like another.
+    const written = headers
+      .sort((left, right) => right.length - left.length)
+      .map((header) => `${header}: `.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"));
+    const starts = new RegExp(`(?:^|\n)(?:${written.join("|")})`);
+    answers = entry.text.split(starts).slice(1);
+  }
+  return answers.filter((answer) => holdsQuote(entry, answer, [question]));
+}
+
+function headersIn(question: string): string[] {
+  const asked = parsedObject(question)?.questions;
+  return (Array.isArray(asked) ? asked : []).flatMap((one) =>
+    isRecord(one) && typeof one.header === "string" ? [one.header] : [],
+  );
+}
+
 // --- The answer ----------------------------------------------------------------------------------
 
 /** A label that passed every check. */
@@ -475,6 +612,7 @@ export interface CheckedLabel {
   job: number;
   relabel: boolean;
   saidTo: number;
+  /** Empty for a relabel, with the group and the keywords: the job keeps those it has. */
   title: string;
   family: string;
   familyKey: string;
@@ -543,20 +681,41 @@ function shapeOf(
   value: Record<string, unknown>,
   job: LabelJob,
 ): Omit<CheckedLabel, "familyKey"> | LabelRefusal {
-  const { title, group, keywords, verdict, said } = value;
+  const { verdict, said } = value;
+  if (typeof verdict !== "string") return "label_invalid";
+  // A second look takes only the verdict: a bad name, which is thrown away, refuses nothing.
+  const name = job.relabel ? NO_NAME : nameIn(value);
+  if (name === "label_invalid") return name;
+  // Nothing rests on what is quoted for a verdict that says she said nothing.
+  const isSilent = verdict === "no_answer";
+  const quotes = isSilent ? [] : quotesIn(said);
+  if (!quotes) return "label_invalid";
+  if (typeof name === "string") return name;
+  if (!VERDICTS.includes(verdict)) return "verdict_invalid";
+  if (!isSilent && !quotes.length) return "quote_missing";
+  return {
+    job: job.id,
+    relabel: job.relabel,
+    saidTo: job.saidTo,
+    ...name,
+    verdict: verdict as ProcessVerdict,
+    sources: quotes,
+  };
+}
+
+type LabelName = Pick<CheckedLabel, "title" | "family" | "keywords">;
+const NO_NAME: LabelName = { title: "", family: "", keywords: [] };
+
+/** The title, the group and the keywords of a label, or the first code that fits them. */
+function nameIn({ title, group, keywords }: Record<string, unknown>): LabelName | LabelRefusal {
   if (
     typeof title !== "string" ||
     typeof group !== "string" ||
-    typeof verdict !== "string" ||
     !Array.isArray(keywords) ||
     !keywords.every((word): word is string => typeof word === "string")
   ) {
     return "label_invalid";
   }
-  // Nothing rests on what is quoted for a verdict that says she said nothing.
-  const isSilent = verdict === "no_answer";
-  const quotes = isSilent ? [] : quotesIn(said);
-  if (!quotes) return "label_invalid";
   const checkedTitle = lineOf(title, TITLE_CHARS);
   if (checkedTitle === null) return "title_invalid";
   const family = lineOf(group, GROUP_CHARS);
@@ -565,18 +724,7 @@ function shapeOf(
   if (!words.length || words.length !== keywords.length || words.length > KEYWORDS) {
     return "keywords_invalid";
   }
-  if (!VERDICTS.includes(verdict)) return "verdict_invalid";
-  if (!isSilent && !quotes.length) return "quote_missing";
-  return {
-    job: job.id,
-    relabel: job.relabel,
-    saidTo: job.saidTo,
-    title: checkedTitle,
-    family,
-    keywords: words,
-    verdict: verdict as ProcessVerdict,
-    sources: quotes,
-  };
+  return { title: checkedTitle, family, keywords: words };
 }
 
 /** The first quotation of each entry, three at most; null for what is no list of quotations. */
@@ -601,7 +749,7 @@ function quotesIn(said: unknown): ProcessLabelSource[] | null {
  */
 export async function readLabels(
   registro: LabelRegistro,
-  request: Pick<LabelRequest, "jobs" | "groups">,
+  request: Pick<LabelRequest, "jobs" | "groups" | "lines">,
   answer: string,
 ): Promise<LabelReading> {
   const labels = labelsIn(answer);
@@ -638,15 +786,20 @@ export async function readLabels(
   const groups = new Map(request.groups);
   const changes: LabelChanges = { labels: [], tries: [] };
   for (const label of shaped) {
-    const code = quoteProblem(label.sources, jobs.get(label.job)?.after ?? new Set(), quoted);
-    if (code) {
-      refused.push({ job: label.job, code });
+    const after = jobs.get(label.job)?.after ?? new Set();
+    const sources = sourcesFound(label.sources, after, quoted, request.lines);
+    if (typeof sources === "string") {
+      refused.push({ job: label.job, code: sources });
+      continue;
+    }
+    if (label.relabel) {
+      changes.labels.push({ ...label, familyKey: "", sources });
       continue;
     }
     const familyKey = familyKeyOf(label.family);
     const family = groups.get(familyKey) ?? label.family;
-    if (!label.relabel) groups.set(familyKey, family);
-    changes.labels.push({ ...label, family, familyKey });
+    groups.set(familyKey, family);
+    changes.labels.push({ ...label, family, familyKey, sources });
   }
   for (const { id } of request.jobs) {
     if (!seen.has(id)) refused.push({ job: id, code: "not_labelled" });
@@ -700,18 +853,42 @@ async function quotedEntries(
 /** A word, a number or an emoji: a mark alone stands in nearly any text. */
 const SAYS_SOMETHING = /[\p{L}\p{N}\p{Extended_Pictographic}]/u;
 
-function quoteProblem(
+/** The quotations as they were found in the person's words, or the first code that fits them. */
+function sourcesFound(
   sources: readonly ProcessLabelSource[],
   after: ReadonlySet<number>,
   { hers, entries, questions }: Quoted,
-): LabelRefusal | null {
+  lines: LabelRequest["lines"],
+): ProcessLabelSource[] | LabelRefusal {
   if (sources.some(({ eventId }) => !hers.has(eventId))) return "source_not_person";
   if (sources.some(({ eventId }) => !after.has(eventId))) return "source_not_after";
-  const isThere = ({ eventId, quote }: ProcessLabelSource) => {
+  const found = sources.flatMap(({ eventId, quote }) => {
     const entry = entries.get(eventId);
-    return entry && SAYS_SOMETHING.test(quote) && holdsQuote(entry, quote, questions);
-  };
-  return sources.every(isThere) ? null : "quote_not_found";
+    const sent = lines.get(eventId) ?? [];
+    const words = entry && quoteFound(entry, quote, questions, sent);
+    return words ? [{ eventId, quote: words }] : [];
+  });
+  return found.length === sources.length ? found : "quote_not_found";
+}
+
+/** What is hers of a quotation: in her own entry, or in a line of it as it was sent. */
+function quoteFound(
+  entry: MemoryEvent,
+  quote: string,
+  questions: readonly NoteQuestionEntry[],
+  lines: readonly SaidLine[],
+): string | null {
+  const isCopyOfCut = quote.endsWith("…") && lines.some(({ isCut }) => isCut);
+  const read = isCopyOfCut ? [quote, quote.slice(0, -1).trimEnd()] : [quote];
+  const isThere = (words: string) =>
+    SAYS_SOMETHING.test(words) &&
+    (holdsQuote(entry, words, questions) ||
+      // The line shows no direction marks, control characters or tags. As no message, it is
+      // compared as it stands: it was read for what is hers when it was made.
+      lines.some(({ text }) =>
+        holdsQuote({ kind: "answer", key: "", visibility: "search", text }, words),
+      ));
+  return read.find(isThere) ?? null;
 }
 
 // --- The write -----------------------------------------------------------------------------------

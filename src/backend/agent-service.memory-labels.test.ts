@@ -18,7 +18,8 @@ import { asksForLabels, MEMORY_PROVIDERS, type MemoryProvider } from "./testing/
  */
 
 const ZONE = "America/Sao_Paulo";
-const NOW = Date.parse("2027-01-04T12:00:00Z");
+/** Behind the system's clock, which dates her messages: ahead of it, each would be from before. */
+const NOW = Date.parse("2026-01-05T12:00:00Z");
 const MINUTE = 60_000;
 const LOOK = 30_000;
 const REQUEST = "Monte o relatório semanal de vendas da loja";
@@ -259,8 +260,8 @@ describe.each(MEMORY_PROVIDERS)("on %s", (name) => {
     ];
     for (const [place, labels] of attempts.entries()) {
       await provider.work({ usage: USAGE, labels });
-      later(31);
-      if (!place) later(30);
+      // An hour after the job, half an hour after the first failure, four after the second.
+      later([61, 31, 241][place] as number);
       await waitFor(async () => {
         await look();
         return observed.filter((run) => run.work === "labels").length > place;
@@ -380,6 +381,61 @@ describe("a job done while upkeep was off", () => {
       expect((await bastion.agents.jobMemories("chief"))[0]?.tries?.code).toBe("said_while_off");
     },
   );
+});
+
+it("what she sends while the agent still works on a job is never sent as said after its result", async () => {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let calls = 0;
+  const provider = await bench.provider("claude");
+  // Here both clocks are the system's, as in the app.
+  const bastion = await start(provider, {
+    clock: Date.now,
+    extraTools: {
+      ...scenario,
+      handle: async () => {
+        calls += 1;
+        if (calls === 2) await released;
+        return { contentItems: [{ type: "inputText", text: FROM_TOOL }], success: true };
+      },
+    },
+  });
+  await bastion.agent("chief");
+  await provider.script({ when: REQUEST, ...WORK });
+  const asked = await bastion.agents.sendMessage({ botId: "chief", text: REQUEST });
+  await waitFor(() => calls === 2);
+  const early = "perfeito, obrigada!";
+  await provider.script({ when: early, answer: "De nada." });
+  const queued = await bastion.agents.sendMessage({ botId: "chief", text: early });
+  const sentAt = Date.now();
+  await waitFor(() => Date.now() > sentAt);
+  release();
+  await bastion.ended("chief", asked.deliveries[0]?.id);
+  await bastion.ended("chief", queued.deliveries[0]?.id);
+  await bastion.turn("chief", CORRECTION);
+  const [job] = await jobsWhen(bastion, ([one]) => one?.body.includes(CORRECTION) === true);
+  const [first, said] = [await idOf(bastion, early), await idOf(bastion, CORRECTION)];
+  expect(first).toBeGreaterThan(job?.id ?? Number.NaN);
+
+  await provider.work({
+    labels: {
+      answer: labelling(
+        label(job?.number ?? 0, {
+          verdict: "accepted",
+          said: [{ source_id: first, quote: early }],
+        }),
+      ),
+    },
+  });
+  const [run] = await labelRuns(bastion);
+  expect(run).toMatchObject({ labels: [], refused: [{ job: job?.id, code: "source_not_after" }] });
+  expect(run?.entryIds).toContain(said);
+  expect(run?.entryIds).not.toContain(first);
+  const [request] = await labelRequests(provider);
+  expect(request?.prompt).toContain(`person after #${said}: ${CORRECTION}\n`);
+  expect(request?.prompt).not.toContain("perfeito");
 });
 
 it("a request never carries what a tool was given under another provider", async () => {

@@ -4228,6 +4228,8 @@ describe("MemoryUpkeep and the labels of jobs", () => {
   /** Answers a request for labels, and one for notes. */
   let label: (request: Asked) => Promise<string>;
   let note: (request: Asked) => Promise<string>;
+  /** What each request is said to have used. */
+  let generated: { inputTokens: number; outputTokens: number };
   let busy: Set<string>;
   /** Calls to the record that read or write jobs, and the builds. */
   let touched: string[];
@@ -4300,7 +4302,7 @@ describe("MemoryUpkeep and the labels of jobs", () => {
       generate: async (_provider, request) => {
         const kind = isLabels(request) ? "labels" : "notes";
         asked.push({ kind, prompt: request.prompt });
-        request.onUsage({ inputTokens: 900, outputTokens: 100 });
+        request.onUsage(generated);
         return (kind === "labels" ? label : note)(request);
       },
       recorded: () => [...providers.keys()],
@@ -4318,6 +4320,7 @@ describe("MemoryUpkeep and the labels of jobs", () => {
     asked = [];
     label = all;
     note = nothing;
+    generated = { inputTokens: 900, outputTokens: 100 };
     busy = new Set();
     touched = [];
     onTouched = () => undefined;
@@ -4702,13 +4705,13 @@ describe("MemoryUpkeep and the labels of jobs", () => {
     expect(await work.read()).toMatchObject({ usedTokens: 0 });
   });
 
-  it("are given up after three failures, half an hour apart, and the job stays", async () => {
+  it("are given up after three failures, half an hour and four hours apart, and the job stays", async () => {
     await turn("Resumo", { routine: true });
     label = async () => {
       throw new Error("Resumo sigiloso");
     };
     later(61);
-    for (const wait of [0, 29, 1, 30, 30, 120]) {
+    for (const wait of [0, 29, 1, 239, 1, 300]) {
       later(wait);
       await look();
     }
@@ -4723,6 +4726,39 @@ describe("MemoryUpkeep and the labels of jobs", () => {
     );
     expect(await heads()).toMatchObject([{ label: null, tries: { count: 3 } }]);
     expect(await waiting()).toEqual([]);
+  });
+
+  it("go on after a job that makes each of its requests fail, which ends alone", async () => {
+    for (let place = 0; place < 4; place += 1) await turn(`Trabalho ${place}`, { routine: true });
+    const bad = await turn("VENENO", { routine: true });
+    label = async (request) =>
+      request.prompt.includes("VENENO") ? "I cannot help with that." : all(request);
+    const runs = await upkeep.run("chief");
+    expect(runs.map(({ outcome, code, accepted }) => [outcome, code, accepted])).toEqual([
+      ["failed", "answer_invalid", 0],
+      // The newest first: the bad one, and each of the others, that failed with it.
+      ["failed", "answer_invalid", 0],
+      ["failed", "answer_invalid", 0],
+      ...Array(4).fill(["done", null, 1]),
+    ]);
+    expect(asked.map(({ prompt }) => listed(prompt).length)).toEqual([5, 1, 1, 1, 1, 1, 1]);
+    expect((await heads()).filter(({ label }) => !label)).toMatchObject([
+      { id: bad, tries: { count: 3, code: "answer_invalid" } },
+    ]);
+    expect(await waiting()).toEqual([]);
+  });
+
+  it("keep to their share of the day when requests for one job follow each other", async () => {
+    for (let place = 0; place < 5; place += 1) await turn(`Trabalho ${place}`, { routine: true });
+    await work.updateSettings({ dailyLimitTokens: 50_000 });
+    generated = { inputTokens: 5_500, outputTokens: 500 };
+    label = async () => "I cannot help with that.";
+    const codes: unknown[] = [];
+    await upkeep.run("chief", { ended: (code) => codes.push(code) });
+    // Of 20,000, a fourth request would need as much as the last one took.
+    expect(asked.map(({ prompt }) => listed(prompt).length)).toEqual([5, 1, 1]);
+    expect(codes).toEqual(["share"]);
+    expect(await work.read()).toMatchObject({ usedTokens: 18_000, limitReached: false });
   });
 
   it("say which were refused, and count a try for each job without one", async () => {
@@ -4772,7 +4808,8 @@ describe("MemoryUpkeep and the labels of jobs", () => {
     const running = upkeep.run("chief");
     await askedForLabels();
     // Nobody tells upkeep: the last moment before the write finds the agent idle.
-    jobs.message(delivery({ id: "d-new", text: "faltou uma coluna" }));
+    const createdAt = new Date().toISOString();
+    jobs.message(delivery({ id: "d-new", text: "faltou uma coluna", createdAt }));
     jobs.answer("chief", "turn-new", answer({ id: "a-new", text: "ok", turnId: "turn-new" }));
     jobs.headSettled("chief", "d-new", "turn-new", "completed");
     await jobs.buildJobs("chief");

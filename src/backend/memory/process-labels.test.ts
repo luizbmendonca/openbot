@@ -18,6 +18,8 @@ import {
   labelsDue,
   PROCESS_LABEL_ANSWER_CHARS,
   PROCESS_LABEL_JOBS,
+  PROCESS_LABEL_LAST_WAIT_MS,
+  PROCESS_LABEL_SHARE,
   PROCESS_LABEL_TRIES,
   PROCESS_LABEL_WAIT_MS,
   readLabels,
@@ -114,6 +116,31 @@ async function job(text: string, fields: Fields = {}): Promise<number> {
   await answer("Pronto, o relatório está em report.md.", same);
   return id;
 }
+
+/** The agent asks these in its turn; returns the entry of her answers, given as they are recorded. */
+async function answers(
+  key: string | number,
+  headers: string[],
+  text: string,
+  fields: Fields = {},
+): Promise<number> {
+  const questions = headers.map((header) => ({ header, question: "?", options: [] }));
+  await add({
+    key: `prompt:${key}:q`,
+    kind: "tool_call",
+    actor: "agent",
+    tool: "ask_user",
+    text: JSON.stringify({ questions }),
+  });
+  return add({ key: `prompt:${key}:a`, text, ...fields });
+}
+
+/** The lines of a request that hold what she said after a job, as the model would copy them. */
+const saidLines = ({ prompt }: LabelRequest) =>
+  prompt.split("\n").flatMap((line) => {
+    const read = /^person (after|later) #(\d+): (.*)$/.exec(line);
+    return read ? [{ when: read[1], id: Number(read[2]), text: read[3] as string }] : [];
+  });
 
 async function build(): Promise<void> {
   await buildProcesses({
@@ -291,7 +318,7 @@ Answer with exactly this shape:
     const first = await say("vamos por partes");
     const more: number[] = [];
     for (let index = 0; index < 20; index += 1) {
-      more.push(await add({ key: `prompt:${index}:a`, text: `resposta ${index}` }));
+      more.push(await answers(index, ["Qual?"], `resposta ${index}`));
     }
     await build();
     const { prompt, jobs } = await request();
@@ -491,16 +518,104 @@ describe("what is never sent", () => {
     expect(prompt).toContain("answer: Pronto");
   });
 
-  it("what the record kept no secret of: only its placeholder", async () => {
+  it("a password she answered with, nor the placeholder the record keeps of it", async () => {
     await say("Entre no site");
     await step("a.b", "{}");
     await step("a.c", "{}");
     await answer("Pronto.");
-    await say("qual senha?");
-    await add({ key: "prompt:9:a", text: "[secret]" });
+    const said = await say("qual senha?");
+    const secret = await answers(9, ["Senha"], "[secret]");
+    const both = await answers(10, ["Senha", "Loja"], "Senha: [secret]\nLoja: Centro");
     await answer("Certo.");
     await build();
-    expect((await request()).prompt).toContain(": [secret]\n");
+    const sent = await request();
+    expect(sent.prompt).not.toContain("secret");
+    expect(saidLines(sent)).toEqual([
+      { when: "after", id: said, text: "qual senha?" },
+      { when: "after", id: both, text: "Centro" },
+    ]);
+    expect(sent.entryIds).not.toContain(secret);
+  });
+
+  it("a call that is no step of the work: a question of the agent, or its plan", async () => {
+    await say("Monte o relatório");
+    await step("a.b", "{}");
+    for (const tool of ["ask_user", "update_plan"]) await step(tool, `{"of":"PLANO ${tool}"}`);
+    await step("a.c", "{}");
+    await answer("Pronto.");
+    await build();
+    const { prompt } = await request();
+    expect(prompt).toContain("steps: a.b {} (done); a.c {} (done)\n");
+    expect(prompt).not.toMatch(/PLANO|ask_user|update_plan/);
+  });
+
+  it("what a tool was given when nobody knows under which provider", async () => {
+    await say("Monte o relatório");
+    const unknown = await step("secret.tool", '{"key":"FOREIGN"}', { provider: null });
+    await step("a.b", "{}");
+    await answer("Pronto.");
+    await build();
+    const { prompt, entryIds } = await request();
+    expect(prompt).toContain("steps: a step done under another provider; a.b {} (done)\n");
+    expect(prompt).not.toMatch(/FOREIGN|secret\.tool/);
+    expect(entryIds).not.toContain(unknown);
+  });
+
+  it("the names of groups of planted jobs, unless they are asked for", async () => {
+    const seeded = await job("Plantado", { origin: "seed" });
+    await build();
+    const reading = await readLabels(
+      registro,
+      await request({ includeSeeds: true }),
+      answered(label(-seeded, { group: "grupo plantado" })),
+    );
+    await store(reading.changes);
+    await job("Monte o relatório");
+    await build();
+    expect((await request()).prompt).not.toContain("grupo plantado");
+    expect((await request({ includeSeeds: true })).prompt).toContain("\n- grupo plantado\n");
+  });
+
+  it("a job that got its label after it was found to be due", async () => {
+    const [one, two] = [await job("um"), await job("dois")];
+    await build();
+    const found = await due();
+    await labelled(two);
+    const sent = await labelRequest(registro, found, {
+      provider: "codex",
+      now: at,
+      timeZone: ZONE,
+      switchedOn: null,
+    });
+    expect(sent.jobs.map(({ id }) => id)).toEqual([one]);
+    expect(sent.withheld.tries).toEqual([]);
+  });
+
+  it("the jobs that were not read yet when the agent is needed", async () => {
+    const stop = new AbortController();
+    for (const name of ["um", "dois", "três"]) await job(name);
+    await build();
+    stop.abort();
+    expect(await request({ signal: stop.signal })).toMatchObject({ jobs: [], prompt: "" });
+    const second = new AbortController();
+    const found = await due();
+    const cutting: LabelRegistro = Object.assign(Object.create(registro), {
+      processes: async (ids: number[]) => {
+        second.abort();
+        return registro.processes(ids);
+      },
+      eventParts: (...args: Parameters<Registro["eventParts"]>) => registro.eventParts(...args),
+      eventsByIds: (ids: number[]) => registro.eventsByIds(ids),
+      eventId: (key: string) => registro.eventId(key),
+    });
+    const sent = await labelRequest(cutting, found, {
+      provider: "codex",
+      now: at,
+      timeZone: ZONE,
+      switchedOn: null,
+      signal: second.signal,
+    });
+    expect(sent.jobs).toHaveLength(1);
   });
 
   it("a job whose entries the record does not all hold", async () => {
@@ -520,6 +635,364 @@ describe("what is never sent", () => {
     });
     expect(jobs).toEqual([]);
     expect(withheld.tries).toEqual([{ job: 1, code: "source_missing" }]);
+  });
+});
+
+describe("what she sent before the job ended", () => {
+  /** She types it while the job runs; it waits in the queue until the answer is there. */
+  async function queued(text: string, sentAt: (times: { typed: number; end: number }) => number) {
+    const id = await say("Monte o relatório semanal", { meta: { sentAt: at } });
+    await step("a.b", "{}");
+    const typed = at;
+    await step("a.c", "{}");
+    await answer("Pronto: relatorio.md");
+    const end = at - 1_000;
+    const said = await say(text, { meta: { sentAt: sentAt({ typed, end }) } });
+    await answer("Certo.");
+    return { id, said };
+  }
+
+  it.each([
+    ["accepted", "perfeito, obrigada!"],
+    ["corrected", "inclua o total"],
+  ])("is not sent, and is no source of a verdict: %s", async (name, text) => {
+    const { id, said } = await queued(text, ({ typed }) => typed);
+    const after = await say("e o rodapé?", { meta: { sentAt: at } });
+    await build();
+    const sent = await request();
+    expect(sent.prompt).not.toContain(text);
+    expect(sent.entryIds).not.toContain(said);
+    expect(sent.jobs).toMatchObject([{ id, after: new Set([after]) }]);
+    expect(saidLines(sent)).toEqual([{ when: "after", id: after, text: "e o rodapé?" }]);
+    const reading = await readLabels(
+      registro,
+      sent,
+      answered(label(-id, verdict(name, [said, text]))),
+    );
+    expect(reading).toMatchObject(refusedAs(id, "source_not_after"));
+  });
+
+  it("is not sent when it is all she said, nor when she said it before a later job", async () => {
+    const { id, said } = await queued("perfeito, obrigada!", ({ typed }) => typed);
+    await build();
+    expect(saidLines(await request())).toEqual([]);
+    const next = await job("Escreva a ata");
+    const late = await say("no relatório faltou o total");
+    await build();
+    const lines = saidLines(await request()).map((line) => [line.when, line.id]);
+    expect(lines.map(([, one]) => one)).not.toContain(said);
+    expect(lines).toEqual([
+      ["after", late],
+      ["after", next],
+      ["later", late],
+    ]);
+    expect((await headOf(id)).id).toBe(id);
+  });
+
+  it.each<[string, (times: { end: number }) => number, boolean]>([
+    ["one millisecond before the end", ({ end }) => end - 1, false],
+    ["at the end", ({ end }) => end, true],
+    ["after the end", ({ end }) => end + 1, true],
+  ])("is told with no tolerance: %s", async (_, sentAt, isSent) => {
+    const { id, said } = await queued("perfeito", sentAt);
+    await build();
+    expect((await headOf(id)).endedAt).toBe(at - 3_000);
+    expect((await request()).jobs[0]?.after.has(said)).toBe(isSent);
+  });
+
+  it("is not told of a message without a time of its own", async () => {
+    await job("Monte o relatório");
+    const said = await say("perfeito");
+    await build();
+    expect(saidLines(await request())).toEqual([{ when: "after", id: said, text: "perfeito" }]);
+  });
+});
+
+describe("a line of hers", () => {
+  /** A job, a message of hers after it, and a label that quotes the line as it was sent. */
+  async function copied(text: string, fields: Fields = {}) {
+    const id = await job("Monte");
+    const said = await say(text, fields);
+    await build();
+    const sent = await request();
+    const [line] = saidLines(sent);
+    const reading = await readLabels(
+      registro,
+      sent,
+      answered(label(-id, verdict("corrected", [said, line?.text ?? ""]))),
+    );
+    return { id, said, sent, line: line?.text, reading };
+  }
+  const long = `${"a coluna de total sumiu, ".repeat(30)}fim`;
+
+  it.each<[string, string, string]>([
+    ["isolates", "ficou \u2066ótimo\u2069, obrigada", "ficou ótimo, obrigada"],
+    ["embedding", "salvei em \u202aC:\\rel\u202c, perfeito", "salvei em C:\\rel, perfeito"],
+    ["control", "ficou\u001bótimo", "ficou ótimo"],
+    ["tag", "no <jobs> faltou uma linha", "no ‹jobs> faltou uma linha"],
+    ["plain", "ficou “ótimo”,\n  obrigada 👍🏽 <b>", "ficou “ótimo”, obrigada 👍🏽 <b>"],
+    ["attached", "faltou isto\n[attached: a.png]", "faltou isto"],
+    [
+      "attached, many",
+      `faltou isto\n[attached: ${"captura.png, ".repeat(300)}b.png]`,
+      "faltou isto",
+    ],
+    ["cut at a space", `${"x".repeat(599)}  b`, `${"x".repeat(599)}…`],
+    ["her own brackets", "veja\n[attached: nada] aqui", "veja [attached: nada] aqui"],
+  ])("copied whole is her quotation: %s", async (_, text, line) => {
+    const { id, said, reading, ...rest } = await copied(text);
+    expect(rest.line).toBe(line);
+    expect(reading.refused).toEqual([]);
+    const quote = line.replace(/…$/, "").trim();
+    expect(reading.changes.labels).toMatchObject([
+      { job: id, sources: [{ eventId: said, quote }] },
+    ]);
+  });
+
+  it("that was cut ends with a whole word, and is quoted without its mark", async () => {
+    const { reading, line, said } = await copied(long);
+    expect(line?.endsWith("…")).toBe(true);
+    expect([...(line ?? "")].length).toBeLessThanOrEqual(601);
+    const quote = (line ?? "").slice(0, -1);
+    expect(long.startsWith(`${quote} `)).toBe(true);
+    expect(reading.changes.labels[0]?.sources).toEqual([{ eventId: said, quote }]);
+  });
+
+  it("is never cut inside a number", async () => {
+    const start = `${"ab ".repeat(195)}o teto é `;
+    const { line } = await copied(`${start}${" ".repeat(5)}40.000.000.000,00 reais`);
+    expect(line).toBe(`${start.trim()}…`);
+  });
+
+  it("keeps its mark when it was not cut", async () => {
+    const id = await job("Monte");
+    const said = await say("faltou a coluna");
+    await build();
+    expect(await check(id, verdict("corrected", [said, "faltou…"]))).toMatchObject(
+      refusedAs(id, "quote_not_found"),
+    );
+  });
+
+  it("does not hold the names of files, which are no words of hers", async () => {
+    const id = await job("Monte");
+    const said = await say("segue\n[attached: ficou perfeito.png]");
+    const files = await say("[attached: ficou perfeito.png]");
+    await build();
+    const sent = await request();
+    expect(sent.prompt).not.toContain("perfeito");
+    // A message with nothing but files has no line, and no text of it was sent.
+    expect(sent.jobs).toMatchObject([{ id, after: new Set([said]) }]);
+    expect(sent.entryIds).not.toContain(files);
+    for (const quote of ["ficou perfeito", "[attached: ficou perfeito.png]", "segue [attached:"]) {
+      expect(await check(id, verdict("accepted", [said, quote]))).toMatchObject(
+        refusedAs(id, "quote_not_found"),
+      );
+    }
+    expect(await check(id, verdict("accepted", [files, "ficou perfeito"]))).toMatchObject(
+      refusedAs(id, "source_not_after"),
+    );
+  });
+
+  it("is one for each of her answers, with the same number and without the headers", async () => {
+    const id = await job("Monte");
+    await say("quero mudar");
+    const said = await answers(
+      7,
+      ["Ficou perfeito", "Ficou", "Colunas (todas)"],
+      "Ficou perfeito: não, PDF\nFicou: longo\ndemais\nColunas (todas): falta o total",
+    );
+    await build();
+    const sent = await request();
+    expect(saidLines(sent).slice(1)).toEqual([
+      { when: "after", id: said, text: "não, PDF" },
+      { when: "after", id: said, text: "longo demais" },
+      { when: "after", id: said, text: "falta o total" },
+    ]);
+    expect(sent.prompt).not.toMatch(/perfeito|Colunas/);
+    for (const { id: number, text } of saidLines(sent)) {
+      expect((await check(id, verdict("corrected", [number, text]))).refused).toEqual([]);
+    }
+    for (const quote of [
+      "Ficou perfeito",
+      "Ficou perfeito: não, PDF",
+      "Colunas (todas): falta o total",
+      "não, PDF longo demais",
+      "longo demais falta o total",
+      "PDF Ficou: longo",
+    ]) {
+      expect(await check(id, verdict("accepted", [said, quote]))).toMatchObject(
+        refusedAs(id, "quote_not_found"),
+      );
+    }
+  });
+
+  it("is whole when one header begins like another", async () => {
+    await job("Monte");
+    await say("quero mudar");
+    await answers(7, ["Loja", "Loja: região"], "Loja: Centro\nLoja: região: Sul (a.b)");
+    await build();
+    const texts = saidLines(await request()).map(({ text }) => text);
+    expect(texts).toEqual(["quero mudar", "Centro", "Sul (a.b)"]);
+  });
+
+  it("is none for an answer whose question the record does not hold", async () => {
+    await job("Monte");
+    const before = await say("quero mudar");
+    await add({ key: "prompt:7:a", text: "Ficou perfeito: não" });
+    await build();
+    expect(saidLines(await request())).toMatchObject([{ id: before }]);
+  });
+
+  it("shares its length with the other answers to the same questions", async () => {
+    await job("Monte");
+    await say("quero mudar");
+    const said = await answers(
+      7,
+      ["Um", "Dois"],
+      `Um: ${"é".repeat(3_000)}\nDois: ${"a".repeat(100)}${"o".repeat(300)}`,
+    );
+    await build();
+    expect(saidLines(await request()).slice(1)).toEqual([
+      { when: "after", id: said, text: `${"é".repeat(300)}…` },
+      { when: "after", id: said, text: `${"a".repeat(100)}${"o".repeat(200)}…` },
+    ]);
+  });
+});
+
+describe("which jobs share a request", () => {
+  /** Five jobs, oldest first, and the tries that each gets. */
+  async function jobs(): Promise<number[]> {
+    const ids: number[] = [];
+    for (const n of [1, 2, 3, 4]) ids.push(await job(`Trabalho ${n}`));
+    ids.push(await job("VENENO"));
+    await build();
+    return ids;
+  }
+  /** Asks as the idle pass does, with its waits, until nothing is left. */
+  async function played(reply: (sent: LabelRequest) => Promise<void>): Promise<number[][]> {
+    const requests: number[][] = [];
+    for (let turns = 0; turns < 60; turns += 1) {
+      const sent = await request({}, { ignoreWaits: false });
+      if (sent.jobs.length) {
+        requests.push(sent.jobs.map(({ id }) => id));
+        at += 1_000;
+        await reply(sent);
+        continue;
+      }
+      const { dueAt } = await due({ ignoreWaits: false });
+      if (dueAt === null) return requests;
+      at = dueAt;
+    }
+    throw new Error("It never ends.");
+  }
+  const labels = async () =>
+    new Map((await registro.processHeads()).map(({ id, label }) => [id, label !== null]));
+  const fail = (sent: LabelRequest, code: string) => store(failedLabels(sent, code));
+  const allLabelled = (sent: LabelRequest) => answered(...sent.jobs.map(({ id }) => label(-id)));
+
+  it.each(["answer_invalid", "answer_empty", "timeout"])(
+    "one that makes each of its requests fail costs the others nothing: %s",
+    async (code) => {
+      const [a, b, c, d, bad] = await jobs();
+      const requests = await played(async (sent) => {
+        if (!sent.prompt.includes("request: VENENO")) {
+          await store((await readLabels(registro, sent, allLabelled(sent))).changes);
+        } else if (code === "timeout") await fail(sent, code);
+        else {
+          const text = code === "answer_empty" ? " " : "I cannot help with that.";
+          const reading = await readLabels(registro, sent, text);
+          expect(reading.code).toBe(code);
+          await store(reading.changes);
+        }
+      });
+      // Seven requests: the good four take one each after the first, the bad one its other two.
+      // The last two of the good do not make three: each waits for its own hour, the oldest first.
+      expect(requests).toEqual([[bad, d, c, b, a], [bad], [d], [c], [a], [b], [bad]]);
+      expect(await labels()).toEqual(
+        new Map([
+          [bad, false],
+          [d, true],
+          [c, true],
+          [b, true],
+          [a, true],
+        ]),
+      );
+    },
+  );
+
+  it("all go together while no answer comes, and each takes its last try alone", async () => {
+    const all = (await jobs()).reverse();
+    const start = at;
+    const requests = await played(async (sent) => {
+      await fail(sent, "generation_failed");
+    });
+    expect(requests).toEqual([all, all, ...all.map((id) => [id])]);
+    // An outage has to last more than four hours to use up the tries.
+    expect(at - start).toBeGreaterThan(MEMORY_WORK_RETRY_MS + PROCESS_LABEL_LAST_WAIT_MS);
+  });
+
+  it("the first that is due decides, and the others go in the requests after it", async () => {
+    const [a, b, c, d, e] = await jobs();
+    const failed = (id: number, code: string) => store({ labels: [], tries: [{ job: id, code }] });
+    const sent = async () => (await request()).jobs.map(({ id }) => id);
+    await failed(d, "timeout");
+    await failed(b, "answer_empty");
+    await failed(c, "generation_failed");
+    await failed(a, "quote_missing");
+    await failed(a, "quote_missing");
+    // The newest need not be alone: those that must are left out, not lost.
+    expect(await sent()).toEqual([e, c, a]);
+    await labelled(e);
+    expect(await sent()).toEqual([d]);
+    await labelled(d);
+    expect(await sent()).toEqual([c, a]);
+    await failed(c, "generation_failed");
+    expect(await sent()).toEqual([c]);
+    await labelled(c);
+    expect(await sent()).toEqual([b]);
+    await labelled(b);
+    expect(await sent()).toEqual([a]);
+  });
+
+  it("one that is never sent does not decide", async () => {
+    await say("Antigo");
+    await step("a.b", "{}");
+    const on = at;
+    await step("a.c", "{}");
+    await answer("Pronto.");
+    const [one, two] = [await job("um"), await job("dois")];
+    at += HOUR;
+    await say("ainda o antigo", { actor: "routine" });
+    await build();
+    const old = 1;
+    await store({ labels: [], tries: [{ job: old, code: "timeout" }] });
+    await store({ labels: [], tries: [{ job: two, code: "timeout" }] });
+    await labelled(two);
+    const sent = await request({ switchedOn: { at: on, systemAt: on } });
+    expect(sent.jobs.map(({ id }) => id)).toEqual([one]);
+    // The next one looks at it, and withholds it.
+    await labelled(one);
+    expect((await request({ switchedOn: { at: on, systemAt: on } })).withheld.tries).toEqual([
+      { job: old, code: "said_while_off" },
+    ]);
+  });
+
+  it("a second round is as the first", async () => {
+    const id = await job("Monte");
+    await build();
+    for (let n = 0; n < 3; n += 1) await fail(await request(), "generation_failed");
+    at += MINUTE;
+    await say("faltou o total");
+    const other = await job("Outro");
+    await build();
+    const sent = async () => (await request()).jobs.map((one) => one.id);
+    for (let n = 0; n < 2; n += 1) {
+      expect(await sent()).toEqual([other, id]);
+      await store({ labels: [], tries: [{ job: id, code: "generation_failed" }] });
+    }
+    expect(await sent()).toEqual([other]);
+    await labelled(other);
+    expect(await sent()).toEqual([id]);
   });
 });
 
@@ -585,12 +1058,17 @@ describe("which jobs are due", () => {
     expect(ids([head(1), head(2), head(3, { tries: tries(1) })], NINE + 1)).toEqual([]);
   });
 
-  it("not within half an hour of a try that failed, nor after three", () => {
-    const failed = head(1, { endedAt: NINE - DAY, tries: tries(2) });
+  it("not within half an hour of a try that failed, four of the second, nor after three", () => {
+    const failed = head(1, { endedAt: NINE - DAY, tries: tries(1) });
     const again = NINE + MEMORY_WORK_RETRY_MS;
     expect(dueAmong([failed], { now: again - 1 })).toMatchObject({ jobs: [], dueAt: again });
     expect(ids([failed], again)).toEqual([1]);
     expect(ids([failed], NINE, { ignoreWaits: true })).toEqual([1]);
+    const twice = head(1, { endedAt: NINE - DAY, tries: tries(2) });
+    const last = NINE + 4 * HOUR;
+    expect(dueAmong([twice], { now: last - 1 })).toMatchObject({ jobs: [], dueAt: last });
+    expect(ids([twice], last)).toEqual([1]);
+    expect(ids([twice], NINE, { ignoreWaits: true })).toEqual([1]);
     const lost = head(1, { endedAt: NINE - DAY, tries: tries(3) });
     expect(dueAmong([lost], { now: NINE + DAY, ignoreWaits: true })).toMatchObject({
       jobs: [],
@@ -599,6 +1077,18 @@ describe("which jobs are due", () => {
     // Three that may be tried again at three moments are three at the last of them.
     const three = [1, 2, 3].map((n) => head(n, { tries: tries(1, NINE + n) }));
     expect(dueAmong(three, { now: NINE + 10 }).dueAt).toBe(NINE + 3 + MEMORY_WORK_RETRY_MS);
+  });
+
+  it.each([
+    [1, MEMORY_WORK_RETRY_MS],
+    [2, PROCESS_LABEL_LAST_WAIT_MS],
+    [4, MEMORY_WORK_RETRY_MS],
+    [5, PROCESS_LABEL_LAST_WAIT_MS],
+  ])("after try %i, whatever became of it, %i ms later", (n, wait) => {
+    for (const code of ["timeout", "generation_failed", "quote_missing", "write_failed"]) {
+      const one = head(1, { endedAt: NINE - DAY, tries: tries(n, NINE, code) });
+      expect(dueAmong([one], { now: NINE + 1 })).toMatchObject({ jobs: [], dueAt: NINE + wait });
+    }
   });
 
   it("one given up, once more after she says something new, and never a second time", () => {
@@ -976,6 +1466,64 @@ describe("what is stored", () => {
     expect((await due()).jobs).toEqual([]);
   });
 
+  it("takes a second look at its verdict and quotations only", async () => {
+    const id = await job("Monte o relatório");
+    await build();
+    await labelled(id);
+    const said = await say("faltou o total");
+    await build();
+    const bad = { title: "", group: 7, keywords: Array(20).fill("a") };
+    const corrected = verdict("corrected", [said, "faltou o total"]);
+    for (const [fields, code] of [
+      [{ verdict: "great" }, "verdict_invalid"],
+      [{ verdict: 7 }, "label_invalid"],
+      [{ verdict: "accepted", said: "perfeito" }, "label_invalid"],
+      [{ verdict: "accepted" }, "quote_missing"],
+      [verdict("accepted", [said, "perfeito"]), "quote_not_found"],
+    ] as Array<[object, string]>) {
+      expect(await check(id, { ...bad, ...fields })).toMatchObject(refusedAs(id, code));
+    }
+    const reading = await readLabels(
+      registro,
+      await request(),
+      answered({ job: -id, ...corrected }),
+    );
+    expect(reading.refused).toEqual([]);
+    expect((await check(id, { ...bad, ...corrected })).changes).toEqual(reading.changes);
+    const before = (await headOf(id)).label;
+    await store(reading.changes);
+    expect((await headOf(id)).label).toEqual({
+      ...before,
+      verdict: "corrected",
+      sources: [{ eventId: said, quote: "faltou o total" }],
+      saidTo: said,
+      relabelled: true,
+      labelledAt: at,
+    });
+  });
+
+  it("uses the second look up whatever it says, and is never written over by a third", async () => {
+    const id = await job("Monte o relatório");
+    await build();
+    await labelled(id);
+    await say("quanto é 2+2?");
+    await build();
+    const { changes } = await check(id, {});
+    expect(await store(changes)).toBe("stored");
+    expect((await headOf(id)).label).toMatchObject({ verdict: "no_answer", relabelled: true });
+    const said = await say("faltou o total");
+    await build();
+    expect((await due()).jobs).toEqual([]);
+    // Another second look, sent before the first was stored, comes too late.
+    const late = {
+      ...changes.labels[0],
+      verdict: "corrected" as const,
+      sources: [{ eventId: said, quote: "faltou o total" }],
+    };
+    expect(await store({ labels: [late], tries: [] } as never)).toBe("stored");
+    expect((await headOf(id)).label).toMatchObject({ verdict: "no_answer", sources: [] });
+  });
+
   it("keeps what was sent as `said_to` when the job is built again meanwhile", async () => {
     const id = await job("Monte o relatório");
     await build();
@@ -1062,5 +1610,13 @@ describe("what is stored", () => {
     broken = false;
     expect(await storeLabels(record, changes, options)).toBe("stored");
     expect(await headOf(id)).toMatchObject({ tries: null, label: { title: expect.any(String) } });
+    // What was remembered went with the write: said something new, it has all its tries.
+    await say("faltou o total");
+    await build();
+    expect((await due({}, record)).jobs).toMatchObject([{ id, tries: null }]);
   });
+});
+
+it("labels may take four tenths of the day", () => {
+  expect(PROCESS_LABEL_SHARE).toBe(0.4);
 });
