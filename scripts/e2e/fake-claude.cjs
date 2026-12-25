@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// A scripted stand-in for the Claude Code CLI, used only by scripts/memory-resume-e2e.ts.
+// A scripted stand-in for the Claude Code CLI, used only by scripts/memory-resume-e2e.ts and
+// scripts/memory-process-e2e.ts.
 //
 // It speaks what the Claude Agent SDK of this repository asks of the CLI, and no more than the
 // exercise needs:
@@ -9,9 +10,10 @@
 //   and a result;
 // - Bastion's own MCP servers, which run in the app: each JSON-RPC message goes to them inside a
 //   control request `mcp_message`, after the protocol's `initialize`;
+// - a command, shown as a use of the tool Bash and really run in the person's (temporary) home;
 // - a one-shot without tools or session (`--no-session-persistence`), which is how Bastion asks for
 //   the notebook's upkeep: its answer and its use of tokens, counted from the texts' lengths.
-// Not played: partial messages, Claude's own tools, compaction, permission requests, a turn that is
+// Not played: partial messages, Claude's other tools, compaction, permission requests, a turn that is
 // stopped in the middle.
 //
 // Its "model" is the one of scripts/e2e/fake-codex-memory.cjs and knows no answer: what it says comes
@@ -20,11 +22,18 @@
 // that resumes the session goes on with it.
 //
 // OPENBOT_E2E_CLAUDE_LOG gets a JSON line for each thing the script checks: `e2e/sent` (the text of a
-// turn), `e2e/notebookAnswer` (what a tool returned) and `e2e/upkeep` (a one-shot: what was asked,
+// turn), `e2e/notebookAnswer` and `e2e/memoryAnswer` (what a tool returned) and `e2e/upkeep` (a one-shot: what was asked,
 // the answer, the model and the use it reported).
 const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
-const { proposeNotes, reminders, resumeAnswer, tokensOf } = require("./fake-codex-memory.cjs");
+const {
+  jobAnswer,
+  reminders,
+  resumeAnswer,
+  runInShell,
+  tokensOf,
+  upkeepAnswer,
+} = require("./fake-codex-memory.cjs");
 
 const args = process.argv.slice(2);
 if (args.includes("--version")) {
@@ -39,6 +48,7 @@ if (args[0] === "auth") {
 }
 
 const NOTEBOOK = "bastion_notebook";
+const MEMORY = "bastion_memory";
 const statePath = process.env.OPENBOT_E2E_CLAUDE_STATE;
 const logPath = process.env.OPENBOT_E2E_CLAUDE_LOG;
 /** The value of `--name=value` or `--name value`. */
@@ -115,18 +125,11 @@ function openServer(server) {
   return opened.get(server);
 }
 
-/** Calls a tool of the notebook, shown as the CLI shows it: a tool_use block and its result. */
-async function callNotebook(tool, input) {
+/** Shows a use of a tool as the CLI does: a tool_use block and its result, which it gives. */
+async function useTool(name, input, use) {
   const id = `toolu_${randomUUID().replaceAll("-", "")}`;
-  assistant([{ type: "tool_use", id, name: `mcp__${NOTEBOOK}__${tool}`, input }]);
-  let result;
-  try {
-    await openServer(NOTEBOOK);
-    result = await rpc(NOTEBOOK, "tools/call", { name: tool, arguments: input });
-  } catch (error) {
-    result = { content: [{ type: "text", text: error.message }], isError: true };
-  }
-  const text = (result.content ?? []).map((part) => part.text ?? "").join("\n");
+  assistant([{ type: "tool_use", id, name, input }]);
+  const result = await use();
   write({
     type: "user",
     message: {
@@ -144,9 +147,44 @@ async function callNotebook(tool, input) {
     session_id: sessionId,
     uuid: randomUUID(),
   });
+  return result;
+}
+
+/** Calls a tool of one of Bastion's servers and gives its text. */
+async function callBastion(server, tool, input) {
+  const result = await useTool(`mcp__${server}__${tool}`, input, async () => {
+    try {
+      await openServer(server);
+      return await rpc(server, "tools/call", { name: tool, arguments: input });
+    } catch (error) {
+      return { content: [{ type: "text", text: error.message }], isError: true };
+    }
+  });
+  return (result.content ?? []).map((part) => part.text ?? "").join("\n");
+}
+
+async function callNotebook(tool, input) {
+  const text = await callBastion(NOTEBOOK, tool, input);
   log("e2e/notebookAnswer", { threadId: sessionId, tool, text });
   seen.push({ kind: "notebook", text });
   return text;
+}
+
+async function openJob(id) {
+  const text = await callBastion(MEMORY, "open", { id });
+  log("e2e/memoryAnswer", { threadId: sessionId, tool: "open", text });
+  return text;
+}
+
+/** Runs a command, as Claude's Bash does, and tells whether it ended well. */
+async function runCommand(command) {
+  const ran = runInShell(command);
+  await useTool("Bash", { command }, async () => ({
+    content: [{ type: "text", text: ran.output }],
+    isError: ran.exitCode !== 0,
+  }));
+  if (ran.exitCode === 0) seen.push({ kind: "did", text: command, output: ran.output });
+  return ran.exitCode === 0;
 }
 
 // --- Turns -----------------------------------------------------------------------------------------
@@ -184,7 +222,7 @@ function finish(prompt, text) {
 
 async function answerUser(sent) {
   if (oneShot) {
-    const answer = proposeNotes(sent);
+    const answer = upkeepAnswer(systemPrompt, sent);
     const usage = finish(sent, answer);
     log("e2e/upkeep", {
       model: option("--model"),
@@ -198,11 +236,10 @@ async function answerUser(sent) {
   log("e2e/sent", { threadId: sessionId, text: sent });
   seen.push({ kind: "sent", text: sent });
   const due = reminders(sent, seen).join("");
-  const answer = await resumeAnswer(sent, seen, {
-    notebook: callNotebook,
-    // The exercise asks Claude for no command: it would have to say so.
-    run: async () => false,
-  }).catch((error) => `The stand-in failed: ${error.message}`);
+  const work = { notebook: callNotebook, open: openJob, run: runCommand };
+  const answer = await jobAnswer(sent, seen, work)
+    .then((worked) => worked ?? resumeAnswer(sent, seen, work))
+    .catch((error) => `The stand-in failed: ${error.message}`);
   saveSession();
   finish(sent, `${due}${answer ?? "Certo."}`);
 }

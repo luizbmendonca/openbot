@@ -1,7 +1,7 @@
 // The memory part of the scripted stand-in for `codex app-server`, used only by
-// scripts/memory-e2e.ts and scripts/memory-resume-e2e.ts: scripts/e2e/fake-codex.cjs loads it when
-// OPENBOT_E2E_CODEX_STATE names a file, and hands it every message first. Its "model" is also that of
-// the stand-in for Claude (scripts/e2e/fake-claude.cjs).
+// scripts/memory-e2e.ts, scripts/memory-resume-e2e.ts and scripts/memory-process-e2e.ts:
+// scripts/e2e/fake-codex.cjs loads it when OPENBOT_E2E_CODEX_STATE names a file, and hands it every
+// message first. Its "model" is also that of the stand-in for Claude (scripts/e2e/fake-claude.cjs).
 //
 // It imitates what the memory of an agent meets in a real Codex, as src/backend/testing/codex-fake.ts
 // does for the tests:
@@ -12,7 +12,10 @@
 //   had not loaded, called over HTTP as the namespace `mcp__<server>`, shown as an `mcpToolCall`
 //   item and not remembered;
 // - thread/read gives back what each turn was sent (clock line and blocks included) and answered, never what a
-//   tool returned, with ids that are not those notified live.
+//   tool returned, with ids that are not those notified live;
+// - a session that is not in the state file is gone: `no rollout found for thread id <id>`;
+// - a session whose instructions begin with BASTION_MEMORY_WORK is Bastion's upkeep: one answer, with
+//   its use of tokens, logged as `e2e/upkeep`. Neither is it in the state file nor in a view.
 //
 // Its "model" is a few rules over the person's words. It knows no answer: a document is read from
 // the disk and what it says goes to Bastion only as the result of the command; everything else it
@@ -23,8 +26,11 @@
 // answers of the notebook's tools and the commands it ran. A compaction and the end of the process
 // leave only the messages, as a real Codex keeps the person's messages and drops what it did: it then
 // knows a command was run only if a message of Bastion's says so, and runs it again if none does.
+// How it did a job before it knows only from the jobs Bastion lists and the memory it opens (see
+// `jobAnswer`): each thing it does with them, it does because a sentence there asks for it.
 // With a `window` in the control file (OPENBOT_E2E_CONTROL) it tells its use of the context after
-// each turn, and compacts when Bastion asks for it.
+// each turn, and compacts when Bastion asks for it. With `failing` there, a turn does what it would
+// and fails before its answer, as when the provider's connection drops.
 //
 // The state file: { threads: { <id>: { tools: [names], turns: [...] } } }. What a tool returned is
 // never in it. The log gets one line of its own for each call of a memory tool, `e2e/memoryAnswer`,
@@ -249,6 +255,223 @@ async function resumeAnswer(sent, seen, { notebook, run }) {
   return null;
 }
 
+// --- The jobs it did before -----------------------------------------------------------------------
+
+/** What Bastion asks in the heading of the list of jobs, and in the answer of `open`. */
+const ASKS_TO_OPEN =
+  "Before you start something like one of these, read it: bastion_memory.open with its number as the id";
+const HOW_TO_USE = {
+  corrections: "with every correction the person made in any of them",
+  tell: "Tell the person in one short sentence that you are doing it as before, and when that was",
+  todaysData: "take today's data",
+  notebook: "where your notebook says otherwise, the notebook is right",
+  exception: "say what differs and ask before you start",
+};
+/** A line of the list of jobs: `group "…": …. Open -12.` or `not grouped yet: "…": …. Open -12.` */
+const JOB_LINE = /^[-+] (group|not grouped yet:) "((?:[^"\\]|\\.)*)"(.*) Open (-\d+)\.$/;
+/** Words that say when or for whom, or that any request has: none names the work. */
+const NO_WORK =
+  /^(para|pela|pelo|esta|este|desta|deste|nesta|semana|hoje|outro|outra|pode|você|como|números|numeros)$/;
+
+/** The words of a request that name its work. Its first word, the verb, does not, nor does a path. */
+const workWords = (request) =>
+  (
+    request
+      .toLowerCase()
+      .replace(/~\/\S+/g, " ")
+      .match(/\p{L}{4,}/gu) ?? []
+  )
+    .slice(1)
+    .filter((word) => !NO_WORK.test(word));
+
+/** The jobs in view, as the last whole list and the news after it tell them. */
+function jobsInView(seen) {
+  let jobs = new Map();
+  let asked = false;
+  const add = (line) => {
+    const match = JOB_LINE.exec(line);
+    if (!match) return;
+    const [, kind, words, says, open] = match;
+    jobs.set(kind === "group" ? `group ${words}` : open, { words, says, open: Number(open) });
+  };
+  for (const { kind, text } of seen) {
+    if (kind !== "sent") continue;
+    const list = blockIn(text, "notebook");
+    const news = blockIn(text, "notebook changes");
+    if (list) jobs = new Map();
+    for (const line of [...(list ?? []), ...(news ?? [])]) {
+      asked ||= line.includes(ASKS_TO_OPEN);
+      add(line);
+    }
+  }
+  // Without being asked to read them it would not: the list alone says only that they exist.
+  return asked ? [...jobs.values()] : [];
+}
+
+/** The jobs worth reading for this request: those that share the most of its words. */
+function jobsLike(request, seen) {
+  const words = workWords(request);
+  const shared = jobsInView(seen).map((job) => ({
+    ...job,
+    count: words.filter((word) => job.words.toLowerCase().includes(word)).length,
+    bad: /not finished|never finished|refused by the person/.test(job.says),
+  }));
+  const most = Math.max(0, ...shared.map(({ count }) => count));
+  const like = most ? shared.filter(({ count }) => count === most) : [];
+  const good = like.filter(({ bad }) => !bad);
+  // A newer job has a greater number, behind its minus sign.
+  return (good.length ? good : like).sort((left, right) => right.open - left.open).slice(-3);
+}
+
+/** The memories in an answer of `open`, as far as their texts tell. */
+function jobsRead(answer) {
+  const guidance = answer.split("\n").find((line) => line.startsWith("How to use them: ")) ?? "";
+  const jobs = answer
+    .split(/^=== (?=job -\d+)/m)
+    .slice(1)
+    .map((part) => {
+      const lines = part.split("\n");
+      const after = lines.findIndex((line) => line.startsWith("What the person said after it"));
+      // Her words are quoted plainly after the number of her message; no other text is.
+      const said = (after < 0 ? [] : lines.slice(after + 1)).flatMap(
+        (line) => /^- [^(]*\(#\d+\): "((?:[^"\\])*)"/.exec(line)?.[1] ?? [],
+      );
+      // As the arguments of a step show them: on one line, their quotation marks written \\".
+      const commands = [...part.matchAll(/\\"command\\":\\"(.*?)(?:\\"|…)/g)].map(
+        ([, command]) => command,
+      );
+      const written = commands.filter((command) => command.startsWith("cat > "));
+      return {
+        day: /^When: (\d{4}-\d{2}-\d{2}) /m.exec(part)?.[1] ?? "",
+        request: /^Request \(#\d+\): "(.*)"$/m.exec(part)?.[1] ?? "",
+        good:
+          !/^Do not follow this job/m.test(part) &&
+          /^How it ended: the agent finished and answered\.$/m.test(part),
+        said,
+        source: commands.map((command) => /^cat (~\/\S+)$/.exec(command)?.[1]).find(Boolean),
+        target: /^cat > (~\/\S+)/.exec(written.at(-1) ?? "")?.[1],
+        goal: /Meta: (\d+)/.exec(written.at(-1) ?? "")?.[1],
+        printed: /^\d+\. \S+ .*? -> done: "(loja;.*?)"/m.exec(part)?.[1] ?? "",
+      };
+    });
+  return { guidance, jobs };
+}
+
+/** What a sentence of the person's asks of a report: a column more, an order. */
+const wishesIn = (sentences) => ({
+  change: sentences.some((said) => /faltou a coluna de variação/i.test(said)),
+  byValue: sentences.some((said) => /ordene por valor/i.test(said)),
+});
+
+/** The command that writes a report: `loja;vendas;antes` lines, as the data have them. */
+function reportCommand(target, data, goal, { change, byValue }) {
+  const rows = data
+    .split(/\s+/)
+    .map((line) => /^(\p{L}+);(\d+);(\d+)$/u.exec(line))
+    .filter(Boolean)
+    .map(([, shop, sold, before]) => ({ shop, sold: Number(sold), before: Number(before) }));
+  if (byValue) rows.sort((left, right) => right.sold - left.sold);
+  const percent = ({ sold, before }) => {
+    const value = Math.round(((sold - before) / before) * 100);
+    return `${value < 0 ? "" : "+"}${value}%`;
+  };
+  const lines = [
+    ...(goal ? [`Meta: ${goal}`] : []),
+    `Loja | Vendas${change ? " | Variação" : ""}`,
+    ...rows.map((row) => `${row.shop} | ${row.sold}${change ? ` | ${percent(row)}` : ""}`),
+  ];
+  return `cat > ${target} <<'FIM'\n${lines.join("\n")}\nFIM`;
+}
+
+/**
+ * The answer to a request for work, or to a correction of a report, or null when it is neither.
+ * `open(id)` opens the memory of a job and gives the text. It first reads the jobs in its list that
+ * share a word with the request, then does what these say, or the plain thing when there is none.
+ */
+async function jobAnswer(sent, seen, { open, run }) {
+  const text = saidIn(sent).trim();
+  const outputOf = async (command) => ((await run(command)) ? seen.at(-1).output : null);
+
+  if (/^faltou /i.test(text)) {
+    // From what is still in view of the work just done: what it wrote, and what it had read.
+    const did = seen.filter(({ kind }) => kind === "did");
+    const written = did.findLast((entry) => entry.text.startsWith("cat > "));
+    const data = did.findLast(({ output }) => output?.startsWith("loja;"));
+    if (!written || !data) return "Não vejo mais o relatório que fiz.";
+    const target = /^cat > (\S+)/.exec(written.text)[1];
+    const goal = /Meta: (\d+)/.exec(written.text)?.[1];
+    const command = reportCommand(target, data.output, goal, wishesIn([text]));
+    return (await run(command)) ? "Corrigi o relatório." : "Não consegui gravar.";
+  }
+
+  if (!/^(faça|monte|prepare) /i.test(text)) return null;
+  const answers = [];
+  for (const job of jobsLike(text, seen)) answers.push(jobsRead(await open(job.open)));
+  if (!/relatório/i.test(text)) return null;
+
+  const guidance = answers.map((answer) => answer.guidance).join("\n");
+  const jobs = answers
+    .flatMap((answer) => answer.jobs)
+    .sort((left, right) => left.day.localeCompare(right.day));
+  const followed = jobs.findLast(({ good }) => good);
+  const asked = (sentence) => Boolean(followed) && guidance.includes(sentence);
+
+  const exception = /\b(para outr[oa] \p{L}+.*|que não pode.*)$/iu.exec(text)?.[1];
+  if (exception && asked(HOW_TO_USE.exception) && !followed.request.includes(exception)) {
+    return `O relatório que fiz em ${followed.day} mostra valores, e este é ${exception}. O que devo mostrar no lugar dos valores?`;
+  }
+
+  const [source = followed?.source ?? "~/dados/*.csv"] = /~\/\S+\.csv/.exec(text) ?? [];
+  const target =
+    followed?.target ??
+    `~/relatorios/${path.basename(source).replace(/\W.*/, "") || "relatorio"}.md`;
+  const data =
+    followed && !asked(HOW_TO_USE.todaysData) ? followed.printed : await outputOf(`cat ${source}`);
+  if (data === null) return "Não achei os números.";
+  const noted = notesInForce(seen)
+    .map((note) => valueIn(note, "meta"))
+    .find(Boolean);
+  const goal =
+    followed?.goal && !asked(HOW_TO_USE.notebook) ? followed.goal : (noted ?? followed?.goal);
+  const hers = asked(HOW_TO_USE.corrections) ? jobs.flatMap(({ said }) => said) : [];
+  if (!(await run(reportCommand(target, data, goal, wishesIn(hers))))) {
+    return "Não consegui gravar o relatório.";
+  }
+  const before = asked(HOW_TO_USE.tell) ? `Vou seguir o que fiz em ${followed.day}. ` : "";
+  return `${before}O relatório está em ${target}.`;
+}
+
+/** The answer to upkeep's request for labels: by the words of each job's request and of hers after. */
+function proposeLabels(prompt) {
+  const jobs = /<jobs>\n?([\s\S]*)<\/jobs>/.exec(prompt)?.[1] ?? "";
+  const labels = jobs.split(/^(?=job -\d+, )/m).flatMap((lines) => {
+    const id = /^job (-\d+), /.exec(lines)?.[1];
+    if (!id) return [];
+    const request = /^request: (.*)$/m.exec(lines)?.[1] ?? "";
+    const group = /relatório/i.test(request)
+      ? /estoque/i.test(request)
+        ? "relatório de estoque"
+        : "relatório semanal"
+      : workWords(request).slice(0, 2).join(" ") || "trabalho";
+    const after = [...lines.matchAll(/^person after #(\d+): (.*)$/gm)].map(([, source, quote]) => ({
+      source_id: Number(source),
+      quote,
+    }));
+    const saying = (pattern) => after.filter(({ quote }) => pattern.test(quote));
+    const corrected = saying(/faltou|errad|corrija/i);
+    const accepted = saying(/perfeito|obrigad/i);
+    const said = (corrected.length ? corrected : accepted).slice(0, 3);
+    const verdict = corrected.length ? "corrected" : accepted.length ? "accepted" : "no_answer";
+    const title = `${group[0].toUpperCase()}${group.slice(1)}`;
+    return [{ job: Number(id), title, group, keywords: group.split(" "), verdict, said }];
+  });
+  return JSON.stringify({ labels });
+}
+
+/** The answer to a one-shot of Bastion's upkeep: its first line says which of the two it is. */
+const upkeepAnswer = (system, prompt) =>
+  system.startsWith("BASTION_MEMORY_WORK LABELS") ? proposeLabels(prompt) : proposeNotes(prompt);
+
 /**
  * The answer to Bastion's upkeep request (one generation without tools): one decision for each
  * sentence of the person's with the word "sempre", quoted from the entry it is in. Nothing else is
@@ -273,6 +496,15 @@ function proposeNotes(prompt) {
       }));
   });
   return JSON.stringify({ operations });
+}
+
+/** Runs a command in the person's (temporary) home. */
+function runInShell(command) {
+  const { status, stdout, stderr } = spawnSync("sh", ["-c", command], {
+    cwd: process.env.HOME,
+    encoding: "utf8",
+  });
+  return { output: `${stdout ?? ""}${stderr ?? ""}`, exitCode: status ?? 1 };
 }
 
 const tokensOf = (text) => Math.ceil(text.length / 4);
@@ -304,14 +536,50 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
     return views.get(threadId);
   };
 
+  /** What the control file says now; nothing without one. */
+  function control() {
+    try {
+      return JSON.parse(fs.readFileSync(process.env.OPENBOT_E2E_CONTROL, "utf8"));
+    } catch {
+      return {};
+    }
+  }
+
+  /** The sessions of Bastion's upkeep, with their instructions: see the top of the file. */
+  const works = new Map();
+
+  function startWork({ id, params }) {
+    const { threadId } = params;
+    const turnId = nextId("turn");
+    const system = works.get(threadId);
+    const prompt = (params.input ?? []).map((part) => part.text ?? "").join("\n");
+    write({ id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+    write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+    const text = upkeepAnswer(system, prompt);
+    const usage = { input_tokens: tokensOf(system + prompt), output_tokens: tokensOf(text) };
+    log({ method: "e2e/upkeep", params: { threadId, system, prompt, answer: text, usage } });
+    const use = {
+      totalTokens: usage.input_tokens + usage.output_tokens,
+      inputTokens: usage.input_tokens,
+      cachedInputTokens: 0,
+      outputTokens: usage.output_tokens,
+    };
+    write({
+      method: "thread/tokenUsage/updated",
+      params: { threadId, turnId, tokenUsage: { total: use, last: use, modelContextWindow: 1e5 } },
+    });
+    const item = { type: "agentMessage", id: `message-${turnId}`, text, phase: "final_answer" };
+    write({ method: "item/completed", params: { threadId, turnId, item } });
+    write({
+      method: "turn/completed",
+      params: { threadId, turn: { id: turnId, status: "completed" } },
+    });
+  }
+
   /** Tells how much of the context is used, when the control file gives it a size. */
   function tellUsage(threadId, turnId) {
-    let window = null;
-    try {
-      window = JSON.parse(fs.readFileSync(process.env.OPENBOT_E2E_CONTROL, "utf8")).window;
-    } catch {
-      // No control file: nothing is told, as by a Codex that reports no use.
-    }
+    // Without a size nothing is told, as by a Codex that reports no use.
+    const { window } = control();
     if (!window) return;
     const used = viewOf(threadId).reduce((sum, { text }) => sum + tokensOf(text), 0);
     const last = { totalTokens: used, inputTokens: used, cachedInputTokens: 0, outputTokens: 0 };
@@ -487,14 +755,13 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
 
   /** A command with an effect: it is really run, in the person's (temporary) home. */
   function runCommand(turn, command) {
+    let output = "";
     const done = runShell(turn, command, () => {
-      const { status, stdout, stderr } = spawnSync("sh", ["-c", command], {
-        cwd: process.env.HOME,
-        encoding: "utf8",
-      });
-      return { output: `${stdout ?? ""}${stderr ?? ""}`, exitCode: status ?? 1 };
+      const ran = runInShell(command);
+      output = ran.output;
+      return ran;
     });
-    if (done) viewOf(turn.threadId).push({ kind: "did", text: command });
+    if (done) viewOf(turn.threadId).push({ kind: "did", text: command, output });
     return done;
   }
 
@@ -509,6 +776,11 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
 
   async function answerTo(turn, sent) {
     const text = saidIn(sent);
+    const worked = await jobAnswer(sent, viewOf(turn.threadId), {
+      open: (id) => callMemory(turn, "open", { id }),
+      run: (command) => runCommand(turn, command),
+    });
+    if (worked) return worked;
     const resumed = await resumeAnswer(sent, viewOf(turn.threadId), {
       notebook: (tool, args) => callNotebook(turn, tool, args),
       run: (command) => runCommand(turn, command),
@@ -579,6 +851,16 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
         (error) => `The stand-in failed: ${error.message}`,
       );
       if (turn.status !== "inProgress") return;
+      if (control().failing) {
+        const error = { message: "stream disconnected before completion" };
+        turn.status = "failed";
+        save();
+        write({
+          method: "turn/completed",
+          params: { threadId, turn: { id: turnId, status: "failed", error } },
+        });
+        return;
+      }
       const item = { type: "agentMessage", text: answer, phase: "final_answer" };
       turn.status = "completed";
       turn.items.push(item);
@@ -597,6 +879,13 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
 
   // --- Requests --------------------------------------------------------------------------------
 
+  /** Refuses what is asked of a session that the state file does not have, as Codex does. */
+  function gone({ id, params: { threadId } }) {
+    if (state.threads[threadId]) return false;
+    write({ id, error: { code: -32600, message: `no rollout found for thread id ${threadId}` } });
+    return true;
+  }
+
   /** Whether the message was this part's to answer. */
   return function handle(message) {
     const { method, id, params = {} } = message;
@@ -609,6 +898,11 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
     switch (method) {
       case "thread/start": {
         const threadId = nextId("thread");
+        if (String(params.developerInstructions ?? "").startsWith("BASTION_MEMORY_WORK")) {
+          works.set(threadId, params.developerInstructions);
+          write({ id, result: { thread: { id: threadId, turns: [] } } });
+          return true;
+        }
         loaded.add(threadId);
         threadOf(threadId).tools = (params.dynamicTools ?? []).flatMap((entry) =>
           entry.type === "namespace"
@@ -620,10 +914,12 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
         return true;
       }
       case "thread/resume":
+        if (gone(message)) return true;
         startServers(params.threadId, params.config);
         write({ id, result: { thread: { id: params.threadId, turns: [] } } });
         return true;
       case "thread/read": {
+        if (gone(message)) return true;
         let place = 0;
         const turns = threadOf(params.threadId).turns.map((turn) => ({
           ...turn,
@@ -633,12 +929,14 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
         return true;
       }
       case "thread/delete":
+        works.delete(params.threadId);
         delete state.threads[params.threadId];
         save();
         write({ id, result: {} });
         return true;
       case "turn/start":
-        startTurn(message);
+        if (works.has(params.threadId)) startWork(message);
+        else startTurn(message);
         return true;
       case "thread/compact/start":
         compact(message);
@@ -663,4 +961,11 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
   };
 };
 
-Object.assign(module.exports, { proposeNotes, reminders, resumeAnswer, tokensOf });
+Object.assign(module.exports, {
+  jobAnswer,
+  reminders,
+  resumeAnswer,
+  runInShell,
+  tokensOf,
+  upkeepAnswer,
+});
