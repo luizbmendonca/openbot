@@ -12,10 +12,10 @@ remote conversation store.
 - `~/Library/Application Support/OpenBot` contains agent metadata, the text of your conversations,
   message queues, attachment drafts, the shared browser profile, cookies, and application preferences.
 - `memory/` in that same folder contains the memory record of each agent and of each standalone thread,
-  with its notebook. See [Agent memory](#agent-memory).
+  with its notebook and its memories of jobs. See [Agent memory](#agent-memory).
 - `memory-work.json`, also there, contains the settings of [memory upkeep](#memory-upkeep) and what it
-  used in the day: agent ids, provider and model names, times and counts, never a text or an agent's
-  name.
+  used in the day: agent ids, provider and model names, times, counts, and what each run was for and how
+  it ended, never a text or an agent's name.
 - `~/.codex` is owned by Codex CLI and contains its login and thread data. OpenBot does not copy or
   manage Codex credentials.
 - `~/.claude` is owned by Claude CLI and contains its login and session data. OpenBot does not copy
@@ -76,23 +76,31 @@ Each agent and each standalone thread also has a small notebook of decisions, fa
 
 When an agent ends a job of two or more steps, OpenBot writes a short memory of how it was done, on your
 computer and without a model. It holds who asked and what, the request of the job just before it, the steps
-with the start of what each tool was given and returned, the errors, the end result, what you said just
-before it, while it was being done and in the four days after it, with the agent's answers, and the dates
-and the provider. It also holds what other agents and research runs sent while it was being done, and what
-the agent then did with what you said after it. What does not fit in 4,500 characters is cut or only
-counted, such as the middle steps of a long job; of what you said after it, only the first messages are
-there.
+with the start of what each tool was given and returned, the errors, the end result and how the job ended,
+what you said just before it, while it was being done and after it, with the agent's answers, the dates and
+times with your time zone, the provider, and numbers that tell where in the record each part is. Here
+"after it" means the messages the agent got in the four days after the job, with what you then answered or
+added to one of them, even later. It also holds what other agents and research runs sent while it was being
+done, and what the agent then did with what you said after it. What does not fit in 4,500 characters is cut
+or only counted, such as the middle steps of a long job; of what you said after it, only the first messages
+are there.
 
 - It is in the same file as the record, so what is said above about backups, copies and encryption holds
   for it too. It is made of text the record already has: a password that a tool printed can be in it.
-  Deleting the agent or the thread removes it.
+  What [memory upkeep](#memory-upkeep) adds to a job is kept there too, such as its title, its group, its
+  keywords and what you said of the result, with your words quoted. Deleting the agent or the thread
+  removes all of it.
 - The app has no list of these memories yet, and one of them cannot be deleted by itself. If one is wrong,
   tell the agent.
 - They go to the agent's provider as part of its turns. A list of the jobs goes with the notebook: the start
   of what was asked or a group name, who asked when it was not you, the dates, how often it was done and how
-  often you corrected it, and whether it was not finished or you refused it. A whole memory goes when the
-  agent opens it, up to three at a time, with its name and group and with your corrections from other jobs
-  of that group, also after a switch to another provider.
+  often you corrected it, whether it was not finished or you refused it, and a number to open it by. When
+  the agent searches its record, up to three jobs that match are in the answer, each with its date, its
+  group, how often you corrected jobs of that group, whether it was not finished or you refused it, and the
+  start of what was asked. A whole memory goes when the agent opens it, up to three at a time, with its name
+  and group, what you said of the result, with your words quoted, what you corrected or refused in other
+  jobs of that group, and the numbers and dates of other jobs of it. **After a switch to another provider,
+  the new one gets all this too**, with the start of what tools were given and returned under the earlier one.
 - OpenBot makes them for jobs done since the update that brought them.
 
 ### Resume notice
@@ -161,8 +169,10 @@ request for notes that fails is tried again too, and after three failures OpenBo
 
 Jobs are sent when an hour passed since the last word on them, or when three wait. That needs the same five
 quiet minutes, but nothing new from you: a job that a routine or another agent asked for is sent too. A job
-can be sent more than once: up to three times until a name for it can be used, up to three more after you
-say something new, and again when a request was cut off.
+can be sent more than once: up to three times until a name for it can be used, and up to three more when you
+say something new after it, which can happen twice. That makes nine at most, not counting what is sent again
+because a request was cut off, because OpenBot could not write down what came of one, or because you
+restored an older backup.
 
 **What is sent.** Your messages, the agent's answers, what other agents, routines and research sent it, and
 the agent's tool calls with their results. A message is cut at 8,000 characters and anything else at 2,000,
@@ -172,11 +182,15 @@ provider are left out, but the text of a note made from one still goes.
 
 For the jobs, in a request of its own: who asked and what, how the job ended, the name of each tool with the
 start of what it was given, up to 100 characters, for the first 15 steps, and how many more there were, the
-start of the agent's answer, what you said before it and, once it had ended, after it, and the group names
-in use. Both kinds of request also carry your local date, time and time zone. For a job, the names of files
-you attached can be in what was asked and in what you said before it, but are left out of what you said
-after it. What the tools returned is not sent in this request, only whether a step failed; the agent's
-answer can repeat some of it. Part of it may have been sent already for the notes.
+start of the agent's answer, what you said before it and, once it had ended, after it, whether another job
+had begun by then, the group names in use, and the numbers that the job and your messages after it have in
+the record. **A job done under an earlier provider goes to the current one too**; of each step done under
+another provider, only that there was one is sent. Both kinds of request also carry your local date, time
+and time zone. For a job, the names of attached files can be in what was asked and in what you said before
+it, but are left out of what you said after it. One message can stand after one job and also before another
+or begin another: it then goes with each of them, and with the other one the names of its files can go too.
+What the tools returned is not sent in this request, only whether a step failed; the agent's answer can
+repeat some of it. Part of it may have been sent already for the notes.
 
 **OpenBot does not remove private text from the excerpts**: a password you typed in a message, or one that a
 tool was given, can be in them.
@@ -395,8 +409,9 @@ any plugin safety hand-offs remain controlled by macOS and that plugin.
 ## Exports
 
 The account menu can save a backup: a local ZIP containing agent profiles, conversation snapshots, agent
-memory with its notebooks, the settings and daily use of memory upkeep, queues, email history, managed
-message attachments, and the files of `~/OpenBot/Bots`, `~/OpenBot/Threads` and `~/OpenBot/Shared`.
+memory with its notebooks and its memories of jobs, the settings and daily use of memory upkeep, queues,
+email history, managed message attachments, and the files of `~/OpenBot/Bots`, `~/OpenBot/Threads` and
+`~/OpenBot/Shared`.
 It is not encrypted. It intentionally excludes CLI credentials, browser cookies, the Gmail app password,
 and the access of servers connected directly.
 
