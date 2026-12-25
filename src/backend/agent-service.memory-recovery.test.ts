@@ -4,8 +4,10 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationSnapshot } from "../shared/ipc";
+import { AcpAgentClient } from "./acp-client";
 import type { AgentServiceOptions, MemoryRecoveryObservation } from "./agent-service";
 import { CodexAppServerClient } from "./app-server-client";
+import { CopilotAgentClient } from "./copilot-client";
 import { type MemoryEvent, MemoryStore } from "./memory";
 import { AgentMemory } from "./memory/agent-memory";
 import { messageKey } from "./memory/events";
@@ -1028,6 +1030,81 @@ describe.sequential("AgentService: old tool results through each provider's adap
     },
   );
 
+  it.each(WHEN_OPENED)(
+    "recovers an earlier session on $name that a turn opened, when the provider refused that turn",
+    async ({ name, shell: shellName }) => {
+      const { provider, codex, threadId, openings } = await leftForCodex(name);
+      const bastion = await start(provider);
+      await bastion.agents.toolsRecovered();
+      expect(statesOf(name)).toEqual(["later"]);
+
+      // Back on it, the turn opens the session, and the provider does not take the turn.
+      const openedBefore = await openings();
+      refuseTurns(name);
+      await bastion.agents.updateBot({ botId: "chief", model: provider.model });
+      const { deliveries } = await bastion.agents.sendMessage({ botId: "chief", text: "De volta" });
+      await waitFor(
+        () =>
+          bastion.agents.listQueue("chief").deliveries.find(({ id }) => id === deliveries[0]?.id)
+            ?.status === "failed",
+      );
+      expect(await openings()).toBe(openedBefore + 1);
+      // No turn ended, so nothing asked for it while the agent was there.
+      expect(statesOf(name)).toEqual(["later"]);
+
+      await bastion.agents.updateBot({ botId: "chief", model: codex.model });
+      await bastion.turn("chief", "Segue", { answer: "Certo." }, codex);
+      await waitFor(
+        () => statesOf(name).length > 1,
+        () => "the session to be asked for again",
+      );
+      await bastion.agents.toolsRecovered();
+      expect(statesOf(name)).toEqual(["later", "done"]);
+      expect(recoveries.at(-1)).toEqual(doneFor(name));
+      expect(await openings()).toBe(openedBefore + 1);
+      expect(JSON.parse(String(await markOf(name, threadId)))).toMatchObject({ state: "done" });
+      expect(tools(await bench.record("chief"))).toEqual(oldTools(shellName));
+      await findsTheCode(bastion, codex);
+      expect(failures(bastion)).toEqual(["delivery_start_failed"]);
+    },
+  );
+
+  it.each(WHEN_OPENED)(
+    "recovers an earlier session on $name that a turn opened, when the agent left during that turn",
+    async ({ name, shell: shellName }) => {
+      const { provider, codex, openings } = await leftForCodex(name);
+      const bastion = await start(provider);
+      await bastion.agents.toolsRecovered();
+      expect(statesOf(name)).toEqual(["later"]);
+
+      const openedBefore = await openings();
+      await bastion.agents.updateBot({ botId: "chief", model: provider.model });
+      await provider.script({ when: "De volta", hold: true });
+      // The last thing that the start of a turn waits for, after a switch: once it is over, the turn
+      // is on the conversation and running.
+      const started = vi.spyOn(bastion.store, "setProviderSeenUntil");
+      const { deliveries } = await bastion.agents.sendMessage({ botId: "chief", text: "De volta" });
+      await waitFor(() => started.mock.settledResults[0]?.type === "fulfilled");
+      const status = () =>
+        bastion.agents.listQueue("chief").deliveries.find(({ id }) => id === deliveries[0]?.id)
+          ?.status;
+      expect(status()).toBe("running");
+      expect(await openings()).toBe(openedBefore + 1);
+
+      await bastion.agents.updateBot({ botId: "chief", model: codex.model });
+      // The turn still runs there: it is the reading of the conversation that asks.
+      expect(status()).toBe("running");
+      expect(statesOf(name)).toEqual(["later"]);
+      await bastion.agents.readConversation("chief");
+      await bastion.agents.toolsRecovered();
+      expect(statesOf(name)).toEqual(["later", "done"]);
+      expect(recoveries.at(-1)).toEqual(doneFor(name));
+      expect(await openings()).toBe(openedBefore + 1);
+      expect(tools(await bench.record("chief"))).toEqual(oldTools(shellName));
+      expect(failures(bastion)).toEqual([]);
+    },
+  );
+
   it.each(UNDATED)(
     "never opens the current session on $name, and reads it once a turn opened it",
     async ({ name }) => {
@@ -1097,6 +1174,21 @@ describe.sequential("AgentService: old tool results through each provider's adap
     const openings = async () =>
       name === "copilot" ? (await provider.sessions()).length : provider.stored.reads();
     return { provider, codex, threadId, openings };
+  }
+
+  /** The provider opens its sessions as ever, and takes no turn from now on. */
+  function refuseTurns(name: OtherProvider) {
+    const client: { request: CopilotAgentClient["request"] } =
+      name === "copilot" ? CopilotAgentClient.prototype : AcpAgentClient.prototype;
+    const { request } = client;
+    vi.spyOn(client, "request").mockImplementation(async function (
+      this: typeof client,
+      method: string,
+      params: unknown,
+    ): Promise<unknown> {
+      if (method === "turn/start") throw new Error("The quota is used up.");
+      return request.call(this, method, params);
+    } as typeof request);
   }
 
   const statesOf = (name: OtherProvider) =>
