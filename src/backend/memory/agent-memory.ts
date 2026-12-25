@@ -3129,6 +3129,15 @@ export class MemoryUpkeep {
     }
   }
 
+  /**
+   * Test seam: settles once the look under way is over, with every pass it runs, and at once when
+   * there is none. Only the timer starts a look, and a look waits for its own passes: nothing it
+   * does to an agent outlives it. Never rejects.
+   */
+  async looked(): Promise<void> {
+    await this.#look;
+  }
+
   #lookAround(): void {
     if (this.#look || this.#stopped) return;
     this.#look = this.#lookOnce()

@@ -82,7 +82,9 @@ const start = (provider: MemoryProvider, more: AgentServiceOptions = {}) =>
 const later = (minutes: number) => {
   now += minutes * MINUTE;
 };
+/** Only before checking that something did not happen: for what did, `waitFor` it. */
 const pause = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Starts looks, but cannot tell when one is over: the service does not say. */
 async function look(times = 1): Promise<void> {
   for (let time = 0; time < times; time += 1) {
     vi.advanceTimersByTime(LOOK);
@@ -180,6 +182,8 @@ describe.each(MEMORY_PROVIDERS)("on %s", (name) => {
       await look();
       return (await provider.workRequests()).length > 0;
     });
+    // The notes are told of at the end of the pass: labels were left out of it.
+    await waitFor(() => observed.length > 0);
     await look(2);
     expect(await labelRequests(provider)).toEqual([]);
     later(1);

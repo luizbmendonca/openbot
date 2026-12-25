@@ -4368,13 +4368,16 @@ describe("MemoryUpkeep and the labels of jobs", () => {
     jobs.answer(botId, `turn-${id}`, answer({ id: `answer-${id}`, text: `fim de ${id}` }));
     jobs.headSettled(botId, id, `turn-${id}`, "completed");
     await jobs.settled();
+    // The end of a turn starts a build that nobody waits for: over before a test counts reads.
+    await jobs.jobMemories(botId);
     upkeep.turnEnded(botId);
     await upkeep.flush();
   };
+  /** Each look is over before the next. With the model held it would never be. */
   const look = async (times = 1) => {
     for (let time = 0; time < times; time += 1) {
       vi.advanceTimersByTime(MEMORY_UPKEEP_LOOK_MS);
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await upkeep.looked();
     }
   };
   const kinds = () => asked.map(({ kind }) => kind);
@@ -4396,7 +4399,9 @@ describe("MemoryUpkeep and the labels of jobs", () => {
     return { go: () => go() };
   };
   const askedForLabels = (times = 1) =>
-    vi.waitFor(() => expect(kinds().filter((kind) => kind === "labels")).toHaveLength(times));
+    vi.waitFor(() => expect(kinds().filter((kind) => kind === "labels")).toHaveLength(times), {
+      timeout: 4_000,
+    });
 
   it("come after the notes in one turn of the line, and each run says what it was", async () => {
     const id = await turn("Monte o relatório sigiloso");
