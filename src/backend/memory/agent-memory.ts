@@ -14,15 +14,21 @@ import {
 } from "../protocol";
 import { CLOCK_LINE_PREFIX, isTimeZone, systemTimeZone } from "./clock";
 import {
+  generated,
   MEMORY_WORK_RETRY_MS,
   type MemoryWorkCode,
+  MemoryWorkFailure,
   type MemoryWorkGenerator,
   type MemoryWorkModel,
+  type MemoryWorkPass,
   type MemoryWorkRegistro,
   type MemoryWorkResult,
+  MemoryWorkStopped,
+  readUsage,
   runMemoryWork,
   skipUnread,
   startWorkCursor,
+  tokensFor,
 } from "./consolidator";
 import {
   type MemoryEvent,
@@ -89,6 +95,17 @@ import {
   type ProcessBuildRegistro,
 } from "./process-builder";
 import { jobsIndex } from "./process-index";
+import {
+  failedLabels,
+  type LabelReading,
+  type LabelRegistro,
+  type LabelRequest,
+  labelRequest,
+  labelsDue,
+  PROCESS_LABEL_SHARE,
+  readLabels,
+  storeLabels,
+} from "./process-labels";
 import type { ProcessHead, ProcessRow } from "./process-types";
 import {
   type MemoryEventFilter,
@@ -131,7 +148,7 @@ import type {
  *
  * The agent's notebook lives in the same record: `notebook` answers its tools, and `turnHead` gives
  * what a turn is told of it. `MemoryUpkeep`, at the end of this file, adds notes to it while the
- * agent is idle.
+ * agent is idle, and labels the agent's jobs.
  *
  * And so do the memories of its jobs: after each turn that ends, `buildJobs` makes them from what
  * was recorded, beside the conversation and without a model. See process-builder.
@@ -278,6 +295,9 @@ export type AgentMemoryRegistro = Pick<
   | "processProblem"
   | "changeLabels"
 >;
+
+/** What upkeep asks of an agent's record: what its notes need, and what its labels do. */
+export type UpkeepRegistro = MemoryWorkRegistro & LabelRegistro;
 
 /** What AgentMemory needs of the memory store; MemoryStore provides it. */
 export interface AgentMemoryStore {
@@ -1020,7 +1040,7 @@ export class AgentMemory {
    */
   readonly #headsUnread = new Set<string>();
   /** What upkeep reads and writes each agent's record through. */
-  readonly #workRecords = new Map<string, MemoryWorkRegistro>();
+  readonly #workRecords = new Map<string, UpkeepRegistro>();
   /** Per agent, what gives up the steps of upkeep that wait for its record. */
   readonly #workSteps = new Map<string, Set<() => void>>();
   /** The key of the message whose turn is under way, for each agent that has one. */
@@ -2433,12 +2453,12 @@ export class AgentMemory {
    * neither closed nor removed under it, and nothing of a run holds the lane while its model
    * answers. A call for an agent that is gone, or goes meanwhile, rejects.
    */
-  workRecord(botId: string): MemoryWorkRegistro {
+  workRecord(botId: string): UpkeepRegistro {
     const known = this.#workRecords.get(botId);
     if (known) return known;
     const step = <T>(work: (registro: AgentMemoryRegistro) => Promise<T>) =>
       this.#inLane(botId, work);
-    const record: MemoryWorkRegistro = {
+    const record: UpkeepRegistro = {
       eventsAfter: (query) => step((registro) => registro.eventsAfter(query)),
       eventsByIds: (...args) => step((registro) => registro.eventsByIds(...args)),
       eventId: (key) => step((registro) => registro.eventId(key)),
@@ -2450,6 +2470,10 @@ export class AgentMemory {
       changeNotes: (change) => step((registro) => registro.changeNotes(change)),
       getMeta: (key) => step((registro) => registro.getMeta(key)),
       setMeta: (key, value) => step((registro) => registro.setMeta(key, value)),
+      processHeads: () => step((registro) => registro.processHeads()),
+      processes: (ids) => step((registro) => registro.processes(ids)),
+      eventParts: (...args) => step((registro) => registro.eventParts(...args)),
+      changeLabels: (ids, decide) => step((registro) => registro.changeLabels(ids, decide)),
     };
     this.#workRecords.set(botId, record);
     return record;
@@ -2856,15 +2880,31 @@ export class AgentMemory {
 
 // --- Upkeep --------------------------------------------------------------------------------------
 
-/** One run of upkeep: codes, counts and ids only, all of it safe to log. */
-export interface MemoryUpkeepRun extends MemoryWorkResult {
+interface UpkeepRun extends MemoryWorkResult {
   runId: string;
   botId: string;
   provider: AgentProviderId;
   /** Epoch milliseconds, on the clock of memory. */
   startedAt: number;
   endedAt: number;
+  /** The entries of the record of which something was sent. None when the request was not. */
+  entryIds: number[];
 }
+
+export interface MemoryNotesRun extends UpkeepRun {
+  work: "notes";
+}
+
+/** `accepted` counts the labels that were stored, and `discarded` those refused, by code. */
+export interface MemoryLabelsRun extends UpkeepRun, Pick<LabelReading, "labels" | "refused"> {
+  work: "labels";
+}
+
+/**
+ * One run of upkeep, for notes or for labels: codes, verdicts, counts and ids only, all of it safe
+ * to log. The id of a job is positive here.
+ */
+export type MemoryUpkeepRun = MemoryNotesRun | MemoryLabelsRun;
 
 /** For the test seam that runs upkeep now. */
 export interface MemoryUpkeepRunOptions {
@@ -2872,13 +2912,16 @@ export interface MemoryUpkeepRunOptions {
   includeSeeds?: boolean;
   /**
    * Told the code of the last pass before the runs are returned: `no_material`, `limit`, `off`,
-   * `notebook_unavailable`… Null when that pass was sent and did not fail, or was cut off.
+   * `share`, `notebook_unavailable`… Null when that pass was sent and did not fail, or was cut off.
+   * When it asked for labels, or could not pay for them, it is theirs.
    */
   ended?: (code: MemoryWorkCode | null) => void;
 }
 
 export interface MemoryUpkeepOptions {
   memory: Pick<AgentMemory, "workRecord" | "openForWork" | "quietFor" | "skipUnread">;
+  /** What makes the memories of jobs, for upkeep to label. Absent: it asks nothing about jobs. */
+  jobs?: Pick<AgentMemory, "buildJobs"> | undefined;
   store: MemoryWorkStore;
   /** The clock of memory and its zone. */
   now: () => number;
@@ -2911,6 +2954,32 @@ interface PassUnderWay {
   found?: string;
 }
 
+/** What one turn of the line did for an agent. */
+interface Passed {
+  /** The runs that were sent, notes first. */
+  runs: MemoryUpkeepRun[];
+  code: MemoryWorkCode | null;
+  /** One of these runs left something that can be asked for at once. */
+  more: boolean;
+}
+
+/** Until when an agent is left alone, on the clock of memory. */
+interface Hold {
+  from: number;
+  until: number;
+  /** Its notes wait for it too. Otherwise only its jobs do, and something new ends it. */
+  notes: boolean;
+}
+
+/** After these the turn of the line is over: what stopped the notes stops the labels. */
+const NO_LABELS_AFTER: ReadonlySet<MemoryWorkCode | null> = new Set<MemoryWorkCode>([
+  "off",
+  "limit",
+  "unusable",
+  "notebook_unavailable",
+  "record_unavailable",
+]);
+
 /** The switch and when it was last turned on, to compare two views by. */
 function switchOf({ settings, ...view }: MemoryWorkView): string {
   return JSON.stringify([settings?.enabled, view.usable ? view.switchedOn : undefined]);
@@ -2918,9 +2987,10 @@ function switchOf({ settings, ...view }: MemoryWorkView): string {
 
 /**
  * When upkeep runs, on whom, and how it stops. While an agent has been idle for five minutes, a
- * pass of the consolidator reads what was said since the last one and changes its notebook. One
- * pass at a time in the whole app, and never at a turn's expense: a turn does not wait for a pass,
- * for its settling or for its model, and one that comes cuts it off.
+ * pass of the consolidator reads what was said since the last one and changes its notebook, and then
+ * the jobs that are due get their labels, in a request of its own. One pass at a time in the whole
+ * app, and never at a turn's expense: a turn does not wait for a pass, for its settling or for its
+ * model, and one that comes cuts it off.
  *
  * Nothing here ever reaches the conversation: a run that fails leaves one log line with a code.
  */
@@ -2932,8 +3002,13 @@ export class MemoryUpkeep {
    * too, for the next time Bastion opens.
    */
   readonly #waiting = new Set<string>();
-  /** Until when an agent is left alone after a failure, on the clock of memory. */
-  readonly #held = new Map<string, number>();
+  /** The agents left alone for now: after a failure, or because their jobs are not due yet. */
+  readonly #held = new Map<string, Hold>();
+  /**
+   * For which day, limit and provider an agent's jobs did not fit any more in what labels may take:
+   * until one of them changes, its jobs are not even read.
+   */
+  readonly #sharesSpent = new Map<string, string>();
   #timer: ReturnType<typeof setInterval> | null = null;
   #look: Promise<void> | null = null;
   /** The pass under way, and those asked for after it. Never rejects. */
@@ -2986,6 +3061,8 @@ export class MemoryUpkeep {
   turnEnded(botId: string): void {
     if (!this.#options.runs) return;
     this.#waiting.add(botId);
+    // Jobs that wait for their hour must not keep what was just said from being read.
+    if (this.#held.get(botId)?.notes === false) this.#held.delete(botId);
     void this.#store.setWaiting(botId, true);
   }
 
@@ -3003,6 +3080,7 @@ export class MemoryUpkeep {
     this.interrupt(botId);
     this.#waiting.delete(botId);
     this.#held.delete(botId);
+    this.#sharesSpent.delete(botId);
     await this.#store.forget(botId);
   }
 
@@ -3044,9 +3122,9 @@ export class MemoryUpkeep {
     for (;;) {
       const passed = await this.#pass(botId, { now: true, includeSeeds });
       if (!passed && !runs.length) throw new Error("The agent is not idle.");
-      if (passed?.run) runs.push(passed.run);
-      if (passed?.run && passed.result.more && passed.result.outcome !== "stopped") continue;
-      if (passed) ended?.(passed.result.code);
+      if (passed) runs.push(...passed.runs);
+      if (passed?.more) continue;
+      if (passed) ended?.(passed.code);
       return runs;
     }
   }
@@ -3073,26 +3151,33 @@ export class MemoryUpkeep {
     if (view.limitReached) return;
     for (const botId of [...this.#waiting]) {
       if (this.#stopped) return;
-      if (this.#isHeld(botId)) continue;
-      const passed = await this.#pass(botId, { now: false, includeSeeds: false });
-      const code = passed?.result.code;
+      if (this.#isHeld(botId, view)) continue;
+      const code = (await this.#pass(botId, { now: false, includeSeeds: false }))?.code;
       if (code === "limit" || code === "off" || code === "unusable") return;
     }
   }
 
-  /** A clock set back does not make the wait after a failure longer. */
-  #isHeld(botId: string): boolean {
-    const left = (this.#held.get(botId) ?? 0) - this.#options.now();
-    if (left > 0 && left <= MEMORY_WORK_RETRY_MS) return true;
+  /** A clock set back does not make a wait longer. */
+  #isHeld(botId: string, view: MemoryWorkView): boolean {
+    const hold = this.#held.get(botId);
+    const now = this.#options.now();
+    const provider = this.#options.target(botId)?.provider;
+    if (
+      hold &&
+      now >= hold.from &&
+      now < hold.until &&
+      // Without an end it waits for its share: see #sharesSpent.
+      (Number.isFinite(hold.until) ||
+        (provider && this.#sharesSpent.get(botId) === shareOf(view, provider)))
+    ) {
+      return true;
+    }
     this.#held.delete(botId);
     return false;
   }
 
-  /** One pass for one agent once those before it ended; null when it is not idle by then. */
-  #pass(
-    botId: string,
-    how: { now: boolean; includeSeeds: boolean },
-  ): Promise<{ result: MemoryWorkResult; run: MemoryUpkeepRun | null } | null> {
+  /** One turn of the line for one agent once those before it ended; null when it is not idle by then. */
+  #pass(botId: string, how: { now: boolean; includeSeeds: boolean }): Promise<Passed | null> {
     const pass = this.#passes.then(() => this.#passOnce(botId, how));
     this.#passes = pass.catch(() => undefined);
     return pass;
@@ -3101,7 +3186,7 @@ export class MemoryUpkeep {
   async #passOnce(
     botId: string,
     how: { now: boolean; includeSeeds: boolean },
-  ): Promise<{ result: MemoryWorkResult; run: MemoryUpkeepRun | null } | null> {
+  ): Promise<Passed | null> {
     const { memory, now, timeZone, target, idle, generate, observe } = this.#options;
     const to = target(botId);
     if (this.#stopped || !to || !idle(botId)) return null;
@@ -3117,7 +3202,9 @@ export class MemoryUpkeep {
     const current: PassUnderWay = { botId, controller };
     this.#current = current;
     let result: MemoryWorkResult;
-    let times = { startedAt: 0, endedAt: 0 };
+    let labelled: LabelsResult | null = null;
+    let entryIds: number[] = [];
+    const times = { notes: { startedAt: 0, endedAt: 0 }, labels: { startedAt: 0, endedAt: 0 } };
     try {
       await this.#skipWhatWasOff();
       const view = await this.#store.retried();
@@ -3128,38 +3215,36 @@ export class MemoryUpkeep {
       if ((await memory.openForWork(botId)) && !stillIdle()) return null;
       // A turn that ends from here on puts it back.
       this.#waiting.delete(botId);
-      result = await runMemoryWork({
+      const pass = {
         botId,
         registro: memory.workRecord(botId),
         provider,
         model: to.model,
-        generate: (request) => generate(provider, request),
-        store: {
-          reserve: async (run) => {
-            // Without the file nobody knows what was said while upkeep was off, also if it works
-            // again by now.
-            const reserved = view.usable
-              ? await this.#store.reserve(run)
-              : ({ ok: false, reason: "unusable" } as const);
-            times = { startedAt: now(), endedAt: now() };
-            void this.#tell();
-            return reserved;
-          },
-          settle: async (id, settlement) => {
-            const settled = await this.#store.settle(id, settlement);
-            times.endedAt = now();
-            void this.#tell();
-            return settled;
-          },
-        },
+        generate: (request: Parameters<MemoryWorkGenerator>[0]) => generate(provider, request),
         now,
         timeZone,
         signal,
         stillIdle,
         switchedOn,
         includeSeeds: how.includeSeeds,
+      };
+      result = await runMemoryWork({
+        ...pass,
+        store: this.#account(view, times.notes),
         ignoreRetryWait: how.now,
+        onSent: (sent) => {
+          entryIds = sent;
+        },
       });
+      if (
+        view.usable &&
+        view.settings.enabled &&
+        result.outcome !== "stopped" &&
+        !NO_LABELS_AFTER.has(result.code)
+      ) {
+        const store = this.#account(view, times.labels);
+        labelled = await this.#labelsOnce(view, { ...pass, store, ignoreWaits: how.now });
+      }
     } finally {
       this.#current = null;
     }
@@ -3167,31 +3252,114 @@ export class MemoryUpkeep {
     if (result.outcome === "failed" || unread) {
       console.warn(`Memory upkeep failed (${result.code ?? "unknown"}).`);
     }
+    if (labelled?.outcome === "failed" || labelled?.code === "record_unavailable") {
+      console.warn(`Memory upkeep failed (${labelled.code ?? "unknown"}).`);
+    }
+    const runs: MemoryUpkeepRun[] = [];
+    if (result.runId !== null) {
+      const run = { ...result, ...times.notes, runId: result.runId, botId, provider, entryIds };
+      runs.push({ ...run, work: "notes" });
+    }
+    if (labelled && labelled.runId !== null) {
+      const run = { ...labelled, ...times.labels, runId: labelled.runId, botId, provider };
+      runs.push({ ...run, work: "labels" });
+    }
     // One that cannot be read now may be later.
-    const again = result.more || unread;
-    const until = unread ? now() + MEMORY_WORK_RETRY_MS : result.retryAt;
-    if (until === null) this.#held.delete(botId);
-    else this.#held.set(botId, until);
+    const notesFrom = unread
+      ? now() + MEMORY_WORK_RETRY_MS
+      : result.more
+        ? (result.retryAt ?? 0)
+        : null;
+    const jobsFrom = labelled?.more ? (signal.aborted ? 0 : (labelled.retryAt ?? 0)) : null;
+    const pending = [notesFrom, jobsFrom].filter((from) => from !== null);
+    const until = Math.min(...pending);
+    // Until the first of the two: the other then only looks, and asks for nothing.
+    if (pending.length && until > 0) {
+      this.#held.set(botId, { from: now(), until, notes: notesFrom !== null });
+    } else this.#held.delete(botId);
     if (!target(botId)) await this.forget(botId);
     else {
       // Served, it goes last in the line: the others come first. One that was not, as at the limit,
       // stays first.
-      const last = result.runId !== null;
-      if (again) {
+      const last = runs.length > 0;
+      if (pending.length) {
         const others = [...this.#waiting].filter((id) => id !== botId);
         this.#waiting.clear();
         for (const id of last ? [...others, botId] : [botId, ...others]) this.#waiting.add(id);
       }
       await this.#store.setWaiting(botId, this.#waiting.has(botId), { last });
     }
-    if (result.runId === null) return { result, run: null };
-    const run = { ...result, ...times, runId: result.runId, botId, provider };
-    try {
-      observe?.(run);
-    } catch {
-      // A test that watches never changes what it watches.
+    for (const run of runs) {
+      try {
+        observe?.(run);
+      } catch {
+        // A test that watches never changes what it watches.
+      }
     }
-    return { result, run };
+    const cutOff = runs.some(({ outcome }) => outcome === "stopped");
+    return {
+      runs,
+      code:
+        labelled && (labelled.code || labelled.outcome !== "skipped") ? labelled.code : result.code,
+      more: !cutOff && runs.some(({ more }) => more),
+    };
+  }
+
+  /** The day's account for one run: `times` gets when it began and ended. */
+  #account(
+    view: MemoryWorkView,
+    times: { startedAt: number; endedAt: number },
+  ): Pick<MemoryWorkStore, "reserve" | "settle"> {
+    const { now } = this.#options;
+    return {
+      reserve: async (run) => {
+        // Without the file nobody knows what was said while upkeep was off, also if it works
+        // again by now.
+        const reserved = view.usable
+          ? await this.#store.reserve(run)
+          : ({ ok: false, reason: "unusable" } as const);
+        times.startedAt = now();
+        times.endedAt = times.startedAt;
+        void this.#tell();
+        return reserved;
+      },
+      settle: async (id, settlement) => {
+        const settled = await this.#store.settle(id, settlement);
+        times.endedAt = now();
+        void this.#tell();
+        return settled;
+      },
+    };
+  }
+
+  /**
+   * Labels for the agent's jobs that are due, in one request at most. Null when jobs are not
+   * remembered; then nothing of them is read.
+   */
+  async #labelsOnce(view: MemoryWorkView, pass: LabelPass): Promise<LabelsResult | null> {
+    const { botId, provider, now, signal, stillIdle } = pass;
+    const { jobs } = this.#options;
+    if (!jobs) return null;
+    const none = noLabels(pass.model.model);
+    if (!stillIdle()) return { ...none, outcome: "stopped", more: true };
+    // Held without an end: `#isHeld` sees when a day, a limit or a provider is another one.
+    const spent: LabelsResult = {
+      ...none,
+      code: "share",
+      more: true,
+      retryAt: Number.POSITIVE_INFINITY,
+    };
+    const share = shareOf(view, provider);
+    if (this.#sharesSpent.get(botId) === share) return spent;
+    // A job that ended while nobody looked must be there to be labelled.
+    const { code } = await jobs.buildJobs(botId);
+    if (signal.aborted) return { ...none, outcome: "stopped", more: true };
+    // The log said why.
+    if (code) return { ...none, more: true, retryAt: now() + MEMORY_WORK_RETRY_MS };
+    const labelled = await runLabels(pass);
+    if (labelled.code !== "share") return labelled;
+    this.#sharesSpent.set(botId, share);
+    return spent;
   }
 
   /**
@@ -3242,4 +3410,171 @@ export class MemoryUpkeep {
       // Whoever listens never stops upkeep.
     }
   }
+}
+
+// --- One request for labels ----------------------------------------------------------------------
+
+interface LabelPass
+  extends Pick<
+    MemoryWorkPass,
+    "botId" | "provider" | "model" | "generate" | "store" | "now" | "timeZone" | "stillIdle"
+  > {
+  registro: LabelRegistro;
+  signal: AbortSignal;
+  switchedOn: MemorySwitchOn | null;
+  includeSeeds: boolean;
+  /** Neither the hour nor the wait after a failure holds a job back. */
+  ignoreWaits: boolean;
+}
+
+/**
+ * What a pass for labels did. `more`: a job is waiting for its label. `retryAt`: from when on it
+ * may be asked for; null with `more` is now.
+ */
+type LabelsResult = MemoryWorkResult & Pick<MemoryLabelsRun, "entryIds" | "labels" | "refused">;
+
+function noLabels(model: string): LabelsResult {
+  return {
+    outcome: "skipped",
+    code: null,
+    runId: null,
+    model,
+    accepted: 0,
+    discarded: {},
+    inputTokens: 0,
+    outputTokens: 0,
+    estimated: false,
+    requestChars: 0,
+    answerChars: 0,
+    entries: 0,
+    more: false,
+    retryAt: null,
+    entryIds: [],
+    labels: [],
+    refused: [],
+  };
+}
+
+/** What a refusal for the share of labels holds for. */
+function shareOf(view: MemoryWorkView, provider: AgentProviderId): string {
+  return JSON.stringify([provider, view.usable && view.day, view.settings?.dailyLimitTokens]);
+}
+
+/** Asks for the labels of the jobs that are due, once at most. Never rejects. */
+async function runLabels(pass: LabelPass): Promise<LabelsResult> {
+  const { registro, signal, now, provider, model, includeSeeds, ignoreWaits } = pass;
+  const result = noLabels(model.model);
+  const stopped = (): LabelsResult => ({ ...result, outcome: "stopped", more: true });
+  const unread = (): Pick<LabelsResult, "more" | "retryAt"> => ({
+    more: true,
+    retryAt: now() + MEMORY_WORK_RETRY_MS,
+  });
+  const dueNow = () => labelsDue(registro, { now: now(), ignoreWaits, includeSeeds });
+  let request: LabelRequest;
+  try {
+    for (;;) {
+      const due = await dueNow();
+      if (signal.aborted) return stopped();
+      if (!due.jobs.length) return { ...result, more: due.dueAt !== null, retryAt: due.dueAt };
+      request = await labelRequest(registro, due, {
+        provider,
+        now: now(),
+        timeZone: pass.timeZone,
+        switchedOn: pass.switchedOn,
+        includeSeeds,
+        signal,
+      });
+      // Whatever follows: these are never to be read again.
+      await storeLabels(registro, request.withheld, { now });
+      if (signal.aborted) return stopped();
+      if (request.jobs.length) break;
+      // All it looked at are never sent, and there may be others. With none of those, they are gone.
+      if (!request.withheld.tries.length) return result;
+    }
+  } catch {
+    // Nothing was sent yet.
+    return signal.aborted ? stopped() : { ...result, code: "record_unavailable", ...unread() };
+  }
+
+  const reserved = await pass.store.reserve({
+    botId: pass.botId,
+    provider,
+    model: model.model,
+    estimate: request.estimate,
+    work: "labels",
+    share: PROCESS_LABEL_SHARE,
+  });
+  if (!reserved.ok) return { ...result, code: reserved.reason, more: true };
+  result.runId = reserved.id;
+  result.requestChars = request.chars;
+  await askForLabels(pass, reserved.id, request, result);
+  if (result.outcome === "stopped") return { ...result, more: true };
+  try {
+    const due = await dueNow();
+    return { ...result, more: due.jobs.length > 0 || due.dueAt !== null, retryAt: due.dueAt };
+  } catch {
+    return { ...result, ...unread() };
+  }
+}
+
+/** From the call to the write. The run is on the day's account: it is settled whatever happens. */
+async function askForLabels(
+  pass: LabelPass,
+  runId: string,
+  request: LabelRequest,
+  result: LabelsResult,
+): Promise<void> {
+  const { registro, signal, now, stillIdle } = pass;
+  const told: { usage: ReturnType<typeof readUsage> } = { usage: null };
+  let sent = false;
+  try {
+    // While it was being written down the agent may have been needed.
+    if (signal.aborted) throw new MemoryWorkStopped();
+    sent = true;
+    result.entryIds = request.entryIds;
+    result.entries = request.entryIds.length;
+    const answer = await generated(pass, request, (usage) => {
+      told.usage ??= readUsage(usage);
+    });
+    result.answerChars = answer.length;
+    if (signal.aborted) throw new MemoryWorkStopped();
+    const reading = await readLabels(registro, request, answer).catch(() => {
+      throw new MemoryWorkFailure("write_failed");
+    });
+    const stored = await storeLabels(registro, reading.changes, { now, stillIdle, runId });
+    if (stored === "stopped") throw new MemoryWorkStopped();
+    result.code = stored === "write_failed" ? stored : reading.code;
+    if (result.code) result.outcome = "failed";
+    else {
+      const { labels, refused } = reading;
+      result.outcome = labels.length ? "done" : "nothing";
+      result.labels = labels;
+      result.refused = refused;
+      result.accepted = labels.length;
+      for (const { code } of refused) result.discarded[code] = (result.discarded[code] ?? 0) + 1;
+    }
+  } catch (error) {
+    if (error instanceof MemoryWorkStopped || signal.aborted) result.outcome = "stopped";
+    else {
+      const code = error instanceof MemoryWorkFailure ? error.code : "internal";
+      result.outcome = "failed";
+      result.code = code;
+      await storeLabels(registro, failedLabels(request, code), { now });
+    }
+  }
+  if (told.usage) Object.assign(result, told.usage);
+  else if (sent) {
+    // As for notes: cut or not reported, it was not cheaper than what was set aside.
+    result.inputTokens = request.estimate;
+    result.outputTokens = tokensFor(result.answerChars);
+    result.estimated = true;
+  }
+  await pass.store.settle(runId, {
+    outcome: result.outcome,
+    inputTokens: result.inputTokens,
+    outputTokens: result.outputTokens,
+    estimated: result.estimated,
+    accepted: result.accepted,
+    discarded: result.refused.length,
+  });
 }

@@ -5,8 +5,9 @@ import { errorMessage } from "../errors";
 type Settings = Pick<MemoryUpkeepView, "enabled" | "dailyLimitTokens">;
 
 /**
- * What Bastion spent today keeping notes in the background, and the two settings of it: on or off,
- * and the daily limit. Both are for all agents and threads; only one line is about this agent.
+ * What Bastion spent today keeping notes and naming jobs in the background, and the two settings of
+ * it: on or off, and the daily limit. Both are for all agents and threads; only one line is about
+ * this agent.
  */
 export function MemoryUpkeep(props: {
   botId: string;
@@ -106,8 +107,9 @@ export function MemoryUpkeep(props: {
         <strong id="memory-upkeep-heading">Memory upkeep</strong>
       </div>
       <p class="memory-upkeep-intro">
-        While an agent is idle, Bastion can add notes to its notebook from what was said, with a
-        small model of the agent's own provider. Bastion wrote nothing in the prompt above.
+        While an agent is idle, Bastion can add notes to its notebook from what was said, and give
+        the jobs it did a name and a group, with a small model of the agent's own provider. Bastion
+        wrote nothing in the prompt above.
       </p>
       <Show when={view()}>
         {(current) => (
@@ -117,7 +119,8 @@ export function MemoryUpkeep(props: {
                 <div>
                   <strong>Keep notes up to date in the background</strong>
                   <span id="memory-upkeep-scope">
-                    For all your agents and threads. Notes you ask for always work.
+                    For all your agents and threads. Notes you ask for always work, and jobs are
+                    remembered either way.
                   </span>
                 </div>
                 <button

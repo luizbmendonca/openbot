@@ -69,11 +69,11 @@ describe("MemoryUpkeep", () => {
     const section = screen.getByRole("region", { name: "Memory upkeep" });
     expect(await screen.findByRole("switch", { name: SWITCH })).toBeChecked();
     expect(section.querySelector(".memory-upkeep-intro")).toHaveTextContent(
-      /^While an agent is idle, Bastion can add notes to its notebook from what was said, with a small model of the agent's own provider\. Bastion wrote nothing in the prompt above\.$/,
+      /^While an agent is idle, Bastion can add notes to its notebook from what was said, and give the jobs it did a name and a group, with a small model of the agent's own provider\. Bastion wrote nothing in the prompt above\.$/,
     );
     expect(within(section).getByText(SWITCH)).toBeInTheDocument();
     expect(upkeepSwitch()).toHaveAccessibleDescription(
-      "For all your agents and threads. Notes you ask for always work.",
+      "For all your agents and threads. Notes you ask for always work, and jobs are remembered either way.",
     );
     expect(limit()).toHaveValue("100000");
     expect([...limit().options].map((option) => option.textContent)).toEqual([

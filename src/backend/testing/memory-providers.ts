@@ -97,9 +97,9 @@ export interface OpenedSession {
   instructions: string;
 }
 
-/** How the provider answers the one-shots of memory upkeep, from now on. */
-export interface ScriptedWork {
-  /** No operations when absent. */
+/** How the provider answers one kind of one-shot of memory upkeep. */
+export interface ScriptedAnswer {
+  /** No operations, or no labels, when absent. */
   answer?: string;
   /** What the provider says it used; Gemini never says. */
   usage?: { inputTokens: number; outputTokens: number };
@@ -107,6 +107,15 @@ export interface ScriptedWork {
   fails?: boolean;
   /** Nothing is answered until `work` is called again without it. */
   hold?: boolean;
+}
+
+/** How the provider answers the one-shots of memory upkeep, from now on. */
+export interface ScriptedWork extends ScriptedAnswer {
+  /**
+   * Those that ask for the labels of jobs, told by their first line. What is absent here is as for
+   * the others, but the answer.
+   */
+  labels?: ScriptedAnswer;
 }
 
 /** A one-shot of memory upkeep as the provider got it. */
@@ -201,10 +210,19 @@ function bridgedTools(
 
 const isWork = (system: unknown) => String(system ?? "").startsWith(MEMORY_WORK_MARKER);
 
+/** Whether a one-shot of memory upkeep asks for the labels of jobs. */
+export const asksForLabels = ({ system }: Pick<WorkRequest, "system">): boolean =>
+  system.split("\n")[0] === `${MEMORY_WORK_MARKER} LABELS`;
+
+/** What the script says for this one-shot. */
+function answerTo(system: string, { labels, ...notes }: ScriptedWork): ScriptedAnswer {
+  return asksForLabels({ system }) ? { ...notes, answer: '{"labels":[]}', ...labels } : notes;
+}
+
 /** The answer to a one-shot of memory upkeep, for a fake that runs in this process. */
 async function workAnswer(
-  script: () => ScriptedWork,
-  tellUsage: (usage: NonNullable<ScriptedWork["usage"]>) => void = () => undefined,
+  script: () => ScriptedAnswer,
+  tellUsage: (usage: NonNullable<ScriptedAnswer["usage"]>) => void = () => undefined,
   stopped: () => boolean = () => false,
 ): Promise<string> {
   while (script().hold && !stopped()) await new Promise((resolve) => setTimeout(resolve, 5));
@@ -248,7 +266,8 @@ async function codex(root: string): Promise<MemoryProvider> {
   await writeFile(scriptPath, "[]");
   process.env.OPENBOT_FAKE_TURN_SCRIPT = scriptPath;
   // Codex answers a request of upkeep in a turn of an ephemeral thread.
-  const isWorkTurn = (text: string) => text.startsWith("Now: ") && text.includes("\n<entries>\n");
+  const isWorkTurn = (text: string) =>
+    text.startsWith("Now: ") && /\n<(?:entries|jobs)>\n/.test(text);
   return {
     provider: "codex",
     model: "gpt-5.6-luna",
@@ -297,9 +316,14 @@ async function codex(root: string): Promise<MemoryProvider> {
         .filter((message) => message.method === "turn/steer")
         .map((message) => turnText(message.params)),
     work: async (script) => {
-      const { usage } = script;
-      const told = usage && { ...usage, totalTokens: usage.inputTokens + usage.outputTokens };
-      await writeFile(`${scriptPath}.work.next`, JSON.stringify({ ...script, usage: told }));
+      const told = ({ usage, ...answer }: ScriptedAnswer) => ({
+        ...answer,
+        ...(usage
+          ? { usage: { ...usage, totalTokens: usage.inputTokens + usage.outputTokens } }
+          : {}),
+      });
+      const labels = script.labels && told(script.labels);
+      await writeFile(`${scriptPath}.work.next`, JSON.stringify({ ...told(script), labels }));
       await rename(`${scriptPath}.work.next`, `${scriptPath}.work`);
     },
     workRequests: async () => {
@@ -364,7 +388,7 @@ function claude(root: string): MemoryProvider {
   fake.onGenerate = ({ model, effort = null, system, prompt, signal, onUsage }) => {
     requests.push({ model, effort, system, prompt });
     return workAnswer(
-      () => work,
+      () => answerTo(system, work),
       onUsage,
       () => signal.aborted,
     );
@@ -613,7 +637,7 @@ function copilot(root: string): MemoryProvider {
           const { model = null, reasoningEffort: effort = null } = config;
           requests.push({ model, effort, system, prompt: options.prompt });
           void workAnswer(
-            () => work,
+            () => answerTo(system, work),
             (usage) => session.emit(copilotEvent("assistant.usage", usage)),
             () => session.aborted > 0,
           ).then(
@@ -687,7 +711,7 @@ function gemini(root: string): MemoryProvider {
       const model = fake.agent.sessions.get(context.sessionId)?.model ?? null;
       requests.push({ model, effort: null, system: instructions, prompt: text });
       const answer = await workAnswer(
-        () => work,
+        () => answerTo(instructions, work),
         undefined,
         () => context.signal.aborted,
       );

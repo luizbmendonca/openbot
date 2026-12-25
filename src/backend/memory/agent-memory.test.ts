@@ -24,7 +24,10 @@ import {
   MEMORY_STANDING_INSTRUCTIONS,
   MEMORY_UNAVAILABLE_CODE,
   MEMORY_UNAVAILABLE_TEXT,
+  MEMORY_UPKEEP_LOOK_MS,
   MemoryUpkeep,
+  type MemoryUpkeepOptions,
+  type MemoryUpkeepRun,
   NOTEBOOK_KNOWN_META_KEY,
   RESUME_NOTICE_META_KEY,
   TURN_HEAD_TIMEOUT_MS,
@@ -4206,6 +4209,707 @@ describe("MemoryUpkeep", () => {
     } finally {
       await upkeep.stop();
     }
+  });
+});
+
+describe("MemoryUpkeep and the labels of jobs", () => {
+  type Asked = Parameters<MemoryUpkeepOptions["generate"]>[1];
+  interface Listed {
+    job: number;
+    after: number | null;
+  }
+
+  let work: MemoryWorkStore;
+  let jobs: AgentMemory;
+  let upkeep: MemoryUpkeep;
+  let observed: MemoryUpkeepRun[];
+  /** What was asked of the model, in order: whose it was cannot be told from a request. */
+  let asked: Array<{ kind: "notes" | "labels"; prompt: string }>;
+  /** Answers a request for labels, and one for notes. */
+  let label: (request: Asked) => Promise<string>;
+  let note: (request: Asked) => Promise<string>;
+  let busy: Set<string>;
+  /** Calls to the record that read or write jobs, and the builds. */
+  let touched: string[];
+  let onTouched: (method: string) => void | Promise<void>;
+  let count: number;
+
+  const isLabels = ({ system }: Asked) => system.startsWith("BASTION_MEMORY_WORK LABELS\n");
+  const listed = (prompt: string): Listed[] =>
+    prompt
+      .split(/^(?=job -)/m)
+      .slice(1)
+      .map((text) => ({
+        job: Number(/^job (-\d+)/.exec(text)?.[1]),
+        after: Number(/^person after #(\d+)/m.exec(text)?.[1] ?? 0) || null,
+      }));
+  const labelFor = ({ job }: Listed, more: object = {}) => ({
+    job,
+    title: "Relatório de vendas",
+    group: "relatório semanal",
+    keywords: ["vendas"],
+    verdict: "no_answer",
+    said: [],
+    ...more,
+  });
+  const labelling = (...labels: unknown[]) => JSON.stringify({ labels });
+  const all = async ({ prompt }: Asked) => labelling(...listed(prompt).map((job) => labelFor(job)));
+  const nothing = async () => JSON.stringify({ operations: [] });
+
+  const open = (options: Partial<MemoryUpkeepOptions> = {}) => {
+    const names = new Set(["processHeads", "processes", "eventParts", "changeLabels"]);
+    const watched = new WeakMap<object, AgentMemoryRegistro>();
+    jobs = memoryOver(
+      {
+        registro: async (botId) => {
+          const registro = await store.registro(botId);
+          const known = watched.get(registro);
+          if (known) return known;
+          const proxy = new Proxy(registro, {
+            get: (target, key) => {
+              const value = Reflect.get(target, key);
+              if (typeof value !== "function") return value;
+              if (!names.has(String(key))) return value.bind(target);
+              return async (...args: unknown[]) => {
+                touched.push(String(key));
+                await onTouched(String(key));
+                return value.apply(target, args);
+              };
+            },
+          });
+          watched.set(registro, proxy);
+          return proxy;
+        },
+        delete: (botId, request) => store.delete(botId, request),
+        close: () => store.close(),
+      },
+      { notebook: true, processes: true, upkeep: true, now: () => clock },
+    );
+    upkeep = new MemoryUpkeep({
+      memory: jobs,
+      jobs,
+      store: work,
+      now: () => clock,
+      timeZone: "UTC",
+      runs: true,
+      target: (botId) =>
+        providers.has(botId)
+          ? { provider: providers.get(botId) as "codex", model: { model: "small" } }
+          : null,
+      idle: (botId) => !busy.has(botId),
+      generate: async (_provider, request) => {
+        const kind = isLabels(request) ? "labels" : "notes";
+        asked.push({ kind, prompt: request.prompt });
+        request.onUsage({ inputTokens: 900, outputTokens: 100 });
+        return (kind === "labels" ? label : note)(request);
+      },
+      recorded: () => [...providers.keys()],
+      changed: () => undefined,
+      observe: (run) => observed.push(run),
+      ...options,
+    });
+    upkeep.start();
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    work = new MemoryWorkStore(root, { now: () => clock, timeZone: "UTC" });
+    observed = [];
+    asked = [];
+    label = all;
+    note = nothing;
+    busy = new Set();
+    touched = [];
+    onTouched = () => undefined;
+    count = 0;
+    open();
+  });
+  afterEach(async () => {
+    await upkeep.stop();
+    await jobs.close();
+    vi.useRealTimers();
+  });
+
+  const later = (minutes: number) => {
+    clock += minutes * MINUTE;
+  };
+  /** A turn, told to upkeep when it is over: a job when it has two steps. Returns its request. */
+  const turn = async (
+    text: string,
+    { steps = 2, botId = "chief", ends = true, routine = false } = {},
+  ): Promise<number> => {
+    count += 1;
+    const id = `d-${count}`;
+    jobs.message(
+      delivery({
+        id,
+        text,
+        recipientBotId: botId,
+        createdAt: new Date().toISOString(),
+        ...(routine ? { sender: { kind: "routine", name: "Resumo" } as never } : {}),
+      }),
+      routine ? { routineKey: `routine.r.${count}` } : undefined,
+    );
+    for (let step = 0; step < steps; step += 1) {
+      const made = call({ turnId: `turn-${id}`, callId: `call-${step}` });
+      jobs.toolCalled(botId, made);
+      jobs.toolAnswered(botId, made, {
+        contentItems: [{ type: "inputText", text: "SAIDA-SIGILOSA" }],
+        success: true,
+      });
+    }
+    if (ends) await end(id, botId);
+    const said = (await (await store.registro(botId)).events()).filter(
+      ({ kind }) => kind === "message",
+    );
+    return said.at(-1)?.id ?? 0;
+  };
+  const end = async (id: string, botId = "chief") => {
+    jobs.answer(botId, `turn-${id}`, answer({ id: `answer-${id}`, text: `fim de ${id}` }));
+    jobs.headSettled(botId, id, `turn-${id}`, "completed");
+    await jobs.settled();
+    upkeep.turnEnded(botId);
+    await upkeep.flush();
+  };
+  const look = async (times = 1) => {
+    for (let time = 0; time < times; time += 1) {
+      vi.advanceTimersByTime(MEMORY_UPKEEP_LOOK_MS);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+  };
+  const kinds = () => asked.map(({ kind }) => kind);
+  const heads = async (botId = "chief") => (await store.registro(botId)).processHeads();
+  const waiting = async () => {
+    const view = await work.read();
+    return view.usable ? view.waiting : null;
+  };
+  /** Holds the model until it is let go. */
+  const held = () => {
+    let go = () => {};
+    const gone = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    label = async (request) => {
+      await gone;
+      return all(request);
+    };
+    return { go: () => go() };
+  };
+  const askedForLabels = (times = 1) =>
+    vi.waitFor(() => expect(kinds().filter((kind) => kind === "labels")).toHaveLength(times));
+
+  it("come after the notes in one turn of the line, and each run says what it was", async () => {
+    const id = await turn("Monte o relatório sigiloso");
+    const codes: unknown[] = [];
+    const runs = await upkeep.run("chief", { ended: (code) => codes.push(code) });
+    expect(kinds()).toEqual(["notes", "labels"]);
+    expect(codes).toEqual([null]);
+    expect(runs).toEqual(observed);
+    const entries = (await (await store.registro("chief")).events()).map((event) => event.id);
+    const common = {
+      runId: expect.any(String),
+      botId: "chief",
+      provider: "codex",
+      model: "small",
+      code: null,
+      inputTokens: 900,
+      outputTokens: 100,
+      estimated: false,
+      startedAt: clock,
+      endedAt: clock,
+      requestChars: expect.any(Number),
+      answerChars: expect.any(Number),
+      more: false,
+      retryAt: null,
+    };
+    expect(runs).toEqual([
+      {
+        ...common,
+        work: "notes",
+        outcome: "nothing",
+        accepted: 0,
+        discarded: {},
+        entries: entries.length,
+        entryIds: entries,
+      },
+      {
+        ...common,
+        work: "labels",
+        outcome: "done",
+        accepted: 1,
+        discarded: {},
+        // The request, the two calls and the answer: never a result.
+        entries: 4,
+        entryIds: [entries[0], entries[1], entries[3], entries[5]],
+        labels: [{ job: id, verdict: "no_answer", relabel: false }],
+        refused: [],
+      },
+    ]);
+    expect(JSON.stringify(runs)).not.toMatch(/sigilos|vendas|relat/i);
+    expect(asked[1]?.prompt).not.toContain("SAIDA-SIGILOSA");
+    expect((await heads())[0]?.label).toMatchObject({
+      title: "Relatório de vendas",
+      runId: runs[1]?.runId,
+    });
+    expect(await work.read()).toMatchObject({
+      usedTokens: 2_000,
+      runs: [{ outcome: "nothing" }, { work: "labels", outcome: "done", accepted: 1 }],
+      waiting: [],
+    });
+    // Once.
+    expect(await upkeep.run("chief")).toEqual([]);
+  });
+
+  it("are given to a routine's job when there is nothing to note", async () => {
+    await turn("Resumo diário", { routine: true });
+    const runs = await upkeep.run("chief");
+    expect(kinds()).toEqual(["labels"]);
+    expect(runs.map((run) => run.work)).toEqual(["labels"]);
+    expect(asked[0]?.prompt).toMatch(/^job -1, asked by a routine, finished$/m);
+    expect((await heads())[0]?.label?.title).toBe("Relatório de vendas");
+  });
+
+  it("wait an hour for one job, without holding back what is said meanwhile", async () => {
+    await turn("Primeiro");
+    later(5);
+    await look();
+    expect(kinds()).toEqual(["notes"]);
+    // It stays in the line, and nothing of it is read until then.
+    expect(await waiting()).toEqual(["chief"]);
+    touched = [];
+    await look(3);
+    expect(touched).toEqual([]);
+
+    later(10);
+    await turn("Lembre o teto", { steps: 0 });
+    later(5);
+    await look();
+    expect(kinds()).toEqual(["notes", "notes"]);
+    expect(asked[1]?.prompt).toContain("Lembre o teto");
+    later(54);
+    await look();
+    expect(kinds()).toHaveLength(2);
+    later(1);
+    await look();
+    expect(kinds()).toEqual(["notes", "notes", "labels"]);
+    expect(await waiting()).toEqual([]);
+  });
+
+  it("do not wait when there are three jobs", async () => {
+    for (const text of ["Um", "Dois"]) await turn(text);
+    later(5);
+    await look();
+    expect(kinds()).toEqual(["notes"]);
+    await turn("Três");
+    later(5);
+    await look();
+    expect(kinds()).toEqual(["notes", "notes", "labels"]);
+    expect(listed(asked[2]?.prompt ?? "")).toHaveLength(3);
+  });
+
+  it("are looked at again once after she says something new, and only the verdict changes", async () => {
+    const id = await turn("Monte o relatório");
+    await upkeep.run("chief");
+    const first = (await heads())[0]?.label;
+    const says = (text: string, verdict: string) => {
+      label = async ({ prompt }) =>
+        labelling(
+          ...listed(prompt).map((job) =>
+            labelFor(job, {
+              title: "Outro",
+              group: "outro",
+              verdict,
+              said: [{ source_id: job.after, quote: text }],
+            }),
+          ),
+        );
+      return turn(text, { steps: 0 });
+    };
+    await says("faltou uma coluna", "corrected");
+    expect((await upkeep.run("chief")).at(-1)).toMatchObject({
+      work: "labels",
+      labels: [{ job: id, verdict: "corrected", relabel: true }],
+    });
+    expect((await heads())[0]?.label).toMatchObject({
+      title: first?.title,
+      family: first?.family,
+      keywords: first?.keywords,
+      verdict: "corrected",
+      relabelled: true,
+    });
+    await says("agora sim", "accepted");
+    expect((await upkeep.run("chief")).map((run) => run.work)).toEqual(["notes"]);
+    expect((await heads())[0]?.label?.verdict).toBe("corrected");
+  });
+
+  it("are not asked for after notes that found the day's limit, or upkeep off, or no file", async () => {
+    await work.updateSettings({ dailyLimitTokens: 50_000 });
+    const spent = await work.reserve({
+      botId: "x",
+      provider: "claude",
+      model: "m",
+      estimate: 49_500,
+    });
+    if (!spent.ok) throw new Error(spent.reason);
+    await work.settle(spent.id, {
+      outcome: "nothing",
+      inputTokens: 49_500,
+      outputTokens: 0,
+      estimated: false,
+      accepted: 0,
+      discarded: 0,
+    });
+    await turn("Monte o relatório");
+    const codes: unknown[] = [];
+    const ended = (code: unknown) => codes.push(code);
+    touched = [];
+    await upkeep.run("chief", { ended });
+    await work.updateSettings({ enabled: false });
+    await upkeep.run("chief", { ended });
+    await writeFile(join(root, MEMORY_WORK_FILE), "{ no");
+    await upkeep.run("chief", { ended });
+    expect(codes).toEqual(["limit", "off", "unusable"]);
+    expect(asked).toEqual([]);
+    expect(touched).toEqual([]);
+  });
+
+  it("are not asked for while upkeep is off or its file is unusable, also with nothing to note", async () => {
+    await turn("Resumo", { routine: true });
+    touched = [];
+    await work.updateSettings({ enabled: false });
+    expect(await upkeep.run("chief")).toEqual([]);
+    await writeFile(join(root, MEMORY_WORK_FILE), "{ no");
+    expect(await upkeep.run("chief")).toEqual([]);
+    expect(asked).toEqual([]);
+    expect(touched).toEqual([]);
+  });
+
+  it("stop at their share while notes go on, and are asked for again the next day", async () => {
+    // Labels take 20,000 of 50,000; the last run of theirs cost 15,000.
+    await work.updateSettings({ dailyLimitTokens: 50_000 });
+    const paid = await work.reserve({
+      botId: "x",
+      provider: "codex",
+      model: "m",
+      estimate: 15_000,
+      work: "labels",
+    });
+    if (!paid.ok) throw new Error(paid.reason);
+    await work.settle(paid.id, {
+      outcome: "done",
+      inputTokens: 15_000,
+      outputTokens: 0,
+      estimated: false,
+      accepted: 1,
+      discarded: 0,
+    });
+    await turn("Monte o relatório");
+    const codes: unknown[] = [];
+    expect(await upkeep.run("chief", { ended: (code) => codes.push(code) })).toHaveLength(1);
+    expect(codes).toEqual(["share"]);
+    expect(kinds()).toEqual(["notes"]);
+    expect(await work.read()).toMatchObject({ limitReached: false, waiting: ["chief"] });
+    // Not a read more, neither at the next looks nor after another turn, whose notes are taken.
+    touched = [];
+    later(61);
+    await look(2);
+    expect(touched).toEqual([]);
+    await turn("Mais uma coisa", { steps: 0 });
+    touched = [];
+    later(5);
+    await look(2);
+    expect(kinds()).toEqual(["notes", "notes"]);
+    expect(touched.filter((method) => method === "processHeads")).toEqual([]);
+    later(12 * 60);
+    await look();
+    expect(kinds()).toEqual(["notes", "notes", "labels"]);
+    expect(await waiting()).toEqual([]);
+  });
+
+  it("go on at once with a higher limit", async () => {
+    await work.updateSettings({ dailyLimitTokens: 50_000 });
+    const paid = await work.reserve({
+      botId: "x",
+      provider: "codex",
+      model: "m",
+      estimate: 15_000,
+      work: "labels",
+    });
+    if (!paid.ok) throw new Error(paid.reason);
+    await work.settle(paid.id, {
+      outcome: "done",
+      inputTokens: 15_000,
+      outputTokens: 0,
+      estimated: false,
+      accepted: 1,
+      discarded: 0,
+    });
+    await turn("Resumo", { routine: true });
+    later(61);
+    await look();
+    expect(asked).toEqual([]);
+    await upkeep.update({ dailyLimitTokens: 200_000 });
+    await look();
+    expect(kinds()).toEqual(["labels"]);
+  });
+
+  it("are cut off by a message, and nothing is written, not even a try", async () => {
+    await turn("Resumo", { routine: true });
+    const model = held();
+    const running = upkeep.run("chief");
+    await askedForLabels();
+    busy.add("chief");
+    upkeep.interrupt("chief");
+    expect(await running).toMatchObject([
+      { work: "labels", outcome: "stopped", code: null, labels: [], refused: [], estimated: false },
+    ]);
+    model.go();
+    await jobs.settled();
+    expect(await heads()).toMatchObject([{ label: null, tries: null }]);
+    expect(await waiting()).toEqual(["chief"]);
+    busy.clear();
+    label = all;
+    expect(await upkeep.run("chief")).toHaveLength(1);
+  });
+
+  it("write nothing when the agent is needed as the answer comes, though nobody cut it off", async () => {
+    await turn("Resumo", { routine: true });
+    label = async (request) => {
+      busy.add("chief");
+      return all(request);
+    };
+    expect(await upkeep.run("chief")).toMatchObject([{ outcome: "stopped", accepted: 0 }]);
+    expect(await heads()).toMatchObject([{ label: null, tries: null }]);
+  });
+
+  it("are not sent when the agent is needed while their cost is written down", async () => {
+    await turn("Resumo", { routine: true });
+    const reserve = work.reserve.bind(work);
+    vi.spyOn(work, "reserve").mockImplementationOnce(async (run) => {
+      const reserved = await reserve(run);
+      upkeep.interrupt("chief");
+      return reserved;
+    });
+    expect(await upkeep.run("chief")).toMatchObject([
+      { outcome: "stopped", entryIds: [], inputTokens: 0, estimated: false },
+    ]);
+    expect(asked).toEqual([]);
+    expect(await work.read()).toMatchObject({ usedTokens: 0 });
+  });
+
+  it("are given up after three failures, half an hour apart, and the job stays", async () => {
+    await turn("Resumo", { routine: true });
+    label = async () => {
+      throw new Error("Resumo sigiloso");
+    };
+    later(61);
+    for (const wait of [0, 29, 1, 30, 30, 120]) {
+      later(wait);
+      await look();
+    }
+    expect(kinds()).toEqual(["labels", "labels", "labels"]);
+    expect(observed).toMatchObject([
+      { outcome: "failed", code: "generation_failed", more: true, retryAt: expect.any(Number) },
+      { outcome: "failed", code: "generation_failed", more: true, retryAt: expect.any(Number) },
+      { outcome: "failed", code: "generation_failed", more: false, retryAt: null },
+    ]);
+    expect(vi.mocked(console.warn).mock.calls).toEqual(
+      Array.from({ length: 3 }, () => ["Memory upkeep failed (generation_failed)."]),
+    );
+    expect(await heads()).toMatchObject([{ label: null, tries: { count: 3 } }]);
+    expect(await waiting()).toEqual([]);
+  });
+
+  it("say which were refused, and count a try for each job without one", async () => {
+    const first = await turn("Um");
+    const second = await turn("Dois");
+    label = async ({ prompt }) =>
+      labelling(
+        ...listed(prompt).map((job) =>
+          job.job === -first ? labelFor(job, { verdict: "accepted" }) : labelFor(job),
+        ),
+        labelFor({ job: -9_999, after: null }),
+      );
+    // A second look asks for the first job alone, twice more.
+    const runs = (await upkeep.run("chief")).filter((run) => run.work === "labels");
+    expect(runs[0]).toMatchObject({
+      outcome: "done",
+      accepted: 1,
+      discarded: { quote_missing: 1, job_unknown: 1 },
+      labels: [{ job: second, verdict: "no_answer", relabel: false }],
+      refused: expect.arrayContaining([
+        { job: first, code: "quote_missing" },
+        { job: null, code: "job_unknown" },
+      ]),
+    });
+    expect(runs.map(({ outcome }) => outcome)).toEqual(["done", "nothing", "nothing"]);
+    expect(await work.read()).toMatchObject({
+      runs: [{}, { accepted: 1, discarded: 2 }, { discarded: 2 }, { discarded: 2 }],
+    });
+  });
+
+  it("are not paid for again and again when they cannot be written", async () => {
+    await turn("Resumo", { routine: true });
+    onTouched = (method) => {
+      if (method === "changeLabels") throw new MemoryUnavailableError("io");
+    };
+    const runs = await upkeep.run("chief");
+    expect(runs).toHaveLength(3);
+    for (const run of runs) {
+      expect(run).toMatchObject({ outcome: "failed", code: "write_failed", labels: [] });
+    }
+    expect(await upkeep.run("chief")).toEqual([]);
+  });
+
+  it("are for the job as it was sent when it is built again, with a new message, meanwhile", async () => {
+    const id = await turn("Resumo", { routine: true });
+    const model = held();
+    const running = upkeep.run("chief");
+    await askedForLabels();
+    // Nobody tells upkeep: the last moment before the write finds the agent idle.
+    jobs.message(delivery({ id: "d-new", text: "faltou uma coluna" }));
+    jobs.answer("chief", "turn-new", answer({ id: "a-new", text: "ok", turnId: "turn-new" }));
+    jobs.headSettled("chief", "d-new", "turn-new", "completed");
+    await jobs.buildJobs("chief");
+    const [rebuilt] = await heads();
+    expect(rebuilt?.lastSaid).toBeGreaterThan(id);
+    label = async () => {
+      throw new Error("not now");
+    };
+    model.go();
+    const [first] = await running;
+    expect(first).toMatchObject({ outcome: "done", labels: [{ job: id, relabel: false }] });
+    expect((await heads())[0]).toMatchObject({
+      lastSaid: rebuilt?.lastSaid,
+      label: { saidTo: 0, relabelled: false },
+    });
+  });
+
+  it("are cut off by switching off and on, and what was said before is never sent", async () => {
+    await turn("Resumo", { routine: true });
+    const model = held();
+    const running = upkeep.run("chief");
+    await askedForLabels();
+    await upkeep.update({ enabled: false });
+    expect(await running).toMatchObject([{ outcome: "stopped" }]);
+    await upkeep.update({ enabled: true });
+    model.go();
+    label = all;
+    expect(await heads()).toMatchObject([{ label: null, tries: null }]);
+    expect(await upkeep.run("chief")).toEqual([]);
+    expect(asked).toHaveLength(1);
+    // The rest goes on: only what was said before is withheld, for good.
+    expect(await heads()).toMatchObject([{ label: null, tries: { code: "said_while_off" } }]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    later(1);
+    const id = await turn("Depois", { routine: true });
+    expect(await upkeep.run("chief")).toMatchObject([{ labels: [{ job: id }] }]);
+    expect(asked.at(-1)?.prompt).not.toContain("Resumo");
+  });
+
+  it("count in the day they end in when midnight passes during the request", async () => {
+    clock = NOON + 12 * 60 * MINUTE - 2 * MINUTE;
+    await turn("Resumo", { routine: true });
+    const model = held();
+    const running = upkeep.run("chief");
+    await askedForLabels();
+    expect(await work.read()).toMatchObject({ day: "2026-12-19" });
+    later(5);
+    expect(await work.read()).toMatchObject({ day: "2026-12-20", runs: [{ outcome: "running" }] });
+    model.go();
+    expect(await running).toMatchObject([{ outcome: "done", accepted: 1 }]);
+    expect(await work.read()).toMatchObject({
+      day: "2026-12-20",
+      usedTokens: 1_000,
+      runs: [{ work: "labels", outcome: "done", accepted: 1 }],
+    });
+  });
+
+  it("are given to two agents that wait, one request at a time", async () => {
+    const mine = await turn("Do chefe", { routine: true });
+    const other = await turn("Do batedor", { botId: "scout", routine: true });
+    let running = 0;
+    label = async (request) => {
+      running += 1;
+      expect(running).toBe(1);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+      return all(request);
+    };
+    later(61);
+    await look(2);
+    expect(observed.map((run) => [run.botId, run.provider, run.work, run.accepted])).toEqual([
+      ["chief", "codex", "labels", 1],
+      ["scout", "claude", "labels", 1],
+    ]);
+    expect([mine, other]).toEqual([1, 1]);
+    expect(asked[0]?.prompt).not.toContain("batedor");
+    expect(asked[1]?.prompt).not.toContain("chefe");
+    expect(await waiting()).toEqual([]);
+  });
+
+  it("go on with the jobs that one request did not hold", async () => {
+    for (let place = 0; place < 7; place += 1) await turn(`Trabalho ${place}`, { routine: true });
+    later(5);
+    await look();
+    expect(observed).toMatchObject([{ accepted: 5, more: true }]);
+    expect(await waiting()).toEqual(["chief"]);
+    // Two are left: they wait for their hour.
+    await look();
+    expect(observed).toHaveLength(1);
+    later(56);
+    await look();
+    expect(observed).toMatchObject([{ accepted: 5 }, { accepted: 2, more: false }]);
+  });
+
+  it("build first the jobs that ended while nobody looked", async () => {
+    await turn("Resumo", { routine: true, ends: false });
+    expect(await heads()).toEqual([]);
+    jobs.answer("chief", "turn-d-1", answer({ id: "a", text: "fim" }));
+    jobs.headDropped("chief", "d-1");
+    expect(await upkeep.run("chief")).toMatchObject([{ work: "labels", accepted: 1 }]);
+  });
+
+  it("are left out for a turn of the line when the jobs cannot be built, and nothing else is", async () => {
+    await turn("Monte o relatório");
+    let code: string | null = "io";
+    await upkeep.stop();
+    open({
+      jobs: { buildJobs: async () => ({ built: 0, rebuilt: 0, code }) },
+    });
+    upkeep.turnEnded("chief");
+    later(61);
+    await look(2);
+    expect(kinds()).toEqual(["notes"]);
+    expect(await waiting()).toEqual(["chief"]);
+    code = null;
+    later(30);
+    await look();
+    expect(kinds()).toEqual(["notes", "labels"]);
+  });
+
+  it("are left for later when the jobs cannot be read, with a code in the log", async () => {
+    await turn("Resumo", { routine: true });
+    onTouched = (method) => {
+      if (method === "processHeads") throw new Error("Resumo sigiloso");
+    };
+    const codes: unknown[] = [];
+    expect(await upkeep.run("chief", { ended: (code) => codes.push(code) })).toEqual([]);
+    expect(codes).toEqual(["record_unavailable"]);
+    expect(vi.mocked(console.warn).mock.calls).toEqual([
+      ["Memory upkeep failed (record_unavailable)."],
+    ]);
+    expect(await waiting()).toEqual(["chief"]);
+  });
+
+  it("are never asked for, and no job is read, when jobs are not remembered", async () => {
+    await turn("Monte o relatório");
+    await upkeep.stop();
+    open({ jobs: undefined });
+    touched = [];
+    expect((await upkeep.run("chief")).map((run) => run.work)).toEqual(["notes"]);
+    expect(touched).toEqual([]);
+    expect(await waiting()).toEqual([]);
   });
 });
 

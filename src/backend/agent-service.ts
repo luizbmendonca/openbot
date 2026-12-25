@@ -546,7 +546,8 @@ export interface AgentServiceOptions {
    * force, their changes and the commitments that fall due at the head of a turn, and what its
    * instructions say of them.
    * `consolidator`: notes proposed outside the conversation, while the agent is idle, which needs
-   * `notebook`. The person switches it on and off in the app: `updateMemoryUpkeep`.
+   * `notebook`, and labels for its jobs when `processes` is on. The person switches it on and off in
+   * the app: `updateMemoryUpkeep`.
    * `processes`: a memory of each job of several steps, made from the record by program after the
    * turns that end, which needs `notebook` too. The app has no switch for it.
    */
@@ -603,10 +604,11 @@ export interface MemoryJobsObservation {
   jobs: BuiltJob[];
 }
 
-/** A run that was sent, with its cost, its sizes and what became of its operations: no text. */
-export interface MemoryUpkeepObservation extends MemoryUpkeepRun {
-  kind: "upkeep";
-}
+/**
+ * A run that was sent, for notes or for labels (`work`), with its cost, its sizes, the entries it
+ * sent and what became of its operations or labels: no text.
+ */
+export type MemoryUpkeepObservation = MemoryUpkeepRun & { kind: "upkeep" };
 
 export interface MemoryHeadObservation {
   kind: "head";
@@ -988,6 +990,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     });
     this.#upkeep = new MemoryUpkeep({
       memory: this.#memory,
+      jobs: processes ? this.#memory : undefined,
       store: new MemoryWorkStore(store.userDataPath, {
         now: this.#clock,
         timeZone: this.#timeZone,

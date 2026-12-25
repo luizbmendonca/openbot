@@ -30,7 +30,9 @@ import { join } from "node:path";
  *
  * A one-shot whose instructions start with BASTION_MEMORY_WORK is answered as the file
  * `<script>.work` says, `{ answer, usage, fails, hold }` (`<log>.work` without a script), and
- * with no operations when there is none; with `hold`, once the file no longer says it.
+ * with no operations when there is none; with `hold`, once the file no longer says it. One whose
+ * first line is BASTION_MEMORY_WORK LABELS is answered as `labels` in that file says, in the same
+ * shape: what is absent there is as for the others, but the answer, which is then of no labels.
  *
  * It takes turn/steer as a real one does: only for the turn that is running, whose messages the text
  * joins, live and in a later thread/read. OPENBOT_FAKE_STEER="refused" makes it refuse every one.
@@ -65,7 +67,7 @@ let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
 const startedThreads = new Set();
 const setupThreads = new Set();
 const draftThreads = new Set();
-const workThreads = new Set();
+const workThreads = new Map();
 const setupTurns = new Map();
 const researchThreads = new Set();
 const researchTurns = new Map();
@@ -88,7 +90,8 @@ const nextResearchCall = (turnId, index) => {
 };
 const answerWork = (threadId, turnId) => {
   const path = (scriptPath || log) + ".work";
-  const work = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {};
+  const { labels, ...notes } = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {};
+  const work = workThreads.get(threadId) ? { ...notes, answer: '{"labels":[]}', ...labels } : notes;
   if (!workThreads.has(threadId)) return;
   if (work.hold) return void setTimeout(() => answerWork(threadId, turnId), 5);
   if (work.usage) write({ method: "thread/tokenUsage/updated", params: { threadId, turnId, tokenUsage: { total: work.usage, last: work.usage, modelContextWindow: 100000 } } });
@@ -300,7 +303,9 @@ process.stdin.on("data", (chunk) => {
         if (message.params.ephemeral && scriptPath) ephemeralThreads.add(threadId);
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "bastion_setup")) setupThreads.add(threadId);
         if (String(message.params.developerInstructions || "").startsWith("BASTION_AGENT_SETUP_DRAFT")) draftThreads.add(threadId);
-        if (String(message.params.developerInstructions || "").startsWith("BASTION_MEMORY_WORK")) workThreads.add(threadId);
+        if (String(message.params.developerInstructions || "").startsWith("BASTION_MEMORY_WORK")) {
+          workThreads.set(threadId, message.params.developerInstructions.split("\\n")[0] === "BASTION_MEMORY_WORK LABELS");
+        }
         if ((message.params.dynamicTools || []).some((tool) => tool.name === "openbot_research")) {
           researchThreads.add(threadId);
           if (process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING) write({ method: "warning", params: { threadId, message: process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING } });

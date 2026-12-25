@@ -41,8 +41,8 @@ agent can search it later. The record is one database file per agent or thread:
 - **A secret that a command prints stays in the record**, and in backups made after that. The same
   goes for a password or key you type in a message. If that happens, change the secret.
 - The file stays on your computer. Parts of it go to the agent's provider: what the agent finds when it
-  searches its own record, its [notebook](#notebook), the [resume notice](#resume-notice), and the
-  excerpts that [memory upkeep](#memory-upkeep) sends.
+  searches its own record, its [notebook](#notebook), its memories of [jobs](#jobs-the-agent-did), the
+  [resume notice](#resume-notice), and the excerpts that [memory upkeep](#memory-upkeep) sends.
 - A backup includes it, unless that record is over 1 GB or cannot be copied; OpenBot then tells you.
   So do the automatic copies made before an update, unless memory is over 200 MB or cannot be copied,
   and the folders a restore sets aside.
@@ -72,6 +72,24 @@ Each agent and each standalone thread also has a small notebook of decisions, fa
   new session and after an interruption; between those, what changed; commitments that are due or
   overdue; and any note the agent looks up, past ones included, with the exact words it rests on.
 
+### Jobs the agent did
+
+When an agent ends a job of two or more steps, OpenBot writes a short memory of how it was done, on your
+computer and without a model. It holds what you or another asked, the steps with the start of what each
+tool was given and returned, the errors, the end result, and what you said just before and in the four days
+after it. What does not fit in 4,500 characters is cut or only counted, such as the middle steps of a long
+job; of what you said after it, only the first messages are there.
+
+- It is in the same file as the record, so what is said above about backups, copies and encryption holds
+  for it too. It is made of text the record already has: a password that a tool printed can be in it.
+  Deleting the agent or the thread removes it.
+- The app has no list of these memories yet, and one of them cannot be deleted by itself. If one is wrong,
+  tell the agent.
+- They go to the agent's provider as part of its turns. A list of the jobs, with the start of what was asked
+  or a group name, the dates and how often you corrected them, goes with the notebook. A whole memory goes
+  when the agent opens it, up to three at a time, also after a switch to another provider.
+- OpenBot makes them for jobs done since the update that brought them.
+
 ### Resume notice
 
 After an interruption, OpenBot puts a notice before the next message the agent gets. An interruption is
@@ -100,14 +118,14 @@ When Codex or Claude compacts in the middle of a turn, OpenBot can also give the
 - **After a switch, the agent can still look up what its tools returned before it.** That is in its record,
   and what the agent finds there goes to the new provider. It can read a whole result, not only an excerpt.
 
-The notebook and the resume notice have no switch of their own. Deleting the agent does not take
-back what was already sent to the provider.
+The notebook, the resume notice and the memories of jobs have no switch of their own. Deleting the agent
+does not take back what was already sent to the provider.
 
 ### The provider's own copy
 
 **The provider's program keeps its own copy of the agent's turns on your computer.** What OpenBot adds to a
-turn is in that copy too: the resume notice, the notebook, and the conversation sent after a switch or a
-lost session.
+turn is in that copy too: the resume notice, the notebook, the jobs, and the conversation sent after a
+switch or a lost session.
 
 - Codex keeps it in `~/.codex`, Claude in `~/.claude` and GitHub Copilot in `~/.copilot`. Gemini and Grok
   may keep one in `~/.gemini` and `~/.grok`.
@@ -127,7 +145,8 @@ lost session.
 ### Memory upkeep
 
 While an agent is idle, OpenBot can read what was said since the last time and update the agent's
-notebook. For this it sends excerpts of the conversation to a model of the agent's own provider, usually a
+notebook. It can also give the jobs the agent did a title, a group, keywords and what you said of the
+result. For this it sends excerpts of the conversation to a model of the agent's own provider, usually a
 small one, in a request of its own, outside the conversation. **It is on by default.**
 
 **When.** After you wrote something new and nothing was recorded for the agent for five minutes, with no
@@ -135,12 +154,24 @@ work under way or waiting for it. If a message comes for the agent during a requ
 request off and takes no notes from it; the same excerpts can be sent again later. A request that fails is
 tried again too, and after three failures OpenBot leaves those excerpts out.
 
+Jobs are sent when an hour passed since the last word on them, or when three wait. That needs the same five
+quiet minutes, but nothing new from you: a job that a routine or another agent asked for is sent too. When
+you say something new after a job, it can be sent again.
+
 **What is sent.** Your messages, the agent's answers, what other agents, routines and research sent it, and
 the agent's tool calls with their results. A message is cut at 8,000 characters and anything else at 2,000,
 with about 24,000 in one request; the rest waits for another one. The notes in force and those that start
 later go with them, as many as fit in 6,000 characters. Tool calls and results recorded under another
-provider are left out, but the text of a note made from one still goes. **OpenBot does not remove private
-text from the excerpts**: a password you typed in a message can be in them.
+provider are left out, but the text of a note made from one still goes.
+
+For the jobs, in a request of its own: what was asked, the name of each tool with the start of what it was
+given, up to 100 characters, for the first 15 steps, the start of the agent's answer, what you said before
+and after it, and the group names in use. What the tools returned is not sent in this request, only whether
+a step failed; the agent's answer can repeat some of it. Part of it may have been sent already for the
+notes.
+
+**OpenBot does not remove private text from the excerpts**: a password you typed in a message, or one that a
+tool was given, can be in them.
 
 The provider's program adds what it adds to every request, such as your own instruction file for it
 (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) and, with GitHub Copilot and perhaps Gemini and Grok, an
@@ -161,8 +192,8 @@ model can reach** and **What your own hooks and telemetry get**.
 | Grok | The first listed with "fast" or "mini" in its name |
 
 When Gemini or Grok lists no such model, OpenBot uses the agent's own, which may cost more. With Codex and
-Claude it always asks for the model above: if your account does not have it, upkeep makes no notes. The
-excerpts are still sent, up to three times, before OpenBot leaves them out.
+Claude it always asks for the model above: if your account does not have it, upkeep makes no notes and names
+no jobs. The excerpts are still sent, up to three times, before OpenBot leaves them out.
 
 **What the model can reach.** OpenBot sends the excerpts to the provider only, but the request runs in the
 provider's program on your computer, with your own settings for it. With Codex, OpenBot turns off your
@@ -277,23 +308,28 @@ those copies.
 **What it costs.** Your provider counts this use like any other use of your account. **Daily limit** is one
 total for all agents and threads, counted in tokens sent and received: 100,000 a day unless you choose
 50,000, 200,000 or 500,000. OpenBot starts a request only when what it expects to use fits in what is left
-of the day. One request can use more than expected, so a day can end over the limit. The count is an
-estimate, which can be too low, when the provider does not report its use: always with Gemini and Grok, and
-with the others when a request is cut off. The screen then says "about". With Codex, what a sub-agent uses
-is not counted at all, and the screen does not say so. A sub-agent can also use another model of your
-provider, which may cost more. The limit does not cover the notebook and the resume notice, which are part
-of the agent's turns.
+of the day. One request can use more than expected, so a day can end over the limit. Requests for the jobs
+count in the same limit: OpenBot starts one only when what it expects them to use together fits in 40 of
+every 100 tokens of it. The count is an estimate, which can be too low, when the provider does not report
+its use: always with Gemini and Grok, and with the others when a request is cut off. The screen then says
+"about". With Codex, what a sub-agent uses is not counted at all, and the screen does not say so. A
+sub-agent can also use another model of your provider, which may cost more. The limit does not cover the
+notebook, the jobs and the resume notice in the agent's turns.
 
 **How to turn it off.** Open an agent's **Context** tab and, under **Memory upkeep**, switch off **Keep
 notes up to date in the background**. The switch is for all your agents and threads. Turning it off also
-cuts off a request under way. Notes you ask an agent for work either way.
+cuts off a request under way. Notes you ask an agent for work either way. Jobs are still remembered then,
+without a name or a group.
 
 **What was said while it was off** is not sent later, when you turn it on again; neither is what was said
-before OpenBot had memory upkeep. There are exceptions:
+before OpenBot had memory upkeep. A job that was asked for or done while it was off, even in part, is never
+sent to be named. There are exceptions:
 
 - Notes made in the meantime are part of the notebook and go with the next request.
 - What an agent writes after you turned it on again can be sent, also when it repeats something said while
   it was off or passes it on to another agent.
+- Of a job that went on after you turned it on again, what was said and done from then on can be sent for
+  the notes.
 - OpenBot goes by your computer's clock: if it was set back in between, something said while it was off can
   be sent.
 - OpenBot keeps the switch, and when it was last turned on, in `memory-work.json`. If you remove that file,
