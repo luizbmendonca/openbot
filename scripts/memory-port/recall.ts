@@ -16,7 +16,8 @@ const ENTRY_LINE = /^#(\d+) \[[^\]]*\] (.*)$/;
 /** What `open` writes before the text of its entry, which may have any lines in it. */
 const TEXT_LINE = /^--- text of #(\d+), characters (\d+) to (\d+) of \d+ ---$/;
 /** How an entry ended, written before its excerpt. */
-const TAG = /^\[(?:interrupted|failed|error)\] /;
+const TAG =
+  /^(?:\[recovered(?:, approximate time)?\] (?:\[error\] )?|\[(?:interrupted|failed|error)\] )/;
 
 /** The entries of an answer, in its order. `events` is the record the answer was made from. */
 export function returnedEntries(

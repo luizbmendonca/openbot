@@ -661,6 +661,10 @@ function whoOf(entry: MemoryEventHead): string {
 
 /** What a line says before the excerpt about how the entry ended: nothing for most entries. */
 function tagOf(entry: MemoryEventHead): string {
+  if (entry.origin === "recovered") {
+    const how = entry.meta.approximateTime === true ? "recovered, approximate time" : "recovered";
+    return `[${how}] ${entry.meta.isError === true ? "[error] " : ""}`;
+  }
   if (entry.kind === "answer") {
     const status = entry.meta.status;
     if (status === "interrupted" || status === "failed") return `[${status}] `;

@@ -1486,7 +1486,7 @@ describe("open", () => {
     ]);
     const found = await call(registro, "search", { query: "7731-QX" });
     expect(found.lines.at(-1)).toBe(
-      "#2 [2026-11-03 09:00 Tue] tool shell result: Protocol 7731-QX",
+      "#2 [2026-11-03 09:00 Tue] tool shell result: [recovered] Protocol 7731-QX",
     );
     const details = async (id: number) =>
       (await call(registro, "open", { id, before: 0, after: 0 })).lines.filter((line) =>
@@ -1497,6 +1497,61 @@ describe("open", () => {
     ]);
     expect(await details(3)).toEqual([
       "Details of #3: the tool reported an error; recovered from the provider's copy of the conversation, which may be shortened; its time is approximate; provider codex.",
+    ]);
+  });
+
+  it("tags a recovered entry in every list, and no other", async () => {
+    const registro = await store.registro("chief");
+    const failed = (id: string, meta = {}) =>
+      toolResult("2026-11-03T12:00:00Z", "shell", "no such file", id, { isError: true, ...meta });
+    const approximateTime = true;
+    await registro.appendMany([
+      { ...toolCall("2026-11-03T12:00:00Z", "shell", "lookup", "c1"), origin: "recovered" },
+      { ...toolCall("2026-11-03T12:00:00Z", "shell", "lookup", "c2"), origin: "recovered" },
+      { ...failed("c1"), origin: "recovered" },
+      { ...failed("c2", { approximateTime }), origin: "recovered" },
+      {
+        ...toolResult("2026-11-03T12:00:00Z", "shell", "Protocol 7731-QX", "c3", {
+          approximateTime,
+        }),
+        origin: "recovered",
+      },
+      { ...toolCall("2026-11-03T12:00:00Z", "shell", "lookup", "c4"), origin: "live" },
+      { ...toolCall("2026-11-03T12:00:00Z", "shell", "lookup", "c5"), origin: "import" },
+      { ...failed("c4"), origin: "live" },
+      { ...failed("c5"), origin: "import" },
+      entry("2026-11-03T12:00:00Z", "Half.", {
+        kind: "answer",
+        actor: "agent",
+        origin: "import",
+        meta: { status: "interrupted" },
+      }),
+    ]);
+    const expected = [
+      "#1 [2026-11-03 09:00 Tue] tool shell call: [recovered] lookup",
+      "#2 [2026-11-03 09:00 Tue] tool shell call: [recovered] lookup",
+      "#3 [2026-11-03 09:00 Tue] tool shell result: [recovered] [error] no such file",
+      "#4 [2026-11-03 09:00 Tue] tool shell result: [recovered, approximate time] [error] no such file",
+      "#5 [2026-11-03 09:00 Tue] tool shell result: [recovered, approximate time] Protocol 7731-QX",
+      "#6 [2026-11-03 09:00 Tue] tool shell call: lookup",
+      "#7 [2026-11-03 09:00 Tue] tool shell call: lookup",
+      "#8 [2026-11-03 09:00 Tue] tool shell result: [error] no such file",
+      "#9 [2026-11-03 09:00 Tue] tool shell result: [error] no such file",
+      "#10 [2026-11-03 09:00 Tue] agent: [interrupted] Half.",
+    ];
+    const entries = (lines: string[]) => lines.filter((line) => /^#\d+ \[/.test(line));
+    const listed = await call(registro, "timeline", { from: "2026-11-03" });
+    expect(entries(listed.lines)).toEqual(expected);
+    const found = await call(registro, "search", { query: "lookup OR file", limit: 20 });
+    expect(entries(found.lines).sort()).toEqual(
+      expected.filter((line) => /lookup|file/.test(line)).sort(),
+    );
+    // The line of the entry that was opened, and those around it.
+    const opened = await call(registro, "open", { id: 4, before: 1, after: 1 });
+    expect(entries(opened.lines)).toEqual([
+      expected[2],
+      expected[3].replace("no such file", "(this entry; its text is below)"),
+      expected[4],
     ]);
   });
 
