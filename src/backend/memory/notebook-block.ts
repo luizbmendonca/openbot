@@ -284,6 +284,56 @@ export function noteEnding(status: NoteStatus): string {
   return status.state === "replaced" ? `replaced by n${status.replacedBy}` : status.state;
 }
 
+/** A note that no longer holds, as the resume notice marks what the person said with it. */
+export interface QuotedEnding {
+  id: number;
+  /** `replaced by n7`, `withdrawn` or `expired`. */
+  ending: string;
+}
+
+/** A commitment that was done is not here: what the person said of it was not wrong. */
+const NO_LONGER_HOLDS: ReadonlySet<NoteStatus["state"]> = new Set([
+  "replaced",
+  "withdrawn",
+  "expired",
+]);
+
+/** The entries a note was made from. What closed it later is not what it rests on. */
+function restsOn(note: MemoryNote): Set<number> {
+  return new Set(note.sources.flatMap(({ act, eventId }) => (act === "create" ? [eventId] : [])));
+}
+
+/**
+ * By the id of the entry a note rests on, its notes that were replaced, were withdrawn or expired,
+ * in the order of their ids. A note is left out of an entry that its replacement rests on as well,
+ * while that one is in force: the entry then holds the value of now too ("35, no, 40"), and a mark
+ * would send the agent away from it.
+ */
+export function quotedEndings(
+  notes: readonly MemoryNote[],
+  now: number,
+  zone: string,
+): Map<number, QuotedEnding[]> {
+  const view = settled(now, zone);
+  const statuses = noteStatuses(notes, view.now, view.zone);
+  const byId = new Map(notes.map((note) => [note.id, note]));
+  const endings = new Map<number, QuotedEnding[]>();
+  for (const note of [...notes].sort((left, right) => left.id - right.id)) {
+    const status = statuses.get(note.id);
+    if (!status || !NO_LONGER_HOLDS.has(status.state)) continue;
+    const by = status.state === "replaced" ? byId.get(status.replacedBy ?? 0) : undefined;
+    const current = by && statuses.get(by.id)?.state === "in_force" ? restsOn(by) : null;
+    for (const eventId of restsOn(note)) {
+      if (current?.has(eventId)) continue;
+      const ended = { id: note.id, ending: noteEnding(status) };
+      const others = endings.get(eventId);
+      if (others) others.push(ended);
+      else endings.set(eventId, [ended]);
+    }
+  }
+  return endings;
+}
+
 /** `replaced by n7 on 2026-12-24`: what happened to a past note, and when. */
 export function noteEndingOn(note: MemoryNote, status: NoteStatus, zone: string): string {
   const day =

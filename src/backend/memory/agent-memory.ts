@@ -80,6 +80,7 @@ import {
   type NotebookKnown,
   notebookBlocks,
   parseNotebookKnown,
+  quotedEndings,
 } from "./notebook-block";
 import {
   BASTION_NOTEBOOK_NAMESPACE,
@@ -2319,6 +2320,7 @@ export class AgentMemory {
     // Interruptions that could not be read may be there: the notes then go whole.
     const interrupted = markers === null || markers.length > 0;
     let notebookChanges: string | null = null;
+    let endedNotes: ReturnType<typeof quotedEndings> | undefined;
     let known: NotebookKnown | null | undefined;
     /** Puts the notes in the head again, now with the list of these jobs. Null: no notes. */
     let addJobs: ((heads: readonly ProcessHead[]) => void) | null = null;
@@ -2357,6 +2359,8 @@ export class AgentMemory {
           }
         };
         put(this.#processes ? null : undefined);
+        // From the notes and at the instant of the block, so that the two never disagree.
+        if (this.#notice && markers?.length) endedNotes = quotedEndings(notes, now, this.#timeZone);
         if (this.#processes) {
           addJobs = (heads) => put(jobsIndex(heads, { now, zone: this.#timeZone }));
         }
@@ -2390,6 +2394,7 @@ export class AgentMemory {
           lastTurn: request.lastTurn,
           waiting: request.waiting,
           notebookChanges,
+          endedNotes,
           toolNames,
           midTurn: midTurn !== undefined,
         });

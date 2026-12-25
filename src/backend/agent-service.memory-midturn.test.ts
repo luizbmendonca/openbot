@@ -309,6 +309,30 @@ When the person asks you to remember something, or changes or cancels something 
       expect(bastion.errors()).toEqual([]);
     });
 
+    it("marks a quote whose note was replaced, also in the turn that is running", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await start(provider);
+      await bastion.agent("chief");
+      await bastion.turn("chief", REMEMBER, { calls: [CEILING] });
+      const newer = "o teto do projeto agora é R$ 38 mil";
+      await bastion.turn("chief", newer, {
+        calls: [
+          {
+            namespace: "bastion_notebook",
+            tool: "replace",
+            arguments: { note: "n1", text: "O teto do projeto é R$ 38 mil", quote: newer },
+          },
+          ...(compacts(provider) ?? []),
+        ],
+      });
+      const [text] = await provider.midTurnTexts();
+      expect(text).toContain(MIDDLE);
+      expect(text).toContain(`"${newer}"\n`);
+      expect(text).toContain(
+        `"${REMEMBER}" [note from this message: n1 replaced by n2]\n- A quote without such a mark can be out of date too: your notebook says what is in force.\nActions already`,
+      );
+    });
+
     it("comes before the agent goes on, which does not do again what it did", async () => {
       const provider = await bench.provider(name);
       const bastion = await start(provider);

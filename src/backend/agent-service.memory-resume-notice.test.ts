@@ -500,6 +500,107 @@ describe.sequential("the resume notice", () => {
     });
   });
 
+  describe("on a quote whose note no longer holds", () => {
+    const CEILING = "O teto da campanha é R$ 35 mil, anote";
+    const ROOM = "Anote que a reunião é na sala azul";
+    const CODE = "Anote que o código do portal vale só hoje";
+    const NO_PROOF =
+      "- A quote without such a mark can be out of date too: your notebook says what is in force.\n";
+    const notebook = (tool: string, args: object) => ({
+      namespace: "bastion_notebook",
+      tool,
+      arguments: args,
+    });
+    const note = (quote: string, more: object = {}) =>
+      notebook("note", { text: quote, quote, ...more });
+    const withNotebook = { memory: { notebook: true } };
+    const quoteLine = (notice: string | null, quote: string) =>
+      notice?.split("\n").find((line) => line.includes(`"${quote}"`));
+
+    it("has a mark after a correction, a withdrawal and an expiry, and the newer words none", async () => {
+      const provider = await bench.provider("codex");
+      let bastion = await start(provider, withNotebook);
+      await bastion.agent("chief");
+      await bastion.turn("chief", CEILING, { calls: [note(CEILING)] });
+      await bastion.turn("chief", ROOM, { calls: [note(ROOM)] });
+      await bastion.turn("chief", CODE, { calls: [note(CODE, { until: "2026-12-24" })] });
+      bastion = await restarted(bastion, withNotebook);
+      await bastion.turn("chief", "continue");
+      const before = await lastNotice(provider);
+      expect(before).toContain(`"${CEILING}"\n`);
+      expect(before).not.toContain("from this message");
+      expect(before).not.toContain("such a mark");
+
+      // On the next day the code has expired by itself.
+      later(24 * 60);
+      bastion = await restarted(bastion, withNotebook);
+      await bastion.turn("chief", "continue");
+      const expired = await lastNotice(provider);
+      expect(quoteLine(expired, CODE)).toMatch(/" \[note from this message: n3 expired\]$/);
+      expect(quoteLine(expired, ROOM)).toMatch(/azul"$/);
+      expect(quoteLine(expired, CEILING)).toMatch(/anote"$/);
+      expect(expired).toContain(NO_PROOF);
+
+      const forget = "Esquece a sala azul";
+      await bastion.turn("chief", forget, {
+        calls: [notebook("withdraw", { note: "n2", quote: forget })],
+      });
+      bastion = await restarted(bastion, withNotebook);
+      await bastion.turn("chief", "continue");
+      const withdrawn = await lastNotice(provider);
+      expect(quoteLine(withdrawn, ROOM)).toMatch(/" \[note from this message: n2 withdrawn\]$/);
+      expect(quoteLine(withdrawn, forget)).toMatch(/azul"$/);
+    });
+
+    it("has a mark after a correction, which has none, while the notebook can be read", async () => {
+      const provider = await bench.provider("claude");
+      let bastion = await start(provider, withNotebook);
+      await bastion.agent("chief");
+      await bastion.turn("chief", CEILING, { calls: [note(CEILING)] });
+      const newer = "O teto não é mais 35 mil, agora é 38 mil";
+      await bastion.turn("chief", newer, {
+        calls: [notebook("replace", { note: "n1", text: newer, quote: newer })],
+      });
+      bastion = await restarted(bastion, withNotebook);
+      await bastion.turn("chief", "continue");
+      const marked = await lastNotice(provider);
+      expect(quoteLine(marked, CEILING)).toMatch(
+        /" \[note from this message: n1 replaced by n2\]$/,
+      );
+      expect(quoteLine(marked, newer)).toMatch(/38 mil"$/);
+      expect(marked).toContain(NO_PROOF);
+
+      // The notebook is off: the notes are there, and the notice is what it was without them.
+      bastion = await restarted(bastion);
+      await bastion.turn("chief", "continue");
+      const off = await lastNotice(provider);
+      expect(quoteLine(off, CEILING)).toMatch(/anote"$/);
+      expect(off).not.toContain("such a mark");
+
+      // It cannot be read: the notice still goes, also without marks.
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const open = MemoryStore.prototype.registro;
+      let refused = 0;
+      vi.spyOn(MemoryStore.prototype, "registro").mockImplementation(async function (
+        this: MemoryStore,
+        botId,
+      ) {
+        const record = await open.call(this, botId);
+        record.notes = async () => {
+          refused += 1;
+          throw new Error("The notes cannot be read.");
+        };
+        return record;
+      });
+      bastion = await restarted(bastion, withNotebook);
+      await bastion.turn("chief", "continue");
+      const unread = await lastNotice(provider);
+      expect(refused).toBeGreaterThan(0);
+      expect(quoteLine(unread, CEILING)).toMatch(/anote"$/);
+      expect(unread).not.toContain("such a mark");
+    });
+  });
+
   it("comes also when the provider died while the start of its turn was being recorded", async () => {
     const provider = await bench.provider("claude");
     const bastion = await start(provider);

@@ -7,6 +7,7 @@ import {
   type MemoryMarkerType,
   type MemoryPosition,
 } from "./events";
+import type { QuotedEnding } from "./notebook-block";
 import type { Registro } from "./registro";
 import { cutEnd, cutStart, oneLine, turnHeadBlock } from "./turn-head";
 
@@ -47,6 +48,8 @@ const PLAN_CHARS = 400;
 const QUESTION_CHARS = 300;
 const LAST_ANSWER_CHARS = 300;
 const NAME_CHARS = 80;
+/** The most notes the mark after a quote names. */
+const ENDINGS_SHOWN = 3;
 
 // --- What is an action ---------------------------------------------------------------------------
 
@@ -566,6 +569,11 @@ export interface ResumeNoticeInput extends ResumeFacts {
   waiting: number;
   /** "Changed in your notebook since your last notice: ...", or null when nothing changed. */
   notebookChanges?: string | null;
+  /**
+   * By the id of a message, the notes made from it that no longer hold (`quotedEndings`). Absent
+   * when the notebook is off or could not be read: no quote is then marked.
+   */
+  endedNotes?: ReadonlyMap<number, readonly QuotedEnding[]>;
   /** What the memory tools are called in this session, when that is not the name used here. */
   toolNames?: string | null;
   /** Given in the middle of the turn that the interruptions happened in, which goes on. */
@@ -691,14 +699,33 @@ function happened({ meta, provider, at }: MemoryEventPart, zone: string): string
   }
 }
 
+/** Said once below the quotes when one is marked: the others are not vouched for by that. */
+const UNMARKED_LINE =
+  "- A quote without such a mark can be out of date too: your notebook says what is in force.";
+
+/** What follows a quote of the person's when notes made from it no longer hold; else nothing. */
+function endingsMark(endings: readonly QuotedEnding[] | undefined): string {
+  if (!endings?.length) return "";
+  const shown = endings.slice(0, ENDINGS_SHOWN).map(({ id, ending }) => `n${id} ${ending}`);
+  const rest = endings.length - shown.length;
+  const named = [...shown, ...(rest ? [`${rest} more`] : [])].join("; ");
+  return ` [${endings.length === 1 ? "note" : "notes"} from this message: ${named}]`;
+}
+
 function requestLines(
-  { messages, olderUnread, timeZone }: ResumeNoticeInput,
+  { messages, olderUnread, timeZone, endedNotes }: ResumeNoticeInput,
   measure: Measure,
 ): string[] {
   const quoted = (message: MemoryEventPart, limit: number) =>
     `"${cutEnd(oneLine(message.head), limit, isCut(message, MESSAGE_HEAD_CHARS))}"`;
   const stamp = (message: MemoryEventPart) => timeOf(message.at, timeZone);
   const lines: string[] = [];
+  let marked = false;
+  const mark = (message: MemoryEventPart) => {
+    const text = endingsMark(endedNotes?.get(message.id));
+    if (text) marked = true;
+    return text;
+  };
   // What somebody else asked after the person's last word.
   const newest = messages.findIndex(isPersons);
   const other = messages
@@ -716,7 +743,7 @@ function requestLines(
   const requests = messages.filter(isRequest).slice(0, REQUESTS_SHOWN);
   for (const [index, request] of requests.entries()) {
     lines.push(
-      `- ${stamp(request)} (#${request.id}): ${quoted(request, index ? measure.older : measure.newest)}`,
+      `- ${stamp(request)} (#${request.id}): ${quoted(request, index ? measure.older : measure.newest)}${mark(request)}`,
     );
   }
   if (!requests.length) {
@@ -729,9 +756,10 @@ function requestLines(
   const answered = messages.find((message) => isRequest(message) || isPromptAnswer(message));
   if (answered && isPromptAnswer(answered)) {
     lines.push(
-      `- They answered your question at ${stamp(answered)} (#${answered.id}): ${quoted(answered, ANSWER_CHARS)}`,
+      `- They answered your question at ${stamp(answered)} (#${answered.id}): ${quoted(answered, ANSWER_CHARS)}${mark(answered)}`,
     );
   }
+  if (marked) lines.push(UNMARKED_LINE);
   return lines;
 }
 

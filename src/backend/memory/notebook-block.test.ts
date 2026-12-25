@@ -23,6 +23,7 @@ import {
   notebookChangesBlock,
   notebookNoticeLine,
   parseNotebookKnown,
+  quotedEndings,
 } from "./notebook-block";
 import { BASTION_NOTEBOOK_NAMESPACE, NOTEBOOK_TOOL_NAMES, runNotebookTool } from "./notebook-tools";
 import { jobsIndex } from "./process-index";
@@ -531,6 +532,127 @@ describe("the commitments", () => {
     const listed = cut.lines.filter((line) => line.startsWith("- n"));
     expect(listed.join("\n").length).toBeLessThanOrEqual(NOTEBOOK_COMMITMENTS_CHARS);
     expect(cut.lines).toContain(`- ${12 - listed.length} more: bastion_notebook.list shows them.`);
+  });
+});
+
+describe("the notes of a message that no longer hold", () => {
+  const endings = async () =>
+    Object.fromEntries(
+      [...quotedEndings(await registro.notes(), now, ZONE)].map(([id, ended]) => [
+        id,
+        ended.map((note) => `n${note.id} ${note.ending}`),
+      ]),
+    );
+  /** The person says one thing, noted as `n<id>` in the order of the calls. */
+  const noteFrom = (eventId: number, fields: Partial<NoteCreation> = {}) =>
+    registro.changeNotes(() => ({ value: null, writes: [creation(eventId, fields)] }));
+
+  it("are those replaced, withdrawn or expired, by the message they were made from", async () => {
+    await noted("o teto da campanha é R$ 35 mil"); // #1, n1
+    await noted("a reunião é na sala azul"); // #3, n2
+    await noted("a senha do portal vale só hoje", { until: "2026-12-24" }); // #5, n3
+    await noted("a planilha fica com a Marina"); // #7, n4
+    expect(await endings()).toEqual({});
+    await corrected("n1", "o teto não é mais 35, agora é R$ 38 mil"); // #9, n5
+    const cancelled = "esquece a sala azul, não vale mais";
+    const cancelling = await entry(cancelled);
+    await tool("withdraw", { note: "n2", quote: cancelled });
+    now = at("2026-12-24", "23:59");
+    expect(await endings()).toEqual({ 1: ["n1 replaced by n5"], 3: ["n2 withdrawn"] });
+    now += MINUTE;
+    // The words that corrected or cancelled only close a note: nothing is said of them.
+    const ended = await endings();
+    expect(ended).toEqual({
+      1: ["n1 replaced by n5"],
+      3: ["n2 withdrawn"],
+      5: ["n3 expired"],
+    });
+    expect(ended).not.toHaveProperty(String(cancelling));
+    const closing = (await registro.notes()).flatMap(({ sources }) =>
+      sources.filter(({ act }) => act === "close").map(({ eventId }) => eventId),
+    );
+    expect(closing).toContain(cancelling);
+  });
+
+  it("are not those still to start, nor a commitment that was done", async () => {
+    await noted("a partir de janeiro o teto é R$ 40 mil", { from: "2027-01-01" });
+    const promise = "me lembre de enviar o relatório amanhã";
+    await noted(promise, { kind: "commitment", due: "2026-12-25" });
+    const cancelled = "me lembre de ligar para a Marina amanhã";
+    await noted(cancelled, { kind: "commitment", due: "2026-12-25" });
+    await tool("done", { note: "n2" });
+    expect(await endings()).toEqual({});
+    const quote = "não precisa mais ligar para a Marina";
+    await entry(quote);
+    await tool("withdraw", { note: "n3", quote });
+    expect(Object.values(await endings())).toEqual([["n3 withdrawn"]]);
+  });
+
+  it("mark what was agreed to and the words that agreed, each note once", async () => {
+    const proposal = await entry("Fecho o teto em R$ 35 mil?", { actor: "agent" });
+    const yes = await entry("sim, pode fechar assim");
+    const quote = "uma frase dela que vale como fonte";
+    await noteFrom(yes, {
+      validUntil: "2026-12-24",
+      sources: [
+        { role: "statement", eventId: yes, quote },
+        { role: "refers_to", eventId: proposal, quote },
+      ],
+    });
+    // Both sources in one message: it is one note all the same.
+    await noteFrom(yes, {
+      validUntil: "2026-12-24",
+      sources: [
+        { role: "statement", eventId: yes, quote },
+        { role: "refers_to", eventId: yes, quote },
+      ],
+    });
+    now = at("2026-12-25", "00:00");
+    expect(await endings()).toEqual({
+      [proposal]: ["n1 expired"],
+      [yes]: ["n1 expired", "n2 expired"],
+    });
+  });
+
+  it("leave out one whose value of now was said in the same message, while that one holds", async () => {
+    const both = await entry("o teto é 35, não, 40 mil");
+    await noteFrom(both);
+    await noteFrom(both, { replaces: [1] });
+    expect(await endings()).toEqual({});
+    // Once the newer value is past too, the message holds none that is current.
+    const newer = await entry("agora o teto é 42 mil");
+    await noteFrom(newer, { replaces: [2] });
+    expect(await endings()).toEqual({ [both]: ["n1 replaced by n2", "n2 replaced by n3"] });
+  });
+
+  it("name one replaced from another message, though a note of this one holds", async () => {
+    const both = await entry("o teto é 35 mil e a sala é a azul");
+    await noteFrom(both);
+    await noteFrom(both);
+    const newer = await entry("o teto agora é 40 mil");
+    await noteFrom(newer, { replaces: [1] });
+    expect(await endings()).toEqual({ [both]: ["n1 replaced by n3"] });
+  });
+
+  it("are given in the order of their ids, on any clock and in any zone", async () => {
+    const event = await entry("três coisas de uma vez");
+    for (let index = 0; index < 3; index += 1) await noteFrom(event, { validUntil: "2026-12-20" });
+    const notes = (await registro.notes()).reverse();
+    for (const [instant, zone] of [
+      [now, ZONE],
+      [Number.NaN, ZONE],
+      [now, "Nowhere/None"],
+    ] as const) {
+      // The real date is past that day too, whenever this runs.
+      const view = Number.isNaN(instant)
+        ? notes.map((note) => ({ ...note, validUntil: "2020-01-01" }))
+        : notes;
+      expect(quotedEndings(view, instant, zone).get(event)).toEqual([
+        { id: 1, ending: "expired" },
+        { id: 2, ending: "expired" },
+        { id: 3, ending: "expired" },
+      ]);
+    }
   });
 });
 

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type MemoryEventInput, type MemoryEventPart, markerKey, promptKey } from "./events";
+import type { QuotedEnding } from "./notebook-block";
 import { MemoryStore, type Registro } from "./registro";
 import {
   isAction,
@@ -269,6 +270,69 @@ describe("the requests", () => {
     } as unknown as ResumeNoticeReader;
     const facts = await readResumeFacts(reader, [marker("compaction")], null);
     expect(facts.messages).toEqual(messages.slice(0, 16));
+  });
+
+  const NO_PROOF =
+    "- A quote without such a mark can be out of date too: your notebook says what is in force.";
+  const ended = (...endings: string[]): QuotedEnding[] =>
+    endings.map((ending, index) => ({ id: index + 1, ending }));
+
+  it.each([
+    [["replaced by n7"], "[note from this message: n1 replaced by n7]"],
+    [["withdrawn"], "[note from this message: n1 withdrawn]"],
+    [["expired"], "[note from this message: n1 expired]"],
+    [["replaced by n7", "withdrawn"], "[notes from this message: n1 replaced by n7; n2 withdrawn]"],
+    [
+      ["replaced by n7", "withdrawn", "expired"],
+      "[notes from this message: n1 replaced by n7; n2 withdrawn; n3 expired]",
+    ],
+    [
+      ["replaced by n7", "withdrawn", "expired", "expired", "withdrawn"],
+      "[notes from this message: n1 replaced by n7; n2 withdrawn; n3 expired; 2 more]",
+    ],
+  ])("marks a quote whose notes ended: %j", (endings, mark) => {
+    const messages = [said("agora é 38 mil"), said("o teto é 35 mil")];
+    const [newest, older] = messages.map(({ id }) => id) as [number, number];
+    const line = (id: number, text: string) => `- 2026-12-24 14:05 (#${id}): "${text}"`;
+    const marked = (id: number) =>
+      requests(notice({ messages, endedNotes: new Map([[id, ended(...endings)]]) }));
+    expect(marked(older)).toEqual([
+      line(newest, "agora é 38 mil"),
+      `${line(older, "o teto é 35 mil")} ${mark}`,
+      NO_PROOF,
+    ]);
+    expect(marked(newest)).toEqual([
+      `${line(newest, "agora é 38 mil")} ${mark}`,
+      line(older, "o teto é 35 mil"),
+      NO_PROOF,
+    ]);
+  });
+
+  it("marks the answer to a question too, and a quote that was cut", () => {
+    const messages = [answered("35 mil"), said("x".repeat(900))];
+    const endedNotes = new Map(messages.map(({ id }) => [id, ended("withdrawn")]));
+    expect(requests(notice({ messages, endedNotes }))).toEqual([
+      `- 2026-12-24 14:05 (#${messages[1]?.id}): "${"x".repeat(799)}…" [note from this message: n1 withdrawn]`,
+      `- They answered your question at 2026-12-24 14:05 (#${messages[0]?.id}): "35 mil" [note from this message: n1 withdrawn]`,
+      NO_PROOF,
+    ]);
+  });
+
+  it("marks nothing that another said, and is the same text when no quote has a mark", () => {
+    const messages = [said("the report?", { actor: "routine" }), said("Do it")];
+    const facts = { markers: [marker("compaction")], messages };
+    const plain = notice(facts);
+    expect(plain).not.toContain("this message");
+    expect(plain).not.toContain("such a mark");
+    for (const endedNotes of [
+      undefined,
+      new Map<number, QuotedEnding[]>(),
+      new Map([[1, ended("withdrawn")]]),
+      new Map([[messages[0]?.id as number, ended("withdrawn")]]),
+      new Map([[messages[1]?.id as number, ended()]]),
+    ]) {
+      expect(notice({ ...facts, endedNotes })).toBe(plain);
+    }
   });
 
   it("says when there is none", () => {
@@ -578,6 +642,41 @@ describe("the size", () => {
     expect(unsure).toContain(`\n${NOT_ALL_LEFT}\n`);
     const short = notice({ ...full, plan: null, question: null, messages: messages.slice(0, 1) });
     expect(actions(short).join("\n").length).toBeLessThanOrEqual(2_400);
+  });
+
+  it("counts the marks, which stay whole while the older quotes pay for them", () => {
+    const messages = [
+      said("a".repeat(2_000), { key: promptKey("t1:1", "a") }),
+      ...Array.from({ length: 3 }, () => said("😀 á".repeat(2_000))),
+    ];
+    const full = {
+      markers: ["compaction", "app_restarted", "session_replaced", "provider_switch"].map((type) =>
+        marker(type),
+      ),
+      messages,
+      tools: Array.from({ length: 60 }, () =>
+        did("shell", "g".repeat(500), "r".repeat(500)),
+      ).flat(),
+      lastAnswer: event("answer", "l".repeat(5_000)),
+      plan: JSON.stringify({ plan: [{ step: "p".repeat(5_000), status: "pending" }] }),
+      question: JSON.stringify({ questions: [{ question: "q".repeat(5_000) }] }),
+      lastTurn: COMPLETED,
+      waiting: 3,
+      notebookChanges: "n".repeat(600),
+    };
+    const five = [101, 102, 103, 104, 105].map((id) => ({
+      id: id * 1_000,
+      ending: `replaced by n${id * 1_001}`,
+    }));
+    const endedNotes = new Map(messages.map(({ id }) => [id, five]));
+    const text = notice({ ...full, endedNotes });
+    expect(text.length).toBeLessThanOrEqual(RESUME_NOTICE_CHARS);
+    expect(text).not.toMatch(/\p{Cs}/u);
+    const lines = requests(text);
+    expect(lines).toHaveLength(5);
+    for (const line of lines.slice(0, 4)) expect(line).toMatch(/" \[notes from .*; 2 more\]$/);
+    const listed = (from: string) => actions(from).length;
+    expect(listed(text)).toBeLessThan(listed(notice(full)));
   });
 
   it("never says that nothing is open when the last answer was dropped for it", () => {
