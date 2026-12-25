@@ -30,6 +30,8 @@ export type ProcessEntry = Omit<MemoryEventPart, "tail">;
 export interface ProcessExchange {
   request: ProcessEntry;
   own: ProcessEntry[];
+  /** What it was made of when a message to go on was last joined to it: that message's id is `by`. */
+  joined?: { by: number; from: ProcessExchange[] };
 }
 
 /** One message of the person before or after a job, and what the agent did with it. */
@@ -216,74 +218,277 @@ function requestsIn(entries: readonly ProcessEntry[]): ProcessExchange[] {
 const isContinuation = ({ request }: ProcessExchange): boolean =>
   request.actor === "person" && isBareContinuation(request.head);
 
-/** An exchange ended as the last of these says: its result, a step, or a mark. */
-function endOf({ own }: Pick<ProcessExchange, "own">): ProcessEnded {
-  for (const entry of own.toReversed()) {
-    if (isProcessStep(entry)) return "no_answer";
-    if (isFinalAnswer(entry)) {
-      const { status } = entry.meta;
-      return status === "failed" || status === "interrupted" ? status : "finished";
-    }
-    const marked = endOfMark(entry);
-    if (marked) return marked;
-  }
-  return "no_answer";
+/** Nothing but a message to go on: one that led to a step while nothing stood before it is more. */
+const isOnlyToGoOn = (exchange: ProcessExchange): boolean =>
+  isContinuation(exchange) && !exchange.own.some(isProcessStep);
+
+/** How an exchange ended, and whether the agent then only answered. */
+export interface ProcessEnd {
+  ended: ProcessEnded;
+  /** A turn did not complete, and an answer came after it with no step in between. */
+  answeredAfter: boolean;
 }
 
 /**
- * The place of the exchange that a message to go on joins when it leads to work: the nearest that
- * is not itself only such a message, or the last one when there is none.
+ * An exchange ended as the last of these says: its result, a step, or a mark. But an answer alone
+ * does not finish what an earlier turn left undone: with no step since, it ended as that turn did.
+ * What stands before the answer in its own turn says nothing: that turn did complete.
  */
-export function joinedPlace(exchanges: readonly ProcessExchange[]): number {
-  const last = exchanges.length - 1;
+export function endOf({ own }: Pick<ProcessExchange, "own">): ProcessEnd {
+  let answer = null as ProcessEntry | null;
+  for (const entry of own.toReversed()) {
+    if (isProcessStep(entry))
+      return { ended: answer ? "finished" : "no_answer", answeredAfter: false };
+    const isAnswer = isFinalAnswer(entry);
+    const { status } = entry.meta;
+    const undone =
+      isAnswer && (status === "failed" || status === "interrupted") ? status : endOfMark(entry);
+    if (undone && !answer) return { ended: undone, answeredAfter: false };
+    if (undone && (!entry.turnId || entry.turnId !== answer?.turnId)) {
+      return { ended: undone, answeredAfter: true };
+    }
+    if (isAnswer) answer ??= entry;
+  }
+  return { ended: answer ? "finished" : "no_answer", answeredAfter: false };
+}
+
+const isFinished = (exchange: ProcessExchange): boolean => endOf(exchange).ended === "finished";
+
+/** When the last of an exchange was recorded. */
+const endedAtOf = ({ request, own }: ProcessExchange): number => own.at(-1)?.at ?? request.at;
+
+/** A message to go on that was joined to an exchange: the person says nothing else inside one. */
+const isJoined = (entry: ProcessEntry): boolean =>
+  entry.kind === "message" && entry.actor === "person" && !isPromptEntry(entry);
+
+/** The entry with which an exchange was last taken up: its request, or a message to go on. */
+const lastAskedOf = ({ request, own }: ProcessExchange): number =>
+  own.findLast(isJoined)?.id ?? request.id;
+
+/**
+ * The place of the exchange that a message to go on joins when it leads to work, by `recent`, in
+ * the order in which they were last taken up: the nearest that is not itself only such a message,
+ * or the last one when there is none.
+ */
+function joinedPlace(recent: readonly ProcessExchange[]): number {
+  const last = recent.length - 1;
   for (let place = last; place >= 0; place -= 1) {
-    if (exchanges[place].request.origin !== exchanges[last].request.origin) break;
-    if (!isContinuation(exchanges[place])) return place;
+    if (recent[place].request.origin !== recent[last].request.origin) break;
+    if (!isOnlyToGoOn(recent[place])) return place;
   }
   return last;
 }
 
+/** Whether what the person asked for did not finish, and is not too old to go on with at `at`. */
+const isWaiting = (exchange: ProcessExchange, at: number): boolean =>
+  !isFinished(exchange) && at - endedAtOf(exchange) <= PROCESS_AFTER_MS;
+
 /**
- * The exchanges of a record, in order. A message that only says to go on is joined to what it goes
- * on with: when it led to work, to the nearest exchange that is more than such a message, with
- * those between them ("ok", then "sim"); else to the one before it, when that had not finished.
- * `entries` come in order of id.
+ * The place of what the person left unfinished behind `nearest`, when all that came since was asked
+ * by others and finished: "continue" is then about hers, and not about the job of a routine that
+ * ran before she was back. Null when there is no such one. When hers had finished with a question,
+ * nothing tells whose question she answers, and her "sim" goes to the nearest.
+ */
+function waitingBehind(
+  recent: readonly ProcessExchange[],
+  nearest: number,
+  at: number,
+): number | null {
+  for (let place = nearest; place >= 0; place -= 1) {
+    const exchange = recent[place];
+    if (exchange.request.actor === "person") {
+      const isSameOrigin = exchange.request.origin === recent[nearest].request.origin;
+      return place < nearest && isSameOrigin && isWaiting(exchange, at) ? place : null;
+    }
+    if (!isFinished(exchange)) return null;
+  }
+  return null;
+}
+
+/**
+ * The place of what a message to go on joins to get to hers at `waiting`: that one, or, when hers is
+ * itself only such a message that failed at once ("ok"), what they both go on with. Null when that
+ * was asked by somebody else: she left nothing of her own.
+ */
+function herPlace(recent: readonly ProcessExchange[], waiting: number): number | null {
+  const place = joinedPlace(recent.slice(0, waiting + 1));
+  return recent[place].request.actor === "person" ? place : null;
+}
+
+/**
+ * The exchanges of a record, by their requests. A message that only says to go on is joined to what
+ * it goes on with: when it led to work, to the nearest exchange that is more than such a message,
+ * with those between them ("ok", then "sim"); else to the one before it, when that had not finished.
+ * Past what others asked for meanwhile it joins what she left unfinished (`waitingBehind`): the
+ * entries of one exchange can then stand around another. `entries` come in order of id.
  */
 export function exchangesIn(entries: readonly ProcessEntry[]): ProcessExchange[] {
-  const joined: ProcessExchange[] = [];
+  // In the order in which they were last taken up: what is nearest is what she last went on with.
+  const recent: ProcessExchange[] = [];
   for (const exchange of requestsIn(entries)) {
-    const last = joined.at(-1);
-    const led = exchange.own.some(isProcessStep);
-    if (
-      last &&
-      last.request.origin === exchange.request.origin &&
-      isContinuation(exchange) &&
-      (led || endOf(last) !== "finished")
-    ) {
-      const place = led ? joinedPlace(joined) : joined.length - 1;
-      const between = [...joined.splice(place + 1), exchange];
-      const target = joined[place];
-      // By id again: a late entry of the first turn can stand after the message that joins it.
-      target.own = [
-        ...target.own,
-        ...between.flatMap(({ request, own }) => [request, ...own]),
-      ].sort((left, right) => left.id - right.id);
-      continue;
+    const { request, own } = exchange;
+    if (recent.at(-1)?.request.origin === request.origin && isContinuation(exchange)) {
+      const led = own.some(isProcessStep);
+      const nearest = led ? joinedPlace(recent) : recent.length - 1;
+      const waiting = waitingBehind(recent, nearest, request.at);
+      // One that led to nothing does not join another that did not either.
+      const hers =
+        waiting !== null && (led || !isOnlyToGoOn(recent[waiting]))
+          ? herPlace(recent, waiting)
+          : null;
+      const place = hers ?? nearest;
+      if (led || !isFinished(recent[place])) {
+        const joining = [...recent.splice(nearest + 1), exchange];
+        const between =
+          hers !== null && waiting !== null ? recent.splice(hers + 1, waiting - hers) : [];
+        const [target] = recent.splice(place, 1);
+        const others = [...between, ...joining];
+        recent.push({
+          request: target.request,
+          // By id again: a late entry of the first turn can stand after the message that joins it.
+          own: [...target.own, ...others.flatMap((joined) => [joined.request, ...joined.own])].sort(
+            (left, right) => left.id - right.id,
+          ),
+          joined: { by: request.id, from: [target, ...others.slice(0, -1)] },
+        });
+        continue;
+      }
     }
-    joined.push(exchange);
+    recent.push(exchange);
   }
-  return joined;
+  return recent.sort((left, right) => left.request.id - right.request.id);
+}
+
+/**
+ * The exchanges that what is recorded next can still belong to: `last`, those that a message to go
+ * on would join as things stand, the last one among them; and `waiting`, what the person left
+ * unfinished before others asked for something, whether that has finished or still may, with what
+ * a message to go on would then join.
+ */
+export function growingIn<Exchange extends ProcessExchange>(
+  exchanges: readonly Exchange[],
+  now: number,
+): { last: Exchange[]; waiting: Exchange[] } {
+  const recent = [...exchanges].sort((left, right) => lastAskedOf(left) - lastAskedOf(right));
+  const nearest = joinedPlace(recent);
+  const before = recent.slice(0, nearest + 1);
+  const hers = before.findLastIndex(({ request }) => request.actor === "person");
+  const isBehind = hers >= 0 && hers < nearest && isWaiting(recent[hers], now);
+  const from = isBehind ? herPlace(recent, hers) : null;
+  return {
+    last: recent.slice(nearest),
+    waiting: from === null ? [] : recent.slice(from, hers + 1),
+  };
 }
 
 // --- Jobs ----------------------------------------------------------------------------------------
 
-interface Judged extends ProcessExchange {
+export interface JudgedExchange extends ProcessExchange {
+  /** The tool calls that count. */
   steps: ProcessEntry[];
   job: boolean;
   endedAt: number;
 }
 
-function talkOf({ request, own, steps, job }: Judged, later: boolean): ProcessTalk {
+function judged(exchange: ProcessExchange): JudgedExchange {
+  const steps = exchange.own.filter(isProcessStep);
+  return {
+    ...exchange,
+    steps,
+    job: steps.length >= PROCESS_MIN_STEPS && !isContinuation(exchange),
+    endedAt: endedAtOf(exchange),
+  };
+}
+
+/** The exchanges of a record, each with what it amounts to. `entries` come in order of id. */
+export const judgedIn = (entries: readonly ProcessEntry[]): JudgedExchange[] =>
+  exchangesIn(entries).map(judged);
+
+/** An exchange at its place among the others. */
+interface Placed {
+  place: number;
+  exchange: JudgedExchange;
+}
+
+export interface Around {
+  /**
+   * What stands before the request of the exchange at `place`, the last taken up first, each as it
+   * then stood: one that the person went on with later is what it was before she did. So what is
+   * said of it here does not change when she does.
+   */
+  before: (place: number) => Iterable<Placed>;
+  /**
+   * What was asked after the exchange at `place` was last taken up, in order; `began` is false for
+   * a message to go on, with which an earlier exchange was taken up again.
+   */
+  after: (place: number) => Iterable<Placed & { began: boolean }>;
+  /**
+   * From where to read so that this exchange is whole and none that stands around it is cut, and so
+   * that a message that only says to go on stands there with what it goes on with: a later one
+   * would else join another exchange than it does when all is read.
+   */
+  start: (place: number) => number;
+}
+
+/** What stands around each exchange, where the entries of one can stand around another. */
+export function aroundIn(exchanges: readonly JudgedExchange[]): Around {
+  const asked = exchanges
+    .flatMap(({ request, own }, place) =>
+      [request, ...own.filter(isJoined)].map(({ id }) => ({ id, place })),
+    )
+    .sort((left, right) => left.id - right.id);
+  const first = new Map<number, number>();
+  const last = new Map<number, number>();
+  for (const [index, { place }] of asked.entries()) {
+    if (!first.has(place)) first.set(place, index);
+    last.set(place, index);
+  }
+  const starts = exchanges.map((_, place) => place);
+  for (const [place, exchange] of exchanges.entries()) {
+    if (isOnlyToGoOn(exchange)) {
+      let back = (first.get(place) ?? 0) - 1;
+      while (back >= 0 && isOnlyToGoOn(exchanges[asked[back].place])) back -= 1;
+      if (back >= 0) starts[place] = Math.min(starts[place], starts[asked[back].place]);
+    }
+    const end = asked[last.get(place) ?? 0].id;
+    for (let next = place + 1; exchanges[next]?.request.id < end; next += 1) {
+      starts[next] = Math.min(starts[next], starts[place]);
+    }
+  }
+  /** What an exchange was before she went on with it after the request `id`, if she did. */
+  const asItStood = (exchange: ProcessExchange, id: number): ProcessExchange[] =>
+    exchange.joined && exchange.joined.by > id
+      ? exchange.joined.from.flatMap((part) => asItStood(part, id))
+      : [exchange];
+  return {
+    start: (place) => starts[place],
+    *before(place) {
+      const { id } = exchanges[place].request;
+      /** Of those that were found, by their places: what is still to come. */
+      const found = new Map<number, ProcessExchange[]>();
+      for (let back = (first.get(place) ?? 0) - 1; back >= 0; back -= 1) {
+        const { id: askedAt, place: other } = asked[back];
+        const exchange = exchanges[other];
+        if (!exchange.joined || exchange.joined.by < id) {
+          if (last.get(other) === back) yield { place: other, exchange };
+          continue;
+        }
+        const parts = found.get(other) ?? asItStood(exchange, id);
+        found.set(other, parts);
+        const part = parts.find((one) => lastAskedOf(one) === askedAt);
+        if (part) yield { place: other, exchange: judged(part) };
+      }
+    },
+    *after(place) {
+      for (let next = (last.get(place) ?? asked.length) + 1; next < asked.length; next += 1) {
+        const other = asked[next].place;
+        yield { place: other, exchange: exchanges[other], began: next === first.get(other) };
+      }
+    },
+  };
+}
+
+function talkOf({ request, own, steps, job }: JudgedExchange, later: boolean): ProcessTalk {
   const resultOf = resultFinder(own);
   return {
     message: request,
@@ -302,34 +507,37 @@ export const isJustBefore = (endedAt: number, at: number): boolean =>
 
 /** What stands before a request. `contextOf` of process-builder looks for the same things. */
 function beforeOf(
-  exchanges: readonly Judged[],
-  index: number,
+  { request: { at } }: ProcessExchange,
+  standing: Iterable<Placed>,
 ): Pick<ProcessJob, "previous" | "before"> {
-  const { at } = exchanges[index].request;
   const before: ProcessTalk[] = [];
-  for (let back = index - 1; back >= 0 && before.length < PROCESS_BEFORE; back -= 1) {
-    const exchange = exchanges[back];
+  for (const { exchange } of standing) {
     if (exchange.job) {
       return { previous: isJustBefore(exchange.endedAt, at) ? exchange.request : null, before };
     }
     if (exchange.request.actor !== "person") continue;
     if (at - exchange.request.at > PROCESS_BEFORE_MS) break;
     before.unshift(talkOf(exchange, false));
+    if (before.length === PROCESS_BEFORE) break;
   }
   return { previous: null, before };
 }
 
 /** What follows in the record, and not by the clock, which can be set back in between. */
-function afterOf(exchanges: readonly Judged[], index: number, endedAt: number): ProcessTalk[] {
+function afterOf(
+  { endedAt }: JudgedExchange,
+  following: Iterable<Placed & { began: boolean }>,
+): ProcessTalk[] {
   const after: ProcessTalk[] = [];
   let later = false;
-  for (let next = index + 1; next < exchanges.length && after.length < PROCESS_AFTER; next += 1) {
-    const exchange = exchanges[next];
+  for (const { exchange, began } of following) {
     const { request } = exchange;
-    if (request.actor === "person" && request.at - endedAt <= PROCESS_AFTER_MS) {
+    if (began && request.actor === "person" && request.at - endedAt <= PROCESS_AFTER_MS) {
       after.push(talkOf(exchange, later));
+      if (after.length === PROCESS_AFTER) break;
     }
-    // Whoever asked for it: what she says next can be about a routine's job just as well.
+    // Whoever asked for it, and also when it was only taken up again: what she says next can be
+    // about a routine's job just as well.
     if (exchange.job) later = true;
   }
   return after;
@@ -337,16 +545,9 @@ function afterOf(exchanges: readonly Judged[], index: number, endedAt: number): 
 
 /** The jobs of a record, in order. `entries` come in order of id. */
 export function jobsIn(entries: readonly ProcessEntry[]): ProcessJob[] {
-  const exchanges = exchangesIn(entries).map((exchange): Judged => {
-    const steps = exchange.own.filter(isProcessStep);
-    return {
-      ...exchange,
-      steps,
-      job: steps.length >= PROCESS_MIN_STEPS && !isContinuation(exchange),
-      endedAt: exchange.own.at(-1)?.at ?? exchange.request.at,
-    };
-  });
-  return exchanges.flatMap((exchange, index) => {
+  const exchanges = judgedIn(entries);
+  const around = aroundIn(exchanges);
+  return exchanges.flatMap((exchange, place) => {
     if (!exchange.job) return [];
     const { request, own, steps, endedAt } = exchange;
     return [
@@ -354,9 +555,9 @@ export function jobsIn(entries: readonly ProcessEntry[]): ProcessJob[] {
         request,
         own,
         steps,
-        ended: endOf(exchange),
-        ...beforeOf(exchanges, index),
-        after: afterOf(exchanges, index, endedAt),
+        ended: endOf(exchange).ended,
+        ...beforeOf(exchange, around.before(place)),
+        after: afterOf(exchange, around.after(place)),
         endedAt,
       },
     ];

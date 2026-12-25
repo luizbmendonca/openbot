@@ -152,9 +152,49 @@ class Record {
   }
 }
 
+/**
+ * What she asks for and does not get, what a routine and another agent get meanwhile, and what she
+ * then says to go on: each part is a turn. `random(n)` gives a number below n.
+ */
+function goneOnWith(talk: Talk, random: (below: number) => number): Array<() => void> {
+  const pause = () => {
+    talk.at += [0, MINUTE, 3 * HOUR, 20 * HOUR][random(4)] ?? 0;
+  };
+  const other = () => {
+    pause();
+    talk.say("trabalho de outro", { actor: random(3) ? "routine" : "other_agent" });
+    talk.work([1, 2, 3][random(3)]);
+    talk.answer("Feito.", random(8) ? {} : { status: "failed" });
+  };
+  const goesOn = () => {
+    pause();
+    talk.say(["ok", "sim", "continue"][random(3)] ?? "ok");
+    talk.work([0, 1, 2][random(3)]);
+    talk.answer("Segui.", random(4) ? {} : { status: "interrupted" });
+  };
+  return [
+    () => {
+      talk.say("pedido que para");
+      talk.work([0, 1, 1, 2][random(4)]);
+      if (random(3)) talk.answer("Pela met", { status: random(2) ? "failed" : "interrupted" });
+    },
+    ...Array.from({ length: 1 + random(3) }, () => other),
+    ...Array.from({ length: 1 + random(3) }, () => goesOn),
+    ...(random(2) ? [other, goesOn] : []),
+  ];
+}
+
+/** How many of these jobs hold work done after another of them had begun, which began after them. */
+const standingAround = (jobs: ReadonlyArray<Pick<ProcessRow, "id" | "sources">>): number =>
+  jobs.filter(({ id, sources }) => {
+    const last =
+      sources.findLast(({ role }) => role === "step" || role === "result")?.eventId ?? id;
+    return jobs.some((other) => other.id > id && other.id < last);
+  }).length;
+
 /** The memories of the same turns, built in one pass and built after each of them. */
-async function bothWays(turns: MemoryEventInput[][]) {
-  const [one, several] = [await Record.open("one"), await Record.open("several")];
+async function bothWays(turns: MemoryEventInput[][], name = "") {
+  const [one, several] = [await Record.open(`one${name}`), await Record.open(`several${name}`)];
   for (const turn of turns) {
     await one.write(turn);
     await several.write(turn);
@@ -220,6 +260,55 @@ describe("a pass", () => {
       expect(await record.build()).toEqual([]);
       expect(await record.state()).toEqual({ read: 6, open: 7 });
     }
+  });
+
+  it("writes an open job again when its body is of an older version, or a source was something else to it", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.job("Monte o relatório");
+    await record.write(talk.take());
+    await record.build();
+    const [job] = await record.jobs();
+    const { state } = await record.registro.processState();
+    if (!job || !state) throw new Error("Nothing was built.");
+    const { label: _, tries: __, ...built } = job;
+    for (const other of [
+      { bodyVersion: job.bodyVersion - 1 },
+      {
+        sources: job.sources.map((source, at) =>
+          at ? { ...source, role: "step" as const } : source,
+        ),
+      },
+    ]) {
+      const row = { ...built, body: "old", ...other };
+      const written = { rows: [row], builtAt: record.now, state, expected: state };
+      expect(await record.registro.writeProcesses(written)).toBe(true);
+      expect(await record.body()).toBe("old");
+      expect(await record.build()).toMatchObject([{ id: -1, rebuilt: true }]);
+      expect(await record.jobs()).toEqual([job]);
+      expect(await record.build()).toEqual([]);
+    }
+  });
+
+  it("holds nothing that was recorded after it began", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.job("Monte o relatório");
+    await record.write(talk.take());
+    talk.job("Agora o PDF", 3);
+    const next = talk.take();
+    let isFirst = true;
+    const eventsAfter: Registro["eventsAfter"] = async (query) => {
+      if (isFirst) await record.registro.appendMany(next.slice(0, 5));
+      isFirst = false;
+      return record.registro.eventsAfter(query);
+    };
+    // The second has two of its three steps by now.
+    expect(await record.build({ registro: { eventsAfter } })).toMatchObject([{ id: -1, steps: 2 }]);
+    expect(await record.body()).toContain("The person said nothing after it.");
+    await record.write(next.slice(5));
+    expect(await record.build()).toMatchObject([
+      { id: -1, rebuilt: true },
+      { id: -7, rebuilt: false, steps: 3 },
+    ]);
   });
 
   it("keeps the zone a body was first written in", async () => {
@@ -472,11 +561,18 @@ describe("one pass or several", () => {
       seed = (seed * 48_271) % 2_147_483_647;
       return seed % below;
     };
+    let around = 0;
     for (let round = 1; round <= 25; round += 1) {
       seed = round;
       const talk = new Talk();
       const turns: MemoryEventInput[][] = [];
       for (let turn = 0; turn < 45; turn += 1) {
+        if (random(8) === 0) {
+          for (const part of goneOnWith(talk, random)) {
+            part();
+            turns.push(talk.take());
+          }
+        }
         talk.at += [0, MINUTE, 30 * MINUTE, 3 * HOUR, 20 * HOUR][random(5)] ?? 0;
         const kind = random(10);
         if (kind < 4) talk.say(`pedido ${turn}`);
@@ -502,7 +598,9 @@ describe("one pass or several", () => {
       const expected = await one.jobs();
       expect(expected.length, `round ${round}`).toBeGreaterThan(3);
       expect(await several.jobs(), `round ${round}`).toEqual(expected);
+      around += standingAround(expected);
     }
+    expect(around).toBeGreaterThan(20);
   }, 60_000);
 });
 
@@ -564,12 +662,12 @@ describe("a job among others of the same morning", () => {
 
 describe("one pass or several, around what a job goes on with", () => {
   /** Each part is a turn; both ways must give the same memories, and these are they. */
-  async function sameJobs(talk: Talk, parts: Array<() => void>) {
+  async function sameJobs(talk: Talk, parts: Array<() => void>, name = "") {
     const turns = parts.map((part) => {
       part();
       return talk.take();
     });
-    const { one, several } = await bothWays(turns);
+    const { one, several } = await bothWays(turns, name);
     const jobs = await one.jobs();
     expect(await several.jobs()).toEqual(jobs);
     return jobs;
@@ -694,13 +792,106 @@ describe("one pass or several, around what a job goes on with", () => {
     }
   });
 
+  it("take her steps to what a failed turn left, past a routine's job, also when it was no job yet", async () => {
+    for (const steps of [0, 1, 2]) {
+      const talk = new Talk();
+      const jobs = await sameJobs(
+        talk,
+        [
+          () => {
+            talk.say("Monte o relatório");
+            talk.work(steps);
+            talk.answer("Vejo que", { status: "failed" });
+          },
+          () => {
+            // Much later: nothing of hers is then what stood just before the routine's job.
+            talk.at += 3 * DAY;
+            talk.say("Resumo das notícias", { actor: "routine" });
+            talk.work();
+            talk.answer("Enviado.");
+          },
+          () => answered(talk, "ok", "Vou continuar."),
+          () => answered(talk, "continue", "Está em report.md.", 2),
+          () => answered(talk, "faltou a variação", "Corrigi.", 1),
+        ],
+        `steps-${steps}`,
+      );
+      expect(jobs.map(({ id, steps, ended }) => [id, steps, ended])).toEqual([
+        [1, steps + 2, "finished"],
+        [steps * 2 + 3, 2, "finished"],
+      ]);
+      expect(jobs[0]?.body).toContain("oldest first:\n- 2027-01-07");
+      expect(jobs[1]?.body).not.toContain("Said before the request");
+      expect(jobs[1]?.body).toContain("Said after another job had begun");
+    }
+  });
+
+  it("take them past a yes that failed at once, and leave what stood before the routine's job", async () => {
+    const talk = new Talk();
+    const jobs = await sameJobs(talk, [
+      () => answered(talk, "Monte o relatório", "Uso a planilha de vendas. Posso começar?"),
+      () => {
+        talk.say("sim");
+        talk.answer("Vejo", { status: "failed" });
+      },
+      () => {
+        talk.say("Resumo das notícias", { actor: "routine" });
+        talk.work();
+        talk.answer("Enviado.");
+      },
+      () => answered(talk, "continue", "Está em report.md.", 2),
+    ]);
+    expect(jobs.map(({ id, steps, ended }) => [id, steps, ended])).toEqual([
+      [1, 2, "finished"],
+      [5, 2, "finished"],
+    ]);
+    // Two messages, as they were then: the yes had not been joined to anything.
+    expect(jobs[1]?.body).toContain(
+      '- The person (#1): "Monte o relatório" You answered (#2): "Uso a planilha de vendas. Posso começar?"\n- The person (#3): "sim" You answered (#4): "Vejo"\n',
+    );
+  });
+
+  it("read again what stands around a job for as long as that job is open", async () => {
+    // Hers never came to a job and is done: nothing but the routine's second job needs it read, or
+    // her "continue" would seem to go on with that one.
+    const talk = new Talk();
+    const routine = (text: string) => {
+      talk.say(text, { actor: "routine" });
+      talk.work();
+      talk.answer("Enviado.");
+    };
+    const jobs = await sameJobs(talk, [
+      () => {
+        talk.say("Monte o relatório");
+        talk.answer("Vejo que", { status: "failed" });
+      },
+      () => routine("Primeira rotina"),
+      () => {
+        talk.at += DAY;
+        routine("Segunda rotina");
+      },
+      () => {
+        talk.at += DAY;
+        answered(talk, "continue", "Está em report.md.", 1);
+      },
+      () => {
+        talk.at += 2 * DAY + 12 * HOUR;
+        answered(talk, "bom dia", "Bom dia.");
+      },
+      () => answered(talk, "tudo certo?", "Sim."),
+      () => answered(talk, "obrigada", "De nada."),
+    ]);
+    expect(jobs.map(({ steps }) => steps)).toEqual([2, 2]);
+    expect(jobs[1]?.body).toContain('"obrigada"');
+  });
+
   it("give the same bytes for any conversation with answers inside turns, yeses and marks", async () => {
     let seed = 1;
     const random = (below: number) => {
       seed = (seed * 48_271) % 2_147_483_647;
       return seed % below;
     };
-    let [previous, marked, inside] = [0, 0, 0];
+    let [previous, marked, inside, around] = [0, 0, 0, 0];
     for (let round = 1; round <= 40; round += 1) {
       seed = 7_000 + round;
       const talk = new Talk();
@@ -724,7 +915,7 @@ describe("one pass or several, around what a job goes on with", () => {
           const meta = { marker: "turn_unfinished", status };
           talk.add({ ...mark, turnId: talk.turn, meta });
         } else talk.add({ ...mark, meta: { marker: "provider_stopped" } });
-      });
+      }).flatMap((part) => (random(8) ? [part] : [part, ...goneOnWith(talk, random)]));
       const turns = parts.map((part) => {
         part();
         return talk.take();
@@ -742,6 +933,7 @@ describe("one pass or several, around what a job goes on with", () => {
       await several.build();
       const expected = await one.jobs();
       expect(await several.jobs(), `round ${round}`).toEqual(expected);
+      around += standingAround(expected);
       for (const { body, ended } of expected) {
         if (body.includes("Request of the job before")) previous += 1;
         if (ended === "failed" || ended === "interrupted") marked += 1;
@@ -749,7 +941,7 @@ describe("one pass or several, around what a job goes on with", () => {
       }
     }
     // Without these the test would hold for nothing.
-    expect(Math.min(previous, marked, inside)).toBeGreaterThan(20);
+    expect(Math.min(previous, marked, inside, around)).toBeGreaterThan(20);
   }, 120_000);
 });
 
@@ -846,6 +1038,27 @@ describe("a job closes", () => {
     // It was the last exchange, longer than what is read again: it got her words all the same.
     expect(await record.build()).toMatchObject([{ rebuilt: true, steps: 1_600 }]);
     expect(await record.body(0)).toContain('"O valor é em reais"');
+  });
+
+  it("four days after what she left unfinished, also when that is no job yet", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.say("Monte o relatório");
+    talk.work(1);
+    talk.answer("Vejo que", { status: "failed" });
+    const ended = talk.at;
+    const routine = async () => {
+      talk.say("Resumo das notícias", { actor: "routine" });
+      talk.answer("Nada de novo.");
+      await record.write(talk.take());
+      await record.build();
+    };
+    await routine();
+    talk.at = ended + PROCESS_AFTER_MS - MINUTE;
+    await routine();
+    expect(await record.state()).toEqual({ read: 0, open: 1 });
+    talk.at = ended + PROCESS_AFTER_MS;
+    await routine();
+    expect((await record.state()).open).toBeGreaterThan(1);
   });
 
   it("does not lose what stood before it when it is built again", async () => {

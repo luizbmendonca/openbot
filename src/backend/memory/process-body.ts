@@ -3,6 +3,7 @@ import type { MemoryEventPart } from "./events";
 import { clippedText, noteOneLine } from "./notebook-block";
 import { jobName } from "./process-groups";
 import {
+  endOf,
   isFailedResult,
   isPromptEntry,
   lastAnswerOf,
@@ -32,7 +33,7 @@ import { cutEnd } from "./turn-head";
 /** The most characters (UTF-16 code units) of a body. `[ASSUMED]` */
 export const PROCESS_BODY_CHARS = 4_500;
 /** Goes up when the same entries would give another body. */
-export const PROCESS_BODY_VERSION = 2;
+export const PROCESS_BODY_VERSION = 3;
 /**
  * How much of each text to read, from its start and from its end. No more than this is used, so
  * reading more does not change a body; reading less can.
@@ -321,7 +322,11 @@ function timed(write: () => string): string {
   }
 }
 
-function openingLines({ request, endedAt, ended }: ProcessJob, zone: string): string[] {
+/** Said after how the turn ended: without it, the result would read as the end of the work. */
+const ANSWERED_AFTER = " You answered afterwards without another step.";
+
+function openingLines(job: ProcessJob, zone: string): string[] {
+  const { request, endedAt, ended } = job;
   const end = timed(() => {
     const { date, time } = localTime(endedAt, zone);
     return date === localTime(request.at, zone).date ? time : `${date} ${time}`;
@@ -329,7 +334,7 @@ function openingLines({ request, endedAt, ended }: ProcessJob, zone: string): st
   const provider = nameOf(request.provider) || "an unknown provider";
   return [
     `When: ${timed(() => formatMemoryStamp(request.at, zone))} to ${end} (${nameOf(zone)}), on ${provider}. Asked by ${askerOf(request)}.`,
-    `How it ended: ${HOW_IT_ENDED[ended]}`,
+    `How it ended: ${HOW_IT_ENDED[ended]}${endOf(job).answeredAfter ? ANSWERED_AFTER : ""}`,
   ];
 }
 

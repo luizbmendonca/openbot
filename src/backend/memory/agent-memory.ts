@@ -1092,14 +1092,19 @@ export class AgentMemory {
    * moment ago and not written yet, is a partial one and takes the turn's status. Call it in the
    * same step as the turn's completion arrives. Codex completes each answer by itself, so its
    * completed answers stay as they are, and a mark says how the turn ended: without it, a turn that
-   * failed after a completed text would read as one that finished. Only for the turn of a message:
+   * failed after a completed text would read as one that finished. Only the memories of jobs read
+   * it, so without them the record stays as it was. Only for the turn of a message:
    * a compaction is a turn of its own on Codex, and a failed one says nothing of the work before it.
    */
   turnEnded(botId: string, turnId: string, status: string): void {
     this.nativeToolsEnded(botId, turnId);
     try {
       if (status !== "interrupted" && status !== "failed") return;
-      if (this.#underWay.has(botId) && this.#providerOf(botId) === ANSWER_COMPLETING_PROVIDER) {
+      if (
+        this.#processes &&
+        this.#underWay.has(botId) &&
+        this.#providerOf(botId) === ANSWER_COMPLETING_PROVIDER
+      ) {
         const how = status === "failed" ? "The turn failed" : "The turn was interrupted";
         this.#record(botId, (stamp) =>
           markerEvent(

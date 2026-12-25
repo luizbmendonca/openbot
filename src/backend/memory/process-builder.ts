@@ -6,11 +6,14 @@ import {
   processTextIds,
 } from "./process-body";
 import {
+  type Around,
+  aroundIn,
   endOfMark,
-  exchangesIn,
+  growingIn,
   isJustBefore,
+  type JudgedExchange,
   jobsIn,
-  joinedPlace,
+  judgedIn,
   lastSaidOf,
   PROCESS_AFTER,
   PROCESS_AFTER_MS,
@@ -18,7 +21,6 @@ import {
   PROCESS_BEFORE_MS,
   PROCESS_ENTRY_HEAD_CHARS,
   type ProcessEntry,
-  type ProcessExchange,
   type ProcessJob,
   processSources,
 } from "./process-jobs";
@@ -148,7 +150,7 @@ async function buildOnce(pass: ProcessBuildPass): Promise<BuiltJob[] | null> {
     rows.push(processBody(job, texts, { zone: before?.zone ?? timeZone }));
   }
   const next = stateText(
-    nextState(state, { entries, jobs, open, end: endOfRead(read, entries, lastEventId) }, now()),
+    nextState(state, { entries, open, end: endOfRead(read, entries, lastEventId) }, now()),
   );
   if (!rows.length && next === expected) return [];
   // The state moves with the last of them: what is written before it is found as it is by the pass
@@ -295,7 +297,6 @@ async function textsOf(
 
 interface Found {
   entries: readonly ProcessEntry[];
-  jobs: readonly ProcessJob[];
   /** The jobs that were not closed yet. */
   open: readonly ProcessJob[];
   end: number;
@@ -304,16 +305,17 @@ interface Found {
 /**
  * What the next pass reads again: from the oldest job that can still change on, with what stands
  * before it. The last exchange always can, and so can the one that a message to go on would join
- * past others that only said so. When that is too much, the oldest jobs close.
+ * past others that only said so; and for four days what the person left unfinished before others
+ * asked for something, also when it is no job yet. When that is too much, the oldest jobs close.
  */
 function nextState(
   state: ProcessBuildState,
-  { entries, jobs, open, end }: Found,
+  { entries, open, end }: Found,
   now: number,
 ): ProcessBuildState {
-  const exchanges = exchangesIn(entries);
+  const exchanges = judgedIn(entries);
   if (!exchanges.length) return { read: end, open: Math.max(state.open, end + 1) };
-  const endOfJob = new Map(jobs.map(({ request, endedAt }) => [request.id, endedAt]));
+  const around = aroundIn(exchanges);
   const place = new Map(entries.map(({ id }, index) => [id, index]));
   const startOf = (index: number) => place.get(exchanges[index].request.id) ?? 0;
   const from = (id: number, index: number) => ({
@@ -321,14 +323,16 @@ function nextState(
     open: Math.max(state.open, id),
   });
 
-  const growing = joinedPlace(exchanges);
-  const canGrow = new Set(exchanges.slice(growing).map(({ request }) => request.id));
+  const { last, waiting } = growingIn(exchanges, now);
+  const growing = exchanges.findIndex((exchange) => last.includes(exchange));
+  const canGrow = new Set([...last, ...waiting].map(({ request }) => request.id));
   const changing = new Set(
     open.filter((job) => canChange(job, canGrow, now)).map(({ request }) => request.id),
   );
+  for (const { request } of waiting) if (request.id >= state.open) changing.add(request.id);
   for (const [index, { request }] of exchanges.slice(0, growing).entries()) {
     if (!changing.has(request.id)) continue;
-    const { whole, needed, previous } = contextOf(exchanges, index, endOfJob);
+    const { whole, needed, previous } = contextOf(exchanges, around, index);
     // Never without what stands before it: a rebuild would lose that from its body. The job before
     // is read however long it is, and does not count: her words after this one must not be lost
     // because that one was long.
@@ -338,12 +342,16 @@ function nextState(
     if (fits !== undefined) return from(request.id, fits);
   }
 
-  const { whole, needed, previous } = contextOf(exchanges, growing, endOfJob);
+  const { whole, needed, previous } = contextOf(exchanges, around, growing);
   let first = entries.length - startOf(whole) <= PROCESS_REREAD ? whole : needed;
   // Its own entries are read however many they are, and those of the job before, which its body
   // names. What else stands before it is only long when thousands of entries for routines came
   // since the person last spoke.
-  while (first !== previous && startOf(growing) - startOf(first) > PROCESS_REREAD) first += 1;
+  const kept = around.start(previous ?? growing);
+  while (first < kept && startOf(growing) - startOf(first) > PROCESS_REREAD) {
+    do first += 1;
+    while (around.start(first) !== first);
+  }
   return from(exchanges[growing].request.id, first);
 }
 
@@ -373,28 +381,25 @@ interface Context {
 /**
  * From which exchange on to read so that the rule finds what stands before this one, as `beforeOf`
  * of process-jobs looks for it: two exchanges of the person, back to a job or to one of hers that
- * is too old. `endOfJob`: when each job ended, by the id of its request.
+ * is too old. One that she went on with later can be found past a newer one: hence the least.
  */
-function contextOf(
-  exchanges: readonly ProcessExchange[],
-  index: number,
-  endOfJob: ReadonlyMap<number, number>,
-): Context {
+function contextOf(exchanges: readonly JudgedExchange[], around: Around, index: number): Context {
   const { at } = exchanges[index].request;
-  let needed = index;
+  let needed = around.start(index);
   let found = 0;
-  for (let back = index - 1; back >= 0 && found < PROCESS_BEFORE; back -= 1) {
-    const { request } = exchanges[back];
-    const endedAt = endOfJob.get(request.id);
-    if (endedAt !== undefined) {
+  for (const { place, exchange } of around.before(index)) {
+    const { request, job, endedAt } = exchange;
+    const whole = Math.min(needed, around.start(place));
+    if (job) {
       return isJustBefore(endedAt, at)
-        ? { whole: back, needed: back, previous: back }
-        : { whole: back, needed, previous: null };
+        ? { whole, needed: whole, previous: place }
+        : { whole, needed, previous: null };
     }
     if (request.actor !== "person") continue;
-    if (at - request.at > PROCESS_BEFORE_MS) return { whole: back, needed, previous: null };
-    needed = back;
+    if (at - request.at > PROCESS_BEFORE_MS) return { whole, needed, previous: null };
+    needed = whole;
     found += 1;
+    if (found === PROCESS_BEFORE) break;
   }
   return { whole: needed, needed, previous: null };
 }

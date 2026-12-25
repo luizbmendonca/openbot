@@ -906,6 +906,8 @@ describe("AgentMemory and the turn", () => {
   });
 
   it("marks how a Codex turn ended when it did not complete, once and with its turn", async () => {
+    // Only for the memories of jobs.
+    memory = memoryOver(store, { notebook: true, processes: true });
     for (const [turn, status] of [
       ["turn-1", "failed"],
       ["turn-2", "interrupted"],
@@ -946,6 +948,38 @@ describe("AgentMemory and the turn", () => {
         actor: "bastion",
       },
     ]);
+  });
+
+  it("leaves the record as it was without the memories of jobs, when a Codex turn does not complete", async () => {
+    for (const options of [
+      { notebook: true, processes: false },
+      { notebook: false, processes: true },
+    ]) {
+      memory = memoryOver(store, options);
+      for (const status of ["failed", "interrupted"]) {
+        const [id, turn] = [`d-${status}`, `turn-${status}`];
+        memory.message(delivery({ id, text: "Monte o relatório" }));
+        memory.answer("chief", turn, answer({ id: `${turn}:a`, text: "Agora vou salvar." }));
+        memory.turnEnded("chief", turn, status);
+        memory.headSettled("chief", id, turn, status);
+      }
+      // The same ids both times: the record keeps each entry once.
+      const kinds = (await recorded("chief")).map(({ kind }) => kind);
+      // The lookup below is recorded too.
+      expect(kinds.filter((kind) => !kind.startsWith("tool"))).toEqual([
+        "message",
+        "answer",
+        "message",
+        "answer",
+      ]);
+      const day = { from: "2026-01-01", to: "2030-01-01" };
+      const seen = await memory.lookup(
+        "chief",
+        call({ namespace: "bastion_memory", tool: "timeline", arguments: day }),
+      );
+      expect(JSON.stringify(seen)).toContain("Agora vou salvar.");
+      expect(JSON.stringify(seen)).not.toContain("before it finished");
+    }
   });
 
   it("marks no turn of a provider whose answer tells, and none that no message began", async () => {
@@ -4265,6 +4299,44 @@ describe("AgentMemory memories of jobs", () => {
   const count = (method: Method) => calls.filter((made) => made === method).length;
   const logged = () => vi.mocked(console.warn).mock.calls.map((line) => line.join(" "));
   const HEAD: TurnHeadRequest = { lastTurn: null, waiting: 0, session: "thread-1" };
+
+  it("does not build the turn under way when the end of an older one comes late", async () => {
+    said("d-1", "Primeiro");
+    worked("d-1", 2);
+    said("d-2", "Segundo");
+    worked("d-2", 2);
+    ended("d-1");
+    await jobs.buildJobs("chief");
+    expect((await jobs.jobMemories("chief")).map(({ request }) => request)).toEqual(["Primeiro"]);
+    worked("d-2", 3);
+    ended("d-2");
+    await jobs.buildJobs("chief");
+    expect((await jobs.jobMemories("chief")).map(({ steps }) => steps)).toEqual([2, 3]);
+  });
+
+  it("lets everything else that waits run between the steps of a build", async () => {
+    await jobs.settled();
+    let rounds = 0;
+    let isOver = false;
+    const others = () => {
+      rounds += 1;
+      if (!isOver) setImmediate(others);
+    };
+    const seen: number[] = [];
+    before = () => {
+      seen.push(rounds);
+    };
+    setImmediate(others);
+    turn("d-1", "Primeiro");
+    turn("d-2", "Segundo");
+    await jobs.buildJobs("chief");
+    isOver = true;
+    expect(count("eventParts")).toBe(2);
+    // No two steps in the same round of the event loop. The first is the record that opens.
+    const steps = seen.slice(1);
+    expect(steps.length).toBeGreaterThan(4);
+    expect(new Set(steps).size).toBe(steps.length);
+  });
 
   it("does not keep the next head waiting while a build goes on", async () => {
     // A record of 3,000 entries, each read of which takes 30 ms: the build takes far longer.

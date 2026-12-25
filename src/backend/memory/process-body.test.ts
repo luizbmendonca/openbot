@@ -256,6 +256,68 @@ Result, your last answer (#815): "feito"`);
     ).toContain("\nResult: none recorded.\n");
   });
 
+  it("says so when the agent only answered after a turn that did not complete", () => {
+    for (const [status, how] of [
+      ["failed", "the turn failed."],
+      ["interrupted", "it was interrupted."],
+    ]) {
+      const write = (more: (log: Log) => void) => (log: Log) => {
+        log.say("Monte o relatório");
+        log.step("x", "{}");
+        log.step("x", "{}");
+        log.answer("Vejo que", { status });
+        log.say("ok");
+        more(log);
+        log.answer("Certo. Quando quiser eu retomo o relatório.");
+      };
+      const log = new Log();
+      write(() => {})(log);
+      const [built] = log.built();
+      expect(built.ended).toBe(status);
+      const lines = built.body.split("\n");
+      expect(lines[1]).toBe(
+        `How it ended: NOT FINISHED: ${how} You answered afterwards without another step.`,
+      );
+      // The result is still the last answer.
+      expect(lines).toContain(
+        'Result, your last answer (#808): "Certo. Quando quiser eu retomo o relatório."',
+      );
+      expect(bodyOf(write((l) => l.step("x", "{}"))).split("\n")[1]).toBe(
+        "How it ended: the agent finished and answered.",
+      );
+    }
+  });
+
+  it("reads her long answers inside an exchange, and the request of the job before, in full (R8)", () => {
+    const long = Array.from({ length: 60 }, (_, item) => `item${item}`).join(" ");
+    expect(long.length).toBeGreaterThan(PROCESS_ENTRY_HEAD_CHARS);
+    const inside = (log: Log) => log.add(long, { key: "prompt:p:a", turnId: log.turn });
+    const job = (log: Log, request: string) => {
+      log.say(request);
+      log.step("x", "{}");
+      log.step("x", "{}");
+      log.answer("feito");
+    };
+    const after = bodyOf((log) => {
+      job(log, "Monte o relatório");
+      log.say("mude");
+      inside(log);
+      log.answer("ok");
+    });
+    expect(after).toContain(`"${long}"`);
+    // What stands before the request has less room: it is still more than the rule reads.
+    const before = bodyOf((log) => {
+      log.say("mude");
+      inside(log);
+      job(log, "Monte o relatório");
+    });
+    expect(before).toContain(`"${long.slice(0, PROCESS_ENTRY_HEAD_CHARS + 20)}`);
+    const log = new Log();
+    job(log, long);
+    job(log, "agora o PDF");
+    expect(log.built()[1].body).toContain(`"${long.slice(0, PROCESS_ENTRY_HEAD_CHARS + 20)}`);
+  });
+
   it("keeps apart what was said after another job had begun", () => {
     const log = new Log();
     for (const request of ["A", "B"]) {
@@ -464,6 +526,50 @@ describe("what she says after a routine's job", () => {
     expect([hers.lastSaid, hers.lastSaidAt]).toEqual([0, 0]);
     expect(routines.body.split("\n").at(-2)).toBe("What the person said after it, oldest first:");
     expect(routines.lastSaid).toBe(id);
+  });
+});
+
+describe("a job of a routine between hers and what she says to go on", () => {
+  it("holds its own steps only, and hers holds all of hers (R1)", () => {
+    const log = new Log();
+    log.say("Monte o relatório semanal de vendas");
+    log.step("sales.read", "{}");
+    log.step("sales.read", "{}");
+    log.answer("Vejo que", { status: "failed" });
+    log.at += 60 * MINUTE;
+    log.say("Resumo diário das notícias", { actor: "routine" });
+    log.step("news.fetch", "{}");
+    log.step("news.save", "{}");
+    log.answer("Resumo pronto");
+    log.at += 60 * MINUTE;
+    log.say("continue");
+    log.step("report.write", "{}");
+    log.step("report.save", "{}");
+    log.answer("O relatório está em report.md");
+    log.say("faltou a variação");
+    const [hers, news] = log.built();
+    expect(hers).toMatchObject({ ended: "finished", steps: 4, lastSaid: 819 });
+    expect(
+      hers.body,
+    ).toBe(`When: 2027-01-04 09:00 Mon to 11:02 (America/Sao_Paulo), on codex. Asked by the person.
+How it ended: the agent finished and answered.
+Request (#801): "Monte o relatório semanal de vendas"
+Steps: 4
+1. sales.read {} -> done: "ok" (#802, #803)
+2. sales.read {} -> done: "ok" (#804, #805)
+3. report.write {} -> done: "ok" (#814, #815)
+4. report.save {} -> done: "ok" (#816, #817)
+Said while it was being done:
+- The person (#813): "continue"
+Result, your last answer (#818): "O relatório está em report.md"
+What the person said after it, oldest first:
+- 2027-01-04 11:03 Mon (#819): "faltou a variação"`);
+    expect(news).toMatchObject({ ended: "finished", steps: 2, lastSaid: 0 });
+    expect(news.body).not.toContain("report");
+    expect(news.body).toContain(
+      'Said before the request:\n- Request of the job before this one, job -801 (#801): "Monte o relatório semanal de vendas"\n',
+    );
+    expect(news.body).toContain("Said after another job had begun");
   });
 });
 
@@ -1017,6 +1123,7 @@ const FIXED_WORDS = new Set(
     "When to America Sao Paulo on an unknown provider Asked by the person a routine not agent",
     "Mon Tue Wed Thu Fri Sat Sun",
     "How it ended the agent finished and answered NOT FINISHED turn failed was interrupted no answer recorded after last step",
+    "You answered afterwards without another step",
     "Said before request The You answered Request Steps done result steps left out here of them entries",
     "while being you The agent A research run more up Result your none",
     "What said oldest first nothing then did job another had begun may be about that this one",

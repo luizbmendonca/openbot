@@ -356,6 +356,50 @@ describe.sequential("a memory of each job", () => {
       expect(jobs[0]?.body).toContain("How it ended: the agent finished and answered.\n");
     });
 
+    it("leaves no mark, and nothing else, with the memories of jobs off", async () => {
+      const bastion = await start(await bench.provider("codex"), { memory: { processes: false } });
+      await bastion.agent("chief");
+      await said(bastion, REQUEST, "failed", { calls: [SALES, SAVE, SAID], fails: "Usage limit" });
+      expect(await marks(bastion)).toEqual([]);
+      expect((await bastion.agents.memoryEvents("chief")).at(-1)?.kind).toBe("answer");
+      const day = { from: "2027-01-04", to: "2027-01-04" };
+      await bastion.turn("chief", "E então?", {
+        calls: [{ namespace: "bastion_memory", tool: "timeline", arguments: day }],
+      });
+      const timeline = (await bastion.provider.answers()).at(-1)?.text;
+      expect(timeline).toContain("Agora vou salvar o arquivo.");
+      expect(timeline).not.toContain("before it finished");
+    });
+
+    it("gives her job what her message to go on led to, and not the routine's done in between", async () => {
+      const bastion = await start(await bench.provider("codex"));
+      await bastion.agent("chief");
+      await said(bastion, REQUEST, "failed", { calls: [SALES, SAVE, SAID], fails: "Usage limit" });
+      later(60);
+      const news = "Resumo diário das notícias";
+      await bastion.provider.script({ when: news, calls: [SALES, SAVE], answer: "Enviado." });
+      await bastion.agents.enqueueRoutineMessage({
+        botId: "chief",
+        text: news,
+        idempotencyKey: "routine.r.1",
+      });
+      await waitFor(() => {
+        const last = bastion.agents.listQueue("chief").deliveries.at(-1);
+        return last?.text === news && last.status === "completed";
+      });
+      later(60);
+      await bastion.turn("chief", "continue", {
+        calls: [SALES, SAVE],
+        answer: "Está em report.md.",
+      });
+      const jobs = await jobsWhen(bastion, ([job]) => job?.steps === 4);
+      expect(jobs.map(({ request, steps, ended }) => [request, steps, ended])).toEqual([
+        [REQUEST, 4, "finished"],
+        [news, 2, "finished"],
+      ]);
+      expect(jobs[1]?.body).not.toContain("Está em report.md.");
+    });
+
     it("leaves no such mark in the record of another provider", async () => {
       const bastion = await start(await bench.provider("claude"));
       await bastion.agent("chief");
