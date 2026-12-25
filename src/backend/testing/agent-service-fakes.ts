@@ -9,6 +9,7 @@ import type { BrowserHost } from "../browser-host";
 import type { ClaudeAgentClient } from "../claude-client";
 import { CopilotAgentClient } from "../copilot-client";
 import { GEMINI_ACP_PROFILE } from "../gemini-agent";
+import { GROK_ACP_PROFILE } from "../grok-agent";
 import { MailboxStore } from "../mailbox-store";
 import { FakeAcpAgent } from "./acp-agent-fake";
 import { type copilotEvent, FakeCopilotSdk } from "./copilot-sdk-fake";
@@ -202,35 +203,62 @@ export function fakeCopilot(
 
 /**
  * A Gemini provider over the fake ACP agent, as agent-service.gemini.test.ts builds its own: script
- * the agent through `agent.onPrompt`. Its turn ledgers live in `<root>/acp`.
+ * the agent through `agent.onPrompt`. Its turn ledgers live in `<root>/acp`. As `grok`, the same with
+ * Grok's profile, sign-in and capabilities, as agent-service.grok.test.ts has them.
  */
 export function fakeAcp(
   root: string,
   profile: Partial<AcpAgentProfile> = {},
+  provider: "gemini" | "grok" = "gemini",
 ): {
   agent: FakeAcpAgent;
   clients: AcpAgentClient[];
   options: AgentServiceOptions;
 } {
   const agent = new FakeAcpAgent();
+  const isGrok = provider === "grok";
+  if (isGrok) {
+    agent.initialize = {
+      authMethods: [{ id: "cached_token", name: "Cached token" }],
+      agentCapabilities: {
+        loadSession: true,
+        mcpCapabilities: { http: true, sse: true },
+        sessionCapabilities: { list: {}, resume: {}, close: {} },
+      },
+    };
+    agent.models = {
+      availableModels: [{ modelId: "grok-4.6", name: "Grok 4.6" }],
+      currentModelId: "grok-4.6",
+    };
+  }
   const clients: AcpAgentClient[] = [];
   return {
     agent,
     clients,
     options: {
       providers: {
-        gemini: {
-          resolveCli: async () => ({
-            executable: join(root, "agy"),
-            version: "1.5.28",
-            args: ["acp"],
-          }),
-          createClient: (cli) => {
+        [provider]: {
+          resolveCli: async () =>
+            isGrok
+              ? {
+                  executable: join(root, "grok"),
+                  version: "1.0.112",
+                  args: ["agent", "--no-leader", "stdio"],
+                }
+              : { executable: join(root, "agy"), version: "1.5.28", args: ["acp"] },
+          createClient: (cli: unknown) => {
             const client = new AcpAgentClient(
               cli as { executable: string; version: string; args: string[] },
               {
-                ...GEMINI_ACP_PROFILE,
-                readAccount: async () => ({ email: "person@example.com", label: "Google account" }),
+                ...(isGrok
+                  ? GROK_ACP_PROFILE
+                  : {
+                      ...GEMINI_ACP_PROFILE,
+                      readAccount: async () => ({
+                        email: "person@example.com",
+                        label: "Google account",
+                      }),
+                    }),
                 configuredMcpServerNames: async () => [],
                 ...profile,
               },

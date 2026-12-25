@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationSnapshot } from "../shared/ipc";
 import type { AgentServiceOptions, MemoryRecoveryObservation } from "./agent-service";
 import type { MemoryEvent } from "./memory";
+import { messageKey } from "./memory/events";
 import { nativeToolCall, nativeToolResult } from "./memory/native-tools";
 import type { StoredToolsReading } from "./memory/recovered-tools";
 import { fakeClaudeRuntime, protocolMessages, waitFor } from "./testing/agent-service-fakes";
+import { claudeCode } from "./testing/claude-code-fake";
 import { type Bastion, MemoryBench } from "./testing/memory-bench";
 import type { MemoryProvider, ScriptedTurn } from "./testing/memory-providers";
 
@@ -35,14 +37,15 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await bench.close();
 });
 
 const turnsPath = () => join(bench.root, "codex-script.json.turns");
 const forgetRecords = () => rm(join(bench.userData, "memory"), { recursive: true, force: true });
 
-/** The profile, and what Codex holds of it, go a month back and lose their memory records. */
-async function makeItOld(): Promise<void> {
+/** The profile, and what the provider holds of it, go a month back and lose their memory records. */
+async function makeItOld(provider?: MemoryProvider): Promise<void> {
   for (const name of STATE_FILES) {
     const path = join(bench.userData, name);
     const text = await readFile(path, "utf8");
@@ -53,13 +56,16 @@ async function makeItOld(): Promise<void> {
       ),
     );
   }
-  const turns = await readFile(turnsPath(), "utf8");
-  await writeFile(
-    turnsPath(),
-    turns.replace(/"(startedAtMs|completedAtMs)":(\d+)/g, (_, name, at) => {
-      return `"${name}":${Number(at) - AGO}`;
-    }),
-  );
+  if (provider?.stored) await provider.stored.age(AGO);
+  else {
+    const turns = await readFile(turnsPath(), "utf8");
+    await writeFile(
+      turnsPath(),
+      turns.replace(/"(startedAtMs|completedAtMs)":(\d+)/g, (_, name, at) => {
+        return `"${name}":${Number(at) - AGO}`;
+      }),
+    );
+  }
   await forgetRecords();
 }
 
@@ -441,6 +447,270 @@ describe.sequential("AgentService: tool results from before the memory record", 
     expect(await bench.record("chief")).toEqual([]);
     expect(bastion.errors()).toEqual([]);
   });
+});
+
+/**
+ * The same with the other providers, each through its real adapter: from its stored session, or what
+ * its agent replays, to the search of the agent's memory. Gemini and Grok are one adapter with two
+ * profiles, that name Bastion's tools in two ways.
+ */
+const OTHER_PROVIDERS = [
+  // A session is a file, which is read whether or not the session is open.
+  { name: "claude", shell: "Bash", atStart: "done", isDated: true },
+  // Opening the current session could keep a turn waiting: it is read once Bastion opened it.
+  { name: "copilot", shell: "bash", atStart: "later", isDated: true },
+  { name: "gemini", shell: "Shell", atStart: "later", isDated: false },
+  { name: "grok", shell: "Shell", atStart: "later", isDated: false },
+] as const;
+/** Those whose old tools reach the record: all of them. */
+const RECOVERING = OTHER_PROVIDERS;
+/** ACP dates nothing: an old tool of Gemini or Grok takes the time of the message of its turn. */
+const UNDATED = OTHER_PROVIDERS.filter(({ isDated }) => !isDated);
+type OtherProvider = (typeof OTHER_PROVIDERS)[number]["name"];
+
+const CODE = "Protocolo 7731-QX";
+const FROM_COPY = "recovered from the provider's copy of the conversation, which may be shortened";
+
+/** A provider that keeps the tools of its sessions. */
+async function storing(name: OtherProvider) {
+  if (name === "claude") {
+    const folder = join(bench.root, "claude-config");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", folder);
+    return claudeCode(bench.root, folder);
+  }
+  const provider = await bench.provider(name);
+  const { stored } = provider;
+  if (!stored) throw new Error("This fake keeps no tools.");
+  return { ...provider, stored };
+}
+
+/** What an old session on another provider is recovered as, whoever reads it. */
+const oldTools = (shellName: string) => [
+  ["tool_call", shellName, expect.stringContaining("./protocolo.sh"), "recovered"],
+  ["tool_result", shellName, CODE, "recovered"],
+  ["tool_call", "openbot.list_agents", "{}", "recovered"],
+  ["tool_result", "openbot.list_agents", expect.stringContaining("chief"), "recovered"],
+];
+
+/** The agent "chief", which used a command and one of Bastion's tools a month ago. */
+async function oldAgentOn(provider: MemoryProvider): Promise<ConversationSnapshot> {
+  const before = await start(provider);
+  await before.agent("chief");
+  await before.turn("chief", "Rode o protocolo", {
+    calls: [
+      provider.native.called("old-1", "./protocolo.sh"),
+      provider.native.returned("old-1", "./protocolo.sh", CODE),
+      { namespace: "openbot", tool: "list_agents", arguments: {} },
+    ],
+    // The code is only in what the command returned.
+    answer: "Feito.",
+  });
+  expect((await provider.answers()).at(-1)).toMatchObject({ success: true });
+  await before.turn("chief", "Obrigado", { answer: "De nada." });
+  const screen = await before.agents.readConversation("chief");
+  await before.agents.stop();
+  await makeItOld(provider);
+  recoveries = [];
+  return screen;
+}
+
+/** The agent looks for the code in its memory and opens what it returned. */
+async function findsTheCode(bastion: Bastion, provider: MemoryProvider): Promise<string> {
+  const found = (await bench.record("chief")).find(
+    ({ kind, text }) => kind === "tool_result" && text === CODE,
+  );
+  await bastion.turn(
+    "chief",
+    "Qual era o protocolo?",
+    {
+      calls: [
+        { tool: "search", arguments: { query: "7731-QX" } },
+        { tool: "open", arguments: { id: found?.id } },
+      ],
+    },
+    provider,
+  );
+  const [searched, opened] = (await provider.answers()).slice(-2);
+  expect(searched?.text).toContain(CODE);
+  expect(searched?.text).toContain(`#${found?.id}`);
+  expect(opened?.text).toContain(CODE);
+  expect(opened?.text).toContain(FROM_COPY);
+  return opened?.text ?? "";
+}
+
+/** A promise and what settles it. */
+function gate() {
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { held, release };
+}
+
+const doneFor = (provider: string) => ({
+  kind: "recovery",
+  botId: "chief",
+  provider,
+  state: "done",
+  calls: 2,
+  results: 2,
+});
+
+/** An ACP agent tells once per session that it cannot reach the shared folder: that is no failure. */
+const failures = (bastion: Bastion) => bastion.errors().filter((code) => code !== "agent_warning");
+
+describe.sequential("AgentService: old tool results through each provider's adapter", () => {
+  it.each(RECOVERING)(
+    "finds in memory what a command returned before the update, on $name",
+    async ({ name, shell: shellName, atStart, isDated }) => {
+      const provider = await storing(name);
+      const before = await oldAgentOn(provider);
+
+      const bastion = await start(provider);
+      await bastion.agents.toolsRecovered();
+      expect(recoveries.map(({ state }) => state)).toEqual([atStart]);
+      if (atStart === "later") expect(recovered(await bench.record("chief"))).toEqual([]);
+      // The screen reads the conversation, which opens the session where it was not.
+      const after = await bastion.agents.readConversation("chief");
+      await bastion.agents.toolsRecovered();
+      expect(recoveries.at(-1)).toEqual(doneFor(name));
+      expect(messages(after)).toEqual(messages(before));
+      // Nor does what was recovered show at the next reading.
+      expect(messages(await bastion.agents.readConversation("chief"))).toEqual(messages(before));
+
+      const record = await bench.record("chief");
+      expect(tools(record)).toEqual(oldTools(shellName));
+      const asked = record.find(({ text }) => text === "Rode o protocolo");
+      for (const { at, turnId, meta } of recovered(record)) {
+        // The turn is that of its message, which has the id of the delivery here.
+        expect(messageKey(String(turnId))).toBe(asked?.key);
+        expect(meta.approximateTime).toBe(isDated ? undefined : true);
+        if (!isDated) expect(at).toBe(asked?.at);
+        expect(Math.abs(at - (asked?.at ?? 0))).toBeLessThan(DAY);
+      }
+      const opened = await findsTheCode(bastion, provider);
+      expect(opened.includes("its time is approximate")).toBe(!isDated);
+      expect(failures(bastion)).toEqual([]);
+      await bastion.agents.stop();
+
+      const kept = tools(await bench.record("chief"));
+      recoveries = [];
+      const again = await start(provider);
+      await again.agents.toolsRecovered();
+      await again.agents.readConversation("chief");
+      await again.agents.toolsRecovered();
+      expect(recoveries).toEqual([]);
+      expect(tools(await bench.record("chief"))).toEqual(kept);
+    },
+  );
+
+  it("answers a turn on Claude while the session's file is read", async () => {
+    const provider = await storing("claude");
+    await oldAgentOn(provider);
+    const { held, release } = gate();
+    provider.stored.hold(held);
+    const bastion = await start(provider);
+    await waitFor(() => provider.stored.reads() > 0);
+    await bastion.turn("chief", "E agora?", { answer: "Agora sim." });
+    expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("Agora sim.");
+    expect(recovered(await bench.record("chief"))).toEqual([]);
+    release();
+    await bastion.agents.toolsRecovered();
+    expect(tools(await bench.record("chief"))).toEqual(oldTools("Bash"));
+  });
+
+  it("answers a turn on Copilot while the session it opened is read", async () => {
+    const provider = await storing("copilot");
+    await oldAgentOn(provider);
+    const bastion = await start(provider);
+    await bastion.agents.toolsRecovered();
+    expect(provider.stored.reads()).toBe(1);
+    const { held, release } = gate();
+    provider.stored.hold(held);
+    // This turn opens the session, and its end has it read.
+    await bastion.turn("chief", "Bom dia", { answer: "Bom dia!" });
+    await waitFor(() => provider.stored.reads() > 1);
+    await bastion.turn("chief", "E agora?", { answer: "Agora sim." });
+    expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("Agora sim.");
+    expect(recovered(await bench.record("chief"))).toEqual([]);
+    release();
+    await bastion.agents.toolsRecovered();
+    expect(recoveries.at(-1)).toEqual(doneFor("copilot"));
+    expect(tools(await bench.record("chief"))).toEqual(oldTools("bash"));
+  });
+
+  it.each(RECOVERING.filter(({ atStart }) => atStart === "later"))(
+    "recovers an earlier session on $name at the start, for the provider that follows it",
+    async ({ name, shell: shellName, isDated }) => {
+      const { bastion, codex } = await answersDuringAnEarlierRead(name);
+      expect(recoveries).toContainEqual(doneFor(name));
+      const record = await bench.record("chief");
+      expect(tools(record)).toEqual(oldTools(shellName));
+      for (const { meta, provider } of recovered(record)) {
+        expect(provider).toBe(name);
+        expect(meta.approximateTime).toBe(isDated ? undefined : true);
+      }
+      // The new provider reaches what the old one kept.
+      await findsTheCode(bastion, codex);
+      expect(failures(bastion)).toEqual([]);
+    },
+  );
+
+  it.each(UNDATED)(
+    "never opens the current session on $name, and reads it once a turn opened it",
+    async ({ name }) => {
+      const provider = await storing(name);
+      await oldAgentOn(provider);
+      const readBefore = provider.stored.reads();
+      const bastion = await start(provider);
+      await bastion.agents.toolsRecovered();
+      expect(recoveries.map(({ state }) => state)).toEqual(["later"]);
+      expect(provider.stored.reads()).toBe(readBefore);
+      await bastion.turn("chief", "E agora?", { answer: "Agora sim." });
+      await waitFor(() => recoveries.length > 1);
+      expect(recoveries.map(({ state }) => state)).toEqual(["later", "done"]);
+      // From what that opening replayed: it was loaded once.
+      expect(provider.stored.reads()).toBe(readBefore + 1);
+      expect(failures(bastion)).toEqual([]);
+    },
+  );
+
+  it.each(UNDATED)(
+    "answers a turn on Codex while an earlier session on $name is loaded",
+    async ({ name }) => {
+      const { bastion } = await answersDuringAnEarlierRead(name);
+      expect(recoveries).toContainEqual(expect.objectContaining({ provider: name, state: "done" }));
+      expect(failures(bastion)).toEqual([]);
+    },
+  );
+
+  /** The agent moved to Codex: its session on this provider is read while a turn goes on there. */
+  async function answersDuringAnEarlierRead(name: OtherProvider) {
+    const provider = await storing(name);
+    await oldAgentOn(provider);
+    const codex = await bench.provider("codex");
+    const moved = await start(provider);
+    await moved.agents.updateBot({ botId: "chief", model: codex.model });
+    await moved.turn("chief", "Agora no Codex", { answer: "Aqui." }, codex);
+    await moved.agents.stop();
+    // Also this conversation is from before the update.
+    await forgetRecords();
+    recoveries = [];
+
+    const { held, release } = gate();
+    provider.stored.hold(held);
+    const readBefore = provider.stored.reads();
+    const bastion = await start(provider);
+    await waitFor(() => provider.stored.reads() > readBefore);
+    await bastion.turn("chief", "E agora?", { answer: "Agora sim." }, codex);
+    expect(bastion.shown("chief")?.messages.at(-1)?.text).toBe("Agora sim.");
+    expect(recoveries.filter((recovery) => recovery.provider === name)).toEqual([]);
+    const shown = messages(await bastion.agents.readConversation("chief"));
+    release();
+    await bastion.agents.toolsRecovered();
+    expect(messages(await bastion.agents.readConversation("chief"))).toEqual(shown);
+    return { bastion, codex };
+  }
 });
 
 async function threadOf(botId: string): Promise<string> {

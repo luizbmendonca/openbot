@@ -52,6 +52,8 @@ export class FakeAcpAgent {
   missingSession: { code: number; message: string; data?: unknown } | null = null;
   /** How authenticate answers; null accepts it. */
   authenticateError: { code: number; message: string } | null = null;
+  /** When set, session/load replays and answers only once this settles. */
+  loadGate: Promise<void> | null = null;
   /** Runs before session/set_model is answered (to have the agent die there). */
   onSetModel: () => void = () => undefined;
   readonly sessions = new Map<string, FakeSession>();
@@ -163,6 +165,7 @@ export class FakeAcpAgent {
             this.missingSession?.data,
           );
         }
+        if (this.loadGate) await this.loadGate;
         session.mcpServers = params.mcpServers;
         session.cwd = params.cwd;
         for (const update of session.history) {

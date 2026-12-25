@@ -37,6 +37,10 @@ import {
  * is played by its script (tool calls, one after the other, then an answer), and what Bastion gave
  * the provider is read back in one shape. Each fake keeps its history the way its provider does,
  * so a conversation can be read again, also by a Bastion that restarted.
+ *
+ * OPENBOT_FAKE_STORED_TOOLS="1" makes that history hold the tools of a turn too: those of the
+ * provider, and Bastion's as the provider names them. ACP keeps the first ones always. The Claude
+ * here is no adapter and has none: see ./claude-code-fake.
  */
 
 export interface ScriptedCall {
@@ -133,7 +137,7 @@ export interface ToolAnswer {
 
 export interface MemoryProvider {
   provider: AgentProvider;
-  /** The fake ACP agent behind Gemini, for what only an ACP agent does. */
+  /** The fake ACP agent behind Gemini or Grok, for what only an ACP agent does. */
   acp?: FakeAcpAgent;
   /** The fake runtime behind Claude, for what only Claude does. */
   claude?: ReturnType<typeof fakeClaudeRuntime>;
@@ -156,7 +160,21 @@ export interface MemoryProvider {
   work(script: ScriptedWork): Promise<void>;
   /** The one-shots of memory upkeep so far. None is among the turns or the sessions above. */
   workRequests(): Promise<WorkRequest[]>;
+  /** The stored sessions, on the fakes that give their tools through an adapter of their own. */
+  stored?: StoredSessions;
 }
+
+export interface StoredSessions {
+  /** Every date in them goes back by this much. ACP has no dates. */
+  age(ms: number): Promise<void>;
+  /** From now on a reading of one ends only once this settles. */
+  hold(gate: Promise<void> | null): void;
+  /** How many readings began, for the screen too. */
+  reads(): number;
+}
+
+/** Read at each use: a test sets it before it starts, and a bench clears it. */
+const storesTools = () => process.env.OPENBOT_FAKE_STORED_TOOLS === "1";
 
 /**
  * How the model names the tools of this namespace in a session that was started without them. Codex
@@ -551,6 +569,11 @@ function copilot(root: string): MemoryProvider {
   let work: ScriptedWork = {};
   /** The events of each session, which outlive the runtime. */
   const histories = new Map<string, ReturnType<typeof copilotEvent>[]>();
+  /** An event as the session keeps it: dated, where its dates are asked for. */
+  const kept = (event: ReturnType<typeof copilotEvent>) =>
+    storesTools() ? { ...event, timestamp: new Date().toISOString() } : event;
+  let reads = 0;
+  let readGate: Promise<void> | null = null;
   const fake = fakeCopilot(root, {
     configure: (sdk) => {
       const attend = async (
@@ -568,7 +591,11 @@ function copilot(root: string): MemoryProvider {
           instructions: (config.systemMessage as { content?: string } | undefined)?.content ?? "",
         });
         const session = (await open()) as unknown as (typeof sdk.sessions)[number];
-        session.getEvents = async () => history;
+        session.getEvents = async () => {
+          reads += 1;
+          if (readGate) await readGate;
+          return [...history];
+        };
         const abort = session.abort.bind(session);
         session.abort = async () => {
           await abort();
@@ -579,10 +606,12 @@ function copilot(root: string): MemoryProvider {
           const messageId = await send(options);
           sent.push(options.prompt);
           history.push(
-            copilotEvent("user.message", {
-              content: options.prompt,
-              clientTurnId: options.clientTurnId,
-            }),
+            kept(
+              copilotEvent("user.message", {
+                content: options.prompt,
+                clientTurnId: options.clientTurnId,
+              }),
+            ),
           );
           setTimeout(() => void play(options.prompt), 5);
           return messageId;
@@ -592,14 +621,20 @@ function copilot(root: string): MemoryProvider {
           for (const [index, call] of (step.calls ?? []).entries()) {
             if (isWait(call)) continue;
             if (isTelling(call)) {
-              session.emit(call.told as ReturnType<typeof copilotEvent>);
+              const event = call.told as ReturnType<typeof copilotEvent>;
+              if (storesTools()) history.push(kept(event));
+              session.emit(event);
               continue;
             }
             const name = bridged(call);
             const tool = config.tools?.find((candidate) => candidate.name === name);
+            const toolCallId = `call-${sent.length}-${index}`;
+            if (storesTools()) {
+              history.push(kept(copilotToolStart(toolCallId, name, call.arguments)));
+            }
             const result = (await tool?.handler?.(call.arguments, {
               sessionId: id,
-              toolCallId: `call-${sent.length}-${index}`,
+              toolCallId,
               toolName: name,
               arguments: call.arguments,
             })) as { textResultForLlm?: string; resultType?: string } | undefined;
@@ -607,6 +642,10 @@ function copilot(root: string): MemoryProvider {
               text: result?.textResultForLlm ?? `no tool ${name}`,
               success: result?.resultType === "success",
             });
+            if (storesTools()) {
+              const content = result?.textResultForLlm ?? "";
+              history.push(kept(copilotToolComplete(toolCallId, { content })));
+            }
           }
           if (step.exits) return sdk.exit();
           if (step.hold) return;
@@ -622,7 +661,7 @@ function copilot(root: string): MemoryProvider {
             messageId: `answer-${sent.length}`,
             content: step.answer ?? DEFAULT_ANSWER,
           });
-          history.push(answer);
+          history.push(kept(answer));
           session.emit(answer);
           session.emit(copilotEvent("session.idle", {}));
         };
@@ -685,6 +724,19 @@ function copilot(root: string): MemoryProvider {
       work = script;
     },
     workRequests: async () => requests,
+    stored: {
+      age: async (ms) => {
+        for (const history of histories.values()) {
+          for (const event of history) {
+            event.timestamp = new Date(Date.parse(event.timestamp) - ms).toISOString();
+          }
+        }
+      },
+      hold: (gate) => {
+        readGate = gate;
+      },
+      reads: () => reads,
+    },
   };
 }
 
@@ -692,18 +744,31 @@ function copilot(root: string): MemoryProvider {
 const ACP_INSTRUCTIONS = /^<bastion-instructions>\n([\s\S]*?)\n<\/bastion-instructions>\n\n/;
 
 /**
- * Gemini over ACP: the real adapter over the fake agent. A session's tools and instructions are
+ * How the agent names one of Bastion's tools: Gemini in the id of the call, Grok in its title. Both
+ * are forms the adapter knows (`isOwnAcpToolCall`); no real session was seen.
+ */
+const acpOwnCall = (provider: "gemini" | "grok", name: string, count: number, rawInput: unknown) =>
+  provider === "gemini"
+    ? toolCallStarted(`mcp_bastion_${name}-1765700000000-${count}`, {
+        title: JSON.stringify(rawInput),
+        kind: "other",
+        rawInput,
+      })
+    : toolCallStarted(`own-${count}`, { title: `bastion__${name}`, rawInput });
+
+/**
+ * Gemini or Grok over ACP: the real adapter over the fake agent. A session's tools and instructions are
  * known at its first message: the agent asks the bridge for the tools, and the instructions come
  * inside the message.
  */
-function gemini(root: string): MemoryProvider {
+function acp(root: string, provider: "gemini" | "grok"): MemoryProvider {
   const scripts: ScriptedTurn[] = [];
   const answers: ToolAnswer[] = [];
   const sent: string[] = [];
   const opened: OpenedSession[] = [];
   const requests: WorkRequest[] = [];
   let work: ScriptedWork = {};
-  const fake = fakeAcp(root);
+  const fake = fakeAcp(root, {}, provider);
   const seen = new Set<string>();
   fake.agent.onPrompt = async (context) => {
     const instructions = ACP_INSTRUCTIONS.exec(context.text)?.[1];
@@ -737,6 +802,9 @@ function gemini(root: string): MemoryProvider {
         await context.update(call.told as Parameters<typeof context.update>[0]);
         continue;
       }
+      const told = acpOwnCall(provider, bridged(call), answers.length + 1, call.arguments);
+      const toldId = (told as { toolCallId: string }).toolCallId;
+      if (storesTools()) await context.update(told);
       try {
         const result = (await context.callTool(bridged(call), call.arguments)) as {
           content: Array<{ text?: string }>;
@@ -746,6 +814,10 @@ function gemini(root: string): MemoryProvider {
           text: result.content.map((item) => item.text ?? "").join("\n"),
           success: result.isError !== true,
         });
+        if (storesTools()) {
+          const content = result.content.map((item) => toolCallText(item.text ?? ""));
+          await context.update(toolCallChanged(toldId, { status: "completed", content }));
+        }
       } catch (error) {
         answers.push({ text: String(error), success: false });
       }
@@ -766,9 +838,9 @@ function gemini(root: string): MemoryProvider {
     return "end_turn";
   };
   return {
-    provider: "gemini",
+    provider,
     acp: fake.agent,
-    model: "gemini:auto",
+    model: provider === "grok" ? "grok:auto" : "gemini:auto",
     options: fake.options,
     native: {
       shell: "Shell",
@@ -794,17 +866,27 @@ function gemini(root: string): MemoryProvider {
       work = script;
     },
     workRequests: async () => requests,
+    stored: {
+      age: async () => undefined,
+      hold: (gate) => {
+        fake.agent.loadGate = gate;
+      },
+      reads: () => fake.agent.requests.filter(({ method }) => method === "session/load").length,
+    },
   };
 }
 
-/** A fake of this provider, on the test's temporary folder. */
+/**
+ * A fake of this provider, on the test's temporary folder. Grok is not in MEMORY_PROVIDERS: it is
+ * the ACP adapter of Gemini, with another profile.
+ */
 export async function memoryProvider(
-  name: (typeof MEMORY_PROVIDERS)[number],
+  name: (typeof MEMORY_PROVIDERS)[number] | "grok",
   root: string,
 ): Promise<MemoryProvider> {
   if (name === "codex") return codex(root);
   if (name === "claude") return claude(root);
-  return name === "copilot" ? copilot(root) : gemini(root);
+  return name === "copilot" ? copilot(root) : acp(root, name);
 }
 
 /** The conversation log of a profile as it is on disk. */

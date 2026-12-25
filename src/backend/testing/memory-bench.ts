@@ -60,7 +60,7 @@ export class MemoryBench {
     await rm(this.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 
-  provider(name: ProviderName): Promise<MemoryProvider> {
+  provider(name: ProviderName | "grok"): Promise<MemoryProvider> {
     return memoryProvider(name, this.root);
   }
 
