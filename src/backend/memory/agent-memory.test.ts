@@ -128,6 +128,7 @@ function withAppend(
     processes: (ids) => registro.processes(ids),
     writeProcesses: (write) => registro.writeProcesses(write),
     searchProcesses: (query) => registro.searchProcesses(query),
+    processesNamed: (message) => registro.processesNamed(message),
     processProblem: () => registro.processProblem(),
     changeLabels: (ids, decide) => registro.changeLabels(ids, decide),
   };
@@ -3213,6 +3214,7 @@ describe("what goes before a message", () => {
       notice: null,
       notebook: null,
       commitments: null,
+      job: null,
       receipt: null,
     });
   });
@@ -3840,6 +3842,7 @@ describe("the notebook", () => {
       notice: null,
       notebook: null,
       commitments: null,
+      job: null,
       receipt: null,
     });
     // Another session knows nothing of it.
@@ -5162,6 +5165,7 @@ describe("AgentMemory memories of jobs", () => {
     | "eventParts"
     | "processes"
     | "processHeads"
+    | "processesNamed"
     | "writeProcesses";
   let calls: string[];
   /** What comes before a call to the record: it may wait, or reject. */
@@ -5179,6 +5183,7 @@ describe("AgentMemory memories of jobs", () => {
       "eventParts",
       "processes",
       "processHeads",
+      "processesNamed",
       "writeProcesses",
     ]);
     // One for each open record, as the store itself gives: a new one would be opened again.
@@ -5692,7 +5697,17 @@ describe("AgentMemory memories of jobs", () => {
         expected: state ?? "",
       });
       expect(written).toBe(true);
-      await jobs.turnHead("chief", HEAD);
+      // The message names them all, and the head is no slower for it.
+      const asking = { ...HEAD, message: "faça o trabalho desta semana" };
+      expect((await jobs.turnHead("chief", asking))?.job?.match(/ Open -\d+\.$/gm)).toHaveLength(2);
+      const named: number[] = [];
+      for (let run = 0; run < 9; run += 1) {
+        const from = performance.now();
+        await jobs.turnHead("chief", asking);
+        named.push(performance.now() - from);
+      }
+      named.sort((left, right) => left - right);
+      expect(named[4]).toBeLessThan(TURN_HEAD_TIMEOUT_MS / 4);
       const times: number[] = [];
       for (let run = 0; run < 9; run += 1) {
         const from = performance.now();
@@ -5707,6 +5722,7 @@ describe("AgentMemory memories of jobs", () => {
       times.sort((left, right) => left - right);
       if (process.env.OPENBOT_SHOW_READ_TIMES) {
         console.info(`head with 2,000 jobs: ${times.map((time) => time.toFixed(1)).join(" ")} ms`);
+        console.info(`and all named: ${named.map((time) => time.toFixed(1)).join(" ")} ms`);
       }
       // Far under the second a turn waits, on a busy machine too.
       expect(times[4]).toBeLessThan(TURN_HEAD_TIMEOUT_MS / 4);
@@ -5730,6 +5746,159 @@ describe("AgentMemory memories of jobs", () => {
         noticeTo: null,
         known: { session: "thread-1", ids: [1], at: clock, last: 1 },
       });
+    });
+  });
+
+  describe("the job a message asks for again, in the head of a turn", () => {
+    const LINE = '- not grouped yet: "Monte o relatório de vendas": done on 2026-12-19. Open -1.';
+    const ASKING: TurnHeadRequest = { ...HEAD, message: "gera o relatório de vendas" };
+    const lines = (block?: string | null) => block?.match(/^- .*$/gm) ?? [];
+    /** The job she asks for again, done long enough ago. */
+    const taught = async () => {
+      turn("d-1", "Monte o relatório de vendas");
+      await jobs.buildJobs("chief");
+      clock += 11 * MINUTE;
+      calls.length = 0;
+    };
+    /** The head of a turn that is sent and received. */
+    const given = async (id: string, request: TurnHeadRequest) => {
+      const head = await jobs.turnHead("chief", request);
+      jobs.headSent("chief", id, head?.receipt ?? null);
+      jobs.headSettled("chief", id, `turn-${id}`, "completed");
+      await jobs.settled();
+      return head;
+    };
+
+    it("is told each time, with the whole list, with its news and with no notebook at all", async () => {
+      // This session was told of its notes, and of no job, before.
+      await given("d-0", HEAD);
+      await taught();
+      const news = await given("d-2", ASKING);
+      expect(news?.notebook).toMatch(/^\[Bastion notebook changes\]/);
+      expect(lines(news?.job)).toEqual([LINE]);
+      const none = await given("d-3", ASKING);
+      expect(none).toMatchObject({
+        notice: null,
+        notebook: null,
+        commitments: null,
+        receipt: null,
+      });
+      expect(none?.job).toBe(news?.job);
+      const full = await given("d-4", { ...ASKING, session: "thread-2" });
+      expect(full?.notebook).toMatch(/^\[Bastion notebook\]/);
+      expect(full?.job).toBe(news?.job);
+      // Nothing that is kept says that it was told, and the jobs are read once for each head.
+      expect(JSON.stringify([news?.receipt, full?.receipt])).not.toContain("Bastion job");
+      expect(count("processHeads")).toBe(3);
+      expect(logged()).toEqual([]);
+    });
+
+    it("changes nothing else of the head", async () => {
+      await taught();
+      const { job, ...rest } = (await jobs.turnHead("chief", ASKING)) ?? {};
+      const { job: without, ...plain } = (await jobs.turnHead("chief", HEAD)) ?? {};
+      expect(lines(job)).toEqual([LINE]);
+      expect(without).toBeNull();
+      expect(rest).toEqual(plain);
+    });
+
+    it("is none for a message that names no job, right after the job, for a probe or in the middle of a turn", async () => {
+      await taught();
+      const of = async (more: Partial<TurnHeadRequest>) =>
+        (await jobs.turnHead("chief", { ...ASKING, ...more }))?.job ?? null;
+      expect(await of({ message: "o relatório ficou ótimo" })).toBeNull();
+      expect(await of({ message: "obrigada" })).toBeNull();
+      expect(await of({ message: "" })).toBeNull();
+      calls.length = 0;
+      expect(await of({ message: undefined })).toBeNull();
+      expect(await of({ probe: true })).toBeNull();
+      expect(await of({ midTurn: { turnId: "turn-d-2", compactionId: null } })).toBeNull();
+      expect(count("processesNamed")).toBe(0);
+      expect(await of({})).not.toBeNull();
+      clock -= 2 * MINUTE;
+      expect(await of({})).toBeNull();
+    });
+
+    it("says how to get the tool on Claude and through the bridge", async () => {
+      await taught();
+      const last = async (more: Partial<TurnHeadRequest> = {}) =>
+        (await jobs.turnHead("chief", { ...ASKING, ...more }))?.job?.split("\n").at(-2);
+      expect(await last()).toMatch(/ignore this block\.$/);
+      expect(await last({ bridged: { notebook: true, memory: true } })).toMatch(
+        /ignore this block\. In this session the memory tools are named mcp__bastion_memory__search, .* find them in ALL_TOOLS\.$/,
+      );
+      providers.set("chief", "claude");
+      expect(await last()).toMatch(
+        /ignore this block\. If that tool is not loaded, load it first with ToolSearch: select:mcp__bastion_memory__open\.$/,
+      );
+    });
+
+    it("is there when the notes cannot be read: it needs only the jobs", async () => {
+      await taught();
+      const registro = await store.registro("chief");
+      vi.spyOn(registro, "notes").mockRejectedValue(new MemoryUnavailableError("io"));
+      const head = await jobs.turnHead("chief", ASKING);
+      expect(head?.notebook).toBeNull();
+      expect(lines(head?.job)).toEqual([LINE]);
+      expect(logged()).toEqual(["Notebook not read (io)."]);
+    });
+
+    it("is not looked for with the memories of jobs off", async () => {
+      await taught();
+      const named = vi.spyOn(await store.registro("chief"), "processesNamed");
+      for (const options of [{ notebook: true }, { notebook: false, processes: true }]) {
+        const off = memoryOver(store, { ...options, now: () => clock });
+        expect((await off.turnHead("chief", ASKING))?.job ?? null).toBeNull();
+      }
+      expect(named).not.toHaveBeenCalled();
+    });
+
+    it("alone is left out when it cannot be told; the log says it once for each episode", async () => {
+      await taught();
+      const whole = await jobs.turnHead("chief", ASKING);
+      let failing = true;
+      before = (method) => {
+        if (method === "processesNamed" && failing) throw new Error("relatório sigiloso");
+      };
+      expect(await jobs.turnHead("chief", ASKING)).toEqual({ ...whole, job: null });
+      await jobs.turnHead("chief", ASKING);
+      expect(logged()).toHaveLength(1);
+      expect(logged()[0]).toMatch(/^A message was not compared with the jobs \(\w+\)\.$/);
+      expect(warned).toEqual([]);
+      failing = false;
+      expect(await jobs.turnHead("chief", ASKING)).toEqual(whole);
+      failing = true;
+      await jobs.turnHead("chief", ASKING);
+      expect(logged()).toHaveLength(2);
+      expect(logged().join()).not.toContain("sigiloso");
+    });
+
+    it("is left out with the list when the jobs cannot be read", async () => {
+      await taught();
+      before = (method) => {
+        if (method === "processHeads") throw new MemoryUnavailableError("corrupt");
+      };
+      expect((await jobs.turnHead("chief", ASKING))?.job ?? null).toBeNull();
+      expect(count("processesNamed")).toBe(0);
+      expect(logged()).toEqual(["Jobs not read for a turn (corrupt)."]);
+    });
+
+    it("does not hold a head that has the rest, and joins none that left", async () => {
+      await taught();
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      before = (method) => (method === "processesNamed" ? held : undefined);
+      const from = performance.now();
+      const head = await jobs.turnHead("chief", ASKING);
+      expect(performance.now() - from).toBeLessThan(TURN_HEAD_TIMEOUT_MS + 400);
+      expect(head?.notebook).toContain("Open -1.");
+      expect(head?.receipt?.known).toHaveProperty("jobs");
+      release();
+      await jobs.settled();
+      expect(head?.job).toBeNull();
+      expect(logged()).toEqual([]);
     });
   });
 });

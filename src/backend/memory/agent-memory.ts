@@ -94,7 +94,7 @@ import {
   firstProcessState,
   type ProcessBuildRegistro,
 } from "./process-builder";
-import { jobsIndex } from "./process-index";
+import { jobBlock, jobsIndex } from "./process-index";
 import {
   failedLabels,
   type LabelReading,
@@ -292,6 +292,7 @@ export type AgentMemoryRegistro = Pick<
   | "processes"
   | "writeProcesses"
   | "searchProcesses"
+  | "processesNamed"
   | "processProblem"
   | "changeLabels"
 >;
@@ -432,6 +433,11 @@ export interface TurnHeadRequest {
   session: string | null;
   /** Which of Bastion's tools that session has through the bridge; absent when it has none so. */
   bridged?: BridgedTools | null;
+  /**
+   * The message the turn carries, as it was sent: without the transcript of a provider switch or
+   * anything else that Bastion puts around it. A job that it names is told of right before it.
+   */
+  message?: string;
   /** For a turn that is thrown away: nothing is recorded, and there is nothing to settle. */
   probe?: boolean;
   /**
@@ -1050,6 +1056,8 @@ export class AgentMemory {
   readonly #jobsUnmade = new Set<string>();
   /** The agents whose jobs could not be read for their latest turn: the log says it once. */
   readonly #jobsUnread = new Set<string>();
+  /** The agents whose latest message could not be compared with their jobs: the log says it once. */
+  readonly #jobsUnmatched = new Set<string>();
   /** The plan updates of each agent's latest turn that had any. */
   readonly #plans = new Map<string, { turnId: string; updates: number }>();
   /** The records are being closed: an import or a sweep under way stops and runs again later. */
@@ -1471,7 +1479,13 @@ export class AgentMemory {
   async turnHead(botId: string, request: TurnHeadRequest): Promise<TurnHead | null> {
     if (!request.probe && !request.midTurn) this.turnComing(botId);
     let late = false;
-    const head: TurnHead = { notice: null, notebook: null, commitments: null, receipt: null };
+    const head: TurnHead = {
+      notice: null,
+      notebook: null,
+      commitments: null,
+      job: null,
+      receipt: null,
+    };
     const read = new Promise<boolean>((resolve) => {
       this.#later(botId, async (id, lane) => {
         if (late) return;
@@ -1687,6 +1701,7 @@ export class AgentMemory {
       this.#underWay.delete(botId);
       this.#jobsUnmade.delete(botId);
       this.#jobsUnread.delete(botId);
+      this.#jobsUnmatched.delete(botId);
       const builds = this.#jobBuilds.get(botId);
       if (builds) builds.cancelled = true;
       this.#jobBuilds.delete(botId);
@@ -2264,8 +2279,8 @@ export class AgentMemory {
   /**
    * Puts the blocks of the agent's next turn in `head`, from its record as it is now, each part as
    * soon as it is ready: the notes first, which are read at once, then the notice, which looks back
-   * in the conversation, and last the list of jobs, which joins the notes. `stop`: the turn left
-   * already, and nothing more is needed.
+   * in the conversation, then the list of jobs, which joins the notes, and last the job that the
+   * message asks for again. `stop`: the turn left already, and nothing more is needed.
    */
   async #composeHead(
     registro: AgentMemoryRegistro,
@@ -2389,18 +2404,46 @@ export class AgentMemory {
     }
     if (stop()) return;
     if (whole) this.#headsUnread.delete(botId);
-    if (!addJobs) return;
+    // It is said of "the message below": in the middle of a turn, and for a probe, there is none.
+    const message = this.#processes && !midTurn && !request.probe ? request.message : undefined;
+    if (!addJobs && !message) return;
+    let heads: ProcessHead[];
     try {
-      // Last, for a turn goes without the list sooner than without the rest.
-      const heads = await registro.processHeads();
+      // Late, for a turn goes without the list sooner than without the rest.
+      heads = await registro.processHeads();
       if (stop()) return;
-      addJobs(heads);
-      settles(settled);
+      if (addJobs) {
+        addJobs(heads);
+        settles(settled);
+      }
       if (!midTurn) this.#jobsUnread.delete(botId);
     } catch (error) {
       if (isClosed(error)) throw error;
       if (!midTurn) this.#jobsNotListed(botId, error);
+      return;
     }
+    if (!message) return;
+    try {
+      const named = await registro.processesNamed(message);
+      if (stop()) return;
+      head.job = jobBlock(heads, named, {
+        now: this.#now(),
+        zone: this.#timeZone,
+        claude: this.#providerOf(botId) === "claude",
+        bridged: request.bridged,
+      });
+      this.#jobsUnmatched.delete(botId);
+    } catch (error) {
+      if (isClosed(error)) throw error;
+      this.#jobNotNamed(botId, error);
+    }
+  }
+
+  /** Only the job of the message is left out, and only the log says it. */
+  #jobNotNamed(botId: string, error: unknown): void {
+    if (this.#jobsUnmatched.has(botId)) return;
+    this.#jobsUnmatched.add(botId);
+    console.warn(`A message was not compared with the jobs (${failureCode(error)}).`);
   }
 
   /** The list of jobs alone cannot be read: as with the notebook, only the log says it. */

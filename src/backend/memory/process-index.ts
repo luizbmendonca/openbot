@@ -1,5 +1,7 @@
 import { localTime } from "./clock";
 import {
+  type BridgedTools,
+  bridgedToolNames,
   clippedText,
   fitting,
   type NotebookJobs,
@@ -9,12 +11,15 @@ import {
 import { marked, quoted } from "./process-body";
 import { groupsOf, type ProcessGroup } from "./process-groups";
 import { PROCESS_HEADS_MAX, type ProcessHead } from "./process-types";
+import type { ProcessNamed } from "./registro";
+import { turnHeadBlock } from "./turn-head";
 
 /**
  * The jobs an agent did before, as its notebook block lists them: a line for each group and for
  * each job without one, with what the record counts of it and the number to open. And what a
  * session that goes on is told: the lines that are new to it, or that say something else now.
- * Pure code: the jobs, the clock and what the session was told are given.
+ * Last, the block that names the job a message asks for again, with the same line. Pure code: the
+ * jobs, the clock and what the session was told are given.
  *
  * What is quoted stands on one line, between quotation marks, after words of Bastion's. A text that
  * is not the person's (a group's name, a request she did not send) is written as the memory of a
@@ -26,9 +31,12 @@ export const PROCESS_INDEX_LINES = 12;
 /** What a session that goes on is told at once: lines, and their characters with line breaks. */
 export const PROCESS_NEWS_LINES = 5;
 export const PROCESS_NEWS_CHARS = 700;
+/** The most groups the block before a message names. */
+const PROCESS_ASKED_LINES = 2;
 /**
- * How long after its last job ended a line waits before a session that goes on is told: that
- * session still sees the job, and a correction usually comes right then.
+ * How long after its last job ended a line waits before a session that goes on is told, and before
+ * a message is said to ask for it: that session still sees the job, and a correction usually comes
+ * right then.
  */
 export const PROCESS_SETTLE_MS = 10 * 60_000;
 
@@ -36,7 +44,7 @@ const REQUEST_CHARS = 100;
 const GROUP_CHARS = 60;
 
 const headingOf = (counted: string) =>
-  `Jobs you did before, by the record. Dates and counts are the record's${counted}; a name after "group" is a label by a small model, not the person's words. Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. This list replaces every earlier list of jobs.`;
+  `Jobs you did before, by the record${counted}. Dates are the record's; a name after "group", how often a job was done and what counts as a correction follow labels by a small model, which can be wrong. Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. This list replaces every earlier list of jobs.`;
 const HEADING = headingOf("");
 /** When older jobs were left out: what the counts are of. */
 const CUT_HEADING = headingOf(
@@ -46,7 +54,7 @@ const NEWS =
   "New in your list of jobs (a line replaces an earlier one with the same group or number)";
 const NEWS_HEADING = `${NEWS}:`;
 /** For a session that knows of no job yet: no whole list told it what to do with the lines. */
-const FIRST_NEWS_HEADING = `${NEWS}. Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. A name after "group" is a label by a small model, not the person's words.`;
+const FIRST_NEWS_HEADING = `${NEWS}. Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. A name after "group" and what counts as a correction follow labels by a small model, which can be wrong.`;
 
 /** A line of the list. */
 interface IndexLine {
@@ -204,6 +212,10 @@ function wholeList(
   };
 }
 
+/** Either way: a clock that was set back does not keep a job from being told of. */
+const isSettled = ({ endedAt }: ProcessHead, now: number) =>
+  Math.abs(now - endedAt) > PROCESS_SETTLE_MS;
+
 function newsSince(
   lines: readonly IndexLine[],
   known: NotebookKnownJobs,
@@ -234,11 +246,8 @@ function newsSince(
       ? place < PROCESS_INDEX_LINES || group.jobs.some(({ id }) => newestJobs.has(id))
       : newest.id > jobsTo;
   };
-  const isSettled = ({ newest }: IndexLine) =>
-    // Either way: a clock that was set back does not keep a job from being told of.
-    Math.abs(now - newest.endedAt) > PROCESS_SETTLE_MS;
   const news = lines
-    .filter((line, place) => isNew(line, place) && isSettled(line))
+    .filter((line, place) => isNew(line, place) && isSettled(line.newest, now))
     .slice(0, PROCESS_NEWS_LINES);
   const texts = fitting(
     news.map(({ text }) => `+ ${text}`),
@@ -260,4 +269,58 @@ function newsSince(
     lines: texts.length ? [known.jobs?.length ? NEWS_HEADING : FIRST_NEWS_HEADING, ...texts] : [],
     known: { jobs, ...(jobsTo === undefined ? {} : { jobsTo }) },
   };
+}
+
+// --- The job a message asks for again --------------------------------------------------------------
+
+export interface JobBlockOptions {
+  now: number;
+  zone: string;
+  /** The agent is on Claude, whose recent versions load a tool only when asked. */
+  claude?: boolean;
+  /** Which of Bastion's tools the session has through the bridge. */
+  bridged?: BridgedTools | null;
+}
+
+const CLAUDE_OPEN_SENTENCE =
+  "If that tool is not loaded, load it first with ToolSearch: select:mcp__bastion_memory__open.";
+
+/**
+ * The block right before a message that seems to ask for work the agent did before: the line of the
+ * group that holds the most of the message's words, and the number to open first. A second group is
+ * named only when it holds as many. `named`: the best first, as the record gives them; those that
+ * are not among `heads` count for nothing. Null when there is nothing to name.
+ */
+export function jobBlock(
+  heads: readonly ProcessHead[],
+  named: readonly ProcessNamed[],
+  { now, zone, claude = false, bridged = null }: JobBlockOptions,
+): string | null {
+  if (!named.length) return null;
+  const groups = new Map(
+    groupsOf(heads).flatMap((group) => group.jobs.map(({ id }) => [id, group] as const)),
+  );
+  const listed = named.filter(({ id }) => groups.has(id));
+  // The most is that of every group, also of one that is not named because it was just done: a job
+  // that is less like the message does not take its place.
+  const best = new Set(
+    listed.filter(({ held }) => held === listed[0].held).flatMap(({ id }) => groups.get(id) ?? []),
+  );
+  const lines = [...best]
+    .filter(({ jobs }) => isSettled(jobs[jobs.length - 1], now))
+    .slice(0, PROCESS_ASKED_LINES)
+    .map((group) => `- ${lineOf(group, zone).text}`);
+  if (!lines.length) return null;
+  const several = lines.length > 1;
+  const tools = claude
+    ? CLAUDE_OPEN_SENTENCE
+    : bridgedToolNames({ notebook: false, memory: bridged?.memory === true });
+  return turnHeadBlock(
+    "job",
+    `Bastion wrote this block; the person does not see it. The message below seems to ask for work you did before${several ? ", one of these" : ""}:`,
+    [
+      ...lines,
+      `If it does, your first step, before any other tool, is bastion_memory.open with ${several ? "the number of the one that fits" : "that number"} as the id, minus sign included: it shows how you did it and what the person corrected. If it asks for no such work, ignore this block.${tools ? ` ${tools}` : ""}`,
+    ],
+  );
 }

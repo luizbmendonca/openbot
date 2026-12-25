@@ -690,7 +690,7 @@ describe("the jobs the agent did before", () => {
     const block = fullNotebookBlock({ ...(await view()), jobs: jobs(1) });
     expect(written(block).split("\n").slice(2)).toEqual([
       '- n1 decision, since 2026-12-24: o teto do projeto é R$ 35 mil. Source: person, 2026-12-24 14:20, #1: "o teto do projeto é R$ 35 mil"',
-      "Jobs you did before, by the record. Dates and counts are the record's; a name after \"group\" is a label by a small model, not the person's words. Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. This list replaces every earlier list of jobs.",
+      'Jobs you did before, by the record. Dates are the record\'s; a name after "group", how often a job was done and what counts as a correction follow labels by a small model, which can be wrong. Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. This list replaces every earlier list of jobs.',
       LINE,
       GUIDANCE,
       "[end of Bastion notebook]",
@@ -805,7 +805,7 @@ describe("the jobs the agent did before", () => {
     expect((await turn(first.known, jobs(0))).notebook).toBeNull();
     // To a session that knows of no job yet.
     const heading =
-      'New in your list of jobs (a line replaces an earlier one with the same group or number). Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. A name after "group" is a label by a small model, not the person\'s words.';
+      'New in your list of jobs (a line replaces an earlier one with the same group or number). Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. A name after "group" and what counts as a correction follow labels by a small model, which can be wrong.';
     const line = `+${LINE.slice(1)}`;
     const alone = await turn(first.known, jobs(1));
     expect(written(alone.notebook).split("\n")).toEqual([

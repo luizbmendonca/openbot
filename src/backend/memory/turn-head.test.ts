@@ -19,12 +19,23 @@ const block = (name: (typeof names)[number]) => turnHeadBlock(name, `The ${name}
 const notice = block("resume notice");
 const notebook = block("notebook");
 const commitments = block("commitments");
+const job = block("job");
 
 describe("composeTurnHead", () => {
   it("puts the clock line, the notice, the notebook and the commitments before the text", () => {
     expect(composeTurnHead("Hi", NOW, ZONE, { commitments, notebook, notice })).toBe(
       [CLOCK, notice, notebook, commitments, "Hi"].join("\n\n"),
     );
+  });
+
+  it("puts the job the message asks for last, right before the text", () => {
+    expect(composeTurnHead("Hi", NOW, ZONE, { job, commitments, notebook, notice })).toBe(
+      [CLOCK, notice, notebook, commitments, job, "Hi"].join("\n\n"),
+    );
+    const alone = composeTurnHead("Hi", NOW, ZONE, { job });
+    expect(alone).toBe([CLOCK, job, "Hi"].join("\n\n"));
+    expect(stripTurnHead(alone)).toBe("Hi");
+    expect(composeTurnHead("/compact", NOW, ZONE, { job })).toBe("/compact");
   });
 
   it("puts only what there is", () => {
@@ -57,6 +68,11 @@ describe("composeMidTurnHead", () => {
     ).toBeNull();
   });
 
+  it("has no job: it stands before no message that could ask for one", () => {
+    expect(composeMidTurnHead(NOW, ZONE, { job, notebook })).toBe([CLOCK, notebook].join("\n\n"));
+    expect(composeMidTurnHead(NOW, ZONE, { job })).toBeNull();
+  });
+
   it("is taken off whole, wherever a message is read back", () => {
     const text = composeMidTurnHead(NOW, ZONE, { notice, notebook, commitments });
     expect(stripTurnHead(text as string)).toBe("");
@@ -83,7 +99,7 @@ describe("stripTurnHead", () => {
     expect(stripTurnHead(text.replace(/\n/g, "\r\n"))).toBe("The message\r\n\r\nwith more");
   });
 
-  it("removes all four, and gives back nothing when there is no message", () => {
+  it("removes all five, and gives back nothing when there is no message", () => {
     const head = [CLOCK, ...names.map(block)].join("\n\n");
     expect(stripTurnHead(`${head}\n\nHi`)).toBe("Hi");
     expect(stripTurnHead(`${head}\n\n`)).toBe("");

@@ -89,6 +89,7 @@ it("a block counts when its message was sent, and once when that had to be sent 
       notice,
       notebook: null,
       commitments: null,
+      job: null,
     });
 
   watch.begin();

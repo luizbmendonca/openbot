@@ -1978,6 +1978,201 @@ describe("searching jobs", () => {
   });
 });
 
+describe("the jobs a message names", () => {
+  const REPORT = "Monte o relatório semanal de vendas da loja";
+
+  /** Writes a job for each of these and gives their numbers. */
+  async function did(registro: Registro, ...told: (string | Told)[]): Promise<number[]> {
+    const jobs: ProcessBuilt[] = [];
+    for (const one of told) {
+      jobs.push(await recorded(registro, typeof one === "string" ? { request: one } : one));
+    }
+    await build(registro, ...jobs);
+    return jobs.map(({ id }) => id);
+  }
+  const named = async (registro: Registro, message: string) =>
+    (await registro.processesNamed(message)).map(({ id }) => id);
+
+  it("are those whose request holds more than half of its words for the work", async () => {
+    const registro = await opened();
+    const [report] = await did(
+      registro,
+      { request: REPORT, after: "perfeito, obrigada" },
+      "Escreva a ata da reunião",
+    );
+    for (const message of [
+      "faça o relatório desta semana",
+      "gera o relatório de vendas",
+      "GERA O RELATORIO DE VENDAS!",
+      "relatórios",
+      "me manda os relatórios das vendas",
+    ]) {
+      expect(await named(registro, message), message).toEqual([report]);
+    }
+    for (const message of [
+      "o relatório ficou ótimo",
+      "obrigada",
+      "perfeito, obrigada",
+      "manda o relatório",
+      "agora o mesmo relatório para outro público, que não pode ver valores",
+    ]) {
+      expect(await named(registro, message), message).toEqual([]);
+    }
+  });
+
+  it("are never found by what she said around a job, nor by its steps or its answer", async () => {
+    const registro = await opened();
+    const [id] = await did(registro, {
+      request: "Monte o relatório",
+      before: "use a planilha azul",
+      after: "faltou a variação",
+      step: '{"text":"estoque"}',
+      answer: "Salvei o arquivo.",
+    });
+    for (const word of ["planilha", "variação", "estoque", "arquivo", "scenario.save_report"]) {
+      // A search over the jobs does find it so.
+      expect(await found(registro, word), word).toEqual([id]);
+      expect(await named(registro, word), word).toEqual([]);
+    }
+    // With a word of the request they count for nothing either: one of two.
+    expect(await named(registro, "relatório com variação")).toEqual([]);
+  });
+
+  it("are found by the title, the group and the keywords of the label too", async () => {
+    const registro = await opened();
+    const [labelledJob, plain] = await did(registro, "Rode aquilo", "Monte a DRE");
+    await label(
+      registro,
+      labelledJob,
+      labelled({
+        title: "Fechamento mensal",
+        family: "contas do prédio",
+        keywords: ["condomínio"],
+      }),
+    );
+    for (const message of ["o fechamento", "contas", "CONDOMINIO", "fechamento do condomínio"]) {
+      expect(await named(registro, message), message).toEqual([labelledJob]);
+    }
+    expect(await named(registro, "a DRE de novembro")).toEqual([plain]);
+  });
+
+  it("read the request as a head keeps it: its first 200 characters", async () => {
+    const registro = await opened();
+    const [id] = await did(registro, `Monte a planilha ${"de novo ".repeat(25)} com orçamento`);
+    expect(await found(registro, "orçamento")).toEqual([id]);
+    expect(await named(registro, "orçamento")).toEqual([]);
+    expect(await named(registro, "planilha")).toEqual([id]);
+  });
+
+  it("come with the most words first, then the newest, each with how many it holds", async () => {
+    const registro = await opened();
+    const [two, three, last] = await did(
+      registro,
+      "Relatório de vendas",
+      "Relatório de vendas da loja",
+      "Vendas: relatório",
+    );
+    expect(await registro.processesNamed("relatórios: vendas, loja")).toEqual([
+      { id: three, held: 3 },
+      { id: last, held: 2 },
+      { id: two, held: 2 },
+    ]);
+    // Two forms of one word are one word.
+    expect(await registro.processesNamed("relatório e relatórios")).toEqual([
+      { id: last, held: 1 },
+      { id: three, held: 1 },
+      { id: two, held: 1 },
+    ]);
+  });
+
+  it("are told by the first 16 words for the work", async () => {
+    const registro = await opened();
+    const words = Array.from("bcdfgjlmnprstvxzk", (letter) => `${letter}urgo`);
+    const [nine, late] = await did(
+      registro,
+      words.slice(0, 9).join(" "),
+      [...words.slice(0, 8), words[16]].join(" "),
+    );
+    // Of sixteen, nine are more than half; the seventeenth is not looked at.
+    expect(await named(registro, words.join(" "))).toEqual([nine]);
+    expect(await named(registro, words.slice(1).join(" "))).toEqual([]);
+    expect(await named(registro, [words[16], ...words.slice(0, 8)].join(" "))).toEqual([
+      late,
+      nine,
+    ]);
+  });
+
+  it("are none for a message without such a word, and in a record without a job", async () => {
+    const registro = await opened();
+    expect(await registro.processesNamed(REPORT)).toEqual([]);
+    await did(registro, REPORT);
+    for (const message of [
+      "",
+      "  \n",
+      "?!",
+      "faça isso para mim",
+      "hoje de novo",
+      "e o de 2027?",
+    ]) {
+      expect(await registro.processesNamed(message), message).toEqual([]);
+    }
+  });
+
+  it("cannot be told without the tables", async () => {
+    const registro = await opened();
+    direct((db) => db.exec("DROP TABLE processes"));
+    await expect(registro.processesNamed(REPORT)).rejects.toBeInstanceOf(ProcessesUnavailableError);
+  });
+
+  it("read a word as the index does", async () => {
+    const registro = await opened();
+    // The request, and what is looked for in it: a word, a beginning, a phrase, with accents,
+    // case, marks and signs of every kind between the words.
+    const texts = [
+      "Relatório SEMANAL de vendas/loja (Centro)",
+      "relato\u0301rio de a\u00e7\u00f5es; ORÇAMENTO_2027",
+      "e-mail p/ o cliente: follow-up do João",
+      "Straße, Ægir, Łódź, İstanbul, ñandú, œuvre, smørrebrød",
+      "отчёт по продажам, Ёлка и йод",
+      "ΑΝΑΦΟΡΑ πωλήσεων έτους",
+      "रिपोर्ट बनाओ और भेजो",
+      "売上 報告書 を作成 가나다 보고서",
+      "דוח מכירות תקציב",
+      "linha\\nnova do C:\\\\temp\\\\contratos",
+      "x\u00b2 caf\u00e9\u2019s l'été d\u2019água 3D ①②",
+    ];
+    const ids = await did(registro, ...texts);
+    const words = texts
+      .flatMap((text) => {
+        const parts = text.split(/\s+/);
+        return parts.flatMap((part, place) => [
+          part,
+          part.toUpperCase(),
+          part.toLowerCase(),
+          part.normalize("NFD"),
+          part.normalize("NFD").replace(/\p{M}/gu, ""),
+          `${part.slice(0, 4)}*`,
+          `"${part} ${parts[place + 1] ?? ""}"`,
+        ]);
+      })
+      // A term with a digit is one of time: it names no job.
+      .filter((word) => !/\p{N}/u.test(word));
+    // Nothing was said around these jobs and none has a label: a search over them reads the same
+    // texts, by the index.
+    const inOrder = (jobs: number[]) => jobs.sort((left, right) => left - right).join();
+    const differ: string[] = [];
+    let held = 0;
+    for (const word of new Set(words)) {
+      const byIndex = await found(registro, word);
+      if (byIndex.length) held += 1;
+      if (inOrder(await named(registro, word)) !== inOrder(byIndex)) differ.push(word);
+    }
+    expect(ids).toHaveLength(texts.length);
+    expect(held).toBeGreaterThan(150);
+    expect(differ).toEqual([]);
+  });
+});
+
 describe("reading jobs", () => {
   it("returns parts of entries and whole jobs in the order asked for, within their limits", async () => {
     const registro = await opened();
@@ -2171,6 +2366,19 @@ describe("reading jobs", () => {
       await timed("search, the owner's example", () =>
         open.searchProcesses({ query: "faça o relatório desta semana" }),
       );
+      expect(
+        await timed("jobs named, every job", () =>
+          open.processesNamed("faça o relatório desta semana"),
+        ),
+      ).toHaveLength(PROCESS_HEADS_MAX);
+      await timed("jobs named, 16 terms in every job", () =>
+        open.processesNamed(
+          "monte relatório número loja semanal vendas faturamento lojas nada coisa planilha azul verde preto branco cinza",
+        ),
+      );
+      expect(
+        await timed("jobs named, none", () => open.processesNamed("obrigada, ficou ótimo")),
+      ).toEqual([]);
       await writing(open, "writeProcesses (1 of 10 entries)", [rows[1]]);
       await writing(open, "writeProcesses (10)", rows.slice(0, 10));
       await timed("changeLabels (5)", () =>
@@ -2207,6 +2415,7 @@ describe("reading jobs", () => {
     // The best round: the others also hold what else the machine was doing.
     expect(Math.min(...times["processHeads (2,000)"])).toBeLessThan(100);
     expect(Math.min(...times["search, every job"])).toBeLessThan(100);
+    expect(Math.min(...times["jobs named, every job"])).toBeLessThan(100);
     expect(Math.min(...times["writeProcesses (10)"])).toBeLessThan(100);
   }, 120_000);
 });

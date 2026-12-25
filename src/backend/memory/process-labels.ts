@@ -100,7 +100,7 @@ export const MEMORY_LABEL_SYSTEM = [
   "Use a name from <groups>, exactly as written, when the job is of the same kind, also when it was for other people, another period or other data. Make a new group only when none fits. A group name has no date, number or name of a period in it.",
   'The verdict tells what the person said about the result, only from the lines "person after" and "person later". A "person later" line was said after another job had begun: it counts only when it clearly speaks of this job.',
   '"accepted": the person said it was right or thanked for it. "corrected": the person said something was missing or wrong, or asked for a change in it, even if the person accepted it afterwards. "refused": the person rejected it. "no_answer": the person said nothing about it, or talked of something else.',
-  "For accepted, corrected and refused, quote the person's words, copied character by character, with the number of the line, up to 3 quotations. Never quote anyone else.",
+  "For accepted, corrected and refused, quote the person's words, copied character by character, with the number of the line, up to 3 quotations. Never quote anyone else. For corrected and refused, quote only the words that say what was missing, wrong or rejected, never thanks or approval.",
   "Write in the language of the request. Never repeat passwords, keys, tokens or other secrets.",
 ].join("\n");
 

@@ -675,6 +675,10 @@ const PROCESS_LABEL_SOURCE_ROWS =
   "SELECT process_id, event_id, quote FROM process_label_sources " +
   `WHERE process_id IN ${GIVEN_IDS} ORDER BY process_id, event_id`;
 const PROCESS_TRIES_ROWS = `SELECT process_id, count, at, code FROM process_tries WHERE process_id IN ${GIVEN_IDS}`;
+/** The texts by which a message names a job. */
+const PROCESS_NAMES =
+  "SELECT p.id, p.request, l.title, l.family, l.keywords FROM processes p " +
+  `LEFT JOIN process_labels l ON l.process_id = p.id WHERE p.id IN ${GIVEN_IDS}`;
 const PROCESS_BODY = "SELECT body FROM processes WHERE id = ?";
 const PROCESS_SOURCE_ROWS =
   "SELECT event_id, role FROM process_sources WHERE process_id = ? ORDER BY event_id";
@@ -1247,6 +1251,13 @@ export interface ProcessSearchResult {
   terms: string[];
 }
 
+/** A job that a message names. */
+export interface ProcessNamed {
+  id: number;
+  /** How many of the message's different terms that name a work its request or its label holds. */
+  held: number;
+}
+
 export interface MemorySummary {
   /** Events a memory tool can show (traces are not counted). */
   entries: number;
@@ -1368,6 +1379,13 @@ export interface Registro {
    * then those with more of its other words of time, then of its common words.
    */
   searchProcesses(query: ProcessSearchQuery): Promise<ProcessSearchResult>;
+  /**
+   * The jobs that a message names, so that the agent can be told, right before it, of work it did
+   * before: those whose request (as a head gives it) or label holds more than half of the message's
+   * terms that name a work, read as `searchProcesses` reads a query. Never by what she said after a
+   * job nor by its steps: "obrigada" names none. The most terms first, then the newest.
+   */
+  processesNamed(message: string): Promise<ProcessNamed[]>;
   /**
    * Writes the jobs of a build pass and its state in one transaction. False, with nothing written,
    * when the state is no longer the expected one. Never touches a label, its sources or its tries.
@@ -2098,11 +2116,10 @@ function shareWord(left: SearchTerm, right: SearchTerm): boolean {
 }
 
 /**
- * The different terms, each as the expression that finds its forms. Terms that one word of a job
- * would hold are one: two forms of a word, or two of which one begins like the other ("semanal
- * semanais", "venda vendas").
+ * The different terms, each by its forms. Terms that one word of a job would hold are one: two forms
+ * of a word, or two of which one begins like the other ("semanal semanais", "venda vendas").
  */
-function differentTerms(forms: readonly SearchTerm[][]): string[] {
+function differentForms(forms: readonly SearchTerm[][]): SearchTerm[][] {
   let different: SearchTerm[][] = [];
   for (const term of forms) {
     const isSame = (other: SearchTerm[]) =>
@@ -2112,7 +2129,37 @@ function differentTerms(forms: readonly SearchTerm[][]): string[] {
       [...different.filter(isSame).flat(), ...term],
     ];
   }
-  return different.map((term) => matchExpression(term, "OR"));
+  return different;
+}
+
+/** The different terms, each as the expression that finds its forms. */
+function differentTerms(forms: readonly SearchTerm[][]): string[] {
+  return differentForms(forms).map((term) => matchExpression(term, "OR"));
+}
+
+/** The terms of a query as a search over jobs reads them: "month's" is the word "month". */
+function jobTerms(terms: readonly SearchTerm[]): SearchTerm[] {
+  return terms.map((term) => ({ ...term, text: term.text.replace(POSSESSIVE, "") }));
+}
+
+/** Of these terms, those that name a work: the first PROCESS_WORK_TERMS. */
+function workTerms(terms: readonly SearchTerm[]): SearchTerm[] {
+  return terms.filter((term) => kindOf(term) === "work").slice(0, PROCESS_WORK_TERMS);
+}
+
+/**
+ * The words of a text as the index of the jobs reads them, without case or accents, each between
+ * spaces: a word, the beginning of one or a phrase is then looked for as plain text (`soughtIn`).
+ */
+function wordRow(text: string): string {
+  const plain = text.normalize("NFD").replace(ACCENTS, "").toLowerCase();
+  return ` ${plain.split(NOT_IN_A_WORD).filter(Boolean).join(" ")} `;
+}
+
+/** What stands in a `wordRow` that holds this term. */
+function soughtIn({ text, prefix }: SearchTerm): string {
+  const row = wordRow(text);
+  return prefix ? row.trimEnd() : row;
 }
 
 /** How many terms a job holds, by the bits `#termsHeld` gives it. */
@@ -2621,8 +2668,8 @@ class SqliteRegistro implements Registro {
     return this.#run(() => {
       this.#useProcesses();
       const terms = searchTerms(query.query);
-      const read = terms.map((term) => ({ ...term, text: term.text.replace(POSSESSIVE, "") }));
-      const work = read.filter((term) => kindOf(term) === "work").slice(0, PROCESS_WORK_TERMS);
+      const read = jobTerms(terms);
+      const work = workTerms(read);
       const time = read.filter((term) => kindOf(term) === "time").slice(0, PROCESS_TIME_TERMS);
       const limit = bounded(query.limit, PROCESS_SEARCH_LIMIT, 1, PROCESS_SEARCH_LIMIT_MAX);
       const filter: Conditions = { sql: [], params: [] };
@@ -2642,6 +2689,39 @@ class SqliteRegistro implements Registro {
         matched,
         terms: terms.map((term) => `${term.text}${term.prefix ? "*" : ""}`),
       };
+    });
+  }
+
+  processesNamed(message: string): Promise<ProcessNamed[]> {
+    return this.#run(() => {
+      this.#useProcesses();
+      const terms = differentForms(workTerms(jobTerms(searchTerms(message))).map(formsOf));
+      if (!terms.length) return [];
+      const isNamed = (held: number) => held * 2 > terms.length;
+      // The index keeps the request with all that was said around the job, so it only tells which
+      // jobs may be named: the request and the label themselves decide.
+      const told = this.#termsHeld(
+        terms.map((term) => matchExpression(term, "OR")),
+        { sql: [], params: [] },
+        "label said",
+      );
+      const ids = [...told.keys()]
+        .filter((id) => isNamed(heldBy(told, id)))
+        .sort((left, right) => right - left)
+        .slice(0, PROCESS_HEADS_MAX);
+      if (!ids.length) return [];
+      const sought = terms.map((forms) => forms.map(soughtIn));
+      return this.#statement(PROCESS_NAMES)
+        .all(JSON.stringify(ids))
+        .map((row) => {
+          const label = [row.title ?? "", row.family ?? "", ...keywordsOf(row.keywords)];
+          const texts = [indexedBody(String(row.request)), label.join("\n")].map(wordRow);
+          const isHeld = (forms: string[]) =>
+            forms.some((form) => texts.some((text) => text.includes(form)));
+          return { id: Number(row.id), held: sought.filter(isHeld).length };
+        })
+        .filter(({ held }) => isNamed(held))
+        .sort((left, right) => right.held - left.held || right.id - left.id);
     });
   }
 

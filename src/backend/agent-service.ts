@@ -621,6 +621,8 @@ export interface MemoryHeadObservation {
   notice: string | null;
   notebook: string | null;
   commitments: string | null;
+  /** The job that the message asks for again; always null in the middle of a turn. */
+  job: string | null;
 }
 
 /** Test seam: one message between Bastion and a provider. See AgentServiceOptions.observe. */
@@ -4388,7 +4390,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         if (!stillStarting()) return;
         // Read once the session is there: one that was lost has just been told to memory.
-        head = await this.#nextTurnHead(bot.id, delivery.id, threadId, command);
+        head = await this.#nextTurnHead(bot.id, delivery, threadId, command);
         if (!stillStarting()) return;
         const present = this.#store.find(bot.id);
         if (!present || present.threadId === threadId || attempt >= START_ATTEMPTS) break;
@@ -4604,7 +4606,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    */
   async #nextTurnHead(
     botId: string,
-    deliveryId: string,
+    { id: deliveryId, text: message }: Pick<DeliveryContext["delivery"], "id" | "text">,
     threadId: string,
     command: boolean,
   ): Promise<TurnHead | null> {
@@ -4613,7 +4615,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (!this.#turnHeads || command) return null;
     this.#readingHead.add(deliveryId);
     try {
-      return await this.#memory.turnHead(botId, this.#turnHeadRequest(botId, threadId, deliveryId));
+      return await this.#memory.turnHead(botId, {
+        ...this.#turnHeadRequest(botId, threadId, deliveryId),
+        message,
+      });
     } finally {
       this.#readingHead.delete(deliveryId);
     }
@@ -4693,9 +4698,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     midTurn: boolean,
   ): void {
     if (!this.#observeMemory) return;
-    const { notice = null, notebook = null, commitments = null } = head ?? {};
+    const { notice = null, notebook = null, commitments = null, job = null } = head ?? {};
     try {
-      this.#observeMemory({ kind: "head", ...turn, midTurn, notice, notebook, commitments });
+      this.#observeMemory({ kind: "head", ...turn, midTurn, notice, notebook, commitments, job });
     } catch {
       // A test that watches never changes what it watches.
     }

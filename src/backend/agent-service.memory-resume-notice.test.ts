@@ -1079,6 +1079,7 @@ describe.sequential("the resume notice", () => {
         notice: await lastNotice(provider),
         notebook: null,
         commitments: null,
+        job: null,
       },
     ]);
     expect(seen[1]).toHaveProperty("notice", expect.stringContaining(START));
@@ -1112,6 +1113,7 @@ describe.sequential("the resume notice", () => {
         notice: await lastNotice(provider),
         notebook: null,
         commitments: null,
+        job: null,
       },
     ]);
     expect(await lastSent(provider)).toMatch(/What did I say\?$/);

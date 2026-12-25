@@ -19,9 +19,14 @@ import { formatClockLine, stripClockLine, withClockLine } from "./clock";
  *   ...
  *   [end of Bastion commitments]
  *
+ *   [Bastion job] ...
+ *   ...
+ *   [end of Bastion job]
+ *
  *   <the transcript of a provider switch, then the message>
  *
- * The same head, with nothing after it, is what an agent is given in the middle of a turn.
+ * The same head, with nothing after it and without the job, is what an agent is given in the middle
+ * of a turn.
  */
 
 /** The name each block carries in its first and last line. */
@@ -30,6 +35,7 @@ export const TURN_HEAD_BLOCK_NAMES = {
   notebook: "notebook",
   notebookChanges: "notebook changes",
   commitments: "commitments",
+  job: "job",
 } as const;
 export type TurnHeadBlockName = (typeof TURN_HEAD_BLOCK_NAMES)[keyof typeof TURN_HEAD_BLOCK_NAMES];
 
@@ -39,6 +45,8 @@ export interface TurnHeadBlocks {
   /** The whole notebook or its changes, never both. */
   notebook: string | null;
   commitments: string | null;
+  /** The job that the message asks for again. It speaks of "the message below", so it is the last. */
+  job: string | null;
 }
 
 const startOf = (name: TurnHeadBlockName) => `[Bastion ${name}]`;
@@ -78,21 +86,22 @@ export function composeTurnHead(
 
 /**
  * What an agent is given in the middle of a turn, after its provider compacted: the same head with
- * no message after it. Null when there is no block: the time alone is not worth an interruption.
+ * no message after it, and so without the job that a message names. Null when there is no block: the
+ * time alone is not worth an interruption.
  */
 export function composeMidTurnHead(
   instant: number,
   zone: string,
   blocks: Partial<TurnHeadBlocks> | null,
 ): string | null {
-  const present = presentBlocks(blocks);
+  const present = presentBlocks({ ...blocks, job: null });
   return present.length ? [formatClockLine(instant, zone), ...present].join("\n\n") : null;
 }
 
 /** The blocks there are, in their order. */
 function presentBlocks(blocks: Partial<TurnHeadBlocks> | null): string[] {
-  return [blocks?.notice, blocks?.notebook, blocks?.commitments].filter((block): block is string =>
-    Boolean(block),
+  return [blocks?.notice, blocks?.notebook, blocks?.commitments, blocks?.job].filter(
+    (block): block is string => Boolean(block),
   );
 }
 

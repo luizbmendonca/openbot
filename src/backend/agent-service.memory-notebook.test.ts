@@ -1267,7 +1267,7 @@ describe.sequential("the jobs the agent did before", () => {
     "New in your list of jobs (a line replaces an earlier one with the same group or number):";
   /** The same for a session that knows of no job yet. */
   const FIRST_NEWS_HEADING =
-    'New in your list of jobs (a line replaces an earlier one with the same group or number). Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. A name after "group" is a label by a small model, not the person\'s words.';
+    'New in your list of jobs (a line replaces an earlier one with the same group or number). Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. A name after "group" and what counts as a correction follow labels by a small model, which can be wrong.';
   /** The memories asked for by the turn that has just ended are written. */
   const built = async (bastion: Bastion, count: number) => {
     await waitFor(async () => (await bastion.agents.jobMemories("chief")).length === count);

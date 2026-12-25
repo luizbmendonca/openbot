@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AgentServiceOptions,
   ExtraTools,
+  MemoryHeadObservation,
   MemoryJobsObservation,
   MemoryObservation,
 } from "./agent-service";
@@ -248,6 +249,49 @@ describe.sequential("a memory of each job", () => {
           entries: jobs[0]?.sources.length,
         },
       ]);
+      expect(warned).toEqual([]);
+    });
+
+    it("is named right before a message that asks for the job again, and before no other", async () => {
+      const heads: MemoryHeadObservation[] = [];
+      const provider = await bench.provider(name);
+      const bastion = await start(provider, {
+        observeMemory: (event) => {
+          if (event.kind === "head") heads.push(event);
+        },
+      });
+      await bastion.agent("chief");
+      await bastion.turn("chief", REQUEST, { calls: [SALES, SAVE] });
+      const [made] = await jobsWhen(bastion, (jobs) => jobs.length > 0);
+      later(15);
+      /** Sends it, and gives what the provider got and what the test seam was told. */
+      const sends = async (text: string) => {
+        await bastion.turn("chief", text);
+        const sent = (await provider.turnTexts()).at(-1) ?? "";
+        expect(sent.endsWith(text)).toBe(true);
+        return { sent, job: heads.at(-1)?.job };
+      };
+      const others = ["perfeito, obrigada", "o relatório ficou ótimo"];
+      for (const text of others) {
+        const { sent, job } = await sends(text);
+        expect(sent).not.toContain("[Bastion job]");
+        expect(job).toBeNull();
+      }
+      later(7 * 24 * 60);
+      const AGAIN = "faça o relatório desta semana";
+      const { sent, job } = await sends(AGAIN);
+      expect(job).toMatch(/^\[Bastion job\] .*\n- .*\n.*\n\[end of Bastion job\]$/);
+      expect(job).toContain(
+        `\n- not grouped yet: "${REQUEST}": done on 2027-01-04. Open ${made?.number}.\nIf it does, `,
+      );
+      expect(job?.includes("select:mcp__bastion_memory__open.")).toBe(name === "claude");
+      expect(sent.endsWith(`\n\n${job}\n\n${AGAIN}`)).toBe(true);
+      // Told again, for nothing remembers it. The person and the record never see it.
+      expect((await sends("gera o relatório de vendas")).job).toBe(job);
+      expect(JSON.stringify(bastion.shown("chief"))).not.toContain("Bastion job");
+      expect(JSON.stringify(await bastion.agents.memoryEvents("chief"))).not.toContain(
+        "[Bastion job]",
+      );
       expect(warned).toEqual([]);
     });
 
@@ -683,12 +727,16 @@ describe.sequential("a memory of each job", () => {
     breakProcessIndex(path);
     bastion = await start(provider);
     await bastion.turn("chief", REQUEST, { calls: [SALES, SAVE], answer: "Está em report.md." });
-    await waitFor(() => warned.length > 0);
+    await waitFor(() => warned.includes("Job memory not made (corrupt)."));
     await bastion.turn("chief", CORRECTION, { calls: [SAVE] });
     await expect(bastion.agents.buildJobMemories("chief")).rejects.toThrow(
       "The memories of jobs were not made (corrupt).",
     );
-    expect(warned).toEqual(["Job memory not made (corrupt)."]);
+    // Once each, over two turns: nor can her messages be compared with the jobs.
+    expect(warned).toEqual([
+      "A message was not compared with the jobs (corrupt).",
+      "Job memory not made (corrupt).",
+    ]);
     expect(await bastion.agents.jobMemories("chief")).toEqual([first]);
     expect(bastion.errors()).toEqual([]);
     // The conversation is whole.
@@ -727,6 +775,33 @@ describe.sequential("a memory of each job", () => {
     const [job] = await jobsWhen(bastion, (jobs) => jobs.length > 0);
     expect(job?.body).toContain('"obrigada"');
     expect(bastion.errors()).toEqual([]);
+  });
+
+  it("is named to a routine that asks for it, before the message alone and not for the transcript of a switch", async () => {
+    const provider = await bench.provider("codex");
+    const other = await bench.provider("claude");
+    const bastion = await start(provider, {
+      providers: { ...provider.options.providers, ...other.options.providers },
+    });
+    await bastion.agent("chief");
+    await bastion.turn("chief", REQUEST, { calls: [SALES, SAVE] });
+    await jobsWhen(bastion, (jobs) => jobs.length > 0);
+    later(15);
+    const AGAIN = "faça o relatório desta semana";
+    await routine(bastion, AGAIN, {});
+    const asked = (await provider.turnTexts()).at(-1) ?? "";
+    expect(asked).toMatch(/\[end of Bastion job\]\n\n[\s\S]*faça o relatório desta semana$/);
+    // The transcript holds the words of the job; her message does not.
+    await bastion.agents.updateBot({ botId: "chief", model: other.model });
+    await bastion.turn("chief", "bom dia", {}, other);
+    const first = (await other.turnTexts()).at(-1) ?? "";
+    expect(first).toContain("<transcript>");
+    expect(first).toContain(REQUEST);
+    expect(first).not.toContain("[Bastion job]");
+    await bastion.agents.updateBot({ botId: "chief", model: provider.model });
+    await bastion.turn("chief", AGAIN);
+    const back = (await provider.turnTexts()).at(-1) ?? "";
+    expect(back).toMatch(/\[end of Bastion job\]\n\n\[Bastion\] [^\n]*\n<transcript>/);
   });
 
   it("goes with a backup and comes back with it, and leaves with its agent", async () => {
