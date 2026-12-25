@@ -1875,6 +1875,26 @@ describe.sequential("AgentService connection setup assistant", () => {
     expect(service.listConnections()).toEqual([]);
   });
 
+  it.each(["0.144.1", "0.145.0"])(
+    "starts on Codex %s, without a sub-agent once it can",
+    async (version) => {
+      vi.stubEnv("OPENBOT_FAKE_CODEX_VERSION", version);
+      try {
+        const { store, mailbox } = stores();
+        service = memoryOffService(store, mailbox, fakeBrowser());
+        await service.initialize();
+        await service.startConnectionSetup();
+        const configs = (await protocolMessages()).flatMap(({ method, params }) => {
+          const { config } = (params ?? {}) as { config?: Record<string, unknown> };
+          return method === "thread/start" && config ? [config["agents.enabled"]] : [];
+        });
+        expect(configs).toEqual([version === "0.144.1" ? undefined : false]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("closing mid-turn interrupts the assistant and leaves no connection behind", async () => {
     process.env.OPENBOT_FAKE_MCP_SERVERS = docsWithSecrets();
     process.env.OPENBOT_FAKE_SETUP_TOOL = "propose-hold";
