@@ -15,6 +15,16 @@ import {
   type MemoryMeta,
   type MemoryType,
 } from "./events";
+import {
+  beganJobLine,
+  JOBS_UNREADABLE_TEXT,
+  jobMatchLines,
+  jobsToRead,
+  matchingJobs,
+  noJobText,
+  openedJobsText,
+  PROCESS_SEARCH_READ,
+} from "./process-answers";
 // Types only: ./registro loads node:sqlite, and this file must load where that cannot.
 import type { MemoryOpened, MemorySearchResult, MemoryTimelinePage, Registro } from "./registro";
 
@@ -95,7 +105,7 @@ export const BASTION_MEMORY_DYNAMIC_TOOLS = {
     {
       type: "function",
       name: "search",
-      description: `Search the dated record Bastion keeps of this conversation: every message, answer, tool call and tool result of this agent, including what is no longer in your context. Use it before saying you do not remember, or when something from earlier is missing: a number, a name, a decision, what a tool returned. It reads this agent's own conversation only; no argument reaches another agent's. Returns the best matches, most relevant first, one line each: ${LINE_SHAPE}. ${WHO} Excerpts are cut short: call open with the id before you quote or rely on an entry. For what happened in a period rather than for a word, use timeline. If nothing is found, say so and do not guess.`,
+      description: `Search the dated record Bastion keeps of this conversation: every message, answer, tool call and tool result of this agent, including what is no longer in your context. Use it before saying you do not remember, or when something from earlier is missing: a number, a name, a decision, what a tool returned. It reads this agent's own conversation only; no argument reaches another agent's. Returns the best matches, most relevant first, one line each: ${LINE_SHAPE}. ${WHO} Excerpts are cut short: call open with the id before you quote or rely on an entry. For what happened in a period rather than for a word, use timeline. It also lists jobs you did before that match: open one by its number. If nothing is found, say so and do not guess.`,
       inputSchema: {
         type: "object",
         properties: {
@@ -125,14 +135,14 @@ export const BASTION_MEMORY_DYNAMIC_TOOLS = {
     {
       type: "function",
       name: "open",
-      description: `Read one entry of this agent's conversation record in full, with the entries just before and after it as one-line excerpts. Use it after search or timeline, which show excerpts only, before you quote or rely on an entry. The id is the number after # in a search or timeline line. A long entry comes in parts of ${MEMORY_TOOL_LIMITS.openChars} characters: the last line of the result says how to get the next part.`,
+      description: `Read one entry of this agent's conversation record in full, with the entries just before and after it as one-line excerpts. With the number of a job (negative, as in job -12) it returns how that job was done, with the latest ones like it. Use it after search or timeline, which show excerpts only, before you quote or rely on an entry. The id is the number after # in a search or timeline line. A long entry comes in parts of ${MEMORY_TOOL_LIMITS.openChars} characters: the last line of the result says how to get the next part.`,
       inputSchema: {
         type: "object",
         properties: {
           id: {
             type: "integer",
             description:
-              "The entry to read: the number after # in a search or timeline line (#123 is 123).",
+              "The entry to read: the number after # in a search or timeline line (#123 is 123), or the number of a job, minus sign included.",
           },
           before: {
             type: "integer",
@@ -194,8 +204,19 @@ export function isMemoryToolCall(call: { namespace: string | null }): boolean {
 
 // --- What a call needs and gives -----------------------------------------------------------------
 
-/** What the tools ask of an agent's record. */
-export type MemoryToolRegistro = Pick<Registro, "search" | "open" | "timeline" | "summary">;
+/** What the tools ask of an agent's record: the entries, and the memories of its jobs. */
+export type MemoryToolRegistro = Pick<
+  Registro,
+  | "search"
+  | "open"
+  | "timeline"
+  | "summary"
+  | "searchProcesses"
+  | "processHeads"
+  | "processes"
+  | "processProblem"
+  | "eventParts"
+>;
 
 export interface MemoryToolContext {
   /**
@@ -210,7 +231,10 @@ export interface MemoryToolContext {
   timeZone: string;
   /** The most characters an answer may have: MEMORY_OUTPUT_MAX_CHARS when absent. For tests. */
   maxChars?: number;
-  /** `true`: the record keeps memories of the agent's jobs, which these tools may give. */
+  /**
+   * `true`: the record keeps memories of the agent's jobs, which `search` lists and `open` gives.
+   * Otherwise nothing of them is read, and every answer is as if there were none.
+   */
   processes?: boolean;
 }
 
@@ -245,6 +269,8 @@ interface Environment {
   now: number;
   zone: string;
   cap: number;
+  /** The memories of jobs may be read. */
+  jobs: boolean;
 }
 
 const answered = (text: string): Answer => ({ success: true, text, consulted: true });
@@ -313,6 +339,7 @@ export async function runMemoryTool(
       now: readClock(context.now),
       zone: isTimeZone(context.timeZone) ? context.timeZone : systemTimeZone(),
       cap: readCap(context.maxChars),
+      jobs: context.processes === true,
     });
     return {
       result: toResult(answer),
@@ -498,16 +525,24 @@ function readWhole(name: string, value: unknown): number | undefined | Answer {
 }
 
 const ID_HELP = "the number after # in a search or timeline line";
+const JOB_ID_HELP = `${ID_HELP}, or a job's number`;
 
 /** The id of an entry: a number, or its digits as text, with or without the `#`. */
-function readId(name: string, value: unknown): number | undefined | Answer {
+function readId(name: string, value: unknown, help = ID_HELP): number | undefined | Answer {
   if (isAbsent(value)) return undefined;
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string") {
     const digits = /^#?\s*(\d+)$/.exec(value.trim());
     if (digits) return Number(digits[1]);
   }
-  return refused(`Invalid ${name} "${shown(value)}". Use ${ID_HELP}.`);
+  return refused(`Invalid ${name} "${shown(value)}". Use ${help}.`);
+}
+
+/** The id `open` was given: an entry's or, as text too, a job's: `-801`, `job -801`. */
+function readOpenedId(value: unknown, { jobs }: Environment): number | undefined | Answer {
+  if (!jobs) return readId("id", value);
+  const job = typeof value === "string" ? /^(?:job\s*)?(-\d+)$/i.exec(value.trim()) : null;
+  return job ? Number(job[1]) : readId("id", value, JOB_ID_HELP);
 }
 
 function invalidDate(value: unknown): Answer {
@@ -766,6 +801,32 @@ function fitted(lines: number, cap: number, render: (shown: number) => string): 
   return withinCap(render(0), cap);
 }
 
+const NO_JOBS = { total: 0, lines: [] };
+
+/**
+ * The jobs that match a search. A failure of theirs never costs the entries: the answer is then
+ * the one without jobs.
+ */
+async function jobsMatching(
+  query: string,
+  period: Period,
+  { registro, zone }: Environment,
+): Promise<{ total: number; lines: string[] }> {
+  try {
+    const found = await registro.searchProcesses({
+      query,
+      from: period.from?.at,
+      to: period.to?.at,
+      limit: PROCESS_SEARCH_READ,
+    });
+    if (!found.hits.length) return NO_JOBS;
+    const matches = matchingJobs(found, await registro.processHeads());
+    return { total: matches.total, lines: jobMatchLines(matches, zone) };
+  } catch {
+    return NO_JOBS;
+  }
+}
+
 async function search(args: unknown, environment: Environment): Promise<Answer> {
   const read = readArguments("search", args, ["query", "from", "to", "types", "limit"]);
   if (isAnswer(read)) return read;
@@ -791,6 +852,22 @@ async function search(args: unknown, environment: Environment): Promise<Answer> 
     limit,
   });
   const about = `"${clipped(oneLine(query), QUERY_CHARS_SHOWN)}" (${filtersText(period, types)})`;
+  // A job is no person's, agent's or tool's entry: with only some of these asked for, none is meant.
+  const jobs =
+    environment.jobs && !types ? await jobsMatching(query, period, environment) : NO_JOBS;
+  if (!found.hits.length && jobs.lines.length) {
+    return answered(
+      withinCap(
+        [
+          `Memory search for ${about}: no entry matches, ${jobs.total === 1 ? "1 job does" : `${jobs.total} jobs do`}.`,
+          clockNote(environment),
+          ...(read.ignored ? [read.ignored] : []),
+          ...jobs.lines,
+        ].join("\n"),
+        environment.cap,
+      ),
+    );
+  }
   if (!found.hits.length) {
     const summary = await environment.registro.summary();
     const holds =
@@ -825,6 +902,7 @@ async function search(args: unknown, environment: Environment): Promise<Answer> 
       `Memory search for ${about}: ${count}${order}.`,
       clockNote(environment),
       ...(read.ignored ? [read.ignored] : []),
+      ...jobs.lines,
       ...lines.slice(0, shownLines),
       ...(rest > 0
         ? [`${rest} more ${rest === 1 ? "match is" : "matches are"} not shown. ${narrow}${raise}.`]
@@ -896,9 +974,13 @@ async function open(args: unknown, environment: Environment): Promise<Answer> {
   const read = readArguments("open", args, ["id", "before", "after", "offset"]);
   if (isAnswer(read)) return read;
   const { values } = read;
-  const id = readId("id", values.id);
+  const id = readOpenedId(values.id, environment);
   if (isAnswer(id)) return id;
-  if (id === undefined) return refused(`Missing "id": ${ID_HELP}.`);
+  if (id === undefined) {
+    return refused(`Missing "id": ${environment.jobs ? JOB_ID_HELP : ID_HELP}.`);
+  }
+  // The other arguments are about the text of an entry and its neighbours.
+  if (environment.jobs && id < 0) return openJob(id, read.ignored, environment);
   const before = readWhole("before", values.before);
   if (isAnswer(before)) return before;
   const after = readWhole("after", values.after);
@@ -914,7 +996,69 @@ async function open(args: unknown, environment: Environment): Promise<Answer> {
     offset: Math.max(0, offset ?? 0),
   });
   if (!opened) return noEntry(id);
-  return answered(openedText(opened, read.ignored, environment));
+  const beganJob = environment.jobs && (await isJob(id, environment));
+  return answered(openedText(opened, read.ignored, beganJob, environment));
+}
+
+/** Whether an entry is the request of a job in memory. It is opened all the same when unknown. */
+async function isJob(id: number, { registro }: Environment): Promise<boolean> {
+  try {
+    return (await registro.processes([id])).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** A job by its number, `id` below 0, with the newest good ones of its group. */
+async function openJob(
+  id: number,
+  ignored: string | null,
+  environment: Environment,
+): Promise<Answer> {
+  const { registro, zone, cap } = environment;
+  const unknown: Answer = { success: false, text: noJobText(id), consulted: true };
+  try {
+    const heads = await registro.processHeads();
+    const number = -id;
+    if (!Number.isSafeInteger(number)) return unknown;
+    // The list ends at the newest 2,000: an older one is still in the record.
+    const all = heads.some((head) => head.id === number)
+      ? heads
+      : [...heads, ...(await registro.processes([number]))];
+    const read = jobsToRead(all, number);
+    if (!read) return unknown;
+    const rows = await registro.processes(read.jobs);
+    return answered(
+      openedJobsText({
+        id: number,
+        group: read.group,
+        bodies: new Map(rows.map((row) => [row.id, row.body])),
+        times: await timesOf(read.entries, environment),
+        zone,
+        notes: [clockNote(environment), ...(ignored ? [ignored] : [])],
+        cap,
+      }),
+    );
+  } catch {
+    // Asked of the record itself: when it cannot answer either, all of memory is out of reach, and
+    // the caller says that, as for an entry.
+    await registro.processProblem();
+    return refused(JOBS_UNREADABLE_TEXT);
+  }
+}
+
+/** When these entries were recorded. A date that cannot be read is left out, never the answer. */
+async function timesOf(
+  ids: readonly number[],
+  { registro }: Environment,
+): Promise<Map<number, number>> {
+  if (!ids.length) return new Map();
+  try {
+    const parts = await registro.eventParts(ids, { headChars: 0 });
+    return new Map(parts.map(({ id, at }) => [id, at]));
+  } catch {
+    return new Map();
+  }
 }
 
 /** The details of an opened entry take one line of at most this many characters. */
@@ -931,6 +1075,7 @@ const DETAILS_CHARS = 600;
 function openedText(
   opened: MemoryOpened,
   ignored: string | null,
+  beganJob: boolean,
   environment: Environment,
 ): string {
   const { entry } = opened;
@@ -948,6 +1093,7 @@ function openedText(
       `${headOfLine(entry, zone)} ${tagOf(entry)}(this entry; its text is below)`,
       ...(neighbours ? opened.after.map((neighbour) => lineOf(neighbour, zone)) : []),
       ...(details ? [`Details of #${entry.id}: ${details}.`] : []),
+      ...(beganJob ? [beganJobLine(entry.id)] : []),
       `--- text of #${entry.id}, characters ${opened.offset} to ${end} of ${length} ---`,
       text,
       "--- end of the text shown ---",

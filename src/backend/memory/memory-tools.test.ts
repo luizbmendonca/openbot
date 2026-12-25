@@ -42,6 +42,7 @@ import {
   MEMORY_TIMELINE_LIMIT_MAX,
   MemoryStore,
   MemoryUnavailableError,
+  ProcessesUnavailableError,
   type Registro,
   registroPath,
 } from "./registro";
@@ -122,6 +123,18 @@ function toolResult(
     meta,
   });
 }
+
+/** The part of a record that is about jobs, for a record made up by a test: it has none. */
+const NO_JOBS: Pick<
+  MemoryToolRegistro,
+  "searchProcesses" | "processHeads" | "processes" | "processProblem" | "eventParts"
+> = {
+  searchProcesses: async () => ({ hits: [], total: 0, matched: "all", terms: [] }),
+  processHeads: async () => [],
+  processes: async () => [],
+  processProblem: async () => null,
+  eventParts: async () => [],
+};
 
 interface Called {
   outcome: MemoryToolOutcome;
@@ -364,6 +377,22 @@ describe("declarations", () => {
     expect(describedParameter("timeline", "after")).toContain("id of the last entry");
   });
 
+  it("tells of the jobs that search lists and open gives", () => {
+    expect(toolNamed("search").description).toContain(
+      "use timeline. It also lists jobs you did before that match: open one by its number. If nothing is found, say so",
+    );
+    expect(toolNamed("open").description).toContain(
+      "as one-line excerpts. With the number of a job (negative, as in job -12) it returns how that job was done, with the latest ones like it. Use it after search",
+    );
+    expect(describedParameter("open", "id")).toBe(
+      "The entry to read: the number after # in a search or timeline line (#123 is 123), or the number of a job, minus sign included.",
+    );
+    expect(toolNamed("timeline").description).not.toContain("job");
+    // The schema that sessions hold takes the number as it is.
+    const schema = JSON.parse(JSON.stringify(toolNamed("open").inputSchema));
+    expect(z.fromJSONSchema(schema).safeParse({ id: -801 }).success).toBe(true);
+  });
+
   it("converts to the shape Claude's adapter builds its tools from", () => {
     const examples: Record<string, unknown> = {
       search: { query: "licitação", from: "2026-12-01", types: ["tool", "person"], limit: 5 },
@@ -471,6 +500,8 @@ describe("purity", () => {
         "src/backend/memory/clock.ts",
         "src/backend/memory/events.ts",
         "src/backend/memory/memory-tools.ts",
+        "src/backend/memory/process-answers.ts",
+        "src/backend/memory/process-groups.ts",
         "src/backend/protocol.ts",
       ],
       packages: [],
@@ -1939,9 +1970,11 @@ describe("arguments", () => {
     ];
     for (const tool of ["search", "open", "timeline", "delete", "", "constructor", "__proto__"]) {
       for (const args of odd) {
-        const result = await call(registro, tool, args);
-        expect(typeof result.text).toBe("string");
-        expect(result.text.length).toBeGreaterThan(0);
+        for (const processes of [false, true]) {
+          const result = await call(registro, tool, args, { processes });
+          expect(typeof result.text).toBe("string");
+          expect(result.text.length).toBeGreaterThan(0);
+        }
       }
     }
     for (const tool of [undefined, null, 7, {}, ["search"]]) {
@@ -2034,6 +2067,7 @@ describe("failure", () => {
     // Each lookup, and the summary a search without hits asks for, may be the one that fails.
     const failing = (method: keyof MemoryToolRegistro, code: MemoryUnavailableError["code"]) => {
       const fake: MemoryToolRegistro = {
+        ...NO_JOBS,
         search: async () => ({ hits: [], total: 0, matched: "all", terms: [] }),
         open: async () => null,
         timeline: async () => ({ entries: [], remaining: 0 }),
@@ -2058,6 +2092,7 @@ describe("failure", () => {
 
   it("answers softly, without blaming the record, when something else fails", async () => {
     const broken: MemoryToolRegistro = {
+      ...NO_JOBS,
       search: () => Promise.reject(new TypeError("Invalid memory period.")),
       open: () => {
         throw new Error("a private text that must not leak: senha 9911");
@@ -2080,6 +2115,105 @@ describe("failure", () => {
         consulted: false,
       });
     }
+  });
+
+  it("reads nothing of the jobs unless they are switched on, and answers as if there were none", async () => {
+    const registro = await conversation();
+    const used: string[] = [];
+    const watched = new Proxy(registro, {
+      get: (target, key) => {
+        if (key in NO_JOBS) used.push(String(key));
+        const value = Reflect.get(target, key);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const help = "Use the number after # in a search or timeline line.";
+    for (const processes of [false, undefined, "yes" as never]) {
+      const context = { processes };
+      const textOf = async (tool: string, args: unknown) =>
+        (await call(watched, tool, args, context)).text;
+      expect(await textOf("open", { id: -801 })).toBe("No entry #-801 in memory.");
+      expect(await textOf("open", { id: "-801" })).toBe(`Invalid id "-801". ${help}`);
+      expect(await textOf("open", { id: "job -801" })).toBe(`Invalid id "job -801". ${help}`);
+      expect(await textOf("open", {})).toBe(
+        'Missing "id": the number after # in a search or timeline line.',
+      );
+      expect(await textOf("open", { id: 1 })).not.toContain("began a job");
+      expect(await textOf("search", { query: "unicórnio" })).toBe(NOT_FOUND_UNICORN);
+      expect((await textOf("search", { query: "licitação" })).split("\n")[2]).toMatch(/^#/);
+      await textOf("timeline", { from: "2026-12-17", after: -801 });
+    }
+    expect(used).toEqual([]);
+  });
+
+  it("says that an argument is no id with the jobs' numbers in mind when it reads them", async () => {
+    const registro = await conversation();
+    const jobs = { processes: true };
+    const text = async (tool: string, args: unknown) =>
+      (await call(registro, tool, args, jobs)).text;
+    const help = "the number after # in a search or timeline line, or a job's number.";
+    expect(await text("open", { id: "abc" })).toBe(`Invalid id "abc". Use ${help}`);
+    expect(await text("open", {})).toBe(`Missing "id": ${help}`);
+    // A timeline goes on after entries only.
+    expect(await text("timeline", { from: "2026-12-17", after: -801 })).toBe(
+      "No entry #-801 in memory.",
+    );
+    expect(await text("timeline", { from: "2026-12-17", after: "-801" })).toBe(
+      'Invalid after "-801". Use the number after # in a search or timeline line.',
+    );
+  });
+
+  it("answers from the entries when the jobs cannot be read, and never says why", async () => {
+    const registro = await conversation();
+    const jobs = { processes: true };
+    const failing = (error: Error, ...methods: Array<keyof MemoryToolRegistro>) =>
+      new Proxy(registro, {
+        get: (target, key) => {
+          if ((methods as unknown[]).includes(key)) return () => Promise.reject(error);
+          const value = Reflect.get(target, key);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      }) as MemoryToolRegistro;
+    const every = ["searchProcesses", "processHeads", "processes", "eventParts"] as const;
+    const off = async (tool: string, args: unknown) => (await call(registro, tool, args)).text;
+    for (const error of [
+      new ProcessesUnavailableError("newer_version"),
+      new ProcessesUnavailableError("corrupt"),
+      new MemoryUnavailableError("corrupt"),
+      new Error("a private text that must not leak: senha 9911"),
+    ]) {
+      const broken = failing(error, ...every);
+      for (const [tool, args] of [
+        ["search", { query: "licitação" }],
+        ["search", { query: "unicórnio" }],
+        ["open", { id: 1 }],
+      ] as const) {
+        const result = await call(broken, tool, args, jobs);
+        expect(result.text).toBe(await off(tool, args));
+        expect(result.outcome).toMatchObject({ unavailable: false, code: null, consulted: true });
+      }
+      const opened = await call(broken, "open", { id: -1 }, jobs);
+      expect(opened.outcome).toEqual({
+        result: {
+          contentItems: [
+            {
+              type: "inputText",
+              text: "The jobs you did before cannot be read right now. Tell the person; do not say you are following one. bastion_memory.search still finds what was said.",
+            },
+          ],
+          success: false,
+        },
+        unavailable: false,
+        code: null,
+        consulted: false,
+      });
+    }
+    // Nothing of the record can be read: then it is not the jobs, and the person is told.
+    const closed = failing(new MemoryUnavailableError("closed"), ...every, "processProblem");
+    expect((await call(closed, "open", { id: -1 }, jobs)).outcome).toMatchObject({
+      unavailable: true,
+      code: "closed",
+    });
   });
 
   it("says whether the record was read to answer", async () => {

@@ -10,6 +10,7 @@ import {
   writeRestorePending,
 } from "../main/profile-backup";
 import { LoopbackMcpBridge } from "./acp-mcp-bridge";
+import type { AgentServiceOptions, ExtraTools } from "./agent-service";
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
 import { MEMORY_UNAVAILABLE_CODE } from "./memory/agent-memory";
 import { fakeClaudeRuntime, protocolMessages, waitFor } from "./testing/agent-service-fakes";
@@ -74,8 +75,12 @@ const warnings = (bastion: Bastion) =>
   );
 
 /** An agent whose session is older than the memory tools. Bastion is closed when it returns. */
-async function olderSession(botId = "chief", text = "The code is WOMBAT"): Promise<string> {
-  const before = await bench.start(codex, OFF);
+async function olderSession(
+  botId = "chief",
+  text = "The code is WOMBAT",
+  more: AgentServiceOptions = {},
+): Promise<string> {
+  const before = await bench.start(codex, { ...more, ...OFF });
   await before.agent(botId);
   await before.turn(botId, text);
   await before.agents.stop();
@@ -309,6 +314,61 @@ describe.sequential("a Codex session that was started without the memory tools",
     expect(lookupLines(bastion.shown("chief")?.messages)).toMatchObject([
       { text: "Consulted memory (2 lookups)" },
     ]);
+  });
+
+  it("finds and opens a job it did, by its number, over the bridge", async () => {
+    const extraTools: ExtraTools = {
+      namespaces: [
+        {
+          type: "namespace",
+          name: "scenario",
+          description: "The scenario's tools.",
+          tools: [
+            { name: "sales", description: "The sales.", inputSchema: { type: "object" } },
+            { name: "save_report", description: "Saves it.", inputSchema: { type: "object" } },
+          ],
+        },
+      ],
+      handle: () => ({ contentItems: [{ type: "inputText", text: "ok" }], success: true }),
+    };
+    const threadId = await olderSession("chief", "Bom dia", { extraTools });
+    const bastion = await bench.start(codex, { extraTools });
+    await bastion.turn("chief", "Monte o relatório semanal", {
+      calls: ["sales", "save_report"].map((tool) => ({
+        namespace: "scenario",
+        tool,
+        arguments: {},
+      })),
+      answer: "Está em report.md.",
+    });
+    await waitFor(async () => (await bastion.agents.jobMemories("chief")).length === 1);
+    const [job] = await bastion.agents.jobMemories("chief");
+    if (!job) throw new Error("No job.");
+    const namespace = lateMemoryNamespace("codex");
+    const ids = [job.number, `job ${job.number}`, String(job.number), job.id];
+    await bastion.turn("chief", "Faz de novo", {
+      calls: [
+        bridged("relatório semanal"),
+        ...ids.map((id) => ({ namespace, tool: "open", arguments: { id } })),
+      ],
+    });
+    const [found, ...opened] = (await codex.answers()).slice(-5);
+    expect(found?.text).toMatch(
+      new RegExp(`\\njob ${job.number} \\[.*\\] not grouped yet: "Monte o relatório semanal"\\n`),
+    );
+    for (const answer of opened.slice(0, 3)) {
+      expect(answer).toEqual(opened[0]);
+      expect(answer.success).toBe(true);
+      expect(answer.text).toContain("\nHow to use them: follow the newest one that finished");
+      expect(answer.text).toContain(`\nRequest (#${job.id}): "Monte o relatório semanal"\n`);
+    }
+    expect(opened[3]?.text).toContain(`bastion_memory.open with id ${job.number} shows how`);
+    expect(bastion.store.find("chief")?.threadId).toBe(threadId);
+    await screenAtRest(bastion, "chief");
+    expect(lookupLines(bastion.shown("chief")?.messages)).toMatchObject([
+      { text: "Consulted memory (5 lookups)" },
+    ]);
+    expect(warnings(bastion)).toEqual([]);
   });
 
   it("gives nothing in mode off", async () => {

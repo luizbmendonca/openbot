@@ -13,6 +13,7 @@ export * from "./history-import";
 export * from "./notebook";
 export * from "./notebook-block";
 export * from "./notebook-tools";
+export * from "./process-answers";
 export * from "./process-body";
 export * from "./process-builder";
 export * from "./process-groups";

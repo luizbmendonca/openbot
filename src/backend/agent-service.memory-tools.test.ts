@@ -4,6 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INSTRUCTIONS_UPDATED_ITEM_TYPE } from "../shared/ipc";
+import type { ExtraTools } from "./agent-service";
 import { MEMORY_UNAVAILABLE_CODE, MEMORY_UNAVAILABLE_TEXT } from "./memory/agent-memory";
 import { formatMemoryStamp, localTime } from "./memory/clock";
 import { MEMORY_OUTPUT_MAX_CHARS, MEMORY_TOOL_UNAVAILABLE_TEXT } from "./memory/memory-tools";
@@ -55,6 +56,28 @@ const search = (query: string, more: object = {}): ScriptedCall => ({
 });
 /** A Bastion tool whose result names every agent: a tool result to look for later. */
 const listAgents: ScriptedCall = { namespace: "openbot", tool: "list_agents", arguments: {} };
+
+/** Two tools that do a job: what an agent did with them is remembered. */
+const scenario: ExtraTools = {
+  namespaces: [
+    {
+      type: "namespace",
+      name: "scenario",
+      description: "The scenario's tools.",
+      tools: ["sales", "save_report"].map((name) => ({
+        name,
+        description: "A tool of the scenario.",
+        inputSchema: { type: "object" },
+      })),
+    },
+  ],
+  handle: ({ tool }) => ({
+    contentItems: [{ type: "inputText", text: tool === "sales" ? "loja A 120" : "ok report.md" }],
+    success: true,
+  }),
+};
+const step = (tool: string): ScriptedCall => ({ namespace: "scenario", tool, arguments: {} });
+const open = (id: unknown): ScriptedCall => ({ tool: "open", arguments: { id } });
 
 const idIn = (line: string | undefined) => Number(/#(\d+) \[/.exec(line ?? "")?.[1]);
 const lastAnswer = async (bastion: Bastion) => (await bastion.provider.answers()).at(-1);
@@ -330,6 +353,93 @@ describe.sequential("AgentService memory tools", () => {
       expect(messages.map((message) => message.itemType)).not.toContain(
         INSTRUCTIONS_UPDATED_ITEM_TYPE,
       );
+    });
+
+    it("finds a job it did before and opens it by its number, as a lookup and never as a step", async () => {
+      const provider = await bench.provider(name);
+      const first = await bench.start(provider, { ...fixed, extraTools: scenario });
+      await first.agent("chief");
+      await first.turn("chief", "Monte o relatório semanal de vendas", {
+        calls: [step("sales"), step("save_report")],
+        answer: "Está em report.md.",
+      });
+      await waitFor(async () => (await first.agents.jobMemories("chief")).length === 1);
+      const [job] = await first.agents.jobMemories("chief");
+      if (!job) throw new Error("No job.");
+      await first.agents.stop();
+
+      now += 7 * 24 * 60 * 60_000;
+      const bastion = await bench.start(provider, { ...fixed, extraTools: scenario });
+      await bastion.turn("chief", "Faz de novo, por favor", {
+        calls: [
+          search("relatório semanal"),
+          open(job.number),
+          open(`job ${job.number}`),
+          open(String(job.number)),
+          open(job.id),
+          open(-999_999),
+        ],
+        answer: "Fiz.",
+      });
+      const [found, opened, named, digits, entry, unknown] = (await provider.answers()).slice(-6);
+      expect(found?.text.split("\n")[3]).toBe(
+        `job ${job.number} [2026-12-19 14:23 Sat] not grouped yet: "Monte o relatório semanal de vendas"`,
+      );
+      expect(opened?.success).toBe(true);
+      expect(opened?.text).toMatch(
+        /^A job you did before, on 2026-12-19\. Bastion wrote it from the record\.\n/,
+      );
+      // The body as it was stored: the turn that asks is under way and not in it yet.
+      expect(opened?.text).toContain(`\n${job.body}\n=== end of the jobs ===\n`);
+      // As text too, where the provider lets it through: the real Claude refuses it by its schema.
+      expect(named).toEqual(opened);
+      expect(digits).toEqual(opened);
+      expect(entry?.text).toContain(
+        `This entry began a job: bastion_memory.open with id ${job.number} shows how it was done.`,
+      );
+      expect(unknown).toMatchObject({
+        success: false,
+        text: expect.stringMatching(/^No job -999999 in memory\. Tell the person/),
+      });
+
+      // One line for the turn, that counts each lookup once.
+      const { messages } = await bastion.agents.readConversation("chief");
+      const lines = lookupLines(messages).map(({ text }) => text);
+      expect(lines).toEqual(["Consulted memory (6 lookups)"]);
+      const calls = (await bench.record("chief")).filter((event) =>
+        event.tool?.startsWith("bastion_memory."),
+      );
+      expect(new Set(calls.map(({ visibility }) => visibility))).toEqual(new Set(["trace"]));
+
+      // Many lookups and one step make no job, whoever asks for the build.
+      await bastion.turn("chief", "E agora só olhe", {
+        calls: [search("relatório"), open(job.number), step("sales")],
+      });
+      await bastion.agents.buildJobMemories("chief");
+      const jobs = await bastion.agents.jobMemories("chief");
+      expect(jobs.map(({ number, steps }) => [number, steps])).toEqual([[job.number, 2]]);
+      expect(bastion.errors()).not.toContain(MEMORY_UNAVAILABLE_CODE);
+    });
+
+    it("answers as before the jobs when they are switched off", async () => {
+      const provider = await bench.provider(name);
+      const options = { ...fixed, extraTools: scenario };
+      const first = await bench.start(provider, options);
+      await first.agent("chief");
+      await first.turn("chief", "Monte o relatório", {
+        calls: [step("sales"), step("save_report")],
+      });
+      await waitFor(async () => (await first.agents.jobMemories("chief")).length === 1);
+      const [job] = await first.agents.jobMemories("chief");
+      await first.agents.stop();
+      const bastion = await bench.start(provider, { ...options, memory: { processes: false } });
+      await bastion.turn("chief", "Look", {
+        calls: [search("relatório"), open(job?.number), open(job?.id)],
+      });
+      const [found, opened, entry] = (await provider.answers()).slice(-3);
+      expect(found?.text).not.toContain("Jobs you did");
+      expect(opened).toEqual({ success: false, text: `No entry #${job?.number} in memory.` });
+      expect(entry?.text).not.toContain("began a job");
     });
 
     it("answers softly, ends the turn and warns once when the record cannot be read", async () => {
