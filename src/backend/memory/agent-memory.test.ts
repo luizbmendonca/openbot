@@ -4575,7 +4575,7 @@ describe("AgentMemory memories of jobs", () => {
         '\n- not grouped yet: "Monte o relatório": done on 2026-12-19. Open -1.\n',
       );
       expect(await known()).toMatchObject({ session: "thread-1", jobsTo: 1 });
-      expect((await known()).jobs).toEqual([["j:1", "1|2026-12-19|0|-1"]]);
+      expect((await known()).jobs).toEqual([["j:1", "1|2026-12-19|0|-1|done"]]);
       expect((await told("d-3"))?.notebook ?? null).toBeNull();
     });
 
@@ -4642,6 +4642,28 @@ describe("AgentMemory memories of jobs", () => {
       expect(logged()).toHaveLength(2);
       expect(logged()[1]).toMatch(/^Jobs not read for a turn \(\w+\)\.$/);
       expect(logged()[1]).not.toContain("sigiloso");
+    });
+
+    it("are not told of in the log when they cannot be read in the middle of a turn", async () => {
+      await did("d-1", "Monte o relatório");
+      const midTurn = { ...HEAD, midTurn: { turnId: "turn-d-2", compactionId: null } };
+      let failing = true;
+      before = (method) => {
+        if (method === "processHeads" && failing) throw new MemoryUnavailableError("io");
+      };
+      await jobs.turnHead("chief", midTurn);
+      expect(count("processHeads")).toBe(1);
+      expect(logged()).toEqual([]);
+      // Nor did it begin an episode: the head of the next turn says it.
+      await jobs.turnHead("chief", HEAD);
+      expect(logged()).toEqual(["Jobs not read for a turn (io)."]);
+      // And one that can be read there does not end it.
+      failing = false;
+      await jobs.turnHead("chief", midTurn);
+      failing = true;
+      await jobs.turnHead("chief", HEAD);
+      expect(count("processHeads")).toBe(4);
+      expect(logged()).toHaveLength(1);
     });
 
     it("keep what a session was told of them when they cannot be read", async () => {

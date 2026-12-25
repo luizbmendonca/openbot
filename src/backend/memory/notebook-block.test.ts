@@ -771,7 +771,7 @@ describe("the jobs the agent did before", () => {
       expect.stringMatching(HEADING),
       LINE,
     ]);
-    expect(known).toMatchObject({ ids: [], jobs: [["j:1", "1|2026-12-24|0|-1"]], jobsTo: 1 });
+    expect(known).toMatchObject({ ids: [], jobs: [["j:1", "1|2026-12-24|0|-1|done"]], jobsTo: 1 });
     expect(notebookBlocks({ ...request, jobs: jobs(0) })).toMatchObject({
       notebook: null,
       known: { jobs: [], jobsTo: 0 },
@@ -803,8 +803,9 @@ describe("the jobs the agent did before", () => {
       notebookBlocks({ ...(await view()), mode: "changes", session: "s1", known, jobs: listed });
     const first = await turn(null, jobs(0));
     expect((await turn(first.known, jobs(0))).notebook).toBeNull();
+    // To a session that knows of no job yet.
     const heading =
-      "New in your list of jobs (a line replaces an earlier one with the same group or number):";
+      'New in your list of jobs (a line replaces an earlier one with the same group or number). Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. A name after "group" is a label by a small model, not the person\'s words.';
     const line = `+${LINE.slice(1)}`;
     const alone = await turn(first.known, jobs(1));
     expect(written(alone.notebook).split("\n")).toEqual([

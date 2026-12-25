@@ -42,15 +42,21 @@ const HEADING = headingOf("");
 const CUT_HEADING = headingOf(
   `, over your latest ${PROCESS_HEADS_MAX.toLocaleString("en-US")} jobs`,
 );
-const NEWS_HEADING =
-  "New in your list of jobs (a line replaces an earlier one with the same group or number):";
+const NEWS =
+  "New in your list of jobs (a line replaces an earlier one with the same group or number)";
+const NEWS_HEADING = `${NEWS}:`;
+/** For a session that knows of no job yet: no whole list told it what to do with the lines. */
+const FIRST_NEWS_HEADING = `${NEWS}. Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. A name after "group" is a label by a small model, not the person's words.`;
 
 /** A line of the list. */
 interface IndexLine {
   /** Without the mark before it. */
   text: string;
   key: string;
-  /** What it says that can change: times, last date, corrections and the number to open. */
+  /**
+   * What it says that can change: times, last date, corrections, the number to open, and how the
+   * group stands. Joined by `|`.
+   */
   state: string;
   group: ProcessGroup;
   /** Its newest job. */
@@ -118,7 +124,7 @@ function lineOf(group: ProcessGroup, zone: string): IndexLine {
   return {
     text: `${what}${said}. Open -${open.id}.`,
     key,
-    state: [times, day, corrections, -open.id].join("|"),
+    state: [times, day, corrections, -open.id, standing].join("|"),
     group,
     newest: group.jobs[group.jobs.length - 1],
   };
@@ -149,6 +155,13 @@ export function jobsIndex(
 const toldOf = (lines: readonly IndexLine[]): Array<[string, string]> =>
   lines.map(({ key, state }) => [key, state]);
 
+/** From the worst to the best. A job that leaves the list can only make a group stand worse. */
+const STANDINGS: readonly string[] = [
+  "unfinished",
+  "refused",
+  "done",
+] satisfies ProcessGroup["standing"][];
+
 /**
  * Whether a line says something else than the session was told (`before`, a state). `oldest`: the
  * oldest job of the list when older ones were left out, else null. Each new job then puts an old
@@ -157,15 +170,16 @@ const toldOf = (lines: readonly IndexLine[]): Array<[string, string]> =>
 function saysElse({ state, group }: IndexLine, before: string, oldest: number | null): boolean {
   if (before === state) return false;
   if (oldest === null) return true;
-  const [times, day, corrections, open] = state.split("|");
-  const [toldTimes, toldDay, toldCorrections, toldOpen] = before.split("|");
+  const { standing } = group;
+  const [, day, corrections, open] = state.split("|");
+  const [, toldDay, toldCorrections, toldOpen, toldStanding] = before.split("|");
   // Neither can come from a job that left.
   if (Number(corrections) > Number(toldCorrections)) return true;
-  if (Number(toldTimes) === 0 && Number(times) > 0) return true;
+  if (STANDINGS.indexOf(standing) > STANDINGS.indexOf(toldStanding)) return true;
   // The newest good job is the last of them to leave.
-  if (group.standing === "done") return open !== toldOpen || day !== toldDay;
+  if (standing === "done") return open !== toldOpen || day !== toldDay;
   // Without a good one, a line gives its newest job. If it gave a good one, that one may have left.
-  return Number(toldTimes) === 0 ? open !== toldOpen : -Number(toldOpen) >= oldest;
+  return toldStanding === "done" ? -Number(toldOpen) >= oldest : open !== toldOpen;
 }
 
 function wholeList(
@@ -198,6 +212,16 @@ function newsSince(
 ): ReturnType<NotebookJobs["changes"]> {
   const told = new Map(known.jobs ?? []);
   const { jobsTo } = known;
+  // Only for a session that never got a whole list. By their numbers, whatever line they are in:
+  // what repeats stands before them, and would keep them out of the first lines for good.
+  const newestJobs = new Set(
+    jobsTo === undefined
+      ? lines
+          .flatMap(({ group }) => group.jobs.map(({ id }) => id))
+          .sort((left, right) => right - left)
+          .slice(0, PROCESS_NEWS_LINES)
+      : [],
+  );
   const isNew = (line: IndexLine, place: number): boolean => {
     const { key, group, newest } = line;
     const before = told.get(key);
@@ -205,8 +229,10 @@ function newsSince(
     // It was told by its request, and has a group since.
     if (group.jobs.some(({ id }) => told.has(`j:${id}`))) return true;
     // What the last whole list only counted is not new. A session that never got that list is told
-    // of what the list would show.
-    return jobsTo === undefined ? place < PROCESS_INDEX_LINES : newest.id > jobsTo;
+    // of what the list would show, and of the newest jobs.
+    return jobsTo === undefined
+      ? place < PROCESS_INDEX_LINES || group.jobs.some(({ id }) => newestJobs.has(id))
+      : newest.id > jobsTo;
   };
   const isSettled = ({ newest }: IndexLine) =>
     // Either way: a clock that was set back does not keep a job from being told of.
@@ -231,7 +257,7 @@ function newsSince(
     return line === key || (line !== undefined && !told.has(line));
   });
   return {
-    lines: texts.length ? [NEWS_HEADING, ...texts] : [],
+    lines: texts.length ? [known.jobs?.length ? NEWS_HEADING : FIRST_NEWS_HEADING, ...texts] : [],
     known: { jobs, ...(jobsTo === undefined ? {} : { jobsTo }) },
   };
 }

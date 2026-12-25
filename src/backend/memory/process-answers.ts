@@ -10,7 +10,7 @@ import {
   type ProcessSelection,
   selectJobs,
 } from "./process-groups";
-import type { ProcessHead, ProcessLabel } from "./process-types";
+import { PROCESS_HEADS_MAX, type ProcessHead, type ProcessLabel } from "./process-types";
 
 /**
  * What the memory tools say of the jobs an agent did before: the lines of a search, and the answer
@@ -19,8 +19,9 @@ import type { ProcessHead, ProcessLabel } from "./process-types";
  *
  * Every other text goes on one line, between quotation marks, after words Bastion wrote. Only the
  * person's own words are quoted as they are: in the texts of a label, which a small model wrote,
- * and in a request she did not send, a quotation mark is written `\"`, as in a body. So none of
- * them can begin a line, close its quotation or pass for a line of Bastion's.
+ * and in a request she did not send, a quotation mark is written `\"`, as in a body. After a text
+ * that ends in a backslash, hers too, a space stands before the closing mark. So none of them can
+ * begin a line, close its quotation or pass for a line of Bastion's.
  */
 
 /** The most jobs a search lists, one of each group. */
@@ -31,12 +32,6 @@ export const PROCESS_SEARCH_SHOWN = 3;
  * equal.
  */
 export const PROCESS_SEARCH_READ = 200;
-/**
- * The most jobs that groups are made of: the newest. With that many there may be older ones, and
- * what is counted is said to be of these. It repeats PROCESS_HEADS_MAX of ./registro in the same
- * way, with a test too.
- */
-export const PROCESS_HEADS_READ = 2_000;
 
 const REQUEST_CHARS = 200;
 const TITLE_CHARS = 80;
@@ -56,7 +51,7 @@ function oneLine(text: string, limit: number): string {
 }
 
 /** Words of the person, as she wrote them. */
-const said = (text: string, limit: number): string => `"${oneLine(text, limit)}"`;
+const said = (text: string, limit: number): string => quoted(oneLine(text, limit));
 
 /** Words of anyone else, written as in a body. Cut first, so no mark loses its backslash. */
 const notHers = (text: string, limit: number): string => quoted(marked(oneLine(text, limit)));
@@ -98,9 +93,9 @@ function matchLine({ job, group }: ProcessMatches["shown"][number], zone: string
       ? "not grouped yet"
       : `group ${notHers(group.family, GROUP_CHARS)}${corrections ? `, ${corrections} ${corrections === 1 ? "correction" : "corrections"} by the person` : ""}`;
   const standing = isGoodJob(job) ? "" : ` (${reasonOf(job)})`;
-  const quoted = job.askedBy === "person" ? said : notHers;
+  const words = job.askedBy === "person" ? said : notHers;
   // A message that held nothing but an attachment has no words.
-  const request = job.request.trim() ? quoted(job.request, REQUEST_CHARS) : "(empty)";
+  const request = job.request.trim() ? words(job.request, REQUEST_CHARS) : "(empty)";
   return `${jobName(job.id)} [${formatMemoryStamp(job.startedAt, zone)}] ${name}${standing}: ${request}`;
 }
 
@@ -176,7 +171,7 @@ export interface JobsToShow {
   group: ProcessGroup;
   /** By job. */
   bodies: ReadonlyMap<number, string>;
-  /** The groups were made of the newest PROCESS_HEADS_READ jobs, and there may be older ones. */
+  /** The groups were made of the newest PROCESS_HEADS_MAX jobs, and there may be older ones. */
   latestOnly: boolean;
   /** When each corrected entry was said. One that is missing is told without its date. */
   times: ReadonlyMap<number, number>;
@@ -245,7 +240,7 @@ function openingOf({ group, zone, latestOnly }: JobsToShow, shown: readonly Proc
     return `A job you did before, on ${dayOf(shown[0].startedAt, zone)}. Bastion wrote it from the record.`;
   }
   const among = latestOnly
-    ? ` among your latest ${PROCESS_HEADS_READ.toLocaleString("en-US")} jobs`
+    ? ` among your latest ${PROCESS_HEADS_MAX.toLocaleString("en-US")} jobs`
     : "";
   const name = `${notHers(group.family, GROUP_CHARS)}${among}`;
   return group.jobs.length === 1

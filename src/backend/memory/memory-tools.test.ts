@@ -647,6 +647,7 @@ describe("purity", () => {
         "src/backend/memory/process-body.ts",
         "src/backend/memory/process-groups.ts",
         "src/backend/memory/process-jobs.ts",
+        "src/backend/memory/process-types.ts",
         "src/backend/memory/resume-notice.ts",
         "src/backend/memory/turn-head.ts",
         "src/backend/protocol.ts",

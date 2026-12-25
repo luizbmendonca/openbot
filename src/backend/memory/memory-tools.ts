@@ -23,9 +23,9 @@ import {
   matchingJobs,
   noJobText,
   openedJobsText,
-  PROCESS_HEADS_READ,
   PROCESS_SEARCH_READ,
 } from "./process-answers";
+import { PROCESS_HEADS_MAX } from "./process-types";
 // Types only: ./registro loads node:sqlite, and this file must load where that cannot.
 import type { MemoryOpened, MemorySearchResult, MemoryTimelinePage, Registro } from "./registro";
 
@@ -1042,7 +1042,7 @@ async function openJob(
       openedJobsText({
         id: number,
         group: read.group,
-        latestOnly: heads.length >= PROCESS_HEADS_READ,
+        latestOnly: heads.length >= PROCESS_HEADS_MAX,
         bodies: new Map(rows.map((row) => [row.id, row.body])),
         times: await timesOf(read.entries, environment),
         zone,

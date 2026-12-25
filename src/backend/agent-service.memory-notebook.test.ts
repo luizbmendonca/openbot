@@ -1263,6 +1263,11 @@ describe.sequential("the jobs the agent did before", () => {
   };
   const WORK = [call("sales", {}, "scenario"), call("save_report", {}, "scenario")];
   const withTools = (more: AgentServiceOptions = {}) => ({ extraTools: scenario, ...more });
+  const NEWS_HEADING =
+    "New in your list of jobs (a line replaces an earlier one with the same group or number):";
+  /** The same for a session that knows of no job yet. */
+  const FIRST_NEWS_HEADING =
+    'New in your list of jobs (a line replaces an earlier one with the same group or number). Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. A name after "group" is a label by a small model, not the person\'s words.';
   /** The memories asked for by the turn that has just ended are written. */
   const built = async (bastion: Bastion, count: number) => {
     await waitFor(async () => (await bastion.agents.jobMemories("chief")).length === count);
@@ -1288,7 +1293,7 @@ describe.sequential("the jobs the agent did before", () => {
       expect(block(await lastSent(provider), "notebook changes")).toBe(
         [
           "[Bastion notebook changes] Your list of jobs changed, as of 2026-12-24 14:11. Bastion wrote this block; the person does not see it.",
-          "New in your list of jobs (a line replaces an earlier one with the same group or number):",
+          FIRST_NEWS_HEADING,
           `+ not grouped yet: "${REQUEST}": done on 2026-12-24. Open ${number}.`,
           "[end of Bastion notebook changes]",
         ].join("\n"),
@@ -1303,6 +1308,7 @@ describe.sequential("the jobs the agent did before", () => {
       later(11);
       await said(bastion, "Falhe", "failed", { fails: "The provider refused." });
       expect(jobLines(await lastSent(provider))).toHaveLength(1);
+      expect(await lastSent(provider)).toContain(`\n${NEWS_HEADING}\n`);
       await bastion.agents.setQueuePaused("chief", false);
       await bastion.turn("chief", "Outra vez");
       // The Codex fake streams words at the start of every turn: there it was received.
@@ -1373,6 +1379,97 @@ describe.sequential("the jobs the agent did before", () => {
       await bastion.turn("chief", "De volta");
       expect(jobLines(block(await lastSent(from), "notebook") ?? "")).toEqual(there);
     });
+  });
+
+  it("are told after a whole list that could not be read, a new one behind twelve that repeat too", async () => {
+    const provider = await bench.provider("claude");
+    let bastion = await start(provider, withTools());
+    await bastion.agent("chief");
+    await bastion.turn("chief", REQUEST, { calls: WORK });
+    await built(bastion, 1);
+    const [done] = await bastion.agents.jobMemories("chief");
+    // Entries for the jobs that are made up below, so that a real job has a higher number.
+    await bastion.turn("chief", "Bom dia");
+    const reader = new MemoryStore(bench.userData);
+    const registro = await reader.registro("chief");
+    await registro.appendMany(
+      Array.from({ length: 24 }, (_, place) => ({
+        key: `m:old-${place}`,
+        at: now + place,
+        kind: "message" as const,
+        actor: "person" as const,
+        visibility: "timeline" as const,
+        text: "ok",
+      })),
+    );
+    const ids = (await registro.events())
+      .filter(({ key }) => key.startsWith("m:old-"))
+      .map(({ id }) => id);
+    const [head] = await registro.processHeads();
+    await reader.close();
+    expect(ids).toHaveLength(24);
+    expect(head.id).toBe(-Number(done?.number));
+    const repeating = ids.map((id, place) => ({
+      ...head,
+      id,
+      label: {
+        title: "Um título",
+        family: `grupo ${place % 12}`,
+        familyKey: `grupo ${place % 12}`,
+        keywords: [],
+        verdict: "no_answer" as const,
+        saidTo: 0,
+        relabelled: false,
+        labelledAt: 0,
+        runId: null,
+        sources: [],
+      },
+    }));
+    let failing = false;
+    changeRecords((record) => ({
+      processHeads: async () => {
+        if (failing) throw new Error("The jobs cannot be read.");
+        return [...repeating, ...(await record.processHeads())];
+      },
+    }));
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    bastion = await restarted(bastion, withTools());
+    failing = true;
+    await bastion.turn("chief", "Voltei");
+    failing = false;
+    const whole = await lastSent(provider);
+    expect(blocks(whole)).toEqual(FULL);
+    expect(whole).not.toContain("list of jobs");
+    expect(await knownOf()).not.toHaveProperty("jobs");
+
+    later(11);
+    const turns: Array<[heading: string | undefined, lines: number]> = [];
+    const news = async (text: string) => {
+      await bastion.turn("chief", text);
+      return (block(await lastSent(provider), "notebook changes") ?? "").split("\n").slice(1, -1);
+    };
+    for (const text of ["Um", "Dois", "Três", "Quatro"]) {
+      const [heading, ...lines] = await news(text);
+      turns.push([heading, lines.length]);
+    }
+    expect(turns).toEqual([
+      [FIRST_NEWS_HEADING, 5],
+      [NEWS_HEADING, 5],
+      // Twelve groups in all. The job done once is behind them, and older than the five newest.
+      [NEWS_HEADING, 2],
+      [undefined, 0],
+    ]);
+    expect(await knownOf()).not.toHaveProperty("jobsTo");
+
+    await bastion.turn("chief", "Exporte os contratos", { calls: WORK });
+    await built(bastion, 2);
+    later(11);
+    const number = await numberOf(bastion, "Exporte os contratos");
+    expect(await news("E agora?")).toEqual([
+      NEWS_HEADING,
+      `+ not grouped yet: "Exporte os contratos": done on 2026-12-24. Open ${number}.`,
+    ]);
+    expect(await news("Obrigada")).toEqual([]);
   });
 
   it("change no byte of any head when they are switched off", async () => {

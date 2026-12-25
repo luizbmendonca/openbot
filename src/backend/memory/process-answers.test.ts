@@ -13,19 +13,12 @@ import {
   jobsToRead,
   matchingJobs,
   openedJobsText,
-  PROCESS_HEADS_READ,
   PROCESS_SEARCH_READ,
 } from "./process-answers";
 import { buildProcesses, firstProcessState } from "./process-builder";
 import { familyKeyOf } from "./process-groups";
 import type { ProcessLabel } from "./process-types";
-import {
-  MemoryStore,
-  PROCESS_HEADS_MAX,
-  PROCESS_SEARCH_LIMIT_MAX,
-  type Registro,
-  registroPath,
-} from "./registro";
+import { MemoryStore, PROCESS_SEARCH_LIMIT_MAX, type Registro, registroPath } from "./registro";
 
 /**
  * What the agent reads of the jobs it did before, over a real record: the jobs are found and their
@@ -629,10 +622,6 @@ describe("a record of more jobs than the groups are made of", () => {
       expect(await agent.open(-id, { registro: fewer })).toBe(await agent.open(-id));
     }
   });
-
-  it("knows how many the record gives", () => {
-    expect(PROCESS_HEADS_READ).toBe(PROCESS_HEADS_MAX);
-  });
 });
 
 describe("searching jobs", () => {
@@ -949,10 +938,33 @@ describe("texts that are not Bastion's", () => {
         .replace(/\ud800/g, "\ufffd")
         .replace(/\s+/g, " ")
         .trim();
-      if (line.length <= 300) expect(lines[6].endsWith(`from #12: "${line}".`)).toBe(true);
+      const end = line.endsWith("\\") ? " " : "";
+      if (line.length <= 300) expect(lines[6].endsWith(`from #12: "${line}${end}".`)).toBe(true);
       const found = jobMatchLines(matchingJobs({ hits: [job], total: 1 }, [job]), ZONE);
       expect(found).toEqual([LIST, expect.stringMatching(match)]);
     }
+  });
+
+  it("cannot have their quotation closed by a backslash, hers too", async () => {
+    const agent = await Agent.open();
+    const request = String.raw`Exporte o relatório para C:\dados\ `.trim();
+    const jobs = [agent.job(request)];
+    const quote = String.raw`era em "D:\vendas\"\ `.trim();
+    const corrected = agent.after(quote);
+    while (jobs.length < 4) jobs.push(agent.job());
+    await agent.build();
+    await agent.told(jobs[0], "corrected", corrected, quote);
+    // In the search, in a label's verdict, and among the corrections of jobs that are not shown.
+    expect((await agent.search("exporte relatório")).split("\n")).toContain(
+      `job -${jobs[0]} [2027-01-04 09:00 Mon] group "${GROUP}", 1 correction by the person: "${request} "`,
+    );
+    expect(await agent.open(-jobs[0])).toContain(
+      `verdict corrected, from #${corrected}: "${quote} ".\n`,
+    );
+    for (const id of jobs.slice(1)) await agent.label(id);
+    expect(await agent.open(-jobs[3])).toContain(
+      `\n- 2027-01-04 (#${corrected}, job -${jobs[0]}): "${quote} "\n`,
+    );
   });
 
   it("tells an empty request as one", async () => {

@@ -85,6 +85,9 @@ const HEADING =
   "Jobs you did before, by the record. Dates and counts are the record's; a name after \"group\" is a label by a small model, not the person's words. Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. This list replaces every earlier list of jobs.";
 const NEWS_HEADING =
   "New in your list of jobs (a line replaces an earlier one with the same group or number):";
+/** The same for a session that knows of no job yet. */
+const FIRST_NEWS_HEADING =
+  'New in your list of jobs (a line replaces an earlier one with the same group or number). Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. A name after "group" is a label by a small model, not the person\'s words.';
 
 describe("the lines of the list", () => {
   it("are those of the map, word for word, what repeats first", () => {
@@ -275,11 +278,11 @@ describe("what a session that goes on is told", () => {
     const heads = [report];
     expect(news(heads, none, report.endedAt + PROCESS_SETTLE_MS).lines).toEqual([]);
     const told = news(heads, none, report.endedAt + PROCESS_SETTLE_MS + 1);
-    expect(told.lines).toEqual([NEWS_HEADING, LINE]);
-    expect(told.known).toEqual({ jobs: [["j:801", "1|2027-01-20|0|-801"]], jobsTo: 0 });
+    expect(told.lines).toEqual([FIRST_NEWS_HEADING, LINE]);
+    expect(told.known).toEqual({ jobs: [["j:801", "1|2027-01-20|0|-801|done"]], jobsTo: 0 });
     expect(news(heads, told.known).lines).toEqual([]);
     // Not received: what was known before still is.
-    expect(news(heads, none).lines).toEqual([NEWS_HEADING, LINE]);
+    expect(news(heads, none).lines).toEqual([FIRST_NEWS_HEADING, LINE]);
   });
 
   it("is told again when the count, the date, the corrections, the group or the number changes", () => {
@@ -386,6 +389,97 @@ describe("what a session that goes on is told", () => {
     expect(told[0]).toContain("Open -60.");
   });
 
+  it("says what to do with the lines until the session knows of a job", () => {
+    const next = job(900, at("2027-01-20", "09:20"));
+    // An empty whole list, one that could not be read, and what an older build stored.
+    for (const known of [none, {}, { jobs: [] }]) {
+      const first = news([report], known);
+      expect(first.lines).toEqual([FIRST_NEWS_HEADING, LINE]);
+      expect(news([report, next], first.known).lines).toEqual([
+        NEWS_HEADING,
+        '+ not grouped yet: "Trabalho 900": done on 2027-01-20. Open -900.',
+      ]);
+    }
+    expect(news([report, next], list([report]).known).lines[0]).toBe(NEWS_HEADING);
+    // The heading takes nothing of the room for the lines.
+    const long = Array.from({ length: 6 }, (_, step) =>
+      job(step + 1, at("2027-01-10") + step * MINUTE, { request: "palavra ".repeat(12) }),
+    );
+    const lines = news(long, none).lines.slice(1);
+    expect(lines).toEqual(news(long, { ...none, jobs: [["j:999", ""]] }).lines.slice(1));
+    expect(lines.length).toBeGreaterThan(3);
+  });
+
+  /** Twelve groups done twice, the jobs 1 to 24: they stand before everything done once. */
+  const repeating = Array.from({ length: 24 }, (_, step) =>
+    job(step + 1, at("2027-01-10") + step * MINUTE, { label: label(`grupo ${step % 12}`) }),
+  );
+  /** All that a session is told in as many turns as it takes, and what it then knows. */
+  const allNews = (heads: ProcessHead[], known: NotebookKnownJobs) => {
+    const told: string[] = [];
+    for (;;) {
+      const next = news(heads, known);
+      if (!next.lines.length) return { told, known };
+      expect(next.lines.length).toBeLessThanOrEqual(PROCESS_NEWS_LINES + 1);
+      told.push(...next.lines.slice(1));
+      known = next.known;
+    }
+  };
+  const numbersOf = (lines: string[]) =>
+    lines.map((line) => Number(/ Open -(\d+)\.$/.exec(line)?.[1]));
+
+  it("is a new job after a whole list that could not be read, behind twelve that repeat", () => {
+    const { told, known } = allNews(repeating, {});
+    expect(told).toHaveLength(PROCESS_INDEX_LINES);
+    expect(known).not.toHaveProperty("jobsTo");
+    const heads = [...repeating, job(100, at("2027-01-19"), { request: "Exporte os contratos" })];
+    const next = news(heads, known);
+    expect(next.lines).toEqual([
+      NEWS_HEADING,
+      '+ not grouped yet: "Exporte os contratos": done on 2027-01-19. Open -100.',
+    ]);
+    expect(news(heads, next.known).lines).toEqual([]);
+  });
+
+  it("is then no more than the twelve first lines and those of the five newest jobs", () => {
+    const single = [100, 101, 102, 103, 104, 105].map((id) => job(id, at("2027-01-19")));
+    const { told } = allNews([...repeating, ...single], {});
+    expect(numbersOf(told).slice(-PROCESS_NEWS_LINES)).toEqual([105, 104, 103, 102, 101]);
+    expect(told).toHaveLength(PROCESS_INDEX_LINES + PROCESS_NEWS_LINES);
+    // Five jobs in one line are five: the job before them stays out, and the line is told once.
+    const tries = [101, 102, 103, 104, 105].map((id) =>
+      job(id, at("2027-01-19"), { label: label("ata"), ended: "failed" }),
+    );
+    const one = allNews([...repeating, single[0], ...tries], {});
+    expect(numbersOf(one.told).filter((id) => id >= 100)).toEqual([105]);
+    expect(one.told).toHaveLength(PROCESS_INDEX_LINES + 1);
+  });
+
+  it("is not a job that the whole list only counted, though it is the newest", () => {
+    const heads = [...repeating, job(100, at("2027-01-19"))];
+    const { lines, known } = list(heads);
+    expect(lines.at(-1)).toBe("1 more job is not listed here: bastion_memory.search finds it.");
+    expect(known.jobs?.map(([key]) => key)).not.toContain("j:100");
+    expect(known.jobsTo).toBe(100);
+    expect(news(heads, known).lines).toEqual([]);
+  });
+
+  it("is a line that stands otherwise under the same number", () => {
+    const refused = label("ata da reunião", "refused", 807);
+    const tried = { ...report, label: refused, ended: "interrupted" as const };
+    const { lines, known } = list([tried]);
+    const group = 'group "ata da reunião": ';
+    const rest = "on 2027-01-20, 1 correction by the person. Open -801.";
+    expect(lines[1]).toBe(`- ${group}never finished, last tried ${rest}`);
+    expect(known.jobs).toEqual([["f:ata da reuniao", "0|2027-01-20|1|-801|unfinished"]]);
+    const finished = { ...tried, ended: "finished" as const };
+    const told = news([finished], known);
+    expect(told.lines).toEqual([NEWS_HEADING, `+ ${group}refused by the person, last ${rest}`]);
+    expect(told.known.jobs).toEqual([["f:ata da reuniao", "0|2027-01-20|1|-801|refused"]]);
+    expect(news([finished], told.known).lines).toEqual([]);
+    expect(news([tried], told.known).lines[1]).toBe(`+ ${group}never finished, last tried ${rest}`);
+  });
+
   it("does not wait for a clock that was set back", () => {
     const ahead = job(900, NOW + 30 * 24 * 60 * MINUTE);
     expect(news([ahead], none).lines).toHaveLength(2);
@@ -436,11 +530,11 @@ describe("beyond the jobs a list is made of", () => {
     ]);
     // What is stored has one form, which an older build reads too.
     expect(whole.known).toEqual({
-      jobs: [[`f:${FILLER}`, "1999|2027-01-20|0|-2000"]],
+      jobs: [[`f:${FILLER}`, "1999|2027-01-20|0|-2000|done"]],
       jobsTo: 2_000,
     });
     expect(cut.known).toEqual({
-      jobs: [[`f:${FILLER}`, "2000|2027-01-20|0|-2000"]],
+      jobs: [[`f:${FILLER}`, "2000|2027-01-20|0|-2000|done"]],
       jobsTo: 2_000,
     });
   });
@@ -476,7 +570,7 @@ describe("beyond the jobs a list is made of", () => {
       NEWS_HEADING,
       '+ not grouped yet: "Exporte os contratos": done on 2027-01-20. Open -5000.',
     ]);
-    expect(told.known.jobs).toContainEqual(["j:5000", "1|2027-01-20|0|-5000"]);
+    expect(told.known.jobs).toContainEqual(["j:5000", "1|2027-01-20|0|-5000|done"]);
     expect(news([...before, arrived], told.known).lines).toEqual([]);
   });
 
@@ -543,6 +637,22 @@ describe("beyond the jobs a list is made of", () => {
     const tried = list(latest([first, stopped, ...rest])).known;
     expect(tell([first, second, ...rest], tried)).toEqual([
       `${group}done once, on 2026-10-08. Open -2.`,
+    ]);
+    // One that was refused, and then finished under its number: nothing else of the line changes.
+    const no = { ...second, label: label(REPORT, "refused", 900) };
+    const noneYet = [first, { ...no, ended: "failed" as const }, ...rest];
+    expect(tell([first, no, ...rest], list(latest(noneYet)).known)).toEqual([
+      `${group}refused by the person, last on 2026-10-08, 1 correction by the person. Open -2.`,
+    ]);
+    const accepted = { ...second, label: label(REPORT, "accepted", 900) };
+    expect(tell([first, accepted, ...rest], list(latest([first, no, ...rest])).known)).toEqual([
+      `${group}done once, on 2026-10-08. Open -2.`,
+    ]);
+    // Without a label, by its request.
+    const alone = { ...second, label: null };
+    const open = list(latest([first, { ...alone, ended: "interrupted" }, ...rest])).known;
+    expect(tell([first, alone, ...rest], open)).toEqual([
+      '+ not grouped yet: "Trabalho 2": done on 2026-10-08. Open -2.',
     ]);
     // Another try, also when the one that was told of has left.
     const retry = { ...again, ended: "failed" as const };
