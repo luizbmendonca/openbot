@@ -1382,8 +1382,9 @@ export interface Registro {
   /**
    * The jobs that a message names, so that the agent can be told, right before it, of work it did
    * before: those whose request (as a head gives it) or label holds more than half of the message's
-   * terms that name a work, read as `searchProcesses` reads a query. Never by what she said after a
-   * job nor by its steps: "obrigada" names none. The most terms first, then the newest.
+   * terms that name a work, read as `searchProcesses` reads a query, except that words of courtesy
+   * ("bom dia", "obrigada") are no terms here. Never by what she said after a job nor by its steps.
+   * The most terms first, then the newest.
    */
   processesNamed(message: string): Promise<ProcessNamed[]>;
   /**
@@ -1934,6 +1935,29 @@ const COMMON_WORDS = wordList(
   `,
 );
 
+/**
+ * Words of courtesy, in Portuguese and in English: greetings, thanks, agreement and the parts of the
+ * day. Only `processesNamed` reads them: a person greets and thanks in a message that asks for no
+ * work, and "bom dia" must not name the job that began with "Bom dia! Monte o relatório". They are
+ * not among the common words, because a search asked with "obrigada" must still find the jobs where
+ * that was said. Compared as the common words are.
+ *
+ * Known costs: "obrigada pelo relatório" names the job of the report, by the one term that is left,
+ * and a word of the list that is all the name a job has ("o legal") names nothing.
+ */
+const COURTESY_WORDS = wordList(
+  `
+  oi olá opa alô bom boa manhã tarde noite madrugada
+  obrigado obrigada obrigados obrigadas brigado brigada valeu grato grata agradeço
+  ok okay certo certinho beleza blz perfeito perfeita ótimo ótima excelente maravilha legal show top
+  combinado combinada entendi entendido claro exato exatamente tchau abraço abraços beijo beijos bem
+
+  hi hello hey thanks thank thx good morning afternoon evening night
+  great perfect excellent nice awesome cool fine sure right exactly understood
+  bye cheers yes yeah yep no nope
+  `,
+);
+
 /** The months and the days of the week, in Portuguese and in English. */
 const NAMED_TIMES = wordList(
   `
@@ -1968,11 +1992,14 @@ const TIME_WORDS: ReadonlySet<string> = new Set([
 /** The English possessive that ends a term: "month's" is the word "month". */
 const POSSESSIVE = /['\u2019]s(?=[^\p{L}\p{N}]*$)/iu;
 
-const isCommon = (term: SearchTerm): boolean =>
+/** Whether every word of a term is in a list. A beginning the person wrote herself never is. */
+const isMadeOf = (term: SearchTerm, list: ReadonlySet<string>): boolean =>
   !term.prefix &&
   plainTerm(term)
     .split(" ")
-    .every((word) => COMMON_WORDS.has(word));
+    .every((word) => list.has(word));
+
+const isCommon = (term: SearchTerm): boolean => isMadeOf(term, COMMON_WORDS);
 
 /**
  * What a term says of a job: nothing, when it was asked for, or what it was. A phrase is what all
@@ -2695,7 +2722,9 @@ class SqliteRegistro implements Registro {
   processesNamed(message: string): Promise<ProcessNamed[]> {
     return this.#run(() => {
       this.#useProcesses();
-      const terms = differentForms(workTerms(jobTerms(searchTerms(message))).map(formsOf));
+      // Before the first terms of the work are taken: a greeting takes the place of none.
+      const read = jobTerms(searchTerms(message)).filter((term) => !isMadeOf(term, COURTESY_WORDS));
+      const terms = differentForms(workTerms(read).map(formsOf));
       if (!terms.length) return [];
       const isNamed = (held: number) => held * 2 > terms.length;
       // The index keeps the request with all that was said around the job, so it only tells which

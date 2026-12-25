@@ -2102,6 +2102,113 @@ describe("the jobs a message names", () => {
     ]);
   });
 
+  describe("and words of courtesy", () => {
+    const GREETED = "Bom dia! Monte o relatório de vendas, obrigada";
+    const AGREED = "Perfeito. Ok, agora monte o fechamento";
+
+    it("name no job by themselves, whatever a request or a label holds", async () => {
+      const registro = await opened();
+      const ids = await did(registro, GREETED, AGREED, "Valeu! Thanks, good morning. Ótimo");
+      const expectNone = async () => {
+        for (const message of [
+          "bom dia",
+          "Bom dia!",
+          "boa tarde",
+          "obrigada",
+          "OBRIGADA",
+          "ok",
+          "perfeito, obrigada",
+          "valeu!",
+          "thanks",
+          "good morning",
+          "ok, obrigado",
+          "Ótimo!",
+          "otimo",
+          "obrigada por isso, até amanhã",
+          '"good morning"',
+        ]) {
+          expect(await registro.processesNamed(message), message).toEqual([]);
+        }
+      };
+      await expectNone();
+      for (const id of ids) {
+        await label(
+          registro,
+          id,
+          labelled({ title: "Bom dia, obrigada", keywords: ["ok", "perfeito", "thanks"] }),
+        );
+      }
+      await expectNone();
+      // They are looked for as before in a search, and a beginning she wrote is no word of a list.
+      expect(await found(registro, "obrigada")).toHaveLength(ids.length);
+      expect(await named(registro, "obrig*")).toHaveLength(ids.length);
+    });
+
+    it("leave a message to its words for the work, with the same count and order", async () => {
+      const registro = await opened();
+      const [greeted, , both] = await did(
+        registro,
+        GREETED,
+        AGREED,
+        "Relatório de vendas da loja",
+        "Relatório de estoque",
+      );
+      const alone = await registro.processesNamed("faça o relatório de vendas da loja");
+      expect(alone).toEqual([
+        { id: both, held: 3 },
+        { id: greeted, held: 2 },
+      ]);
+      for (const message of [
+        "bom dia, faça o relatório de vendas da loja",
+        "Oi! Tudo bem? Faça o relatório de vendas da loja, obrigada. Valeu!",
+        "good morning, faça o relatório de vendas da loja, thanks",
+      ]) {
+        expect(await registro.processesNamed(message), message).toEqual(alone);
+      }
+    });
+
+    it("take no place among the first 16 words for the work", async () => {
+      const registro = await opened();
+      const words = Array.from("bcdfgjlmnprstvxz", (letter) => `${letter}urgo`);
+      const [nine] = await did(registro, words.slice(7).join(" "));
+      const greeting = "oi, bom dia, perfeito, obrigada, valeu, ótimo, excelente";
+      expect(await registro.processesNamed(`${greeting}: ${words.join(" ")}`)).toEqual([
+        { id: nine, held: 9 },
+      ]);
+    });
+
+    it("are not taken from a search over the jobs", async () => {
+      const registro = await opened();
+      const [greeted, agreed, thanked] = await did(registro, GREETED, AGREED, {
+        request: "Escreva a ata",
+        after: "perfeito, obrigada",
+      });
+      expect((await found(registro, "obrigada")).sort((a, b) => a - b)).toEqual([greeted, thanked]);
+      expect((await found(registro, "perfeito")).sort((a, b) => a - b)).toEqual([agreed, thanked]);
+      expect(await found(registro, "bom dia")).toEqual([greeted]);
+    });
+
+    it("have costs that are known", async () => {
+      const registro = await opened();
+      const [report, legal, closed] = await did(
+        registro,
+        REPORT,
+        "Revise o legal",
+        "Fechou! Monte a planilha",
+      );
+      // A thank-you with the job's own word names it, by one term of one: the block then says to
+      // ignore it when no work is asked for. A greeting before a request is the common case.
+      expect(await registro.processesNamed("obrigada pelo relatório")).toEqual([
+        { id: report, held: 1 },
+      ]);
+      // A word of the list that is all a message says of a job names none: a miss.
+      expect(await named(registro, "o legal")).toEqual([]);
+      expect(await found(registro, "legal")).toEqual([legal]);
+      // A word of reaction that is not in the list still names the job whose request holds it.
+      expect(await named(registro, "fechou")).toEqual([closed]);
+    });
+  });
+
   it("are none for a message without such a word, and in a record without a job", async () => {
     const registro = await opened();
     expect(await registro.processesNamed(REPORT)).toEqual([]);

@@ -94,13 +94,20 @@ are there.
   tell the agent.
 - They go to the agent's provider as part of its turns. A list of the jobs goes with the notebook: the start
   of what was asked or a group name, who asked when it was not you, the dates, how often it was done and how
-  often you corrected it, whether it was not finished or you refused it, and a number to open it by. When
-  the agent searches its record, up to three jobs that match are in the answer, each with its date, its
-  group, how often you corrected jobs of that group, whether it was not finished or you refused it, and the
-  start of what was asked. A whole memory goes when the agent opens it, up to three at a time, with its name
-  and group, what you said of the result, with your words quoted, what you corrected or refused in other
-  jobs of that group, and the numbers and dates of other jobs of it. **After a switch to another provider,
-  the new one gets all this too**, with the start of what tools were given and returned under the earlier one.
+  often you corrected it, whether it was not finished or you refused it, and a number to open it by. When a
+  message that starts a turn, yours, a routine's, another agent's or a research run's, seems to ask for a
+  job the agent did before, the line of that job or its group, written as in the list, can go before the
+  message too, or two such lines. A text with them tells the agent to open that memory first if the message
+  does ask for such work. This can happen each time such a message comes, also for a job that the list did
+  not show. To tell, OpenBot compares the words of the message with the jobs in the agent's memory, by the
+  start of what was asked, the title, the group and the keywords. It does so on your computer and without a
+  model: nothing is sent to find the job, and nothing is kept of the comparison. When the agent searches its
+  record, up to three jobs that match are in the answer, each with its date, its group, how often you
+  corrected jobs of that group, whether it was not finished or you refused it, and the start of what was
+  asked. A whole memory goes when the agent opens it, up to three at a time, with its name and group, what
+  you said of the result, with your words quoted, what you corrected or refused in other jobs of that group,
+  and the numbers and dates of other jobs of it. **After a switch to another provider, the new one gets all
+  this too**, with the start of what tools were given and returned under the earlier one.
 - OpenBot makes them for jobs done since the update that brought them.
 
 ### Resume notice
