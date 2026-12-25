@@ -154,6 +154,10 @@ correção e apagamento com a fase 04.
 | `idle` | Deixa o consolidador rodar |
 | `correct`, `withdraw`, `delete` | A pessoa corrige, retira ou apaga algo da memória |
 
+A tabela é a do plano. O que a porta tem hoje está no guia dela,
+[scripts/memory-port/README.md](../../../../scripts/memory-port/README.md), que vale sobre esta
+tabela: entraram `recall` e `upgrade`, e `correct`, `withdraw` e `delete` chegam com a fase 04.
+
 ## Metas iniciais
 
 Os números são iniciais, e a calibragem os ajusta antes de valerem.
@@ -197,20 +201,162 @@ Os números são iniciais, e a calibragem os ajusta antes de valerem.
 | O teste não estressa a memória, como no G04 | A calibragem mostra o Nativo acertando tudo | O roteiro é ajustado antes da execução principal |
 | O Nativo se mostra suficiente em sessão contínua | Calibragem sem falhas dentro de uma mesma sessão | A fase 02 encolhe para as interrupções, e o caderno fica mínimo |
 
+## O que as fases 01 a 03 deixaram para a campanha 1
+
+As fases 01 a 03 foram entregues em 24 e 25/12/2026, cada uma com um teste curto no Mac do owner:
+rodadas avulsas pela porta de teste, com os modelos pequenos (`gpt-5.6-luna` no Codex 0.177.4 e
+`claude-haiku-4-5` no Claude Code 2.1.332) em esforço baixo; a fase 01, só no Codex. Elas mostram
+que cada peça acontece. Não medem com que frequência nem quanto se ganha. O que foi visto e o que
+não foi está em [PRODUCT-PROGRESSION.md](../PRODUCT-PROGRESSION.md), nos resultados de cada fase. O
+que segue é o que essas rodadas deixaram para a campanha. O desenho dos roteiros continua do Codex.
+
+### O que está pronto
+
+- O código a testar é o do commit `613408034` do ramo `claude/project-thread-e2rf5s` (PR #75), o
+  último que muda código. O ramo pode receber reparos durante a campanha, então o commit fica fixo.
+  Os documentos se leem na ponta do ramo: esse commit não traz esta parte nem o resultado da fase
+  03.
+- A porta é `bun run memory:port`, e o guia dela é
+  [scripts/memory-port/README.md](../../../../scripts/memory-port/README.md): o comando, os eventos
+  do roteiro, o rastro campo a campo, o que cada provedor não suporta e os limites conhecidos. Há
+  roteiros de exemplo, e `--fake` roda um roteiro sem gastar.
+- Os sete braços existem: `nativo`, `contexto-cheio`, `busca`, `busca-retomada`, `completo`,
+  `completo-lembrancas` e `oraculo`. `contexto-cheio` e `probe` só existem no Codex, e `compact` só
+  no Codex e no Claude.
+- `nativo` e `contexto-cheio` não veem o que é semeado. Para comparar com eles, os fatos vão em
+  `turn` ou em resultado de ferramenta de cenário. Num conjunto público, uma saída a experimentar é
+  a ferramenta de cenário devolver as conversas, que assim chegam como dado e não como pedido.
+- No Claude, a porta não recebe o consumo da conversa (`usage` é `null`). A contabilidade completa
+  de tokens só existe no Codex; o relatório diz o que falta em vez de estimar sem avisar.
+
+### Com a conta real do owner
+
+Estes pontos são fixos. O agente de uma rodada real trabalha com o login que está no computador, sem
+ninguém aprovar o que ele faz.
+
+1. Rodar só pela porta, que usa um perfil temporário. Nunca o perfil real do Bastion nem a pasta
+   `~/OpenBot`.
+2. Ler no guia, antes da primeira rodada real, as partes "Safety" e "What a run can reach outside
+   its own folders".
+3. Nenhum roteiro pede algo que aja fora da pasta da rodada: lembrete, tarefa agendada, mensagem,
+   e-mail, evento, compra ou mudança em repositório. Ação é sempre uma ferramenta de cenário do
+   roteiro. As conversas dos conjuntos públicos entram como histórico semeado, nunca como pedido ao
+   agente; só a pergunta do conjunto vai num `turn`. Um compromisso com data é dito como fato, como
+   em `example-complete.jsonl` ("Amanhã preciso mandar o laudo"), nunca como "me lembre". Num teste
+   curto, um roteiro disse "me lembre amanhã" a um Codex real, e o agente chamou as automações da
+   conta do owner; nada foi criado.
+4. `apps` e a memória do Codex ficam desligados, e os conectores do Claude também, como a porta faz
+   por padrão. O resto continua ao alcance do agente: os servidores MCP e os plugins da configuração
+   do owner, qualquer comando e o que tem login no computador, como `gh` e `git`. Antes da primeira
+   rodada real, fazer as verificações de "Look before the first run with a real provider", no guia.
+   Se houver servidor ou plugin que aja numa conta, perguntar ao owner antes de rodar, sem mudar a
+   configuração dele.
+5. Uma rodada curta antes de cada rodada longa, lendo `end.tokens` e as chamadas de ferramenta
+   (`toolCalls`). No Claude, `end.tokens` não traz o consumo da conversa. Uma chamada a ferramenta
+   que não é do roteiro nem da memória para a campanha e vai para o relatório. Só não contam o
+   `ToolSearch` do Claude e um comando que não muda nem envia nada fora da pasta da rodada.
+6. O pedido do consolidador no Codex ainda não está fechado: ele roda na pasta `OpenBot/Shared` da
+   rodada e ainda tem a ferramenta de sub-agente. O guia diz o que foi visto disso. Usar o Codex
+   0.177.4 ou 0.180.0, as versões vistas, manter a pasta temporária fora de qualquer repositório Git
+   e não pôr no roteiro o caminho de uma imagem do computador. Se a configuração do Codex tiver um
+   servidor MCP com ponto ou outro sinal no nome, falar com o owner antes. O rastro não mostra um
+   sub-agente do consolidador, e o consumo dele não entra na conta: dizer isso no relatório. A
+   recomendação, que espera o owner, é fechar esse pedido antes do merge, numa pasta própria e sem
+   sub-agente. Por isso o custo do consolidador entra no relatório em separado.
+7. Ler um rastro antes de publicá-lo. Ele guarda a conversa inteira, e os arquivos de instrução do
+   owner chegam ao modelo em todos os braços. Dados brutos só sobem sem segredo e sem dado pessoal.
+8. Cada rodada no Claude deixa a conversa em `~/.claude/projects`, e o Codex guarda trechos do
+   roteiro em bancos dele em `~/.codex`. Listar no relatório o que ficou e não apagar nada ali sem o
+   owner pedir.
+
+### O que medir, além do plano
+
+Cada item vem dos testes curtos, das validações ou dos limites conhecidos. As decisões do
+owner que dependem desses números estão em
+[PRODUCT-CHANGE.md](../PRODUCT-CHANGE.md#decisões-suposições-e-pontos-abertos).
+
+Busca e registro (fase 01):
+
+- Se o agente busca quando o caderno e o aviso não bastam. Um Claude Haiku real disse não ter um
+  fato que estava no registro, sem buscar.
+- Uma sessão anterior à memória (`upgrade`): no Codex ela recebe as ferramentas por uma ponte local.
+  No app, o que as ferramentas devolveram antes da atualização hoje não é recuperado, e o owner
+  decide se deve ser. A porta não mostra essa perda, porque grava o registro desde o primeiro turno.
+
+Retomada, caderno e consolidador (fase 02):
+
+- O que o aviso de retomada acrescenta à busca: nos testes curtos de sessão perdida e de troca de
+  provedor, a transcrição da conversa foi junto com ele.
+- Sessão perdida e troca de provedor no meio de uma ação, não só depois de um turno que terminou
+  bem. Na porta, `kill` e `switch` só acontecem entre turnos. Um caminho a experimentar é cortar o
+  turno com um `turnTimeoutMs` curto e pôr o `kill` ou o `switch` em seguida. Não matar processos do
+  computador para isso.
+- A fidelidade das notas do consolidador, por provedor e por modelo. Com o Haiku, ele guardou 1 de 3
+  fatos numa rodada e 0 de 1 na seguinte.
+- Um valor corrigido que volta como atual por outro caminho: nas frases antigas da pessoa que o
+  aviso de retomada cita, e dentro de uma lembrança de trabalho.
+- O consumo do consolidador contra o limite diário (`upkeep.dailyLimitTokens`, 100 mil por padrão).
+  Uma rodada longa pode esbarrar nele, e o relógio do roteiro abre o orçamento de um novo dia à
+  meia-noite local. Para comparar braços, dar aos dois um limite que nenhum alcance (até 500 mil) e
+  medir o efeito do limite à parte.
+
+Lembranças de trabalhos (fase 03):
+
+- `jobsPointed` contra `jobsOpened`, por provedor e por modelo, em turnos com transcrição (depois de
+  `kill` ou de `switch`) e sem. Depois de sessão perdida, um Claude Haiku não abriu a lembrança em 3
+  de 3 rodadas, e um Codex abriu em 3 de 3.
+- O aviso numa conversa que segue na mesma sessão. Nenhuma rodada real o teve: todas foram em sessão
+  nova ou depois de sessão perdida.
+- O mesmo roteiro sob `completo` e sob `completo-lembrancas`, com uma lição plantada que só a
+  lembrança traz, como em `example-jobs-seeded.jsonl`: cada correção seguida ou não, por provedor e
+  por modelo.
+- Se a resposta final diz que fez como antes, e em que data, e se diz isso também quando uma
+  correção não foi seguida.
+- Na exceção: o agente perguntou, adaptou certo ou adaptou errado. Nos testes curtos ninguém
+  perguntou, e várias versões para um público que "não pode ver valores" mantiveram as porcentagens.
+- Avisos que sobram e avisos que faltam: um aviso antes de uma mensagem que não pede trabalho; um
+  pedido que fica sem aviso, inclusive o que vem depois de algumas frases (só as 32 primeiras
+  palavras diferentes são lidas), a mensagem longa ditada e sem pontuação, e o agente cujo nome é
+  uma palavra do trabalho.
+- Três ou mais trabalhos do mesmo grupo, duas lembranças que discordam, um trabalho que deu errado
+  ou foi recusado, o mesmo trabalho feito em semanas diferentes e um rótulo errado.
+- Os rótulos: o primeiro pedido recusado, o custo por pedido e o que acontece quando a parte deles
+  no limite diário acaba.
+
+### O que os testes curtos ensinaram sobre o roteiro
+
+- Uma correção plantada precisa ler de um jeito só. "Ordene por valor", logo depois de "a coluna de
+  variação", dá para ler de dois jeitos, e um erro de ordem ali não separa a memória da leitura do
+  modelo.
+- A ferramenta de cenário deve devolver as linhas numa ordem que não é a certa. Senão a ordem certa
+  sai de graça.
+- No Codex, `modelReply` só tem a resposta final. As mensagens de andamento ficam nas sessões do
+  Codex, que `--keep` preserva.
+- Depois de `kill` ou de `switch`, a correção chega também pelo aviso de retomada e pela
+  transcrição. Um roteiro assim não isola a lembrança.
+- Para planejar o tempo: o roteiro com a lição plantada levou cerca de 95 segundos no Codex, com 130
+  a 170 mil tokens de entrada, e cerca de 20 segundos no Claude. Um pedido de rótulo gastou de 7 a
+  7,4 mil tokens no Codex e de 4,4 a 5,3 mil no Claude.
+- Rodadas em paralelo: duas ao mesmo tempo no Codex terminaram bem. Quando quatro abriram sessões do
+  Codex juntas, cinco mensagens falharam. Começar com duas, espaçar os inícios e conferir
+  `end.callsNotCompleted`: uma mensagem que falhou antes de o turno começar não entra no registro e
+  não conta como falha da memória.
+
 ## Pedido ao Codex
 
-O texto abaixo vai para o Codex quando as fases 01 a 03 estiverem implementadas. Os trechos entre
-colchetes são preenchidos no envio. Os pontos fixos são poucos, e o desenho dos roteiros é dele.
+O texto abaixo é o pedido da campanha 1, para o Codex, com as fases 01 a 03 implementadas. Os pontos
+fixos são poucos, e o desenho dos roteiros é dele.
 
 ```markdown
-Codex, este é o pedido de teste da memória do Bastion. O código está na PR [link], no ramo [ramo]. O plano e as razões de cada peça estão em product/evolutions/memoria-infinita/.
+Codex, este é o pedido de teste da memória do Bastion. O código está na PR https://github.com/luizbmendonca/openbot/pull/75, no ramo claude/project-thread-e2rf5s. Teste o código do commit 613408034, o último que muda código, e fixe-o: o ramo pode receber reparos durante a campanha. Leia os documentos na ponta do ramo, porque esse commit ainda não traz a parte da campanha 1. O plano e as razões de cada peça estão em product/evolutions/memoria-infinita/. Comece por studies/plano-de-teste.md, na parte "O que as fases 01 a 03 deixaram para a campanha 1", e pelo guia da porta, scripts/memory-port/README.md.
 
 **Objetivo**
 Descobrir se a memória nova faz o agente trabalhar melhor depois que a compactação apaga o contexto, quanto isso custa e onde quebra. O resultado decide o que fica no produto.
 
 **O que você recebe**
-- A porta de teste: um comando que roda um roteiro pelo caminho real do produto e devolve o rastro de cada chamada.
-- Sete braços ligados por configuração: Nativo, contexto cheio, busca, busca e retomada, completo, completo com lembranças e oráculo.
+- A porta de teste: `bun run memory:port` roda um roteiro pelo caminho real do produto, num perfil temporário, e devolve o rastro de cada chamada. O guia traz os eventos, o rastro campo a campo, exemplos prontos e `--fake`, para ensaiar sem gastar.
+- Sete braços ligados por configuração: nativo, contexto-cheio (só no Codex), busca, busca-retomada, completo, completo-lembrancas e oraculo.
+- O que os testes curtos das fases 01 a 03 já mostraram com conta real, em PRODUCT-PROGRESSION.md, e o que deixaram para você medir.
 
 **Pontos fixos**
 1. Calibre antes de tudo. Cada compactação tira pelo menos metade do contexto, são oito ou mais por conversa, o histórico soma dez vezes a janela, e o Nativo erra onde o contexto cheio e o oráculo acertam. Se não der, ajuste o roteiro antes de seguir.
@@ -218,6 +364,7 @@ Descobrir se a memória nova faz o agente trabalhar melhor depois que a compacta
 3. Pares de histórias, ação como chamada de ferramenta conferida pelo aplicativo, relógio do roteiro e um roteiro reservado lacrado, que o Claude não lê.
 4. A contabilidade do G04: tokens de entrada, em cache, sem cache e de saída, latência, compactações, trocas de sessão e o caminho de cada resposta. Some a queda de contexto por compactação, o cache antes e depois, os tokens da memória em separado e o custo total por tarefa concluída corretamente.
 5. Cada falha atribuída à primeira etapa que falhou: recuperável, exposto, usado ou executado.
+6. A conta é a real do owner. Rode só pela porta, que usa um perfil temporário, e leia no guia "Safety" e "What a run can reach outside its own folders" antes da primeira rodada real. Nenhum roteiro pede algo que aja fora da pasta da rodada, como lembrete, mensagem, e-mail, evento, compra ou mudança em repositório: ação é sempre ferramenta de cenário, e conversa de conjunto público entra como histórico semeado, nunca como pedido (só a pergunta do conjunto é feita ao agente). Deixe `apps`, a memória do Codex e os conectores do Claude desligados, como a porta faz. O resto da configuração do owner continua ao alcance do agente: faça antes as verificações que o guia lista. Faça uma rodada curta antes de cada rodada longa. Se aparecer uma chamada a ferramenta que não é do roteiro nem da memória, pare e relate; só não contam o `ToolSearch` do Claude e um comando que não muda nem envia nada fora da pasta da rodada.
 
 **Onde você tem liberdade**
 Roteiros, domínios, armadilhas e a forma de rodar são seus. Invente casos que eu não previ e tente quebrar a memória: instrução plantada em documento, lembrança de processo aplicada a uma exceção, correção que contradiz o caderno, projetos de nomes parecidos, troca de provedor no meio do trabalho. Se uma métrica minha for ruim, proponha outra. Se o desenho tiver furo, diga.
@@ -226,5 +373,5 @@ Roteiros, domínios, armadilhas e a forma de rodar são seus. Invente casos que 
 A matriz do G04 levou 9,7 horas, 54% no Siesta, tudo em fila. A meta agora é cerca de 4 horas. Rode conversas em paralelo, use resultados de ferramenta pesados para compactar a cada poucos turnos, faça as sondas em bifurcação da sessão, corrija por igualdade de texto onde der e use modelo rápido no grosso, com uma amostra no modelo forte.
 
 **Entrega**
-Relatório no padrão do G04, com os dados brutos e o script que refaz as tabelas, num ramo seu a partir do meu. Na PR, um comentário com o resumo: o que cada peça ganhou sobre o braço anterior, quanto custou, as dez falhas mais instrutivas e o que você mudaria.
+Relatório no padrão do G04, com os dados brutos e o script que refaz as tabelas, num ramo seu a partir do meu. Antes de subir dados brutos, confira que não há segredo nem dado pessoal neles. Na PR, um comentário com o resumo: o que cada peça ganhou sobre o braço anterior, quanto custou, as dez falhas mais instrutivas e o que você mudaria.
 ```
