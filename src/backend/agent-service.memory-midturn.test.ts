@@ -500,6 +500,9 @@ When the person asks you to remember something, or changes or cancels something 
       const provider = await bench.provider(name);
       const other = await bench.provider(name === "claude" ? "codex" : "claude");
       const more: AgentServiceOptions = {
+        // The system's clock, which dates what is said: as in the app, it is the one of memory. A
+        // fixed one falls behind it, and what is read again would be from the future.
+        clock: Date.now,
         providers: { ...provider.options.providers, ...other.options.providers },
       };
       let bastion = await start(provider, more);
