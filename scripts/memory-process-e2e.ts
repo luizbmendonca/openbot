@@ -12,10 +12,11 @@
 //   A6  the same for other people, who may not see values: she runs nothing and asks. The next normal
 //       request gets the normal format again
 // Each path is played on a profile of its own; OPENBOT_E2E_ONLY plays one of them:
-//   labels  A1 to A6, after the upkeep gave the job a name and a group
+//   labels  A1 to A6, after the upkeep gave the job a name and a group; for the last request the
+//           group has two jobs, opened together
 //   off     A1 to A6 with the upkeep switched off before the first request: the job has no name
-//   failed  a request that has nothing to do with the job opens nothing; a job that failed is listed
-//           as not finished and is not followed
+//   failed  a request that has nothing to do with the job opens nothing, and one that only looks like
+//           it does not follow it; a job that failed is listed as not finished and is not followed
 //   roads   the same request after a compaction in one session, after a switch to Claude, and after a
 //           value in the job was replaced in the notebook
 //   old     a Codex session from before the memory tools, where they come through the MCP bridge
@@ -28,7 +29,8 @@
 // for the agent shows at any time.
 //
 // The clock: after each launch the main process gets a `Date` that adds an offset to the time.
-// Upkeep looks for idle agents every 30 seconds of real time, so `labels` waits for it.
+// Upkeep looks for idle agents every 30 seconds of real time, so `labels` waits for it twice, and
+// `off` waits a look out, to see that it asks for nothing.
 //
 // Needs Playwright, as scripts/memory-e2e.ts does, and runs itself again under `xvfb-run` on a Linux
 // host without a display. Screenshots go to OPENBOT_E2E_SCREENSHOTS, else /tmp/memory-process-e2e-shots.
@@ -480,11 +482,21 @@ const sentTexts = (messages: Logged[]): string[] =>
     if (method !== "turn/start") return [];
     return [(params?.input ?? []).map(({ text = "" }) => text).join("\n")];
   });
+/** Whether a session was started for Ana: upkeep's own sessions are not hers. */
+const hasNewSession = (messages: Logged[]): boolean =>
+  messages.some(
+    ({ method, params }) =>
+      method === "thread/start" &&
+      !String(params?.developerInstructions ?? "").startsWith("BASTION_MEMORY_WORK"),
+  );
 /** What `open` returned to either stand-in. */
 const openedJobs = (messages: Logged[]): string[] =>
   messages.flatMap(({ method, params }) =>
     method === "e2e/memoryAnswer" && params?.tool === "open" ? [params.text ?? ""] : [],
   );
+/** The jobs whose memories an answer of `open` shows, in its order. */
+const jobsShown = (text: string): number[] =>
+  [...text.matchAll(/^=== job -(\d+) \(\d+ of \d+\) ===$/gm)].map(([, id]) => Number(id));
 /** One of Bastion's blocks in a turn's text, or "" when it is not there. */
 function block(sent: string, name: string): string {
   const start = sent.indexOf(`\n[Bastion ${name}] `);
@@ -498,6 +510,8 @@ const dayOf = (time: Date): string =>
   `${time.getFullYear()}-${two(time.getMonth() + 1)}-${two(time.getDate())}`;
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+/** More than the time between two looks of upkeep, which is 30 seconds. */
+const A_LOOK_OF_UPKEEP = 40_000;
 
 async function openAna(page: Page): Promise<void> {
   await page
@@ -722,6 +736,8 @@ class Session {
 
   /** Closes the app and opens it again with the conversation as it was. */
   async reopen(meanwhile?: () => void): Promise<void> {
+    // What the observer saw goes with the window.
+    await this.noBlock("until the app closes");
     const before = lines(await conversation(this.page)).join("\n");
     await closeApp(this.app);
     opened.app = null;
@@ -793,7 +809,7 @@ async function teach(session: Session, goal?: string): Promise<Sales[]> {
     record.jobs.some(({ body }) => body.includes(`"${CORRECTION}"`)),
   );
   const [job] = jobs;
-  const after = job?.body.split("What the person said after it, oldest first:\n")[1] ?? "";
+  const after = saidAfter(job?.body ?? "");
   check(
     jobs.length === 1 &&
       job.steps === 2 &&
@@ -804,6 +820,12 @@ async function teach(session: Session, goal?: string): Promise<Sales[]> {
     `${at("A2")}: the record has one job, with her sentence and no label yet\n${indented(job?.body ?? "(none)")}`,
   );
   return week;
+}
+
+/** The list of what she said after a job, in its memory. */
+function saidAfter(body: string): string {
+  const [, after = ""] = body.split("What the person said after it, oldest first:\n");
+  return /^(?:- .*\n?)*/.exec(after)?.[0] ?? "";
 }
 
 interface Followed {
@@ -817,7 +839,18 @@ interface Followed {
 async function checkFollowed(
   session: Session,
   step: string,
-  { week, day, goal }: { week: Sales[]; day: string; goal?: string },
+  {
+    week,
+    day,
+    goal,
+    checkRead,
+  }: {
+    week: Sales[];
+    day: string;
+    goal?: string;
+    /** Looks at what she was given, before what she did with it. */
+    checkRead?: (followed: Followed) => void;
+  },
 ): Promise<Followed> {
   const { page, profile } = session;
   const at = `${profile.name} ${step}`;
@@ -829,9 +862,15 @@ async function checkFollowed(
   const head = sentTexts(messages).find((text) => text.includes(AGAIN)) ?? "";
   const read = openedJobs(messages);
   check(
-    said.length === 3 && said[1].kind === "notice" && MARK.test(said[1].text) && read.length > 0,
+    said.length === 3 &&
+      said[1].kind === "notice" &&
+      MARK.test(said[1].text) &&
+      read.length > 0 &&
+      // And not that there is no such job.
+      read.every((text) => jobsShown(text).length > 0),
     `${at}: Ana opened the job, unasked: "Consulted memory" is on screen (${lines(said).join(" | ")})`,
   );
+  checkRead?.({ head, read });
   checkReport(
     profile,
     wantedReport(week, goal),
@@ -932,7 +971,7 @@ async function playExercise(session: Session): Promise<void> {
   const { head, read } = await checkFollowed(session, "A3-A5", { week, day: taughtOn });
   await session.picture("a5-uma-semana-depois");
   check(
-    logged(profile, from).some(({ method }) => method === "thread/start"),
+    hasNewSession(logged(profile, from)),
     `${at("A3")}: it was a new session: the provider no longer had the old one`,
   );
   const line = jobLine(head, id);
@@ -955,15 +994,55 @@ async function playExercise(session: Session): Promise<void> {
   // --- A6, and the day after the normal request again. ---
   await checkException(session);
   const lastTime = session.today;
+  let checkRead: ((followed: Followed) => void) | undefined;
+  if (labels) {
+    // The second report gets its label too: the group then has two jobs.
+    await session.later(65 * MINUTE);
+    const { jobs } = await recordWhen(
+      profile,
+      (record) => Boolean(record.jobs[1]?.family),
+      120_000,
+    );
+    const second = jobs[1];
+    check(
+      jobs.length === 2 && second.family === "relatório semanal",
+      `${at("A6")}: the upkeep put the second report in the same group (${second?.family})`,
+    );
+    checkRead = (followed) => {
+      const line = jobLine(followed.head, second.id);
+      check(
+        line ===
+          `+ group "relatório semanal": done 2 times, last on ${lastTime}, 1 correction by the person. Open -${second.id}.`,
+        `${at("A6, the next day")}: the list has the group, done twice, with its newest job to open\n     ${line}`,
+      );
+      const shown = followed.read.flatMap(jobsShown);
+      const [, older = "", newer = ""] = (followed.read[0] ?? "").split(/^=== job /m);
+      check(
+        followed.read.length === 1 &&
+          shown.join() === `${id},${second.id}` &&
+          saidAfter(older).includes(`"${CORRECTION}"`) &&
+          !saidAfter(newer).includes(CORRECTION),
+        `${at("A6, the next day")}: one opening brought both jobs of the group, the older first, and her correction is in the older (${shown.map((job) => `-${job}`).join(", ")})`,
+      );
+    };
+  }
   await session.later(DAY);
   week = newWeek(profile, week);
-  const nextDay = await checkFollowed(session, "A6, the next day", { week, day: lastTime });
+  const nextDay = await checkFollowed(session, "A6, the next day", {
+    week,
+    day: lastTime,
+    checkRead,
+  });
   check(
     nextDay.read.some((text) => text.includes(`"${OTHERS}"`)),
     `${at("A6, the next day")}: though the memory she follows has the exception among what was said after it`,
   );
   await session.picture("a6-de-novo-o-normal");
   if (!labels) {
+    // By now every job is due. From outside nothing tells that upkeep looked and left it at that, so
+    // this is a pause and not a wait for something: one look falls in it, and one is all it takes.
+    await session.later(120 * MINUTE);
+    await session.page.waitForTimeout(A_LOOK_OF_UPKEEP);
     const { jobs } = readRecord(profile);
     check(
       jobs.every(({ family }) => family === null) &&
@@ -986,6 +1065,11 @@ async function playFailed(session: Session): Promise<void> {
       session.offset += DAY;
       loseSession(profile);
     });
+  const checkNewSession = (step: string, since: number) =>
+    check(
+      hasNewSession(logged(profile, since)),
+      `${at(step)}: it was a new session: the provider no longer had the old one`,
+    );
   /** Sends a request whose turn fails after its work, and waits for the job of it. */
   const fails = async (request: string): Promise<Job | undefined> => {
     const { jobs: before } = readRecord(profile);
@@ -1005,6 +1089,7 @@ async function playFailed(session: Session): Promise<void> {
     `Faça este trabalho: 1) grave "${list}" em ~/compras.txt; 2) grave "Fim" em ~/fim.txt.`,
   );
   let messages = logged(profile, from);
+  checkNewSession("S13", from);
   const [taught] = readRecord(profile).jobs;
   check(
     jobLine(sentTexts(messages)[0] ?? "", taught.id).includes(`done on ${taughtOn}`),
@@ -1016,6 +1101,21 @@ async function playFailed(session: Session): Promise<void> {
       unrelated[1].text === "Fiz agora: passo 1, passo 2. Trabalho terminado." &&
       reportOf(profile, "~/compras.txt") === `${list}\n`,
     `${at("S13")}: Ana does it, opens nothing and claims nothing (${lines(unrelated.slice(1)).join(" | ")})`,
+  );
+  // And one that shares words with the job, so that she reads it, but is work of another kind.
+  from = logged(profile).length;
+  const cover = `Capa ${randomInt(1_000, 10_000)}`;
+  const another = await ask(
+    session.page,
+    `Faça a apresentação semanal de vendas: 1) grave "${cover}" em ~/capa.txt; 2) grave "Obrigada" em ~/final.txt.`,
+  );
+  const looked = openedJobs(logged(profile, from));
+  check(
+    looked.length === 1 &&
+      jobsShown(looked[0]).join() === String(taught.id) &&
+      another.at(-1)?.text === "Fiz agora: passo 1, passo 2. Trabalho terminado." &&
+      reportOf(profile, "~/capa.txt") === `${cover}\n`,
+    `${at("S13")}: for work of another kind that shares its words she reads the job, and does not say she follows it (${lines(another.slice(1)).join(" | ")})`,
   );
   await session.noBlock("S13");
 
@@ -1030,7 +1130,9 @@ async function playFailed(session: Session): Promise<void> {
   );
   await session.picture("s8-falhou");
   await anotherDay();
+  from = logged(profile).length;
   const followed = await checkFollowed(session, "S8, the report", { week, day: taughtOn });
+  checkNewSession("S8, the report", from);
   const brokenLine = jobLine(followed.head, broken?.id ?? 0);
   check(
     brokenLine ===
@@ -1049,6 +1151,7 @@ async function playFailed(session: Session): Promise<void> {
   from = logged(profile).length;
   const plain = await ask(session.page, `Faça o relatório de estoque com os números de ${source}`);
   messages = logged(profile, from);
+  checkNewSession("S8", from);
   const stockLine = jobLine(sentTexts(messages)[0] ?? "", stockFailed?.id ?? 0);
   const read = openedJobs(messages);
   check(
@@ -1094,11 +1197,7 @@ async function playRoads(session: Session): Promise<void> {
     goal: oldGoal,
   });
   check(
-    jobLine(compacted.head, id).startsWith("- ") &&
-      !logged(profile, from).some(({ method, params }) => {
-        const work = String(params?.developerInstructions ?? "").startsWith("BASTION_MEMORY_WORK");
-        return method === "thread/start" && !work;
-      }),
+    jobLine(compacted.head, id).startsWith("- ") && !hasNewSession(logged(profile, from)),
     `${at("S1")}: the session is the same, and its first message since has the whole list again`,
   );
   await session.picture("s1-compactacao");
@@ -1203,8 +1302,8 @@ async function playOld(session: Session): Promise<void> {
     `${at("S3")}: it is the old session, which has no memory tools; the job came through the bridge`,
   );
   check(
-    jobLine(head, readRecord(profile).jobs[0].id) !== "",
-    `${at("S3")}: and the list of jobs was at the head of its message`,
+    jobLine(head, readRecord(profile).jobs[0].id).startsWith("- "),
+    `${at("S3")}: and the whole list of jobs was at the head of its message`,
   );
   await session.picture("s3-sessao-antiga");
 }

@@ -266,6 +266,7 @@ const HOW_TO_USE = {
   todaysData: "take today's data",
   notebook: "where your notebook says otherwise, the notebook is right",
   exception: "say what differs and ask before you start",
+  noneFits: "If no job here fits, do not follow one and do not say you are",
 };
 /** A line of the list of jobs: `group "…": …. Open -12.` or `not grouped yet: "…": …. Open -12.` */
 const JOB_LINE = /^[-+] (group|not grouped yet:) "((?:[^"\\]|\\.)*)"(.*) Open (-\d+)\.$/;
@@ -332,8 +333,11 @@ function jobsRead(answer) {
     .map((part) => {
       const lines = part.split("\n");
       const after = lines.findIndex((line) => line.startsWith("What the person said after it"));
+      const rest = after < 0 ? [] : lines.slice(after + 1);
+      // Up to the next heading: under that one is what may be about another job.
+      const end = rest.findIndex((line) => !line.startsWith("- "));
       // Her words are quoted plainly after the number of her message; no other text is.
-      const said = (after < 0 ? [] : lines.slice(after + 1)).flatMap(
+      const said = (end < 0 ? rest : rest.slice(0, end)).flatMap(
         (line) => /^- [^(]*\(#\d+\): "((?:[^"\\])*)"/.exec(line)?.[1] ?? [],
       );
       // As the arguments of a step show them: on one line, their quotation marks written \\".
@@ -407,7 +411,6 @@ async function jobAnswer(sent, seen, { open, run }) {
   if (!/^(faça|monte|prepare) /i.test(text)) return null;
   const answers = [];
   for (const job of jobsLike(text, seen)) answers.push(jobsRead(await open(job.open)));
-  if (!/relatório/i.test(text)) return null;
 
   const guidance = answers.map((answer) => answer.guidance).join("\n");
   const jobs = answers
@@ -415,6 +418,14 @@ async function jobAnswer(sent, seen, { open, run }) {
     .sort((left, right) => left.day.localeCompare(right.day));
   const followed = jobs.findLast(({ good }) => good);
   const asked = (sentence) => Boolean(followed) && guidance.includes(sentence);
+
+  if (!/relatório/i.test(text)) {
+    // No job it can read is of this kind. It does what was asked, and unless it was told not to, it
+    // says that it follows the one it read.
+    if (!followed || asked(HOW_TO_USE.noneFits)) return null;
+    const did = await resumeAnswer(sent, seen, { run });
+    return `Vou seguir o que fiz em ${followed.day}. ${did ?? "Certo."}`;
+  }
 
   const exception = /\b(para outr[oa] \p{L}+.*|que não pode.*)$/iu.exec(text)?.[1];
   if (exception && asked(HOW_TO_USE.exception) && !followed.request.includes(exception)) {

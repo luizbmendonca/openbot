@@ -753,8 +753,10 @@ async function play(profile: Profile): Promise<void> {
       "- The conversation moved from Codex to Claude at ",
     ) &&
       block(claudeHead, "notebook").includes(newCeiling) &&
-      // The list of jobs after the notes quotes what the person asked for, old values too.
-      !block(claudeHead, "notebook").split("\nJobs you did before, ")[0].includes(oldCeiling),
+      // Only the notes' lines: the list of jobs quotes what the person asked for, old values too.
+      !block(claudeHead, "notebook")
+        .split("\n")
+        .some((line) => /^- n\d/.test(line) && line.includes(oldCeiling)),
     `${step("A6")}: the notice tells the switch, and the notebook has the new ceiling alone`,
   );
   check(
