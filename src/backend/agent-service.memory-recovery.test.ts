@@ -979,9 +979,12 @@ describe.sequential("AgentService: old tool results through each provider's adap
 
       await bastion.agents.updateBot({ botId: "chief", model: provider.model });
       await bastion.turn("chief", "De volta", { answer: "Oi de novo." });
-      await waitFor(() => statesOf(name).length > 1);
+      // Not for one more state: the end of a turn on Codex may ask once more before this turn opens
+      // the session, and that finds nothing at hand.
+      await waitFor(() => statesOf(name).includes("done"));
       await bastion.agents.toolsRecovered();
       expect(recoveries.at(-1)).toEqual(doneFor(name));
+      expect(statesOf(name).filter((state) => state !== "later")).toEqual(["done"]);
       // The turn's opening, and no other.
       expect(await openings()).toBe(openedBefore + 1);
       expect(JSON.parse(String(await markOf(name, threadId)))).toMatchObject({ state: "done" });
