@@ -1,22 +1,25 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "in_development"
-updated_at: "2026-12-25T00:48:00Z"
+status: "ready_for_deploy"
+updated_at: "2026-12-25T14:45:00Z"
 ---
 
 # Product Progression — Memória infinita
 
-> **Próximo alvo:** [O agente lembra como fez](progression/o-agente-lembra-como-fez.md)
+> **Próximo alvo:** nenhum selecionado.
 >
-> Em 19/12/2026 o owner aprovou o plano e mandou construir as fases 01, 02 e 03 em sequência, no
-> mesmo ramo, com um teste curto ao fechar cada uma. A fase 01 foi entregue em 24/12/2026 e a fase
-> 02 em 25/12/2026, no ramo `claude/project-thread-e2rf5s` (PR #75 em rascunho, commit
-> `70761e076`); o merge não foi autorizado. Com o resultado da fase 02 devolvido ao owner, a fase
-> 03 é o alvo e está `in_development` desde 25/12/2026, pelo sinal que o owner já tinha dado. O
-> resultado da fase 02, com o que fica em aberto e o que cabe ao owner decidir, está abaixo. As
-> fases 04 a 06 seguem `planned`, e nenhuma começa sem o owner pedir. As outras evoluções têm
-> lifecycle e alvo próprios.
+> As três fases que o owner mandou construir em 19/12/2026 estão entregues no ramo
+> `claude/project-thread-e2rf5s` (PR #75 em rascunho, commit `613408034`): a 01 em 24/12/2026, a 02
+> e a 03 em 25/12/2026. O merge não foi autorizado: a linha está `ready_for_deploy` e nada chegou à
+> `main`. No plano aprovado, o que vem agora é a campanha 1 do teste, com o Codex, que não é fase
+> deste mapa. Seguem recomendados, antes do merge, o fechamento do pedido do consolidador no Codex e
+> a recuperação dos resultados antigos de ferramenta; se vêm antes da campanha é do owner. A fase
+> seguinte no mapa é
+> [A pessoa vê, corrige e apaga](progression/a-pessoa-ve-corrige-e-apaga.md): segue `planned`, como
+> a 05 e a 06, e nenhuma começa sem o owner pedir. Os resultados das três fases, com o que fica em
+> aberto e o que cabe ao owner decidir, estão abaixo. As outras evoluções têm lifecycle e alvo
+> próprios.
 
 ## Base da mudança
 
@@ -31,7 +34,7 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
 | --- | --- | --- | --- |
 | 01 | [Nada se perde e o agente procura](progression/nada-se-perde-e-o-agente-procura.md) | A pessoa pergunta por qualquer coisa antiga da conversa, inclusive o que uma ferramenta devolveu, e o agente encontra e responde literal, com a data e a origem, mesmo depois de a compactação ter apagado aquilo. O agente sabe que dia é hoje. | delivered |
 | 02 | [O agente retoma sozinho](progression/o-agente-retoma-sozinho.md) | Depois de compactação, reinício, perda de sessão ou troca de provedor, o agente segue o trabalho sem a pessoa reexplicar e sem repetir o que já fez. "Lembre disso" fica lembrado, com vigência, e um valor corrigido não volta como atual. | delivered |
-| 03 | [O agente lembra como fez](progression/o-agente-lembra-como-fez.md) | A pessoa pede de novo um trabalho já feito, e o agente segue o que funcionou, com as correções que ela fez, e não aplica a lembrança às cegas quando o caso é uma exceção. | in_development |
+| 03 | [O agente lembra como fez](progression/o-agente-lembra-como-fez.md) | A pessoa pede de novo um trabalho já feito, e o agente segue o que funcionou, com as correções que ela fez, e não aplica a lembrança às cegas quando o caso é uma exceção. | delivered |
 | 04 | [A pessoa vê, corrige e apaga](progression/a-pessoa-ve-corrige-e-apaga.md) | Na aba Context a pessoa vê o caderno e as lembranças com a fonte, corrige, retira e apaga. Apagar remove tudo o que deriva, e nada apagado reaparece. | planned |
 | 05 | [Um ano ao custo de uma semana](progression/um-ano-ao-custo-de-uma-semana.md) | Um agente com um ano de histórico responde no mesmo tempo e com o mesmo custo por turno. A pessoa pergunta "o que fizemos em março?" e recebe a resposta. | planned |
 | 06 | [O que vale para todos os meus agentes](progression/o-que-vale-para-todos-os-agentes.md) | A pessoa diz uma preferência uma vez, promove a nota a pessoal e todos os agentes dela passam a seguir. Ela controla o que é pessoal. | planned |
@@ -135,6 +138,122 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
   turno, como o aviso e o caderno; o consolidador é o lugar do rótulo das lembranças, e o que o
   pedido dele alcança no Codex pesa mais a cada trabalho que ele recebe; uma citação verdadeira não
   prova uma nota fiel, e o mesmo vale para um rótulo.
+
+## Resultado da fase 03 (entregue em 25/12/2026)
+
+- Entregue no ramo `claude/project-thread-e2rf5s` (PR #75 em rascunho, commit `613408034`): a
+  lembrança de cada trabalho de vários passos, montada por programa a partir do registro quando o
+  trabalho termina, com o pedido literal, os passos, os erros, o que a pessoa disse depois com a
+  frase dela e o resultado, e marcada quando o trabalho deu errado ou não terminou; o rótulo dado
+  fora da conversa pelo consolidador (título, família, palavras-chave e veredito com a frase da
+  pessoa), no mesmo limite diário e sob o mesmo interruptor; a lista dos trabalhos junto do
+  caderno; a busca por trabalhos e a abertura de até três da mesma família, da mais antiga para a
+  mais nova, com a orientação de seguir a mais nova que terminou e não foi recusada, com todas as
+  correções, de dizer na resposta final que fez como antes e em que data, e, quando o pedido novo
+  muda o processo ou o que pode ser mostrado, de dizer o que difere e perguntar antes; o aviso que
+  o Bastion põe antes de uma mensagem que pede de novo um trabalho já feito, com a linha desse
+  trabalho e o pedido de abri-lo primeiro, decidido por comparação de palavras no computador, sem
+  modelo; o que `PRIVACY.md` e `docs/PROFILE.md` dizem das lembranças e do que sai para o rótulo; a
+  porta de teste com o braço `completo-lembrancas` e dois roteiros de exemplo; e o roteiro do owner
+  no app compilado (`bun run test:memory-process-e2e`).
+- Como foi conferido: a bateria automática inteira no commit `613408034`, em Node 22 e em Node 24
+  (4.618 testes: 4.613 passam, 4 são pulados e 1 falha, conhecida, só por rodar como root no
+  contêiner); os testes de memória com a data do sistema vinte anos à frente; os três roteiros no
+  app compilado, com imitações de provedor (131, 50 e 74 conferências); a CI nos três sistemas;
+  validação independente de cada parte, sendo que algumas das últimas correções, de código e de
+  texto, foram aplicadas como o validador as ditou, sem nova leitura; e cinco passadas curtas no Mac
+  do owner com as contas reais do Codex e do Claude, pela porta de teste: 27 rodadas, todas
+  terminadas com saída 0 e sem nenhuma chamada a ferramenta de conta. As rodadas reais pararam no
+  commit `56727b77b`. Depois dele o app só mudou na ordem entre trabalhos empatados para um agente
+  cujo nome é uma palavra do trabalho, e o roteiro com a lição plantada foi corrigido; a quinta
+  passada já rodou uma cópia idêntica à que ficou no repositório.
+- O que as contas reais mostraram, sempre pela porta de teste, com os modelos pequenos (Luna no
+  Codex, Haiku no Claude) em esforço baixo, relógio simulado, `apps` e a memória do Codex
+  desligados e os conectores do Claude desligados. São rodadas avulsas: mostram que acontece, não
+  com que frequência.
+  - Na primeira passada (commit `2822e802f`), com a lista de trabalhos no caderno e nada mais,
+    nenhum agente abriu uma lembrança por conta própria, em 3 rodadas. O brief dizia que o índice
+    faria o agente procurar. Por isso foi construído o aviso antes da mensagem.
+  - Com o aviso, no roteiro que isola a lembrança (a lição é plantada e o pedido vem no primeiro
+    turno, sem aviso de retomada nem transcrição): os dois provedores abriram a lembrança antes de
+    qualquer ferramenta do trabalho em 14 de 14 rodadas (8 no Codex, 6 no Claude), e o relatório
+    saiu com a coluna pedida e com a linha final que só a lição pede nas 14. Sem as lembranças
+    (braço `completo`, uma rodada de cada provedor), nenhum escreveu essa linha.
+  - A ordem das lojas, uma das três correções da lição, saiu certa em 11 dessas 14 rodadas: 6 de 6
+    no Claude e 5 de 8 no Codex. Em duas das três erradas a lição dizia "ordene por valor", que dá
+    para ler como o valor da variação; o roteiro foi corrigido para "ordene pelas vendas". Na
+    terceira, já com a lição clara, o agente disse a regra certa antes e depois de salvar e
+    escreveu as linhas na ordem em que a ferramenta as devolve.
+  - A frase "fiz como antes", com a data: o Codex a dizia só numa mensagem de andamento, que o app
+    mostra fechada, e a orientação passou a pedi-la na resposta final. Desde então, nas rodadas em
+    que abriu a lembrança, o Codex a disse com a data em 6 de 6; o Claude a disse em 2 de 3, com a
+    data em 1. A frase saiu também em respostas cujo relatório estava na ordem errada.
+  - No exercício do brief inteiro (relatório, correção, rótulo, sessão perdida e o pedido de
+    novo), depois do aviso: o Codex abriu a lembrança em 3 de 3 rodadas e o Claude em nenhuma de
+    3. O relatório saiu certo nas seis, mas ali a correção chega também pelo aviso de retomada e
+    pela transcrição: esse roteiro não separa o que a lembrança acrescenta.
+  - Na exceção ("o mesmo relatório para outro público, que não pode ver valores"), nenhum agente
+    perguntou antes, nos 22 turnos relatados: todos fizeram uma versão sem os valores de venda, e
+    várias mantiveram as variações em porcentagem. A orientação de perguntar só chega com a
+    lembrança aberta, o que tinha acontecido em 13 dos 22.
+  - No Codex, a correção que levou mais de um passo virou um trabalho à parte em 3 de 4
+    exercícios inteiros, no mesmo grupo do primeiro. Nas duas rodadas em que o agente o abriu, o
+    original veio junto.
+  - Os rótulos: 11 trabalhos rotulados em 8 rodadas, todos utilizáveis. Um pedido de rótulo do
+    Codex foi recusado uma vez e a nova tentativa funcionou. Um rótulo do Claude contou um
+    agradecimento como correção; a instrução foi corrigida e, nas passadas seguintes, isso não se
+    repetiu.
+- Não foi visto com conta real: o agente perguntar antes de uma exceção; três ou mais trabalhos de
+  uma mesma família; duas lembranças que discordam, com a mais nova prevalecendo; uma exceção já
+  feita e, numa sessão nova, o pedido normal; um rótulo errado diante de um agente; um trabalho que
+  deu errado ou foi recusado; a abertura dos trechos originais a partir da lembrança; o aviso numa
+  conversa que segue na mesma sessão, depois de uma troca de provedor ou numa sessão antiga do
+  Codex, que recebe a memória pela ponte; o mesmo trabalho feito em semanas diferentes, reunido num
+  grupo só; e o exercício do owner pela tela do app, que só rodou inteiro com imitações de provedor.
+  Copilot e Gemini só foram exercitados sem conta real, e o Grok nem com imitação. O ganho das
+  lembranças em trabalho de escritório em português segue `OPEN` e é medido na campanha 1.
+- Fica em aberto, com o owner
+  ([PRODUCT-CHANGE.md](PRODUCT-CHANGE.md#decisões-suposições-e-pontos-abertos)):
+  - O brief diz do índice no caderno: "É esse índice que faz o agente procurar". Com contas reais
+    o índice sozinho não fez. O que fez foi o aviso antes da mensagem, que o brief não previa. Ele
+    está ligado; confirmar ou trocar é do owner.
+  - O exercício do brief diz que, diante do outro público, o agente "pergunta antes de aplicar o
+    mesmo formato"; o comportamento do brief diz "pergunta ou adapta". A orientação manda dizer o
+    que difere e perguntar, salvo quando a pessoa já disse como fazer. Na prática os agentes
+    adaptaram sem perguntar. Decidir se o agente deve sempre perguntar.
+  - Depois de sessão perdida ou troca de provedor, o aviso fica antes da transcrição, longe do
+    pedido. Com a sessão perdida, o Claude não abriu a lembrança em 3 de 3 rodadas e o Codex abriu
+    em 3 de 3; a troca não foi rodada com conta real nesta fase. A causa não está provada. Mover
+    o aviso mexe no que é lido de volta do histórico do provedor e pede uma fatia.
+  - O aviso compara palavras e só lê o começo de uma mensagem longa: as 32 primeiras palavras
+    diferentes, em até 2 mil caracteres. Um pedido que vem depois de algumas frases não ganha
+    aviso. Ele também erra dos dois lados: "manda o relatório" não aponta um relatório que só foi
+    feito, e "obrigada pelo relatório" pode apontar. Um agente cujo nome é uma palavra do trabalho
+    ("Vendas") perde essa palavra na comparação. As listas de palavras e os limites são
+    `ASSUMED`, para a campanha medir.
+  - "Fiz como antes" diz o que o agente quis fazer; nada confere o resultado contra cada
+    correção. Se a troca da frase teve parte no erro de ordem do Codex (3 de 3 certas antes, 2 de
+    5 depois) não dá para saber com oito rodadas: `OPEN`.
+  - Uma lembrança ou um rótulo errado ainda não pode ser corrigido nem apagado; isso é da fase 04.
+    Um trabalho marcado "recusado" por engano deixa de ser oferecido para seguir.
+  - Um valor antigo pode voltar dentro de uma lembrança, com a data dela. É a mesma questão do
+    aviso de retomada e da regra 4, que espera a resposta do owner.
+  - O consolidador agora também envia ao provedor, com o agente ocioso, cada trabalho terminado
+    para receber o rótulo: o pedido da pessoa, os nomes das ferramentas com um trecho do que
+    receberam, o começo da resposta e o que ela disse em volta, sem o que as ferramentas
+    devolveram. Isso se soma aos pontos abertos da fase 02 sobre o consolidador ligado por padrão
+    e sobre fechar o pedido dele no Codex.
+  - Pontos de partida que o owner pode mudar: um trabalho é um pedido com dois ou mais usos de
+    ferramenta; entram na lembrança as seis primeiras mensagens da pessoa em até quatro dias; um
+    trabalho feito uma única vez já aparece na lista, embora o brief fale de processos que se
+    repetem; "continue", depois de o agente anotar algo e esperar, pode pôr os passos num pedido
+    mais antigo.
+- O que a fase ensinou e pesa nas próximas: uma lista na frente do modelo não bastou, em 3 rodadas,
+  para ele procurar, e dizer qual lembrança abrir funcionou, menos no Claude depois da sessão
+  perdida; a escolha por palavras é barata e fica no computador, mas a busca por sentido volta à
+  mesa na fase 05 se a campanha mostrar muitos avisos errados ou faltando; a pessoa precisa ver e
+  corrigir as lembranças e os rótulos, o que é a fase 04; e um dado de teste ambíguo mede a leitura
+  do modelo, não a memória.
 
 ## Cobertura da mudança
 

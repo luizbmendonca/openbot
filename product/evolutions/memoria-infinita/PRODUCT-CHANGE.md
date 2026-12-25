@@ -263,6 +263,26 @@ O detalhe de cada número, com as ressalvas de leitura, está em
   de "sem ferramentas". No Claude, com a conta real do owner, o pedido não tinha ferramenta nem
   conector. O que foi visto está em [PRIVACY.md](../../../PRIVACY.md), parte "Memory upkeep", que
   diz que a lista não é completa.
+- `[EVIDENCED]` (fase 03) Com o consolidador ligado, um trabalho terminado é enviado ao provedor do
+  agente, com o agente ocioso, para receber o rótulo: o pedido da pessoa, os nomes das ferramentas
+  com até 100 caracteres do que cada uma recebeu, o começo da resposta e o que a pessoa disse em
+  volta do trabalho. O que as ferramentas devolveram não vai, mas a resposta do agente pode
+  repeti-lo. Um trabalho feito sob um provedor anterior vai ao provedor atual. O mesmo trabalho pode
+  ser enviado até nove vezes, e mais quando um pedido é cortado ou um backup é restaurado. Lido no
+  código e conferido com imitações de provedor; ver [PRIVACY.md](../../../PRIVACY.md), partes "Jobs
+  the agent did" e "Memory upkeep".
+- `[EVIDENCED]` (fase 03) Uma lembrança guarda trechos do que as ferramentas receberam e
+  devolveram, sem filtro. Uma senha que a pessoa digitou, ou que uma ferramenta recebeu ou
+  imprimiu, pode estar numa lembrança e nos backups; a que ela digitou ou a ferramenta recebeu
+  pode ir também num pedido de rótulo.
+- (fase 03) O que as lembranças custam nos turnos do agente. `[EVIDENCED]` Na quarta passada com
+  conta real, com os textos de hoje e pela estimativa da porta de teste (caracteres divididos por
+  três), o aviso antes da mensagem ficou entre 195 e 242 tokens a cada mensagem que nomeia um
+  trabalho, a lista, com um trabalho, entre 152 e 168 tokens quando a sessão a recebe, e uma
+  lembrança aberta entre 818 e 915; duas abertas juntas, em passadas anteriores, perto de 1.400. Nas
+  quatro passadas com rótulo, um pedido gastou, entrada e saída somadas, entre 7 mil e 7,4 mil
+  tokens no Codex e entre 4,4 mil e 5,3 mil no Claude. `[ASSUMED]` O rótulo usa no máximo 40 de cada
+  100 tokens do limite diário do consolidador.
 - O caderno e a descrição das ferramentas de memória somam um custo fixo pequeno a todo pedido.
   O owner aceitou esse custo, e o teste diz se ele se paga.
 - O consolidador gasta a cota da assinatura fora da conversa. Por isso tem limite diário, custo à
@@ -326,6 +346,52 @@ O detalhe de cada número, com as ressalvas de leitura, está em
 - `[OPEN]` (fase 02) Qual modelo pequeno o consolidador usa no Claude. Com o Haiku ele guardou 1
   de 3 fatos e depois 0 de 1 nas passadas com a conta real. As saídas são manter e medir na
   campanha 1, ou usar um modelo maior e mais caro. Enquanto a decisão não vem, segue o Haiku.
+- `[EVIDENCED]` (fase 03) O índice de processos no caderno, sozinho, não fez um agente real abrir
+  uma lembrança: 0 de 3 rodadas na primeira passada com as contas reais. Com o aviso que o Bastion
+  põe antes da mensagem que pede de novo um trabalho, os dois provedores abriram a lembrança em 14
+  de 14 rodadas do roteiro que a isola. O aviso não estava no brief, que dizia do índice "É esse
+  índice que faz o agente procurar". `[OPEN]` Está ligado; confirmar ou trocar é do owner. Ele
+  chega perto da alternativa descartada acima, "o Bastion escolher o que injetar a cada turno": o
+  Bastion escolhe a linha que mostra, e o agente decide se abre a lembrança.
+- `[ASSUMED]` (fase 03) Como o Bastion decide que uma mensagem pede de novo um trabalho: compara
+  as palavras dela com o começo do pedido e com o rótulo de cada trabalho, no computador e sem
+  modelo. Não contam palavras de cortesia, verbos de fazer, palavras de tempo e o nome do agente.
+  Basta mais da metade das palavras que sobram, ou três. Só entram as 32 primeiras palavras
+  diferentes da mensagem, em até 2 mil caracteres. As listas e os números são pontos de partida,
+  para a campanha medir os avisos que faltam e os que sobram.
+- `[ASSUMED]` (fase 03) Um trabalho é um pedido com dois ou mais usos de ferramenta. Entram na
+  lembrança as seis primeiras mensagens da pessoa em até quatro dias depois dele. Um trabalho
+  feito uma única vez já aparece na lista, embora o brief fale de "processos que se repetem". O
+  nome do grupo na lista vem do modelo pequeno, sem citação da pessoa, e a lista diz isso; a regra 2
+  pede citação para o que entra no caderno. O owner pode mudar cada um.
+- `[OPEN]` (fase 03) Se, numa exceção, o agente deve sempre perguntar. O comportamento do brief diz
+  "pergunta ou adapta" e o exercício diz que ele "pergunta antes de aplicar o mesmo formato". A
+  orientação, que só chega com a lembrança aberta, manda dizer o que difere e perguntar, salvo
+  quando a pessoa já disse como fazer. Nos 22 turnos relatados com conta real, 13 deles com a
+  lembrança já aberta, os agentes fizeram uma versão sem os valores, sem perguntar. As saídas são
+  manter, ou mandar sempre perguntar, o que ainda não garante que o modelo pergunte. Decisão do
+  owner pendente; enquanto ela não vem, a orientação fica como está.
+- `[OPEN]` (fase 03) Onde fica o aviso do trabalho já feito depois de uma sessão perdida ou de uma
+  troca de provedor. Hoje fica antes da transcrição da conversa, longe do pedido. Com a sessão
+  perdida, o Claude não abriu a lembrança em 3 de 3 rodadas e o Codex abriu em 3 de 3; a troca não
+  foi rodada com conta real nesta fase. A causa não está provada. Mover o aviso mexe no que é lido
+  de volta do histórico do provedor e pede uma fatia. Decisão do owner pendente.
+- `[OPEN]` (fase 03) Se a comparação deve ler um trecho maior de uma mensagem longa. Um pedido que
+  vem depois de algumas frases não ganha aviso; ler mais nomeia mais trabalhos por acaso. Decisão do
+  owner, com os números da campanha.
+- `[OPEN]` (fase 03) Se a frase "fiz como antes" basta. Ela diz o que o agente quis fazer: saiu em
+  respostas cujo relatório não seguiu uma das correções. Nada confere o resultado contra cada
+  correção. Também não se sabe se a troca da frase teve parte no erro de ordem do Codex, 3 de 3
+  certas antes e 2 de 5 depois: são poucas rodadas.
+- `[OPEN]` (fase 03) Um valor antigo pode voltar dentro de uma lembrança, com a data dela, e o
+  caderno prevalece. A regra 4 diz que o que foi substituído é filtrado antes de chegar ao modelo.
+  É a mesma decisão do ponto do aviso de retomada, acima.
+- `[OPEN]` (fase 03) Uma lembrança ou um rótulo errado não pode ser corrigido nem apagado até a
+  fase 04. Um trabalho marcado "recusado" por engano deixa de ser oferecido para seguir. As saídas
+  são esperar a tela da fase 04, ou permitir o conserto pela conversa antes dela.
+- `[OPEN]` (fase 03) "Continue", depois de o agente anotar algo e esperar, pode pôr os passos num
+  pedido mais antigo; "sim" e "pode" não. As saídas são aceitar e contar na campanha, ou fazer
+  "continue" pertencer sempre ao último pedido.
 - `[OPEN]` Quando a PR entra na `main`. O owner autorizou o ramo e a PR em rascunho, não o merge.
 
 ## Decisão do owner
