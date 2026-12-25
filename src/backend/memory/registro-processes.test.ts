@@ -851,8 +851,8 @@ describe("searching jobs", () => {
     expect(result).toMatchObject({ matched: "any", total: 1 });
     expect(result.terms).toEqual(["faça", "o", "relatório", "desta", "semana"]);
     expect(result.hits).toEqual((await registro.processHeads()).filter(({ id }) => id === report));
-    // Every term: the two jobs that hold it.
-    const all = await registro.searchProcesses({ query: "FACA" });
+    // Every term: the two jobs that hold it. As a whole word it is a common one.
+    const all = await registro.searchProcesses({ query: "FAC*" });
     expect(all).toMatchObject({ matched: "all", total: 2 });
     expect(all.hits.map(({ id }) => id).sort()).toEqual([report, closing]);
   });
@@ -943,7 +943,7 @@ describe("searching jobs", () => {
   it("keeps the jobs that overlap a period", async () => {
     const registro = await opened();
     const [report, closing] = await three(registro);
-    const query = "faça";
+    const query = "faç*";
     const from = NOON + 60_000;
     expect(await found(registro, query, { from, to: from + 1 })).toEqual([report]);
     expect(await found(registro, query, { from: from + 1, to: NOON + DAY })).toEqual([]);
@@ -1100,7 +1100,7 @@ describe("searching jobs", () => {
   it("counts the jobs beyond its limit", async () => {
     const registro = await opened();
     await three(registro);
-    const result = await registro.searchProcesses({ query: "faça", limit: 1 });
+    const result = await registro.searchProcesses({ query: "faç*", limit: 1 });
     expect(result).toMatchObject({ total: 2, matched: "all" });
     expect(result.hits).toHaveLength(1);
   });
@@ -1216,6 +1216,47 @@ describe("searching jobs", () => {
     expect(await found(registro, "how was the login")).toEqual([page.id]);
     // The search over entries still takes them.
     expect((await registro.search({ query: "o de a" })).total).toBeGreaterThan(0);
+  });
+
+  it("finds the job asked for again with another word for doing or making", async () => {
+    const registro = await opened();
+    const did = (request: string, step = "{}") =>
+      made(registro, [
+        ["request", event("message", request)],
+        ["step", event("tool_call", step, { tool: "a.b" })],
+        ["result", event("answer", "Pronto.")],
+      ]);
+    const report = await did(WEEKLY.request);
+    const closing = await did("Feche o mês de novembro");
+    const page = await did("Write the weekly report of the shop");
+    const words =
+      "faça façam faz fazem fazer fazendo feito feita fiz fez doing done make makes making made";
+    // Its work holds every one of these words, and no other word of the queries.
+    const talk = await did("Revise a conversa", words);
+    await build(registro, report, closing, page, talk);
+    for (const word of words.split(" ")) {
+      expect(await found(registro, `${word} o relatório`), word).toEqual([report.id]);
+      expect(await found(registro, `${word} the report`), word).toEqual([page.id]);
+      for (const alone of [word, word.toUpperCase(), `${word} it`, `"${word} isso"`]) {
+        expect(await registro.searchProcesses({ query: alone }), alone).toMatchObject({
+          hits: [],
+          total: 0,
+        });
+      }
+    }
+    // A beginning the person wrote is no common word, and other verbs of asking tell jobs apart.
+    expect(await found(registro, "faz*")).toEqual([talk.id]);
+    expect(await found(registro, "monte")).toEqual([report.id]);
+    expect(await found(registro, "monte o fechamento")).toEqual([]);
+  });
+
+  it("reads the name of a tax slip as the common word it looks like, unless another word is there", async () => {
+    const registro = await opened();
+    const tax = await recorded(registro, { request: "Pague o DAS de janeiro" });
+    const other = await recorded(registro, { request: "Escreva a ata das reuniões" });
+    await build(registro, tax, other);
+    expect(await found(registro, "DAS")).toEqual([]);
+    expect(await found(registro, "o DAS de janeiro")).toEqual([tax.id]);
   });
 
   it("finds a job by one short word that is not a common one", async () => {

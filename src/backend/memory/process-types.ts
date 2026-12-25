@@ -1,8 +1,12 @@
 /**
  * The shapes the parts of the memory of jobs share: how a job ended, what the person said of it,
- * what an entry was to the job it is a source of, and a job as it is stored. Types only.
+ * what an entry was to the job it is a source of, and a job as it is stored. Types, and the one
+ * number that both the storage and the pure code that lists jobs need.
  */
 import type { MemoryActor } from "./events.ts";
+
+/** Jobs `processHeads` lists at most: with this many, there may be older ones it left out. */
+export const PROCESS_HEADS_MAX = 2_000;
 
 /** How a job ended, read from the record. */
 export type ProcessEnded = "finished" | "failed" | "interrupted" | "no_answer";

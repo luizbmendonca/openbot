@@ -13,7 +13,12 @@ import {
   PROCESS_NEWS_LINES,
   PROCESS_SETTLE_MS,
 } from "./process-index";
-import type { ProcessHead, ProcessLabel, ProcessVerdict } from "./process-types";
+import {
+  PROCESS_HEADS_MAX,
+  type ProcessHead,
+  type ProcessLabel,
+  type ProcessVerdict,
+} from "./process-types";
 
 /** The list of jobs, from jobs made by hand: how it is counted is tested with the groups. */
 
@@ -398,5 +403,151 @@ describe("what a session that goes on is told", () => {
     expect(told.known.jobs?.map(([key]) => key)).toEqual(["j:801", "j:850"]);
     // Also when the job is one the last whole list would only have counted.
     expect(news([first, other], { ...told.known, jobsTo: 1_000 }).lines[1]).toContain('+ group "');
+  });
+});
+
+describe("beyond the jobs a list is made of", () => {
+  const CUT_HEADING = HEADING.replace(
+    "Dates and counts are the record's;",
+    "Dates and counts are the record's, over your latest 2,000 jobs;",
+  );
+  const FILLER = "rotina de hora em hora";
+  /** Jobs an hour apart, all in one group; the newest of them began two hours before NOW. */
+  const hourly = (first: number, count: number, more: Partial<ProcessHead> = {}) =>
+    Array.from({ length: count }, (_, step) =>
+      job(first + step, NOW - (count - step + 1) * 60 * MINUTE, { label: label(FILLER), ...more }),
+    );
+  /** What the record gives: the newest jobs. */
+  const latest = (heads: ProcessHead[]) => heads.slice(-PROCESS_HEADS_MAX);
+  /** The lines of a turn without those of the routine, which has a new job each time. */
+  const others = (lines: string[]) => lines.slice(1).filter((line) => !line.includes(FILLER));
+
+  it("the heading says what the counts are of, from 2,000 jobs on", () => {
+    const all = hourly(1, 2_000);
+    const whole = list(all.slice(1));
+    expect(whole.lines).toEqual([
+      HEADING,
+      `- group "${FILLER}": done 1999 times, last on 2027-01-20. Open -2000.`,
+    ]);
+    const cut = list(all);
+    expect(cut.lines).toEqual([
+      CUT_HEADING,
+      `- group "${FILLER}": done 2000 times, last on 2027-01-20. Open -2000.`,
+    ]);
+    // What is stored has one form, which an older build reads too.
+    expect(whole.known).toEqual({
+      jobs: [[`f:${FILLER}`, "1999|2027-01-20|0|-2000"]],
+      jobsTo: 2_000,
+    });
+    expect(cut.known).toEqual({
+      jobs: [[`f:${FILLER}`, "2000|2027-01-20|0|-2000"]],
+      jobsTo: 2_000,
+    });
+  });
+
+  it("the longer heading stays in the room too", () => {
+    const heads = hourly(1, 2_000).map((head) => ({
+      ...head,
+      label: null,
+      askedBy: "routine" as const,
+      request: '"'.repeat(200),
+    }));
+    for (const room of [NOTEBOOK_JOBS_LEAST_CHARS, 1_270, NOTEBOOK_JOBS_MOST_CHARS]) {
+      const { lines, known } = list(heads, room);
+      expect(lines[0]).toBe(CUT_HEADING);
+      expect(sizeOf(lines)).toBeLessThanOrEqual(room);
+      const shown = known.jobs?.length ?? 0;
+      expect(shown).toBeGreaterThan(0);
+      expect(lines.at(-1)).toMatch(new RegExp(`^${2_000 - shown} more jobs are not listed`));
+    }
+  });
+
+  it("the turn in which the 2,000th job arrives tells that job alone", () => {
+    const before = [
+      job(1, at("2026-10-01"), { label: label(REPORT, "corrected", 2) }),
+      job(3, at("2026-10-08"), { label: label() }),
+      ...hourly(10, 1_997),
+    ];
+    const { known } = list(before);
+    expect(known.jobs).toHaveLength(2);
+    const arrived = job(5_000, at("2027-01-20", "09:30"), { request: "Exporte os contratos" });
+    const told = news([...before, arrived], known);
+    expect(told.lines).toEqual([
+      NEWS_HEADING,
+      '+ not grouped yet: "Exporte os contratos": done on 2027-01-20. Open -5000.',
+    ]);
+    expect(told.known.jobs).toContainEqual(["j:5000", "1|2027-01-20|0|-5000"]);
+    expect(news([...before, arrived], told.known).lines).toEqual([]);
+  });
+
+  it("tells nothing because an old job left, whatever its line said", () => {
+    const old = (id: number, more: Partial<ProcessHead> = {}) =>
+      job(id, at("2026-10-01") + id * 60 * MINUTE, { label: label(), ...more });
+    const failed = { ended: "failed" as const };
+    const groups: Record<string, ProcessHead[]> = {
+      "a count": [old(1), old(2), old(3)],
+      "a correction": [old(1, { label: label(REPORT, "corrected", 900) }), old(2)],
+      "the last good job, before one that failed": [old(1), old(2, failed)],
+      "the last good job, before one she refused": [
+        old(1),
+        old(2, { label: label(REPORT, "refused", 900) }),
+      ],
+      "the one she refused, before one that failed": [
+        old(1, { label: label(REPORT, "refused", 900) }),
+        old(2, failed),
+      ],
+      "the whole group": [old(1)],
+    };
+    for (const [what, group] of Object.entries(groups)) {
+      const heads = [...group, ...hourly(1_000, PROCESS_HEADS_MAX - group.length)];
+      let { known } = list(heads);
+      expect(known.jobs?.length, what).toBe(2);
+      // One job after another arrives, until the group is gone.
+      for (let step = 0; step <= group.length; step += 1) {
+        heads.push(job(10_000 + step, NOW - 30 * MINUTE, { label: label(FILLER) }));
+        const told = news(latest(heads), known);
+        expect(told.lines, what).toHaveLength(2);
+        expect(others(told.lines), what).toEqual([]);
+        known = told.known;
+      }
+      expect(known.jobs, what).toHaveLength(1);
+    }
+  });
+
+  it("tells once what is new of a group: a job, a correction, a try, a job that finished", () => {
+    const first = job(1, at("2026-10-01"), { label: label() });
+    const second = job(2, at("2026-10-08"), { label: label() });
+    const rest = hourly(1_000, PROCESS_HEADS_MAX - 1);
+    const { known } = list(latest([first, second, ...rest]));
+    const group = '+ group "relatório semanal de vendas": ';
+    const tell = (heads: ProcessHead[], from: NotebookKnownJobs) => {
+      const told = news(latest(heads), from);
+      expect(news(latest(heads), told.known).lines).toEqual([]);
+      return others(told.lines);
+    };
+    const all = [first, second, ...rest];
+    const again = job(9_000, NOW - 40 * MINUTE, { label: label() });
+    // The job it was told of has left, so the count is the same: the number and the date are not.
+    expect(tell([...all, again], known)).toEqual([`${group}done once, on 2027-01-20. Open -9000.`]);
+    const corrected = { ...second, label: label(REPORT, "corrected", 900) };
+    expect(tell([first, corrected, ...rest], known)).toEqual([
+      `${group}done once, on 2026-10-08, 1 correction by the person. Open -2.`,
+    ]);
+    const refused = { ...second, label: label(REPORT, "refused", 900) };
+    expect(tell([first, refused, ...rest], known)).toEqual([
+      `${group}refused by the person, last on 2026-10-08, 1 correction by the person. Open -2.`,
+    ]);
+    const stopped = { ...second, ended: "failed" as const };
+    const never = `${group}never finished, last tried on `;
+    expect(tell([first, stopped, ...rest], known)).toEqual([`${never}2026-10-08. Open -2.`]);
+    const tried = list(latest([first, stopped, ...rest])).known;
+    expect(tell([first, second, ...rest], tried)).toEqual([
+      `${group}done once, on 2026-10-08. Open -2.`,
+    ]);
+    // Another try, also when the one that was told of has left.
+    const retry = { ...again, ended: "failed" as const };
+    expect(tell([first, stopped, ...rest, retry], tried)).toEqual([
+      `${never}2027-01-20. Open -9000.`,
+    ]);
   });
 });

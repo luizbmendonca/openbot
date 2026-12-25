@@ -66,16 +66,19 @@ import {
   type NoteSourceRole,
   type NoteWrite,
 } from "./notebook";
-import type {
-  ProcessBuilt,
-  ProcessEnded,
-  ProcessHead,
-  ProcessLabel,
-  ProcessRow,
-  ProcessSourceRole,
-  ProcessTries,
-  ProcessVerdict,
+import {
+  PROCESS_HEADS_MAX,
+  type ProcessBuilt,
+  type ProcessEnded,
+  type ProcessHead,
+  type ProcessLabel,
+  type ProcessRow,
+  type ProcessSourceRole,
+  type ProcessTries,
+  type ProcessVerdict,
 } from "./process-types";
+
+export { PROCESS_HEADS_MAX };
 
 /**
  * The storage of agent memory: one append-only SQLite database per agent, in
@@ -139,8 +142,6 @@ export const PROCESSES_VERSION = 1;
 export const PROCESSES_VERSION_KEY = "processes_version";
 /** The key of `meta` that holds how far the building of these memories got. */
 export const PROCESSES_STATE_KEY = "processes.state";
-/** Jobs `processHeads` lists at most. */
-export const PROCESS_HEADS_MAX = 2_000;
 /** Whole jobs one read returns at most. */
 export const PROCESS_ROWS_MAX = 10;
 /** Entries `eventParts` reads at most in one call. */
@@ -1852,8 +1853,10 @@ function plainTerm({ text, prefix }: SearchTerm): string {
 
 /**
  * Words that say nothing of a job, in Portuguese and in English: articles, prepositions, pronouns,
- * auxiliaries, question words and a few adverbs. Compared without case and accents, as the index
- * reads them. A word that also names something people work with ("conta", "nota") is not here.
+ * auxiliaries, question words, a few adverbs, and the words for "do" and "make": "faça o relatório"
+ * asks for the job that began with "Monte o relatório". Other verbs of asking tell jobs apart.
+ * Compared without case and accents, as the index reads them. A word that also names something
+ * people work with ("conta", "nota") is not here.
  */
 const COMMON_WORDS = new Set(
   `
@@ -1867,6 +1870,7 @@ const COMMON_WORDS = new Set(
   outro outra outros outras algum alguma alguns algumas cada tudo
   ser é são era foi foram está estão estava estar estou tem têm tinha ter há vai vão vou
   pode podem posso poderia quero queria preciso favor
+  faça façam faz fazem fazer fazendo feito feita fiz fez
   que quê quem qual quais quando quanto quanta quantos quantas onde como
   não sim já só mais menos muito ainda agora aqui antes depois
 
@@ -1874,6 +1878,7 @@ const COMMON_WORDS = new Set(
   than and or but if so not i you he she it we they him her us them my your his its our their
   this that these those some any all each other
   am is are was were be been being have has had does did can could will would shall should might
+  doing done make makes making made
   must please what which who whom whose when where why how there here just also like
   `
     .split(/\s+/)

@@ -8,7 +8,7 @@ import {
 } from "./notebook-block";
 import { marked, quoted } from "./process-body";
 import { groupsOf, type ProcessGroup } from "./process-groups";
-import type { ProcessHead } from "./process-types";
+import { PROCESS_HEADS_MAX, type ProcessHead } from "./process-types";
 
 /**
  * The jobs an agent did before, as its notebook block lists them: a line for each group and for
@@ -35,8 +35,13 @@ export const PROCESS_SETTLE_MS = 10 * 60_000;
 const REQUEST_CHARS = 100;
 const GROUP_CHARS = 60;
 
-const HEADING =
-  "Jobs you did before, by the record. Dates and counts are the record's; a name after \"group\" is a label by a small model, not the person's words. Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. This list replaces every earlier list of jobs.";
+const headingOf = (counted: string) =>
+  `Jobs you did before, by the record. Dates and counts are the record's${counted}; a name after "group" is a label by a small model, not the person's words. Before you start something like one of these, read it: bastion_memory.open with its number as the id, minus sign included. This list replaces every earlier list of jobs.`;
+const HEADING = headingOf("");
+/** When older jobs were left out: what the counts are of. */
+const CUT_HEADING = headingOf(
+  `, over your latest ${PROCESS_HEADS_MAX.toLocaleString("en-US")} jobs`,
+);
 const NEWS_HEADING =
   "New in your list of jobs (a line replaces an earlier one with the same group or number):";
 
@@ -130,21 +135,49 @@ export function jobsIndex(
     ...lines.filter(({ group }) => group.times >= 2),
     ...lines.filter(({ group }) => group.times < 2),
   ];
+  // Null while these are all the jobs there are.
+  const oldest =
+    heads.length >= PROCESS_HEADS_MAX
+      ? heads.reduce((lowest, { id }) => Math.min(lowest, id), Number.POSITIVE_INFINITY)
+      : null;
   return {
-    list: (room) => wholeList(ordered, room),
-    changes: (known) => newsSince(ordered, known, now),
+    list: (room) => wholeList(ordered, room, oldest === null ? HEADING : CUT_HEADING),
+    changes: (known) => newsSince(ordered, known, now, oldest),
   };
 }
 
 const toldOf = (lines: readonly IndexLine[]): Array<[string, string]> =>
   lines.map(({ key, state }) => [key, state]);
 
-function wholeList(lines: readonly IndexLine[], room: number): ReturnType<NotebookJobs["list"]> {
+/**
+ * Whether a line says something else than the session was told (`before`, a state). `oldest`: the
+ * oldest job of the list when older ones were left out, else null. Each new job then puts an old
+ * one out, which alone is no news: it lowers the counts, or takes away the job that was told of.
+ */
+function saysElse({ state, group }: IndexLine, before: string, oldest: number | null): boolean {
+  if (before === state) return false;
+  if (oldest === null) return true;
+  const [times, day, corrections, open] = state.split("|");
+  const [toldTimes, toldDay, toldCorrections, toldOpen] = before.split("|");
+  // Neither can come from a job that left.
+  if (Number(corrections) > Number(toldCorrections)) return true;
+  if (Number(toldTimes) === 0 && Number(times) > 0) return true;
+  // The newest good job is the last of them to leave.
+  if (group.standing === "done") return open !== toldOpen || day !== toldDay;
+  // Without a good one, a line gives its newest job. If it gave a good one, that one may have left.
+  return Number(toldTimes) === 0 ? open !== toldOpen : -Number(toldOpen) >= oldest;
+}
+
+function wholeList(
+  lines: readonly IndexLine[],
+  room: number,
+  heading: string,
+): ReturnType<NotebookJobs["list"]> {
   const jobsTo = lines.reduce((highest, { newest }) => Math.max(highest, newest.id), 0);
   if (!lines.length) return { lines: [], known: { jobs: [], jobsTo } };
   const jobs = lines.reduce((count, { group }) => count + group.jobs.length, 0);
   const texts = lines.slice(0, PROCESS_INDEX_LINES).map(({ text }) => `- ${text}`);
-  const free = room - HEADING.length - 1;
+  const free = room - heading.length - 1;
   let kept = fitting(texts, free);
   if (kept.length < lines.length) {
     // The line that counts the rest is never longer than the one that counts them all.
@@ -152,7 +185,7 @@ function wholeList(lines: readonly IndexLine[], room: number): ReturnType<Notebo
   }
   const rest = lines.slice(kept.length).reduce((count, { group }) => count + group.jobs.length, 0);
   return {
-    lines: [HEADING, ...kept, ...(rest ? [countOf(rest)] : [])],
+    lines: [heading, ...kept, ...(rest ? [countOf(rest)] : [])],
     known: { jobs: toldOf(lines.slice(0, kept.length)), jobsTo },
   };
 }
@@ -161,12 +194,14 @@ function newsSince(
   lines: readonly IndexLine[],
   known: NotebookKnownJobs,
   now: number,
+  oldest: number | null,
 ): ReturnType<NotebookJobs["changes"]> {
   const told = new Map(known.jobs ?? []);
   const { jobsTo } = known;
-  const isNew = ({ key, state, group, newest }: IndexLine, place: number): boolean => {
+  const isNew = (line: IndexLine, place: number): boolean => {
+    const { key, group, newest } = line;
     const before = told.get(key);
-    if (before !== undefined) return before !== state;
+    if (before !== undefined) return saysElse(line, before, oldest);
     // It was told by its request, and has a group since.
     if (group.jobs.some(({ id }) => told.has(`j:${id}`))) return true;
     // What the last whole list only counted is not new. A session that never got that list is told
