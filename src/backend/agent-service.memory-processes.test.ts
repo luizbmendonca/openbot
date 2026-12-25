@@ -13,7 +13,8 @@ import type { JobMemory } from "./memory/agent-memory";
 import type { MemoryEventInput } from "./memory/events";
 import { snapshotRegistro } from "./memory/profile";
 import { MemoryStore, registroPath } from "./memory/registro";
-import { waitFor } from "./testing/agent-service-fakes";
+import { fakeCopilot, startCopilotRoutine, waitFor } from "./testing/agent-service-fakes";
+import { copilotEvent, copilotToolComplete, copilotToolStart } from "./testing/copilot-sdk-fake";
 import { breakProcessIndex } from "./testing/damaged-record";
 import { attachHelpers, type Bastion, MemoryBench, runWorkflowStep } from "./testing/memory-bench";
 import {
@@ -42,6 +43,9 @@ let warned: string[];
 
 beforeEach(async () => {
   now = NOW;
+  // The queue dates her messages with the system's clock: as in the app, it is the one of memory.
+  // Timers run on.
+  vi.setSystemTime(now);
   observed = [];
   warned = [];
   vi.spyOn(console, "warn").mockImplementation((...said) => {
@@ -51,6 +55,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await bench.close();
   vi.restoreAllMocks();
 });
@@ -88,6 +93,7 @@ const start = (provider: MemoryProvider, more: AgentServiceOptions = {}) =>
 
 const later = (minutes = 1) => {
   now += minutes * MINUTE;
+  vi.setSystemTime(now);
 };
 
 async function restarted(bastion: Bastion, more?: AgentServiceOptions): Promise<Bastion> {
@@ -126,6 +132,24 @@ async function stopped(bastion: Bastion, text: string): Promise<void> {
     () => bastion.agents.listQueue("chief").deliveries.at(-1)?.status === "interrupted",
   );
   await bastion.agents.setQueuePaused("chief", false);
+}
+
+/** A routine asks for this, and the turn is played by `script` to its end. */
+async function routine(
+  bastion: Bastion,
+  text: string,
+  script: Omit<ScriptedTurn, "when">,
+): Promise<void> {
+  await bastion.provider.script({ when: text, ...script });
+  await bastion.agents.enqueueRoutineMessage({
+    botId: "chief",
+    text,
+    idempotencyKey: `routine.r.${text}`,
+  });
+  await waitFor(() => {
+    const last = bastion.agents.listQueue("chief").deliveries.at(-1);
+    return last?.text === text && last.status === "completed";
+  });
 }
 
 /** The memories once they are as `done` says: no test asks for a build unless it says so. */
@@ -377,16 +401,7 @@ describe.sequential("a memory of each job", () => {
       await said(bastion, REQUEST, "failed", { calls: [SALES, SAVE, SAID], fails: "Usage limit" });
       later(60);
       const news = "Resumo diário das notícias";
-      await bastion.provider.script({ when: news, calls: [SALES, SAVE], answer: "Enviado." });
-      await bastion.agents.enqueueRoutineMessage({
-        botId: "chief",
-        text: news,
-        idempotencyKey: "routine.r.1",
-      });
-      await waitFor(() => {
-        const last = bastion.agents.listQueue("chief").deliveries.at(-1);
-        return last?.text === news && last.status === "completed";
-      });
+      await routine(bastion, news, { calls: [SALES, SAVE], answer: "Enviado." });
       later(60);
       await bastion.turn("chief", "continue", {
         calls: [SALES, SAVE],
@@ -400,6 +415,30 @@ describe.sequential("a memory of each job", () => {
       expect(jobs[1]?.body).not.toContain("Está em report.md.");
     });
 
+    it.each([
+      ["a report she stopped", REQUEST, 1],
+      ["a question of hers that failed three days before", "Que horas são em Tóquio?", 70],
+    ])("gives her yes to the routine that asked, and not to %s (O39)", async (_, text, hours) => {
+      const bastion = await start(await bench.provider("codex"));
+      await bastion.agent("chief");
+      const isReport = text === REQUEST;
+      if (isReport) await stopped(bastion, text);
+      else await said(bastion, text, "failed", { fails: "Usage limit" });
+      later(hours * 60);
+      const bills = "Confira as faturas do dia";
+      const question = "Há 3 faturas vencendo hoje. Posso pagar?";
+      await routine(bastion, bills, { calls: [SALES, SAVE], answer: question });
+      later(5);
+      await bastion.turn("chief", "sim", { calls: [SALES, SAVE], answer: "Paguei as 3 faturas." });
+      const jobs = await jobsWhen(bastion, (all) => all.some((job) => job.steps === 4));
+      expect(jobs.map(({ request, steps, ended }) => [request, steps, ended])).toEqual([
+        ...(isReport ? [[REQUEST, 2, "interrupted"]] : []),
+        [bills, 4, "finished"],
+      ]);
+      expect(jobs.at(-1)?.body).toContain('"Paguei as 3 faturas."');
+      if (isReport) expect(jobs[0]?.body).not.toContain("Paguei");
+    });
+
     it("leaves no such mark in the record of another provider", async () => {
       const bastion = await start(await bench.provider("claude"));
       await bastion.agent("chief");
@@ -411,6 +450,95 @@ describe.sequential("a memory of each job", () => {
       expect((await jobsWhen(bastion, (jobs) => jobs.length > 0))[0]?.ended).toBe("failed");
       expect(await marks(bastion)).toEqual([]);
     });
+  });
+
+  it("says that it finished when the provider died right after the last answer (O40)", async () => {
+    const copilot = fakeCopilot(bench.root);
+    const provider = { ...(await bench.provider("copilot")), options: copilot.options };
+    const bastion = await start(provider);
+    const deliveryId = await startCopilotRoutine(
+      bastion.agents,
+      bastion.store,
+      copilot.sdks,
+      REQUEST,
+    );
+    const [sdk] = copilot.sdks;
+    const session = sdk?.sessions.at(-1);
+    for (const id of ["c1", "c2"]) {
+      session?.emit(copilotToolStart(id, "bash", { command: "make" }));
+      session?.emit(copilotToolComplete(id, { content: "ok" }));
+    }
+    const recorded = () => bastion.agents.memoryEvents("chief");
+    await waitFor(
+      async () => (await recorded()).filter(({ kind }) => kind === "tool_result").length === 2,
+    );
+    // What the provider kept: the answer was written before its program ended.
+    copilot.nextHistory = [
+      copilotEvent("user.message", { content: REQUEST, clientTurnId: deliveryId }),
+      copilotEvent("assistant.message", { messageId: "m", content: "Está em report.md." }),
+    ];
+    sdk?.exit();
+    await waitFor(async () => (await recorded()).some(({ text }) => text === "Está em report.md."));
+    // The answer can come after the build of the turn's end: the next one reads it.
+    await bastion.agents.buildJobMemories("chief");
+    const [job, ...none] = await bastion.agents.jobMemories("chief");
+    expect(none).toEqual([]);
+    expect(job).toMatchObject({ steps: 2, request: REQUEST, ended: "finished" });
+    expect(job?.body).toContain("How it ended: the agent finished and answered.\n");
+    expect(job?.body).toContain('"Está em report.md."');
+    const events = await recorded();
+    const mark = events.find(({ meta }) => meta.marker === "provider_stopped");
+    expect(mark).toMatchObject({ turnId: null });
+    expect(events.find(({ kind }) => kind === "answer")).toMatchObject({
+      origin: "sweep",
+      turnId: mark?.key.slice("mk:provider_stopped:".length),
+    });
+  });
+
+  it("keeps apart what she sent while it was being done (O43)", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let isHeld = false;
+    const bastion = await start(await bench.provider("claude"), {
+      extraTools: {
+        ...scenario,
+        handle: async (...args) => {
+          if (args[0].tool === "save_report" && !isHeld) {
+            isHeld = true;
+            await gate;
+          }
+          return scenario.handle(...args);
+        },
+      },
+    });
+    await bastion.agent("chief");
+    const thanks = "perfeito, obrigada!";
+    const { provider, agents } = bastion;
+    await provider.script({ when: REQUEST, calls: [SALES, SAVE], answer: "Está em report.md." });
+    await provider.script({ when: thanks, answer: "De nada." });
+    await agents.sendMessage({ botId: "chief", text: REQUEST });
+    await waitFor(() => isHeld);
+    // Seconds: the fake gives a call up when three have passed.
+    later(1 / 60);
+    const sent = await agents.sendMessage({ botId: "chief", text: thanks });
+    later(1 / 60);
+    release();
+    await bastion.ended("chief", sent.deliveries[0]?.id);
+    const [early] = await jobsWhen(bastion, ([job]) => job?.body.includes(thanks) === true);
+    expect(early?.body).toMatch(
+      /\nSent by the person before this job ended, taken by you after it \(said without seeing the result\):\n- 2027-01-04 09:00 Mon \(#\d+\): "perfeito, obrigada!"$/,
+    );
+    expect(early?.lastSaid).toBe(0);
+    later();
+    await bastion.turn("chief", CORRECTION, { answer: "Certo." });
+    const [job] = await jobsWhen(bastion, ([found]) => found?.lastSaid !== 0);
+    expect(job?.body).toMatch(
+      new RegExp(
+        `"${thanks}"\nWhat the person said after it, oldest first:\n- 2027-01-04 09:01 Mon \\(#\\d+\\): "${CORRECTION}"$`,
+      ),
+    );
   });
 
   it("is of the job alone when Bastion closes in the middle of it, and is made by the next turn", async () => {

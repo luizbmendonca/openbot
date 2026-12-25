@@ -201,16 +201,48 @@ const BARE_CONTINUATIONS = new Set([
   "next",
 ]);
 
-/** Whether a message only says to go on: case, accents and punctuation do not count. */
-export function isBareContinuation(text: string): boolean {
-  if (text.length > 200) return false;
-  const words = text
+/**
+ * Those of them that say to go on with what was under way. Every other one is a yes: it answers
+ * what came last.
+ */
+const GOES_ON = new Set([
+  "continue",
+  "continua",
+  "continuar",
+  "continue por favor",
+  "pode continuar",
+  "segue",
+  "siga",
+  "pode seguir",
+  "prossiga",
+  "prossegue",
+  "retome",
+  "go on",
+  "keep going",
+  "carry on",
+  "proceed",
+  "resume",
+]);
+
+/** The words of a message: case, accents and punctuation do not count. */
+function bareWords(text: string): string {
+  if (text.length > 200) return "";
+  return text
     .normalize("NFD")
     .replace(/\p{M}+/gu, "")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
-  return BARE_CONTINUATIONS.has(words);
+}
+
+/** Whether a message only says to go on, or yes. */
+export function isBareContinuation(text: string): boolean {
+  return BARE_CONTINUATIONS.has(bareWords(text));
+}
+
+/** Whether a message says to go on with what was under way, and is no mere yes. */
+export function saysToGoOn(text: string): boolean {
+  return GOES_ON.has(bareWords(text));
 }
 
 /**

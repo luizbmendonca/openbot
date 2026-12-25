@@ -529,6 +529,70 @@ describe("what she says after a routine's job", () => {
   });
 });
 
+describe("what she sent while the job was still being done", () => {
+  const EARLY =
+    "Sent by the person before this job ended, taken by you after it (said without seeing the result):";
+  const at = (text: string) => Date.parse(`2027-01-04T${text}:00Z`);
+
+  it("stands in a list of its own, before the others (O43)", () => {
+    const log = new Log();
+    report(log);
+    log.at = at("12:05");
+    const queued = log.say("perfeito, obrigada!", { meta: { sentAt: at("12:00") } });
+    log.answer("De nada.");
+    expect(log.built()[0].body.split("\n").slice(-3)).toEqual([
+      expect.stringContaining("Result, your last answer"),
+      EARLY,
+      `- 2027-01-04 09:05 Mon (#${queued}): "perfeito, obrigada!"`,
+    ]);
+    expect(log.built()[0]).toMatchObject({ lastSaid: 0, lastSaidAt: 0 });
+    const total = log.say("inclua o total", { meta: { sentAt: at("12:00") } });
+    log.step("report.save", "{}");
+    log.answer("Incluí.");
+    log.at = at("12:20");
+    const seen = log.say("faltou a variação", { meta: { sentAt: at("12:19") } });
+    report(log, "Resumo diário das notícias", { actor: "routine" });
+    // Queued since the first job, and taken when the routine's had ended: early, and later too.
+    const both = log.say("agora o PDF", { meta: { sentAt: at("12:00") } });
+    log.step("pdf.make", "{}");
+    log.step("pdf.save", "{}");
+    log.at = at("12:40");
+    const late = log.say("ficou longo", { meta: { sentAt: at("12:39") } });
+    const [hers, routines] = log.built();
+    const lines = hers.body.split("\n");
+    expect(lines.slice(lines.indexOf(EARLY))).toEqual([
+      EARLY,
+      `- 2027-01-04 09:05 Mon (#${queued}): "perfeito, obrigada!"`,
+      expect.stringMatching(
+        `^- 2027-01-04 09:05 Mon \\(#${total}\\): "inclua o total" You then did 1 step: report\\.save .* You answered \\(#\\d+\\): "Incluí\\."$`,
+      ),
+      `- 2027-01-04 09:21 Mon (#${both}): "agora o PDF" You then did 2 steps: job -${both}.`,
+      "What the person said after it, oldest first:",
+      `- 2027-01-04 09:20 Mon (#${seen}): "faltou a variação"`,
+      "Said after another job had begun (it may be about that job, not this one):",
+      `- 2027-01-04 09:40 Mon (#${late}): "ficou longo"`,
+    ]);
+    expect(hers.lastSaid).toBe(seen);
+    expect(hers.sources.map(({ eventId }) => eventId)).toEqual(
+      expect.arrayContaining([queued, total, both]),
+    );
+    // She had not seen the routine's result either. What she wrote later is about it, or may be.
+    expect(routines.body).toContain(`${EARLY}\n- 2027-01-04 09:21 Mon (#${both})`);
+  });
+
+  it("is where it was when it was sent at the end or after it, or nobody knows when", () => {
+    for (const sentAt of [0, 1, null]) {
+      const log = new Log();
+      report(log);
+      const end = log.events.at(-1)?.at ?? 0;
+      log.say("obrigada", sentAt === null ? {} : { meta: { sentAt: end + sentAt } });
+      const [{ body }] = log.built();
+      expect(body).not.toContain(EARLY);
+      expect(body.split("\n").at(-2)).toBe("What the person said after it, oldest first:");
+    }
+  });
+});
+
 describe("a job of a routine between hers and what she says to go on", () => {
   it("holds its own steps only, and hers holds all of hers (R1)", () => {
     const log = new Log();
@@ -662,7 +726,7 @@ describe("what gives way to the person's words after a job", () => {
 });
 
 /** Names, numbers and texts at their longest, 200 steps and gaps between all that always stay. */
-const longest = (first: number, zone = ZONE, inside = 0) => {
+const longest = (first: number, zone = ZONE, inside = 0, early = 0) => {
   /** What she answers inside an exchange around the job. */
   const answers = () => {
     for (let more = 0; more < inside; more += 1) {
@@ -685,7 +749,7 @@ const longest = (first: number, zone = ZONE, inside = 0) => {
   }
   log.answer(long("z"));
   for (let said = 0; said < 6; said += 1) {
-    log.say(long("a"));
+    log.say(long("a"), said < early ? { meta: { sentAt: 1 } } : {});
     answers();
     for (let step = 0; step < 2; step += 1) log.step("y", "{}");
   }
@@ -718,26 +782,31 @@ describe("a job where everything is long at once", () => {
 });
 
 describe("a job where everything is long, with several long answers of hers in each exchange", () => {
-  it("stays within the limit, with each of them shown or counted", () => {
-    for (const first of [1, 1_234_567, 987_654_321, 9_007_199_254_000_000]) {
-      for (const inside of [1, 2, 3, 12]) {
-        const body = longest(first, "America/Argentina/ComodRivadavia", inside);
-        expect(body.length).toBeLessThanOrEqual(PROCESS_BODY_CHARS);
-        const lines = body.split("\n");
-        const steps = lines.filter((line) => /^\d+\. /.test(line));
-        expect(steps.map((line) => Number.parseInt(line, 10))).toEqual(
-          expect.arrayContaining([1, 2, 50, 100, 150, 199, 200]),
-        );
-        const hers = lines.filter((line) => /^- (?:\d{4}-|The person \()/.test(line));
-        expect(hers).toHaveLength(8);
-        for (const line of hers) {
-          const counted = Number(/\((\d+) earlier of hers left out/.exec(line)?.[1] ?? 0);
-          expect(counted + (line.match(/The person answered you/g)?.length ?? 0)).toBe(inside);
-          expect(line).toMatch(/"[ab]{20,}…"/);
+  // With none, some and all of what she says after it sent before it ended.
+  it.each([0, 2, 6])(
+    "stays within the limit, with each of them shown or counted, %i early",
+    (early) => {
+      for (const first of [1, 1_234_567, 987_654_321, 9_007_199_254_000_000]) {
+        for (const inside of [1, 2, 3, 12]) {
+          const body = longest(first, "America/Argentina/ComodRivadavia", inside, early);
+          expect(body.includes("\nSent by the person before this job ended")).toBe(early > 0);
+          expect(body.length).toBeLessThanOrEqual(PROCESS_BODY_CHARS);
+          const lines = body.split("\n");
+          const steps = lines.filter((line) => /^\d+\. /.test(line));
+          expect(steps.map((line) => Number.parseInt(line, 10))).toEqual(
+            expect.arrayContaining([1, 2, 50, 100, 150, 199, 200]),
+          );
+          const hers = lines.filter((line) => /^- (?:\d{4}-|The person \()/.test(line));
+          expect(hers).toHaveLength(8);
+          for (const line of hers) {
+            const counted = Number(/\((\d+) earlier of hers left out/.exec(line)?.[1] ?? 0);
+            expect(counted + (line.match(/The person answered you/g)?.length ?? 0)).toBe(inside);
+            expect(line).toMatch(/"[ab]{20,}…"/);
+          }
         }
       }
-    }
-  });
+    },
+  );
 });
 
 describe("whose words are whose", () => {
@@ -962,8 +1031,10 @@ function randomJob(seed: number, vocabulary: readonly string[]): Log {
     );
   }
   if (next() < 0.8) log.answer(text(), pick([{}, {}, { status: "failed" }]));
+  const end = log.at - 10_000;
   for (let said = below(9); said > 0; said -= 1) {
-    log.say(text());
+    // Some wait in the queue while the job runs, some no longer.
+    log.say(text(), pick([{}, {}, { meta: { sentAt: end - 1 } }, { meta: { sentAt: end } }]));
     if (next() < 0.4) answersInside();
     for (let step = pick([0, 0, 1, 2, 4]); step > 0; step -= 1) log.step("y", text(), text());
     if (next() < 0.7) log.answer(text());
@@ -980,6 +1051,8 @@ const HERS =
   '".+"(?: \\(\\d+ earlier of hers left out: #\\d+ to #\\d+\\))?(?: The person (?:answered you|then said) \\(#\\d+\\): ".+"){0,3}';
 const AFTER = `- ${STAMP} \\(#\\d+\\): ${HERS}(?: You then did .*[."])?`;
 const LATER = `Said after another job had begun \\(it may be about that job, not this one\\):(?:\\n${AFTER})+`;
+const EARLY = `Sent by the person before this job ended, taken by you after it \\(said without seeing the result\\):(?:\\n${AFTER})+`;
+const SEEN = `What the person said after it, oldest first:(?:\\n${AFTER})+`;
 const BEFORE = `- The person \\(#\\d+\\): ${HERS}(?: You answered \\(#\\d+\\): ".+")?`;
 const PREVIOUS =
   '- Request of the job before this one, job -\\d+ \\(#\\d+\\)(?:, by .+, not the person)?: ".+"';
@@ -991,7 +1064,8 @@ const SHAPE = new RegExp(
     "Steps: \\d+(?:, \\d+ failed)?",
     `(?:${STEP}|${GAP})(?:\\n(?:${STEP}|${GAP}))*`,
     '(?:Said while it was being done:(?:\\n- (?:The person answered you|The person|The agent .+|A research run) \\(#\\d+\\): ".+"){0,6}(?:\\n- \\d+ more left out: entries #\\d+ to #\\d+\\.)?\\n)?(?:Result, your last answer \\(#\\d+\\): ".+"|Result: none recorded\\.)',
-    `(?:The person said nothing after it\\.|What the person said after it, oldest first:(?:\\n${AFTER})+(?:\\n${LATER})?|${LATER})$`,
+    // The lists that are there, in their order.
+    `(?:The person said nothing after it\\.|${EARLY}(?:\\n${SEEN})?(?:\\n${LATER})?|${SEEN}(?:\\n${LATER})?|${LATER})$`,
   ].join("\\n"),
 );
 
@@ -1002,6 +1076,7 @@ describe("random jobs", () => {
   ] as const) {
     it(`keep every rule of the body, with ${name}`, () => {
       let longest = 0;
+      let early = 0;
       for (let seed = first; seed < first + 150; seed += 1) {
         const log = randomJob(seed, vocabulary);
         const jobs = jobsIn(log.events);
@@ -1029,6 +1104,18 @@ describe("random jobs", () => {
             if (count) expect(said[count - 1].id).toBe(to);
             for (const { id } of said.slice(count)) expect(own[0]).toContain(` (#${id}): "`);
           }
+
+          // Each message is in the list it belongs to.
+          const heading = lines.findIndex((line) => line.startsWith("Sent by the person before"));
+          const next = lines.findIndex(
+            (line, at) => at > heading && /^(?:What the person said|Said after another)/.test(line),
+          );
+          const list = heading < 0 ? [] : lines.slice(heading + 1, next < 0 ? undefined : next);
+          const sent = job.after.filter((talk) => talk.early);
+          expect(list.map((line) => Number(/\(#(\d+)\)/.exec(line)?.[1]))).toEqual(
+            sent.map(({ message }) => message.id),
+          );
+          early += sent.length;
 
           // The steps that always stay, and gaps that account for all the others.
           const at = lines.findIndex((line) => /^Steps: \d/.test(line));
@@ -1069,6 +1156,7 @@ describe("random jobs", () => {
       }
       // The limit is really met: without this, a body that is always short would pass.
       expect(longest).toBeGreaterThan(PROCESS_BODY_CHARS - 200);
+      expect(early).toBeGreaterThan(50);
     });
   }
 
@@ -1128,6 +1216,7 @@ const FIXED_WORDS = new Set(
     "while being you The agent A research run more up Result your none",
     "What said oldest first nothing then did job another had begun may be about that this one",
     "earlier of hers left out",
+    "Sent before ended taken without seeing",
   ]
     .join(" ")
     .split(" ")

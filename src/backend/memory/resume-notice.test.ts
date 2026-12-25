@@ -15,6 +15,7 @@ import {
   ResumeReadStopped,
   readResumeFacts,
   resumeNotice,
+  saysToGoOn,
 } from "./resume-notice";
 
 const AT = Date.parse("2026-12-24T17:05:00Z");
@@ -139,6 +140,50 @@ describe("a bare continuation", () => {
   it.each(["continue with the report", "sim, mas mude o teto", "não", "", "👍", "next week"])(
     "is not %o",
     (text) => expect(isBareContinuation(text)).toBe(false),
+  );
+
+  it.each([
+    "continue",
+    "Continua!",
+    "continuar",
+    "continue, por favor",
+    "Pode continuar.",
+    "segue",
+    "SIGA",
+    "pode seguir",
+    "prossiga",
+    "Prossegue…",
+    "retome",
+    "go on",
+    "keep going",
+    "carry on",
+    "proceed",
+    "Resume.",
+  ])("says to go on: %s", (text) => {
+    expect(saysToGoOn(text)).toBe(true);
+    expect(isBareContinuation(text)).toBe(true);
+  });
+
+  it.each([
+    "ok",
+    "okay",
+    "Sim!",
+    "yes",
+    "pode",
+    "pode ir",
+    "go ahead",
+    "vai",
+    "VAMOS",
+    "go",
+    "next",
+  ])("is a yes, which does not say to go on: %s", (text) => {
+    expect(saysToGoOn(text)).toBe(false);
+    expect(isBareContinuation(text)).toBe(true);
+  });
+
+  it.each(["", "👍", "continue com o relatório", `continue${" ".repeat(200)}`])(
+    "is neither: %o",
+    (text) => expect([saysToGoOn(text), isBareContinuation(text)]).toEqual([false, false]),
   );
 });
 

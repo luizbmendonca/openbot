@@ -161,6 +161,19 @@ describe("times a group was done", () => {
     expect(only([corrected, head(20, -PROCESS_REDO_MS)]).times).toBe(2);
   });
 
+  it("does not take a routine's job inside hers for the redo of hers (O42)", () => {
+    // Hers stopped, a routine's of the same group ran, and she went on with hers for an hour in all.
+    const hers = head(1, 0, { endedAt: START + 60 * MINUTE, label: said("corrected", 40) });
+    expect(only([hers, head(10, 30 * MINUTE)]).times).toBe(2);
+    expect(only([hers, head(10, 60 * MINUTE - 1)]).times).toBe(2);
+    // One that began when it ended, or soon after, is, also before the words that the label quotes.
+    expect(only([hers, head(20, 60 * MINUTE)]).times).toBe(1);
+    expect(only([hers, head(20, 70 * MINUTE)]).times).toBe(1);
+    // Asked for after those words, it is after the end whatever the clock says.
+    expect(only([hers, head(50, 30 * MINUTE)]).times).toBe(1);
+    expect(only([hers, head(40, -3 * DAY)]).times).toBe(1);
+  });
+
   it("counts a chain of redos once, and a refused job when its redo is good", () => {
     expect(
       only([

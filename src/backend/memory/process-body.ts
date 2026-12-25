@@ -33,7 +33,7 @@ import { cutEnd } from "./turn-head";
 /** The most characters (UTF-16 code units) of a body. `[ASSUMED]` */
 export const PROCESS_BODY_CHARS = 4_500;
 /** Goes up when the same entries would give another body. */
-export const PROCESS_BODY_VERSION = 3;
+export const PROCESS_BODY_VERSION = 4;
 /**
  * How much of each text to read, from its start and from its end. No more than this is used, so
  * reading more does not change a body; reading less can.
@@ -503,9 +503,31 @@ interface AfterLine {
   did: string;
   answered: string;
   later: boolean;
+  /** Sent before the job ended: in a list of its own, also when it is `later`. */
+  early: boolean;
   /** `did` names another job: short, and the last to go. */
   job: boolean;
 }
+
+/** The lists of what she said after a job, in order. Each message is in one of them. */
+const AFTER_LISTS: ReadonlyArray<{
+  heading: string;
+  holds: (line: Pick<AfterLine, "early" | "later">) => boolean;
+}> = [
+  {
+    heading:
+      "Sent by the person before this job ended, taken by you after it (said without seeing the result):",
+    holds: ({ early }) => early,
+  },
+  {
+    heading: "What the person said after it, oldest first:",
+    holds: ({ early, later }) => !early && !later,
+  },
+  {
+    heading: "Said after another job had begun (it may be about that job, not this one):",
+    holds: ({ early, later }) => !early && later,
+  },
+];
 
 /**
  * What the person said after the job. Her words come first: what the agent did with a message
@@ -530,7 +552,7 @@ function afterLinesWith(
   shown: number,
 ): string[] | null {
   const lines = after.map((talk): AfterLine => {
-    const { message, answer, steps, job, later } = talk;
+    const { message, answer, steps, job, later, early } = talk;
     const opening = `- ${timed(() => formatMemoryStamp(message.at, zone))} (#${message.id}): `;
     return {
       parts: herParts(opening, talk, texts, shown),
@@ -540,6 +562,7 @@ function afterLinesWith(
           ? ` You answered (#${answer.id}): ${quoted(clip(wordsOf(answer, texts), AFTER_ANSWER))}`
           : "",
       later,
+      early,
       job,
     };
   });
@@ -557,13 +580,9 @@ function afterLinesWith(
       line.did = "";
     }),
   ];
-  const heading = "What the person said after it, oldest first:";
-  const laterHeading = "Said after another job had begun (it may be about that job, not this one):";
-  // Either can be alone: a routine's job can come between the job and her first words after it.
-  const headings = [
-    ...(lines.some(({ later }) => !later) ? [heading] : []),
-    ...(lines.some(({ later }) => later) ? [laterHeading] : []),
-  ];
+  // Any of them can be alone: a routine's job can come between the job and her first words after it.
+  const lists = AFTER_LISTS.filter(({ holds }) => lines.some(holds));
+  const headings = lists.map(({ heading }) => heading);
   const needs = needsOf(lines.flatMap(({ parts }) => parts));
   const fixedNow = () =>
     sizeOf(headings) +
@@ -583,19 +602,17 @@ function afterLinesWith(
     given = shares(needs, Math.min(wanted, most) - fixed);
   }
   let next = 0;
-  const written = lines.map(({ parts, did, answered, later }) => {
+  const written = lines.map(({ parts, did, answered, later, early }) => {
     const hers = parts.map((part) => {
       next += 1;
       return writtenPart(part, given[next - 1]);
     });
-    return { line: `${hers.join("")}${did}${answered}`, later };
+    return { line: `${hers.join("")}${did}${answered}`, later, early };
   });
-  const first = written.filter(({ later }) => !later).map(({ line }) => line);
-  const late = written.filter(({ later }) => later).map(({ line }) => line);
-  return [
-    ...(first.length ? [heading, ...first] : []),
-    ...(late.length ? [laterHeading, ...late] : []),
-  ];
+  return lists.flatMap(({ heading, holds }) => [
+    heading,
+    ...written.filter(holds).map(({ line }) => line),
+  ]);
 }
 
 function didAfter({ message, steps, results, job }: ProcessTalk, texts: Texts): string {

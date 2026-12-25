@@ -149,9 +149,11 @@ async function buildOnce(pass: ProcessBuildPass): Promise<BuiltJob[] | null> {
     const texts = await textsOf(registro, job, entries);
     rows.push(processBody(job, texts, { zone: before?.zone ?? timeZone }));
   }
-  const next = stateText(
-    nextState(state, { entries, open, end: endOfRead(read, entries, lastEventId) }, now()),
-  );
+  // The turn under way can go on with a job that was open when its message came: no job closes by a
+  // later time than that, or the steps of that turn would be in no memory.
+  const asked = read.find(({ key }) => key === underWay)?.at ?? Number.POSITIVE_INFINITY;
+  const end = endOfRead(read, entries, lastEventId);
+  const next = stateText(nextState(state, { entries, open, end }, Math.min(now(), asked)));
   if (!rows.length && next === expected) return [];
   // The state moves with the last of them: what is written before it is found as it is by the pass
   // that comes after a failure.

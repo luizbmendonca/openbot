@@ -11,6 +11,7 @@ import {
   type ProcessEntry,
   type ProcessTalk,
   processSources,
+  sentBeforeEnd,
 } from "./process-jobs";
 
 const MINUTE = 60_000;
@@ -1067,6 +1068,125 @@ describe("a message to go on after a job that somebody else asked for", () => {
     ]);
   });
 
+  it("does not look behind for a yes: it answers the question of the routine's job (O39)", () => {
+    for (const status of ["failed", "interrupted"] as const) {
+      const l = new Log();
+      hers(l, () => l.unfinished(status));
+      const [mine] = jobsIn(l.entries);
+      l.at += 20 * HOUR;
+      const other = l.say("Confira as faturas do dia", { actor: "routine" });
+      l.work();
+      l.answer("Há 3 faturas vencendo hoje. Posso pagar?");
+      const steps = goesOn(l, "sim");
+      const [still, theirs, ...none] = jobsIn(l.entries);
+      expect(none).toEqual([]);
+      expect(still).toMatchObject({ own: mine.own, ended: status, after: [] });
+      expect(theirs.request.id).toBe(other);
+      expect(theirs.steps.map(({ id }) => id).slice(2)).toEqual(steps);
+      expect(theirs.ended).toBe("finished");
+    }
+  });
+
+  it("makes no job that paid the bills of a question of hers that failed days before (O39)", () => {
+    const l = new Log();
+    l.say("Que horas são em Tóquio?");
+    l.answer("", { status: "failed" });
+    l.at += 70 * HOUR;
+    others(l);
+    goesOn(l, "sim");
+    expect(inShort(l.entries)).toEqual([[3, 4, "finished"]]);
+  });
+
+  it.each([
+    "continue",
+    "continua",
+    "continuar",
+    "continue por favor",
+    "pode continuar",
+    "segue",
+    "siga",
+    "pode seguir",
+    "prossiga",
+    "prossegue",
+    "retome",
+    "go on",
+    "keep going",
+    "carry on",
+    "proceed",
+    "resume",
+  ])("looks behind for %o", (text) => {
+    const l = new Log();
+    hers(l);
+    others(l);
+    goesOn(l, text);
+    expect(inShort(l.entries)).toEqual([
+      [1, 4, "finished"],
+      [7, 2, "finished"],
+    ]);
+  });
+
+  // Among them the known limit: an "ok" she meant for her own stopped job is not told apart.
+  it.each([
+    "ok",
+    "okay",
+    "sim",
+    "yes",
+    "pode",
+    "pode ir",
+    "go ahead",
+    "vai",
+    "vamos",
+    "go",
+    "next",
+  ])("leaves what %o led to with the job of the routine", (text) => {
+    const l = new Log();
+    hers(l);
+    others(l);
+    goesOn(l, text);
+    expect(inShort(l.entries)).toEqual([
+      [1, 2, "failed"],
+      [7, 4, "finished"],
+    ]);
+  });
+
+  it("does not join a message that led to nothing to a lone yes of hers that failed", () => {
+    const l = new Log();
+    l.say("ok");
+    l.unfinished("failed");
+    l.say("Alguma novidade?", { actor: "routine" });
+    l.answer("Nada de novo");
+    const next = l.say("continue");
+    l.answer("Com o quê?");
+    l.say("Monte o relatório");
+    l.work();
+    const [{ before }] = jobsIn(l.entries);
+    expect(before.map(({ message, said }) => [message.id, said])).toEqual([
+      [1, []],
+      [next, []],
+    ]);
+  });
+
+  it("changes nothing of what stood before the other job, however often she goes on", () => {
+    for (const steps of [0, 2]) {
+      const l = new Log();
+      hers(l, undefined, steps);
+      others(l);
+      const [before] = jobsIn(l.entries).slice(-1);
+      for (let time = 0; time < 3; time += 1) {
+        l.say("continue");
+        l.work();
+        l.unfinished("failed");
+      }
+      const [mine, theirs] = jobsIn(l.entries);
+      expect(mine.steps).toHaveLength(steps + 6);
+      expect(theirs.previous).toEqual(before.previous);
+      expect(theirs.before).toEqual(before.before);
+      expect([theirs.previous?.id ?? null, theirs.before.length]).toEqual(
+        steps ? [1, 0] : [null, 1],
+      );
+    }
+  });
+
   // The known limit: a program cannot tell whose question she answers.
   it("joins the other one when hers had finished, also with a question (R1b, R6)", () => {
     const asked = new Log();
@@ -1220,6 +1340,144 @@ describe("an answer after a turn that did not complete", () => {
         swept(l);
       }),
     ).toMatchObject({ ended: "interrupted", answeredAfter: true });
+  });
+
+  it("knows the turn of a mark by its key when it has no turn id (O40)", () => {
+    // As the record keeps it when the provider's program ends: the turn is in the key only.
+    const stopped = (l: Log, key: string) =>
+      l.add("Copilot stopped while a turn was running.", {
+        key,
+        kind: "marker",
+        actor: "bastion",
+        visibility: "timeline",
+        meta: { marker: "provider_stopped" },
+      });
+    const swept = (l: Log, turnId = l.turn) =>
+      l.add("O relatório está em report.md.", {
+        kind: "answer",
+        actor: "agent",
+        origin: "sweep",
+        turnId,
+      });
+    // The answer was written before the program ended, and found afterwards.
+    expect(
+      ended((l) => {
+        stopped(l, `mk:provider_stopped:${l.turn}`);
+        swept(l);
+      }),
+    ).toEqual({ ended: "finished", answeredAfter: false, told: "finished", after: 0 });
+    for (const [key, answers] of [
+      // Another turn answered, in words.
+      ["mk:provider_stopped:t1", only],
+      ["mk:provider_stopped:t9", swept],
+      // Its turn cannot be told.
+      ["mk:provider_stopped:", swept],
+      ["mk:provider_stopped", swept],
+      ["msg:t1", swept],
+    ] as const) {
+      expect(
+        ended((l) => {
+          stopped(l, key);
+          answers(l);
+        }),
+        key,
+      ).toMatchObject({ ended: "failed", answeredAfter: true });
+    }
+    // An answer of no known turn is not of the turn that the mark names either.
+    expect(
+      ended((l) => {
+        stopped(l, `mk:provider_stopped:${l.turn}`);
+        l.answer("Pronto.", {}, null);
+      }),
+    ).toMatchObject({ ended: "failed", answeredAfter: true });
+  });
+});
+
+describe("what she sent before the job ended", () => {
+  /** A job with something said after it that was sent at `sent` from its end; null: not known. */
+  const withTalk = (sent: number | null, write: (l: Log) => void = () => {}) => {
+    const l = new Log();
+    l.say("Monte o relatório");
+    l.work();
+    l.answer("Pronto: report.md");
+    const { at } = l;
+    write(l);
+    const id = l.say("perfeito, obrigada!", sent === null ? {} : { meta: { sentAt: at + sent } });
+    return { l, id, endedAt: at };
+  };
+  const shortOf = ({ after }: ReturnType<typeof jobsIn>[number]) =>
+    after.map(({ message, early, later }) => [message.id, early, later]);
+
+  it("is early, and not the last thing said of it, only when sent before its end (O43)", () => {
+    for (const [sent, early] of [
+      [-1, true],
+      [-MINUTE, true],
+      [0, false],
+      [1, false],
+      [null, false],
+    ] as const) {
+      const { l, id, endedAt } = withTalk(sent);
+      l.answer("De nada.");
+      const [job] = jobsIn(l.entries);
+      expect(job.endedAt).toBe(endedAt);
+      expect(shortOf(job)).toEqual([[id, early, false]]);
+      expect(job.after[0].answer?.id).toBe(id + 1);
+      expect(lastSaidOf(job)?.id ?? null).toBe(early ? null : id);
+      // Its words stay among the job's.
+      expect(processSources(job)).toContainEqual({ eventId: id, role: "after" });
+    }
+    for (const sentAt of ["0", null, undefined, Number.NaN]) {
+      expect(sentBeforeEnd({ meta: { sentAt } }, 1)).toBe(false);
+    }
+  });
+
+  it("is early and later when another job began, with its steps and its own job", () => {
+    const { l, id } = withTalk(-1, (log) => {
+      log.say("Resumo das notícias", { actor: "routine" });
+      log.work();
+      log.answer();
+    });
+    const steps = l.work();
+    l.answer("Feito.");
+    const [job, routines, own] = jobsIn(l.entries);
+    expect(shortOf(job)).toEqual([[id, true, true]]);
+    expect(job.after[0]).toMatchObject({ job: true });
+    expect(job.after[0].steps.map((step) => step.id)).toEqual(steps);
+    // Of the routine's job, which ended after she wrote it, it is early too.
+    expect(shortOf(routines)).toEqual([[id, true, false]]);
+    expect(own.request.id).toBe(id);
+    expect([...own.before, ...jobsIn(l.entries).flatMap(({ before }) => before)]).toEqual([]);
+  });
+
+  it("is passed over for what she says after the end, also inside that exchange", () => {
+    const { l, id, endedAt } = withTalk(-1);
+    const early = l.add("PDF", {
+      key: "prompt:q1:a",
+      turnId: l.turn,
+      meta: { sentAt: endedAt - 1 },
+    });
+    expect(lastSaidOf(jobsIn(l.entries)[0])).toBeNull();
+    const inside = l.add("Só a loja A", { key: "prompt:q2:a", turnId: l.turn });
+    const [job] = jobsIn(l.entries);
+    expect(job.after[0].said.map((entry) => entry.id)).toEqual([early, inside]);
+    expect(shortOf(job)).toEqual([[id, true, false]]);
+    expect(lastSaidOf(job)?.id).toBe(inside);
+    l.answer("Certo.");
+    const next = l.say("faltou o total");
+    expect(lastSaidOf(jobsIn(l.entries)[0])?.id).toBe(next);
+  });
+
+  it("is not early when it came before the request, nor what she says inside the job", () => {
+    const l = new Log();
+    l.say("O valor é em reais", { meta: { sentAt: 1 } });
+    l.answer("Certo.");
+    l.say("Monte o relatório", { meta: { sentAt: 2 } });
+    l.work();
+    l.say("sim", { meta: { sentAt: 3 } });
+    l.answer("Pronto.");
+    const [job] = jobsIn(l.entries);
+    expect(job.before.map(({ early }) => early)).toEqual([false]);
+    expect([job.after, lastSaidOf(job)]).toEqual([[], null]);
   });
 });
 

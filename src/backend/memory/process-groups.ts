@@ -121,14 +121,19 @@ function groupFrom(key: string, jobs: ProcessHead[]): ProcessGroup {
   };
 }
 
-/** Whether a job is another try at the one before it in its group, and not another time. */
+/**
+ * Whether a job is another try at the one before it in its group, and not another time. One that
+ * began before the other ended is none: a routine's job can stand inside one of hers. She said the
+ * words that the label quotes after the end, so a job recorded after them began after it, whatever
+ * the clock says. For one recorded before them only the times tell.
+ */
 function isRedo(job: ProcessHead, previous: ProcessHead): boolean {
   if (!isRejected(previous)) return false;
-  return (
-    // Either way round: what was recorded after it is after it, also when a clock was set back.
-    Math.abs(job.startedAt - previous.endedAt) <= PROCESS_REDO_MS ||
-    (previous.label?.sources ?? []).some(({ eventId }) => eventId === job.id)
-  );
+  const quoted = (previous.label?.sources ?? []).map(({ eventId }) => eventId);
+  if (quoted.includes(job.id)) return true;
+  const since = job.startedAt - previous.endedAt;
+  const isAfter = since >= 0 || quoted.some((id) => id < job.id);
+  return isAfter && Math.abs(since) <= PROCESS_REDO_MS;
 }
 
 /** How many times the jobs of one group were done, oldest first: those with one good job in them. */

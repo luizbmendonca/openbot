@@ -172,13 +172,25 @@ function goneOnWith(talk: Talk, random: (below: number) => number): Array<() => 
     talk.work([0, 1, 2][random(3)]);
     talk.answer("Segui.", random(4) ? {} : { status: "interrupted" });
   };
+  let stopped = 0;
+  /** She writes a minute before the four days of what stopped are over; the turn ends after them. */
+  const atTheEdge = () => {
+    talk.at = Math.max(talk.at, stopped + PROCESS_AFTER_MS - MINUTE);
+    talk.say(random(3) ? "continue" : "faltou uma coluna");
+    talk.at += 10 * MINUTE;
+    talk.work([1, 2, 3][random(3)]);
+    talk.answer("Segui no fim.");
+  };
+  const isAtTheEdge = random(3) === 0;
   return [
     () => {
       talk.say("pedido que para");
       talk.work([0, 1, 1, 2][random(4)]);
       if (random(3)) talk.answer("Pela met", { status: random(2) ? "failed" : "interrupted" });
+      stopped = talk.at;
     },
     ...Array.from({ length: 1 + random(3) }, () => other),
+    ...(isAtTheEdge ? [atTheEdge] : []),
     ...Array.from({ length: 1 + random(3) }, () => goesOn),
     ...(random(2) ? [other, goesOn] : []),
   ];
@@ -191,6 +203,29 @@ const standingAround = (jobs: ReadonlyArray<Pick<ProcessRow, "id" | "sources">>)
       sources.findLast(({ role }) => role === "step" || role === "result")?.eventId ?? id;
     return jobs.some((other) => other.id > id && other.id < last);
   }).length;
+
+/**
+ * Records a turn, now and then with a pass in the middle of it. True when that pass ran more than a
+ * minute after the message: the four days of a job can have passed since she wrote it.
+ */
+async function writeTurn(
+  record: Record,
+  turn: MemoryEventInput[],
+  random: (below: number) => number,
+): Promise<boolean> {
+  const message = turn.find(({ key }) => key.startsWith("msg:"));
+  const isLong = turn.some(({ at }, index) => index > 0 && at - turn[index - 1].at > MINUTE);
+  // Always where the turn lasted: there a pass can find that the four days are over.
+  if (!message || turn.length < 2 || (!isLong && random(4))) {
+    await record.write(turn);
+    return false;
+  }
+  const middle = isLong ? 2 : 1 + random(turn.length - 1);
+  await record.write(turn.slice(0, middle));
+  await record.build({ underWay: turn.indexOf(message) < middle ? message.key : null });
+  await record.write(turn.slice(middle));
+  return isLong;
+}
 
 /** The memories of the same turns, built in one pass and built after each of them. */
 async function bothWays(turns: MemoryEventInput[][], name = "") {
@@ -561,7 +596,7 @@ describe("one pass or several", () => {
       seed = (seed * 48_271) % 2_147_483_647;
       return seed % below;
     };
-    let around = 0;
+    let [around, edges] = [0, 0];
     for (let round = 1; round <= 25; round += 1) {
       seed = round;
       const talk = new Talk();
@@ -590,7 +625,7 @@ describe("one pass or several", () => {
       const [one, several] = [await Record.open(names[0]), await Record.open(names[1])];
       for (const turn of turns) {
         await one.write(turn);
-        await several.write(turn);
+        if (await writeTurn(several, turn, random)) edges += 1;
         if (random(4)) await several.build();
       }
       await one.build();
@@ -600,7 +635,7 @@ describe("one pass or several", () => {
       expect(await several.jobs(), `round ${round}`).toEqual(expected);
       around += standingAround(expected);
     }
-    expect(around).toBeGreaterThan(20);
+    expect(Math.min(around, edges)).toBeGreaterThan(20);
   }, 60_000);
 });
 
@@ -686,6 +721,31 @@ describe("one pass or several, around what a job goes on with", () => {
       () => answered(talk, "sim", "Pronto", 3),
     ]);
     expect(jobs.map(({ id, steps }) => [id, steps])).toEqual([[1, 3]]);
+  });
+
+  it("read a message to go on that failed with what it goes on with, when it stands before others", async () => {
+    const talk = new Talk();
+    const jobs = await sameJobs(talk, [
+      () => {
+        talk.say("Resumo das notícias", { actor: "routine" });
+        talk.work(1);
+        talk.answer("Enviado.");
+      },
+      () => {
+        talk.say("continue");
+        talk.answer("Pela met", { status: "failed" });
+      },
+      () => {
+        talk.say("Alguma novidade?", { actor: "routine" });
+        talk.answer("Nada.");
+      },
+      () => {
+        talk.at += 30 * HOUR;
+        answered(talk, "continue", "Pronto", 2);
+      },
+    ]);
+    // Her first message went on with a routine's request: she left nothing of her own behind it.
+    expect(jobs.map(({ id, steps }) => [id, steps])).toEqual([[7, 2]]);
   });
 
   it("add to a job, days after it ended, what a second yes led to", async () => {
@@ -891,7 +951,7 @@ describe("one pass or several, around what a job goes on with", () => {
       seed = (seed * 48_271) % 2_147_483_647;
       return seed % below;
     };
-    let [previous, marked, inside, around] = [0, 0, 0, 0];
+    let [previous, marked, inside, around, edges] = [0, 0, 0, 0, 0];
     for (let round = 1; round <= 40; round += 1) {
       seed = 7_000 + round;
       const talk = new Talk();
@@ -926,7 +986,7 @@ describe("one pass or several, around what a job goes on with", () => {
       ];
       for (const turn of turns) {
         await one.write(turn);
-        await several.write(turn);
+        if (await writeTurn(several, turn, random)) edges += 1;
         if (random(4)) await several.build();
       }
       await one.build();
@@ -941,7 +1001,7 @@ describe("one pass or several, around what a job goes on with", () => {
       }
     }
     // Without these the test would hold for nothing.
-    expect(Math.min(previous, marked, inside, around)).toBeGreaterThan(20);
+    expect(Math.min(previous, marked, inside, around, edges)).toBeGreaterThan(20);
   }, 120_000);
 });
 
@@ -1008,6 +1068,57 @@ describe("a job closes", () => {
     // It is closed: what she says from here on is not in it.
     expect((await record.jobs())[0]).toEqual(closed[0]);
     expect((await record.state()).open).toBeGreaterThan(1);
+  });
+
+  it("not while the turn that goes on with it is under way, asked for inside the four days (O41)", async () => {
+    for (const [name, isBetween] of [
+      ["alone", false],
+      ["behind", true],
+    ] as const) {
+      const [talk, record, one] = [
+        new Talk(),
+        await Record.open(name),
+        await Record.open(`${name}-1`),
+      ];
+      const all: MemoryEventInput[] = [];
+      const write = async () => {
+        const events = talk.take();
+        all.push(...events);
+        await record.write(events);
+      };
+      talk.say("Monte o relatório");
+      talk.work();
+      talk.answer("Vejo que", { status: "failed" });
+      const ended = talk.at;
+      if (isBetween) {
+        talk.say("Resumo das notícias", { actor: "routine" });
+        talk.work();
+        talk.answer("Enviado.");
+      }
+      await write();
+      await record.build();
+      talk.at = ended + PROCESS_AFTER_MS - MINUTE;
+      const underWay = talk.say("continue");
+      talk.work(1);
+      await write();
+      await record.build({ underWay, now: ended + PROCESS_AFTER_MS + MINUTE });
+      expect((await record.state()).open).toBe(1);
+      talk.at = ended + PROCESS_AFTER_MS + 2 * MINUTE;
+      talk.work(1);
+      talk.answer("Pronto.");
+      await write();
+      await record.build();
+      expect((await record.jobs())[0]).toMatchObject({ id: 1, steps: 4, ended: "finished" });
+      await one.write(all);
+      await one.build();
+      expect(await record.jobs()).toEqual(await one.jobs());
+      // It closes with the next one.
+      talk.say("Alguma novidade?", { actor: "routine" });
+      talk.answer("Nada.");
+      await write();
+      await record.build({ now: talk.at + PROCESS_AFTER_MS });
+      expect((await record.state()).open).toBeGreaterThan(1);
+    }
   });
 
   it("when more follows it than is read again, the oldest first and never the last", async () => {

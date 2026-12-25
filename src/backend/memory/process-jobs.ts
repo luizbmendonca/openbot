@@ -1,6 +1,6 @@
-import type { MemoryEventPart, MemoryMeta } from "./events";
+import { type MemoryEventPart, type MemoryMeta, markerKey } from "./events";
 import type { ProcessEnded, ProcessSource, ProcessSourceRole } from "./process-types";
-import { acpKind, isBareContinuation, NATIVE_READERS } from "./resume-notice";
+import { acpKind, isBareContinuation, NATIVE_READERS, saysToGoOn } from "./resume-notice";
 
 /**
  * What a job is: the rule that reads an agent's record and says which jobs are in it, what each
@@ -51,6 +51,8 @@ export interface ProcessTalk {
   job: boolean;
   /** Said after another job had begun: it may be about that one. */
   later: boolean;
+  /** Said after the job, but sent before it ended: she had not seen its result. */
+  early: boolean;
 }
 
 export interface ProcessJob {
@@ -102,6 +104,16 @@ export function endOfMark({ kind, meta }: ProcessEntry): "failed" | "interrupted
   if (meta.marker === "provider_stopped") return "failed";
   if (meta.marker !== "turn_unfinished") return null;
   return meta.status === "interrupted" ? "interrupted" : "failed";
+}
+
+/** How the key of a `provider_stopped` mark begins: the rest is its turn, which it has nowhere else. */
+const STOPPED_KEY = markerKey("provider_stopped", "");
+
+/** The turn of an entry or a mark; null when it cannot be told. */
+function turnOf({ turnId, meta, key }: ProcessEntry): string | null {
+  if (turnId) return turnId;
+  const isKeyed = meta.marker === "provider_stopped" && key.startsWith(STOPPED_KEY);
+  return (isKeyed && key.slice(STOPPED_KEY.length)) || null;
 }
 
 /** An ACP agent names its tools as it likes: the kind it gives a call tells that it only thought. */
@@ -244,8 +256,9 @@ export function endOf({ own }: Pick<ProcessExchange, "own">): ProcessEnd {
     const undone =
       isAnswer && (status === "failed" || status === "interrupted") ? status : endOfMark(entry);
     if (undone && !answer) return { ended: undone, answeredAfter: false };
-    if (undone && (!entry.turnId || entry.turnId !== answer?.turnId)) {
-      return { ended: undone, answeredAfter: true };
+    if (undone) {
+      const turn = turnOf(entry);
+      if (!turn || turn !== answer?.turnId) return { ended: undone, answeredAfter: true };
     }
     if (isAnswer) answer ??= entry;
   }
@@ -286,8 +299,8 @@ const isWaiting = (exchange: ProcessExchange, at: number): boolean =>
 /**
  * The place of what the person left unfinished behind `nearest`, when all that came since was asked
  * by others and finished: "continue" is then about hers, and not about the job of a routine that
- * ran before she was back. Null when there is no such one. When hers had finished with a question,
- * nothing tells whose question she answers, and her "sim" goes to the nearest.
+ * ran before she was back. Null when there is no such one. Asked only for a message that says to go
+ * on: a yes ("ok", "sim") answers what came last, which can be the question of a routine's job.
  */
 function waitingBehind(
   recent: readonly ProcessExchange[],
@@ -319,8 +332,9 @@ function herPlace(recent: readonly ProcessExchange[], waiting: number): number |
  * The exchanges of a record, by their requests. A message that only says to go on is joined to what
  * it goes on with: when it led to work, to the nearest exchange that is more than such a message,
  * with those between them ("ok", then "sim"); else to the one before it, when that had not finished.
- * Past what others asked for meanwhile it joins what she left unfinished (`waitingBehind`): the
- * entries of one exchange can then stand around another. `entries` come in order of id.
+ * One that is no mere yes joins what she left unfinished, past what others asked for meanwhile
+ * (`waitingBehind`): the entries of one exchange can then stand around another. `entries` come in
+ * order of id.
  */
 export function exchangesIn(entries: readonly ProcessEntry[]): ProcessExchange[] {
   // In the order in which they were last taken up: what is nearest is what she last went on with.
@@ -330,7 +344,7 @@ export function exchangesIn(entries: readonly ProcessEntry[]): ProcessExchange[]
     if (recent.at(-1)?.request.origin === request.origin && isContinuation(exchange)) {
       const led = own.some(isProcessStep);
       const nearest = led ? joinedPlace(recent) : recent.length - 1;
-      const waiting = waitingBehind(recent, nearest, request.at);
+      const waiting = saysToGoOn(request.head) ? waitingBehind(recent, nearest, request.at) : null;
       // One that led to nothing does not join another that did not either.
       const hers =
         waiting !== null && (led || !isOnlyToGoOn(recent[waiting]))
@@ -488,7 +502,10 @@ export function aroundIn(exchanges: readonly JudgedExchange[]): Around {
   };
 }
 
-function talkOf({ request, own, steps, job }: JudgedExchange, later: boolean): ProcessTalk {
+function talkOf(
+  { request, own, steps, job }: JudgedExchange,
+  { later, early }: Pick<ProcessTalk, "later" | "early">,
+): ProcessTalk {
   const resultOf = resultFinder(own);
   return {
     message: request,
@@ -498,6 +515,7 @@ function talkOf({ request, own, steps, job }: JudgedExchange, later: boolean): P
     said: own.filter(({ kind, actor }) => kind === "message" && actor === "person"),
     job,
     later,
+    early,
   };
 }
 
@@ -517,11 +535,18 @@ function beforeOf(
     }
     if (exchange.request.actor !== "person") continue;
     if (at - exchange.request.at > PROCESS_BEFORE_MS) break;
-    before.unshift(talkOf(exchange, false));
+    before.unshift(talkOf(exchange, { later: false, early: false }));
     if (before.length === PROCESS_BEFORE) break;
   }
   return { previous: null, before };
 }
+
+/**
+ * Whether an entry was sent before the job that ended then had its end: a message of hers that
+ * waited in the queue while the agent worked is recorded after the result, which she had not seen.
+ */
+export const sentBeforeEnd = ({ meta }: Pick<ProcessEntry, "meta">, endedAt: number): boolean =>
+  typeof meta.sentAt === "number" && meta.sentAt < endedAt;
 
 /** What follows in the record, and not by the clock, which can be set back in between. */
 function afterOf(
@@ -533,7 +558,7 @@ function afterOf(
   for (const { exchange, began } of following) {
     const { request } = exchange;
     if (began && request.actor === "person" && request.at - endedAt <= PROCESS_AFTER_MS) {
-      after.push(talkOf(exchange, later));
+      after.push(talkOf(exchange, { later, early: sentBeforeEnd(request, endedAt) }));
       if (after.length === PROCESS_AFTER) break;
     }
     // Whoever asked for it, and also when it was only taken up again: what she says next can be
@@ -566,13 +591,17 @@ export function jobsIn(entries: readonly ProcessEntry[]): ProcessJob[] {
 
 /**
  * The newest thing the person said after a job that was not after another one had begun: a message,
- * or what she answered or added inside its exchange.
+ * or what she answered or added inside its exchange. What she sent before the job ended says
+ * nothing of its result, and is passed over.
  */
-export function lastSaidOf({ after }: ProcessJob): ProcessEntry | null {
+export function lastSaidOf({ after, endedAt }: ProcessJob): ProcessEntry | null {
   let newest = null as ProcessEntry | null;
   for (const { message, said, later } of after) {
     if (later) continue;
-    for (const entry of [message, ...said]) if (entry.id > (newest?.id ?? 0)) newest = entry;
+    for (const entry of [message, ...said]) {
+      if (sentBeforeEnd(entry, endedAt)) continue;
+      if (entry.id > (newest?.id ?? 0)) newest = entry;
+    }
   }
   return newest;
 }
