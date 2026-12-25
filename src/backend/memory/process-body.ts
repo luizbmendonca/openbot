@@ -6,6 +6,7 @@ import {
   isFailedResult,
   isPromptEntry,
   lastAnswerOf,
+  lastSaidOf,
   type ProcessEntry,
   type ProcessJob,
   type ProcessTalk,
@@ -18,17 +19,20 @@ import { cutEnd } from "./turn-head";
 /**
  * The memory of one job: a compact text that says what was asked, what was done and what came of
  * it, what failed, and every sentence of the person around it. Bastion writes it from the record
- * alone: whatever is not one of the fixed words, a date, a number or `…` stands in an entry of the
- * job. Pure code: the same entries and zone always give the same bytes.
+ * alone: whatever is not one of the fixed words, a date, a number, `…` or the backslash below
+ * stands in an entry of the job. Pure code: the same entries and zone always give the same bytes.
  *
  * Everything quoted goes on one line after a prefix Bastion writes, so no text of a message, a
- * tool or another agent can begin a line, and with it pass for a part of the body.
+ * tool or another agent can begin a line, and with it pass for a part of the body. Nor can it end
+ * its quotation and go on as words of hers: in every text that is not the person's a quotation mark
+ * is written `\"` (`wordsOf`, `nameOf` and the name of a tool are the only ways into a body), and
+ * the mark that closes a quotation never stands right after a backslash (`quoted`).
  */
 
 /** The most characters (UTF-16 code units) of a body. `[ASSUMED]` */
 export const PROCESS_BODY_CHARS = 4_500;
 /** Goes up when the same entries would give another body. */
-export const PROCESS_BODY_VERSION = 1;
+export const PROCESS_BODY_VERSION = 2;
 /**
  * How much of each text to read, from its start and from its end. No more than this is used, so
  * reading more does not change a body; reading less can.
@@ -44,6 +48,18 @@ const SAID_CHARS = 400;
 const RESULT_CHARS = 600;
 const AFTER_CHARS = 1_000;
 
+/**
+ * The most the parts with words of hers grow to, when there are so many that some would be cut below
+ * HER_WORDS. Past that, the earlier of what she said inside an exchange is counted.
+ */
+const BEFORE_MOST = 600;
+const AFTER_MOST = 1_800;
+const HER_WORDS = 40;
+/** What a text of the agent before the request keeps then. */
+const OTHER_WORDS = 16;
+/** Of what she said inside one exchange, after its first words: the latest are shown. `[ASSUMED]` */
+export const PROCESS_TALK_SAID = 3;
+
 const NAME_CHARS = 60;
 const SAID_SHOWN = 6;
 /** With less than this of each, fewer of the texts said meanwhile are shown. */
@@ -51,8 +67,20 @@ const SAID_LEAST = 16;
 /** What the agent did with a message goes before the message itself is cut below this. */
 const AFTER_WORDS = 120;
 const AFTER_ANSWER = 120;
-/** What stays of the parts that can give way when the whole would be too long. */
-const SMALLER = [1, 0.85, 0.7, 0.55, 0.4, 0.3] as const;
+/**
+ * What stays when the whole would be too long: first of the parts that can give way, then of the
+ * room that her words were given beyond the share of their part.
+ */
+const SMALLER = [
+  [1, 1],
+  [0.85, 1],
+  [0.7, 1],
+  [0.55, 1],
+  [0.4, 1],
+  [0.3, 1],
+  [0.3, 0.5],
+  [0.3, 0],
+] as const;
 
 /** Steps that are always shown. */
 const FIRST_STEPS = 2;
@@ -80,14 +108,17 @@ type Texts = ReadonlyMap<number, MemoryEventPart>;
 export function processTextIds(job: ProcessJob): number[] {
   const resultOf = resultFinder(job.own);
   const entries: Array<ProcessEntry | null> = [job.request, lastAnswerOf(job.own)];
-  for (const { message, answer } of job.before) entries.push(message, answer);
+  entries.push(job.previous);
+  for (const { message, said, answer } of job.before) {
+    entries.push(message, ...said.slice(-PROCESS_TALK_SAID), answer);
+  }
   const always = stepsAlwaysShown(job, resultOf);
   for (const [index, step] of job.steps.entries()) {
     if (index < STEPS_SHOWN || always.has(index)) entries.push(step, resultOf(step));
   }
-  entries.push(...saidMeanwhile(job).slice(0, SAID_SHOWN));
-  for (const { message, answer, steps, job: isJob } of job.after) {
-    entries.push(message);
+  entries.push(...chosenOf(saidMeanwhile(job), SAID_SHOWN));
+  for (const { message, said, answer, steps, job: isJob } of job.after) {
+    entries.push(message, ...said.slice(-PROCESS_TALK_SAID));
     if (!isJob && steps.length) entries.push(answer, steps[0]);
   }
   const ids = new Set(entries.flatMap((entry) => (entry ? [entry.id] : [])));
@@ -105,7 +136,7 @@ export function processBody(
 ): ProcessBuilt {
   const { request } = job;
   const resultOf = resultFinder(job.own);
-  const said = job.after.findLast(({ later }) => !later)?.message;
+  const said = lastSaidOf(job);
   return {
     id: request.id,
     startedAt: request.at,
@@ -116,7 +147,8 @@ export function processBody(
     ended: job.ended,
     steps: job.steps.length,
     failedSteps: job.steps.filter((step) => isFailedResult(resultOf(step))).length,
-    request: clip(wordsOf(request, texts), PROCESS_REQUEST_CHARS),
+    // Not a part of the body: whoever shows it says whose it is.
+    request: clip(literalWordsOf(request, texts), PROCESS_REQUEST_CHARS),
     body: bodyOf(job, texts, zone),
     zone,
     bodyVersion: PROCESS_BODY_VERSION,
@@ -132,19 +164,19 @@ export function processBody(
  */
 function bodyOf(job: ProcessJob, texts: Texts, zone: string): string {
   const opening = openingLines(job, zone);
-  const after = afterLines(job, texts, zone);
   let lines: string[] = [];
-  for (const share of SMALLER) {
+  for (const [share, more] of SMALLER) {
     const size = (chars: number) => Math.floor(chars * share);
+    const most = (chars: number, grown: number) => chars + Math.floor((grown - chars) * more);
     const start = [
       ...opening,
-      ...beforeLines(job, texts, size(BEFORE_CHARS)),
+      ...beforeLines(job, texts, size(BEFORE_CHARS), most(BEFORE_CHARS, BEFORE_MOST)),
       requestLine(job, texts, size(REQUEST_CHARS)),
     ];
     const end = [
       ...saidLines(job, texts, size(SAID_CHARS)),
       resultLine(job, texts, size(RESULT_CHARS)),
-      ...after,
+      ...afterLines(job, texts, zone, most(AFTER_CHARS, AFTER_MOST)),
     ];
     const steps = stepLines(job, texts, PROCESS_BODY_CHARS + 1 - sizeOf([...start, ...end]));
     lines = [...start, ...steps, ...end];
@@ -164,6 +196,8 @@ interface Words {
   start: string;
   more: boolean;
   end: string;
+  /** Her own words, which stay as they are. In any other text a quotation mark is marked. */
+  hers: boolean;
 }
 
 /** The first characters of a text, whole ones, as the record counts them. */
@@ -171,22 +205,52 @@ function firstOf(text: string, count: number): string[] {
   return Array.from(text.slice(0, count * 2)).slice(0, count);
 }
 
+/** A quotation mark of a text that is not hers, written so that it cannot end its quotation. */
+const marked = (line: string): string => line.replaceAll('"', '\\"');
+
+/** A text of the record as a body shows it: the one way that a text of an entry gets into one. */
 function wordsOf(entry: ProcessEntry, texts: Texts): Words {
+  const words = literalWordsOf(entry, texts);
+  if (entry.kind === "message" && entry.actor === "person") return words;
+  return { ...words, start: marked(words.start), end: marked(words.end), hers: false };
+}
+
+/**
+ * A text between quotation marks. One that ends in a backslash gets a space: the closing mark would
+ * else read as one more mark inside the text, and what follows as a part of it.
+ */
+const quoted = (text: string): string => `"${text}${text.endsWith("\\") ? " " : ""}"`;
+
+function literalWordsOf(entry: ProcessEntry, texts: Texts): Words {
   const read = texts.get(entry.id);
   const head = firstOf(read?.head ?? entry.head, PROCESS_TEXT_CHARS.headChars);
   const left = entry.length - head.length;
-  if (left <= 0) return { start: noteOneLine(head.join("")), more: false, end: "" };
+  const whole = (chars: string[]): Words => ({
+    start: noteOneLine(chars.join("")),
+    more: false,
+    end: "",
+    hers: true,
+  });
+  if (left <= 0) return whole(head);
   const { tailChars } = PROCESS_TEXT_CHARS;
   const tail = Array.from((read?.tail ?? "").slice(-tailChars * 2)).slice(-tailChars);
   // The two ends meet: that is all of it.
-  if (left <= tail.length) {
-    return { start: noteOneLine([...head, ...tail.slice(-left)].join("")), more: false, end: "" };
-  }
-  return { start: noteOneLine(head.join("")), more: true, end: noteOneLine(tail.join("")) };
+  if (left <= tail.length) return whole([...head, ...tail.slice(-left)]);
+  return { ...whole(head), more: true, end: noteOneLine(tail.join("")) };
 }
 
 /** The start of a text, at most `limit` characters. */
-const clip = ({ start, more }: Words, limit: number): string => cutEnd(start, limit, more);
+function clip({ start, more, hers }: Words, limit: number): string {
+  const cut = cutEnd(start, limit, more);
+  return hers ? cut : unsplit(cut, start);
+}
+
+/** `cut`, the start of `text` and `…`, without the backslash of a mark that was left out. */
+function unsplit(cut: string, text: string): string {
+  const kept = cut.length - 1;
+  if (cut === text || text[kept] !== '"' || text[kept - 1] !== "\\") return cut;
+  return `${text.slice(0, kept - 1).trimEnd()}…`;
+}
 
 /** Its beginning and its end, three to two. */
 function clipMiddle(words: Words, limit: number): string {
@@ -197,8 +261,11 @@ function clipMiddle(words: Words, limit: number): string {
   const first = Math.ceil(room * 0.6);
   if (!end || room < 10) return clip(words, limit);
   // `more` with a short start: a text with a long run of spaces. All of the start is shown then.
-  const opening = start.slice(0, first).replace(/[\uD800-\uDBFF]$/, "");
-  const closing = end.slice(-(room - first)).replace(/^[\uDC00-\uDFFF]/, "");
+  let opening = start.slice(0, first).replace(/[\uD800-\uDBFF]$/, "");
+  let closing = end.slice(-(room - first)).replace(/^[\uDC00-\uDFFF]/, "");
+  // A mark and its backslash are cut together.
+  if (!words.hers && start[first] === '"') opening = opening.replace(/\\$/, "");
+  if (!words.hers) closing = closing.replace(/^"/, "");
   return `${opening.trimEnd()}${CUT}${closing.trimStart()}`;
 }
 const CUT = " … ";
@@ -219,8 +286,12 @@ function shares(needs: readonly number[], room: number): number[] {
   return given;
 }
 
-const nameOf = (name: unknown): string =>
-  typeof name === "string" ? clippedText(noteOneLine(name), NAME_CHARS) : "";
+/** A name on one line: of an agent, a provider, a zone or a tool. */
+function nameOf(name: unknown, limit = NAME_CHARS): string {
+  if (typeof name !== "string") return "";
+  const line = marked(noteOneLine(name));
+  return unsplit(clippedText(line, limit), line);
+}
 
 /** Who sent something that the person did not say. */
 function otherOf({ actor, meta }: ProcessEntry): string {
@@ -228,6 +299,9 @@ function otherOf({ actor, meta }: ProcessEntry): string {
   if (actor === "research") return "a research run";
   return `the agent ${nameOf(meta.senderName) || nameOf(meta.senderBotId) || "unknown"}`;
 }
+
+const askerOf = (request: ProcessEntry): string =>
+  request.actor === "person" ? "the person" : `${otherOf(request)}, not the person`;
 
 // --- Parts ---------------------------------------------------------------------------------------
 
@@ -252,51 +326,132 @@ function openingLines({ request, endedAt, ended }: ProcessJob, zone: string): st
     const { date, time } = localTime(endedAt, zone);
     return date === localTime(request.at, zone).date ? time : `${date} ${time}`;
   });
-  const by = request.actor === "person" ? "the person" : `${otherOf(request)}, not the person`;
   const provider = nameOf(request.provider) || "an unknown provider";
   return [
-    `When: ${timed(() => formatMemoryStamp(request.at, zone))} to ${end} (${nameOf(zone)}), on ${provider}. Asked by ${by}.`,
+    `When: ${timed(() => formatMemoryStamp(request.at, zone))} to ${end} (${nameOf(zone)}), on ${provider}. Asked by ${askerOf(request)}.`,
     `How it ended: ${HOW_IT_ENDED[ended]}`,
   ];
 }
 
-function beforeLines({ before }: ProcessJob, texts: Texts, room: number): string[] {
-  if (!before.length) return [];
-  const heading = "Said before the request:";
-  /** The texts of all lines, in order, and the lines with a place for each of them. */
-  const words: Words[] = [];
-  const lines = before.map(({ message, answer }) => {
-    words.push(wordsOf(message, texts), ...(answer ? [wordsOf(answer, texts)] : []));
-    return [
-      `- The person (#${message.id}): `,
-      ...(answer ? [` You answered (#${answer.id}): `] : []),
-    ];
-  });
-  const fixed = sizeOf([heading, ...lines.map((openings) => openings.join('""').concat('""'))]);
-  const given = shares(words.map(needOf), room - fixed);
-  let next = 0;
+/** A text of a line with what stands around it: `opening "text" closing`. */
+interface Part {
+  opening: string;
+  words: Words;
+  closing: string;
+}
+
+const needsOf = (parts: readonly Part[]): number[] => parts.map(({ words }) => needOf(words));
+
+/** What the parts of a line take beside their texts. */
+const frameOf = (parts: readonly Part[]): string =>
+  parts.map(({ opening, closing }) => `${opening}""${closing}`).join("");
+
+const writtenPart = ({ opening, words, closing }: Part, limit: number): string =>
+  `${opening}${quoted(clip(words, limit))}${closing}`;
+
+/**
+ * What the person said in one exchange: her first words, and the latest `most` of what she said
+ * inside it. The others are counted.
+ */
+function herParts(
+  opening: string,
+  { message, said }: ProcessTalk,
+  texts: Texts,
+  most: number,
+): Part[] {
+  const left = Math.max(0, said.length - most);
+  const closing = left
+    ? ` (${left} earlier of hers left out: #${said[0].id} to #${said[left - 1].id})`
+    : "";
   return [
-    heading,
-    ...lines.map((openings) =>
-      openings
-        .map((opening) => {
-          const quoted = `${opening}"${clip(words[next], given[next])}"`;
+    { opening, words: wordsOf(message, texts), closing },
+    ...said.slice(left).map((entry) => ({
+      opening: ` The person ${isPromptEntry(entry) ? "answered you" : "then said"} (#${entry.id}): `,
+      words: wordsOf(entry, texts),
+      closing: "",
+    })),
+  ];
+}
+
+/** The least that is shown of each text, in all, while there is room to show it. */
+const leastOf = ({ hers }: Words): number => (hers ? HER_WORDS : OTHER_WORDS);
+
+/**
+ * What was said before the request, in `room`: each text gets an even share. When that would cut
+ * words of hers below HER_WORDS, the other texts give way first, then the part grows, to `most`,
+ * and then the earlier of what she said inside an exchange is only counted.
+ */
+function beforeLines(
+  { before, previous }: ProcessJob,
+  texts: Texts,
+  room: number,
+  most: number,
+): string[] {
+  if (!before.length && !previous) return [];
+  const heading = "Said before the request:";
+  for (let shown = PROCESS_TALK_SAID; ; shown -= 1) {
+    const lines = before.map((talk) => {
+      const parts = herParts(`- The person (#${talk.message.id}): `, talk, texts, shown);
+      const { answer } = talk;
+      if (answer) {
+        const words = wordsOf(answer, texts);
+        parts.push({ opening: ` You answered (#${answer.id}): `, words, closing: "" });
+      }
+      return parts;
+    });
+    if (previous) {
+      const { id, actor } = previous;
+      const by = actor === "person" ? "" : `, by ${askerOf(previous)}`;
+      const opening = `- Request of the job before this one, ${jobName(id)} (#${id})${by}: `;
+      lines.unshift([{ opening, words: wordsOf(previous, texts), closing: "" }]);
+    }
+    const parts = lines.flat();
+    const needs = needsOf(parts);
+    const least = parts.map(({ words }, index) => Math.min(needs[index], leastOf(words)));
+    const leastSum = least.reduce((sum, chars) => sum + chars, 0);
+    const fixed = sizeOf([heading, ...lines.map(frameOf)]);
+    if (shown && fixed + leastSum > most) continue;
+    const left = Math.max(room, Math.min(most, fixed + leastSum)) - fixed;
+    let given = shares(needs, left);
+    if (parts.some(({ words }, index) => words.hers && given[index] < least[index])) {
+      given = shares(
+        needs.map((need, index) => (parts[index].words.hers ? need : least[index])),
+        left,
+      );
+    }
+    let next = 0;
+    const written = lines.map((line) =>
+      line
+        .map((part) => {
           next += 1;
-          return quoted;
+          return writtenPart(part, given[next - 1]);
         })
         .join(""),
-    ),
-  ];
+    );
+    return [heading, ...written];
+  }
 }
 
 function requestLine({ request }: ProcessJob, texts: Texts, room: number): string {
   const opening = `Request (#${request.id}): `;
-  return `${opening}"${clipMiddle(wordsOf(request, texts), room - opening.length - 3)}"`;
+  return `${opening}${quoted(clipMiddle(wordsOf(request, texts), room - opening.length - 3))}`;
 }
 
 /** What was said to the agent while it worked, by the person and by others. */
 const saidMeanwhile = ({ own }: ProcessJob): ProcessEntry[] =>
   own.filter(({ kind }) => kind === "message");
+
+/**
+ * The `most` of them that are shown, in the order of the record: those of the person first, her
+ * latest when she said more, then those of others.
+ */
+function chosenOf(said: readonly ProcessEntry[], most: number): ProcessEntry[] {
+  const isHers = ({ actor }: ProcessEntry) => actor === "person";
+  const hers = said.filter(isHers);
+  const chosen = new Set(hers.slice(Math.max(0, hers.length - most)));
+  for (const entry of said) if (!isHers(entry) && chosen.size < most) chosen.add(entry);
+  return said.filter((entry) => chosen.has(entry));
+}
 
 function saidLines(job: ProcessJob, texts: Texts, room: number): string[] {
   const said = saidMeanwhile(job);
@@ -310,22 +465,21 @@ function saidLines(job: ProcessJob, texts: Texts, room: number): string[] {
     return `- ${other[0].toUpperCase()}${other.slice(1)} (#${entry.id}): `;
   };
   for (let shown = Math.min(said.length, SAID_SHOWN); ; shown -= 1) {
-    const listed = said.slice(0, shown).map((entry) => ({
+    const chosen = chosenOf(said, shown);
+    const listed = chosen.map((entry) => ({
       opening: openingOf(entry),
       words: wordsOf(entry, texts),
+      closing: "",
     }));
-    const count = said.length - shown;
-    const more = count ? [`- ${count} more, up to #${said[said.length - 1].id}.`] : [];
-    const needs = listed.map(({ words }) => needOf(words));
-    const left =
-      room - sizeOf([heading, ...more]) - sizeOf(listed.map(({ opening }) => `${opening}""`));
-    if (shown && left < needs.reduce((sum, need) => sum + Math.min(need, SAID_LEAST), 0)) continue;
-    const given = shares(needs, left);
-    return [
-      heading,
-      ...listed.map(({ opening, words }, index) => `${opening}"${clip(words, given[index])}"`),
-      ...more,
-    ];
+    const left = said.filter((entry) => !chosen.includes(entry));
+    const more = left.length
+      ? [`- ${left.length} more left out: entries #${left[0].id} to #${left[left.length - 1].id}.`]
+      : [];
+    const needs = needsOf(listed);
+    const free = room - sizeOf([heading, ...more, ...listed.map((part) => frameOf([part]))]);
+    if (shown && free < needs.reduce((sum, need) => sum + Math.min(need, SAID_LEAST), 0)) continue;
+    const given = shares(needs, free);
+    return [heading, ...listed.map((part, index) => writtenPart(part, given[index])), ...more];
   }
 }
 
@@ -333,13 +487,13 @@ function resultLine({ own }: ProcessJob, texts: Texts, room: number): string {
   const answer = lastAnswerOf(own);
   if (!answer) return "Result: none recorded.";
   const opening = `Result, your last answer (#${answer.id}): `;
-  return `${opening}"${clipMiddle(wordsOf(answer, texts), room - opening.length - 3)}"`;
+  return `${opening}${quoted(clipMiddle(wordsOf(answer, texts), room - opening.length - 3))}`;
 }
 
 /** A line of what the person said afterwards: her words, and what may follow them. */
 interface AfterLine {
-  opening: string;
-  words: Words;
+  /** Her first words, and what else she said inside that exchange. */
+  parts: Part[];
   /** What the agent did, and what it answered: both can give way to words of hers. */
   did: string;
   answered: string;
@@ -351,19 +505,34 @@ interface AfterLine {
 /**
  * What the person said after the job. Her words come first: what the agent did with a message
  * goes, answers before steps and the latest messages first, as long as any of them would be cut
- * below AFTER_WORDS.
+ * below AFTER_WORDS. Then the part grows, to `most`, for as long as any would be cut below
+ * HER_WORDS; and then the earlier of what she said inside an exchange is only counted.
  */
-function afterLines({ after }: ProcessJob, texts: Texts, zone: string): string[] {
-  if (!after.length) return ["The person said nothing after it."];
+function afterLines(job: ProcessJob, texts: Texts, zone: string, most: number): string[] {
+  if (!job.after.length) return ["The person said nothing after it."];
+  for (let shown = PROCESS_TALK_SAID; ; shown -= 1) {
+    const written = afterLinesWith(job, texts, zone, most, shown);
+    if (written) return written;
+  }
+}
+
+/** The lines with the latest `shown` of what she said inside each exchange; null: no room for them. */
+function afterLinesWith(
+  { after }: ProcessJob,
+  texts: Texts,
+  zone: string,
+  most: number,
+  shown: number,
+): string[] | null {
   const lines = after.map((talk): AfterLine => {
     const { message, answer, steps, job, later } = talk;
+    const opening = `- ${timed(() => formatMemoryStamp(message.at, zone))} (#${message.id}): `;
     return {
-      opening: `- ${timed(() => formatMemoryStamp(message.at, zone))} (#${message.id}): `,
-      words: wordsOf(message, texts),
+      parts: herParts(opening, talk, texts, shown),
       did: didAfter(talk, texts),
       answered:
         answer && steps.length && !job
-          ? ` You answered (#${answer.id}): "${clip(wordsOf(answer, texts), AFTER_ANSWER)}"`
+          ? ` You answered (#${answer.id}): ${quoted(clip(wordsOf(answer, texts), AFTER_ANSWER))}`
           : "",
       later,
       job,
@@ -385,28 +554,43 @@ function afterLines({ after }: ProcessJob, texts: Texts, zone: string): string[]
   ];
   const heading = "What the person said after it, oldest first:";
   const laterHeading = "Said after another job had begun (it may be about that job, not this one):";
-  const headings = lines.some(({ later }) => later) ? [heading, laterHeading] : [heading];
-  const needs = lines.map(({ words }) => needOf(words));
-  const sharesNow = () =>
-    shares(
-      needs,
-      AFTER_CHARS -
-        sizeOf(headings) -
-        sizeOf(lines.map(({ opening, did, answered }) => `${opening}""${did}${answered}`)),
-    );
-  let given = sharesNow();
+  // Either can be alone: a routine's job can come between the job and her first words after it.
+  const headings = [
+    ...(lines.some(({ later }) => !later) ? [heading] : []),
+    ...(lines.some(({ later }) => later) ? [laterHeading] : []),
+  ];
+  const needs = needsOf(lines.flatMap(({ parts }) => parts));
+  const fixedNow = () =>
+    sizeOf(headings) +
+    sizeOf(lines.map(({ parts, did, answered }) => `${frameOf(parts)}${did}${answered}`));
+  let given = shares(needs, AFTER_CHARS - fixedNow());
+  const isCutBelow = (least: number) =>
+    given.some((share, index) => share < Math.min(needs[index], least));
   for (const drop of giveWay) {
-    if (given.every((share, index) => share >= Math.min(needs[index], AFTER_WORDS))) break;
+    if (!isCutBelow(AFTER_WORDS)) break;
     drop();
-    given = sharesNow();
+    given = shares(needs, AFTER_CHARS - fixedNow());
   }
-  const written = lines.map(({ opening, words, did, answered, later }, index) => ({
-    line: `${opening}"${clip(words, given[index])}"${did}${answered}`,
-    later,
-  }));
-  const next = written.filter(({ later }) => !later).map(({ line }) => line);
+  if (isCutBelow(HER_WORDS)) {
+    const fixed = fixedNow();
+    const wanted = needs.reduce((sum, need) => sum + Math.min(need, HER_WORDS), fixed);
+    if (shown && wanted > most) return null;
+    given = shares(needs, Math.min(wanted, most) - fixed);
+  }
+  let next = 0;
+  const written = lines.map(({ parts, did, answered, later }) => {
+    const hers = parts.map((part) => {
+      next += 1;
+      return writtenPart(part, given[next - 1]);
+    });
+    return { line: `${hers.join("")}${did}${answered}`, later };
+  });
+  const first = written.filter(({ later }) => !later).map(({ line }) => line);
   const late = written.filter(({ later }) => later).map(({ line }) => line);
-  return [heading, ...next, ...(late.length ? [laterHeading, ...late] : [])];
+  return [
+    ...(first.length ? [heading, ...first] : []),
+    ...(late.length ? [laterHeading, ...late] : []),
+  ];
 }
 
 function didAfter({ message, steps, results, job }: ProcessTalk, texts: Texts): string {
@@ -422,7 +606,7 @@ function didAfter({ message, steps, results, job }: ProcessTalk, texts: Texts): 
 // --- Steps ---------------------------------------------------------------------------------------
 
 function callOf(step: ProcessEntry, texts: Texts, size: StepSize): string {
-  const name = clippedText(noteOneLine(step.tool ?? ""), size.name) || "tool";
+  const name = nameOf(step.tool, size.name) || "tool";
   const given = clip(wordsOf(step, texts), size.given);
   return given ? `${name} ${given}` : name;
 }
@@ -464,7 +648,7 @@ function stepLines(job: ProcessJob, texts: Texts, room: number): string[] {
     const result = resultOf(step);
     const limit = isFailedResult(result) ? size.error : size.result;
     const text = result && limit ? clip(wordsOf(result, texts), limit) : "";
-    return `${index + 1}. ${callOf(step, texts, size)} -> ${outcomeOf(result)}${text ? `: "${text}"` : ""} (#${step.id}${result ? `, #${result.id}` : ""})`;
+    return `${index + 1}. ${callOf(step, texts, size)} -> ${outcomeOf(result)}${text ? `: ${quoted(text)}` : ""} (#${step.id}${result ? `, #${result.id}` : ""})`;
   };
   const gapLine = (from: number, to: number): string => {
     const count = to - from;

@@ -4,6 +4,7 @@ import {
   exchangesIn,
   isProcessStep,
   jobsIn,
+  lastSaidOf,
   PROCESS_AFTER_MS,
   PROCESS_BEFORE_MS,
   type ProcessEntry,
@@ -73,8 +74,12 @@ class Log {
   answer(text = "feito", meta: ProcessEntry["meta"] = {}, turnId = this.turn): number {
     return this.add(text, { kind: "answer", actor: "agent", turnId, meta });
   }
-  marker(): number {
-    return this.add("", { kind: "marker", actor: "bastion", visibility: "timeline" });
+  marker(meta: ProcessEntry["meta"] = {}, turnId: string | null = null): number {
+    return this.add("", { kind: "marker", actor: "bastion", visibility: "timeline", meta, turnId });
+  }
+  /** The mark of a turn that did not complete, as Codex's are recorded. */
+  unfinished(status: "failed" | "interrupted", turnId = this.turn): number {
+    return this.marker({ marker: "turn_unfinished", status }, turnId);
   }
 }
 
@@ -629,5 +634,339 @@ describe("the entries a job rests on", () => {
       { eventId: 12, role: "after" },
       { eventId: 13, role: "after" },
     ]);
+  });
+});
+
+describe("a mark of a turn that did not complete", () => {
+  const ended = (write: (l: Log) => void) => {
+    const [job] = jobsIn(
+      log((l) => {
+        l.say("Faça");
+        l.work();
+        write(l);
+      }),
+    );
+    return job.ended;
+  };
+
+  it("tells how a job ended after a text that reads as its result (C4)", () => {
+    for (const status of ["failed", "interrupted"] as const) {
+      expect(
+        ended((l) => {
+          l.answer("Agora vou salvar o arquivo.");
+          l.unfinished(status);
+        }),
+      ).toBe(status);
+      // Codex has a phase of its own for a text that more can follow (C4b).
+      expect(
+        ended((l) => {
+          l.answer("Os dados estão prontos; falta salvar.", { phase: "partial_answer" });
+          l.unfinished(status);
+        }),
+      ).toBe(status);
+    }
+    expect(
+      ended((l) => {
+        l.answer("Agora vou salvar o arquivo.");
+        l.marker({ marker: "provider_stopped" });
+      }),
+    ).toBe("failed");
+  });
+
+  it("counts by its place: what comes after it says how the job ended", () => {
+    const stopped = (l: Log) => {
+      l.answer("Agora vou salvar.");
+      l.unfinished("interrupted");
+    };
+    const resumed = (write: (l: Log) => void) =>
+      told(
+        log((l) => {
+          l.say("Faça");
+          l.work();
+          stopped(l);
+          l.say("continue");
+          write(l);
+        }),
+      );
+    expect(
+      resumed((l) => {
+        l.work(1);
+        l.answer("Pronto.");
+      }),
+    ).toEqual([{ id: 1, steps: [2, 4, 9], ended: "finished", before: [], after: [] }]);
+    // The turn that was to go on did nothing at all: it joins what had not finished.
+    expect(resumed((l) => l.unfinished("failed"))).toEqual([
+      { id: 1, steps: [2, 4], ended: "failed", before: [], after: [] },
+    ]);
+    expect(ended((l) => l.marker({ marker: "provider_stopped" }))).toBe("failed");
+    expect(
+      ended((l) => {
+        l.unfinished("failed");
+        l.work(1);
+      }),
+    ).toBe("no_answer");
+  });
+
+  it("belongs to its turn, when it comes late too, and is no source", () => {
+    const entries = log((l) => {
+      l.say("A");
+      l.work();
+      l.answer();
+      l.say("B");
+      l.work();
+      l.unfinished("failed", "t1");
+      l.answer();
+    });
+    const jobs = jobsIn(entries);
+    expect(jobs.map((job) => job.ended)).toEqual(["failed", "finished"]);
+    expect(jobs[0].endedAt).toBe(entries.find(({ kind }) => kind === "marker")?.at);
+    expect(processSources(jobs[0]).map(({ eventId }) => eventId)).not.toContain(12);
+  });
+
+  it("is the only mark that is read", () => {
+    for (const marker of ["compaction", "app_restarted", "provider_switch", "session_replaced"]) {
+      expect(
+        ended((l) => {
+          l.answer("Pronto.");
+          l.marker({ marker, status: "failed" });
+        }),
+      ).toBe("finished");
+    }
+    // What was planted is not ended by a mark of now.
+    const entries = log((l) => {
+      l.origin = "seed";
+      l.say("Faça");
+      l.turn = null;
+      l.work();
+      l.answer();
+      l.origin = "live";
+      l.marker({ marker: "provider_stopped" });
+    });
+    expect(jobsIn(entries)[0].ended).toBe("finished");
+  });
+});
+
+describe("two messages to go on in a row", () => {
+  it("take their steps to the request they answer (C2a)", () => {
+    const entries = log((l) => {
+      l.say("Faça o relatório");
+      l.answer("Vou usar a planilha de vendas, ok?");
+      l.say("ok");
+      l.answer("E a última semana. Posso começar?");
+      l.say("sim");
+      l.work(3);
+      l.answer("Pronto");
+    });
+    expect(told(entries)).toEqual([
+      { id: 1, steps: [6, 8, 10], ended: "finished", before: [], after: [] },
+    ]);
+    expect(
+      processSources(jobsIn(entries)[0])
+        .filter(({ role }) => role === "said")
+        .map(({ eventId }) => eventId),
+    ).toEqual([3, 5]);
+  });
+
+  it("take them to the job they go on with, which then ended as they did (C2b)", () => {
+    const entries = log((l) => {
+      l.say("Faça");
+      l.work();
+      l.answer();
+      l.say("ok");
+      l.answer("Quer que eu envie também?");
+      l.say("ok");
+      l.answer("Para todos?");
+      l.say("sim");
+      l.work(3);
+      l.answer("Parei", { status: "failed" });
+    });
+    expect(told(entries)).toEqual([
+      { id: 1, steps: [2, 4, 12, 14, 16], ended: "failed", before: [], after: [] },
+    ]);
+  });
+
+  it("stay what she said while they lead to nothing, and never cross from planted history", () => {
+    const planted = (l: Log) => {
+      l.origin = "seed";
+      l.say("Faça");
+      l.turn = null;
+      l.work();
+      l.answer();
+      l.origin = "live";
+    };
+    const entries = log((l) => {
+      planted(l);
+      l.say("ok");
+      l.answer("De nada");
+      l.say("ok");
+      l.answer("De nada");
+    });
+    expect(told(entries)[0].after.map(({ id }) => id)).toEqual([7, 9]);
+    const crossing = log((l) => {
+      planted(l);
+      l.say("ok");
+      l.answer("Começo?");
+      l.say("sim");
+      l.work(2);
+    });
+    expect(told(crossing)).toEqual([
+      {
+        id: 1,
+        steps: [2, 4],
+        ended: "finished",
+        before: [],
+        after: [{ id: 7, answer: 8, steps: [10, 12] }],
+      },
+    ]);
+  });
+});
+
+describe("a job that somebody else asked for", () => {
+  it("makes what she says next later for the job before it (C3, C3b)", () => {
+    for (const more of [
+      { actor: "routine" },
+      { actor: "other_agent", meta: { senderName: "Ana" } },
+    ] as const) {
+      const entries = log((l) => {
+        l.say("Monte o relatório");
+        l.work();
+        l.answer();
+        l.say("antes dela");
+        l.say("Resumo diário", more);
+        l.work();
+        l.answer();
+        l.say("ficou longo demais");
+      });
+      const [first, second] = jobsIn(entries);
+      expect(first.after.map(({ message, later }) => [message.id, later])).toEqual([
+        [7, false],
+        [14, true],
+      ]);
+      expect(lastSaidOf(first)?.id).toBe(7);
+      expect(lastSaidOf(second)?.id).toBe(14);
+    }
+    // One step is no job: nothing began in between.
+    const entries = log((l) => {
+      l.say("Monte o relatório");
+      l.work();
+      l.answer();
+      l.say("Rotina", { actor: "routine" });
+      l.work(1);
+      l.say("faltou a variação");
+    });
+    expect(jobsIn(entries)[0].after.map(({ later }) => later)).toEqual([false]);
+  });
+
+  it("does not turn it off again at a third job", () => {
+    const entries = log((l) => {
+      for (const request of ["A", "B", "C"]) {
+        l.say(request);
+        l.work();
+        l.answer();
+      }
+      l.say("e a última?");
+    });
+    expect(jobsIn(entries)[0].after.map(({ later }) => later)).toEqual([false, true, true]);
+  });
+});
+
+describe("the job just before", () => {
+  const previousOf = (wait: number, between: (l: Log) => void = () => {}) =>
+    jobsIn(
+      log((l) => {
+        l.say("Primeiro");
+        l.work();
+        l.answer();
+        l.at += wait;
+        between(l);
+        l.say("Segundo");
+        l.work();
+      }),
+    )[1].previous?.id;
+
+  it("is there when the search for what came before ends at it, within two hours of its end", () => {
+    expect(previousOf(0)).toBe(1);
+    // The request comes 20 seconds after the wait.
+    expect(previousOf(PROCESS_BEFORE_MS - 20_000)).toBe(1);
+    expect(previousOf(PROCESS_BEFORE_MS - 19_999)).toBeUndefined();
+    expect(previousOf(-HOUR)).toBe(1);
+    expect(previousOf(0, (l) => l.say("uma"))).toBe(1);
+    expect(previousOf(0, (l) => l.say("rotina", { actor: "routine" }))).toBe(1);
+    // Two of her messages were found first.
+    expect(
+      previousOf(0, (l) => {
+        l.say("uma");
+        l.say("duas");
+      }),
+    ).toBeUndefined();
+  });
+});
+
+describe("limits that no test held", () => {
+  it("a change between planted history and now ends an exchange, both ways", () => {
+    const entries = log((l) => {
+      l.say("Faça");
+      l.work(1);
+      l.origin = "seed";
+      l.turn = null;
+      l.work(2);
+      l.origin = "live";
+      l.work(2);
+    });
+    // The live entries without a turn after it belong to nothing.
+    expect(ids(entries)).toEqual([]);
+    expect(exchangesIn(entries).map(({ own }) => own.length)).toEqual([2]);
+  });
+
+  it("a message to go on does not join planted history", () => {
+    const entries = log((l) => {
+      l.origin = "seed";
+      l.say("Faça");
+      l.turn = null;
+      l.work();
+      l.origin = "live";
+      l.say("continue");
+      l.work(1);
+      l.answer();
+    });
+    expect(told(entries)).toEqual([
+      {
+        id: 1,
+        steps: [2, 4],
+        ended: "no_answer",
+        before: [],
+        after: [{ id: 6, answer: 9, steps: [7] }],
+      },
+    ]);
+  });
+
+  it("the four days begin when the job ended, and a late message does not hide the next", () => {
+    const entries = log((l) => {
+      l.say("Faça");
+      l.work(1);
+      l.at += 3 * 24 * HOUR;
+      l.work(1);
+      l.answer();
+      l.at += 3 * 24 * HOUR;
+      l.say("faltou isto");
+      l.at += 5 * 24 * HOUR;
+      l.say("tarde demais");
+      // The clock is put right.
+      l.at -= 6 * 24 * HOUR;
+      l.say("e isto");
+    });
+    expect(jobsIn(entries)[0].after.map(({ message }) => message.id)).toEqual([7, 9]);
+  });
+
+  it("a message that is too old ends the search for what came before", () => {
+    const entries = log((l) => {
+      l.say("recente, antes de um relógio errado");
+      l.at -= 5 * HOUR;
+      l.say("velha");
+      l.at += 5 * HOUR;
+      l.say("Faça");
+      l.work();
+    });
+    expect(jobsIn(entries)[0].before).toEqual([]);
   });
 });

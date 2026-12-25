@@ -446,7 +446,9 @@ describe("one pass or several", () => {
     talk.answer("Gerado.");
     turns.push(talk.take());
     const { one, several } = await bothWays(turns);
-    expect(await one.body()).toContain('"agora gere o PDF" You then did 4 steps: job -');
+    expect(await one.body()).toMatch(
+      /"agora gere o PDF" The person then said \(#\d+\): "continue" You then did 4 steps: job -/,
+    );
     expect(await several.jobs()).toEqual(await one.jobs());
   });
 
@@ -489,6 +491,197 @@ describe("one pass or several", () => {
       expect(await several.jobs(), `round ${round}`).toEqual(expected);
     }
   }, 60_000);
+});
+
+describe("one pass or several, around what a job goes on with", () => {
+  /** Each part is a turn; both ways must give the same memories, and these are they. */
+  async function sameJobs(talk: Talk, parts: Array<() => void>) {
+    const turns = parts.map((part) => {
+      part();
+      return talk.take();
+    });
+    const { one, several } = await bothWays(turns);
+    const jobs = await one.jobs();
+    expect(await several.jobs()).toEqual(jobs);
+    return jobs;
+  }
+  const answered = (talk: Talk, text: string, answer: string, steps = 0) => {
+    talk.say(text);
+    talk.work(steps);
+    talk.answer(answer);
+  };
+
+  it("make the job of a request when only the second yes led to work", async () => {
+    const talk = new Talk();
+    const jobs = await sameJobs(talk, [
+      () => answered(talk, "Faça o relatório", "Vou usar a planilha de vendas, ok?"),
+      () => answered(talk, "ok", "E a última semana. Posso começar?"),
+      () => answered(talk, "sim", "Pronto", 3),
+    ]);
+    expect(jobs.map(({ id, steps }) => [id, steps])).toEqual([[1, 3]]);
+  });
+
+  it("add to a job, days after it ended, what a second yes led to", async () => {
+    const talk = new Talk();
+    const jobs = await sameJobs(talk, [
+      () => talk.job("Um antes"),
+      () => talk.job("Faça o relatório"),
+      () => {
+        talk.at += 5 * DAY;
+        answered(talk, "ok", "Quer que eu envie também?");
+      },
+      () => answered(talk, "ok", "Para todos?"),
+      () => {
+        talk.say("sim");
+        talk.work(3);
+        talk.answer("Parei", { status: "failed" });
+      },
+    ]);
+    expect(jobs.map(({ steps, ended }) => [steps, ended])).toEqual([
+      [2, "finished"],
+      [5, "failed"],
+    ]);
+    expect(jobs[0]?.body).toContain("You then did 5 steps: job -7.");
+  });
+
+  it("move a message under the second heading when a routine's job gets its second step late", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.job("Monte o relatório");
+    talk.say("Resumo das notícias", { actor: "routine" });
+    talk.work(1);
+    const { turn } = talk;
+    talk.answer("Enviado.");
+    talk.say("ficou longo demais");
+    await record.write(talk.take());
+    await record.build();
+    const [before] = await record.jobs();
+    expect(before?.lastSaid).toBe(11);
+    talk.result(talk.call("{}", turn), "ok", turn);
+    await record.write(talk.take());
+    expect(await record.build()).toMatchObject([{ id: -1, rebuilt: true }, { rebuilt: false }]);
+    const [after] = await record.jobs();
+    // The same entries: only what they are to the job has changed.
+    expect(after?.sources).toEqual(before?.sources);
+    expect(after?.lastSaid).toBe(0);
+    expect(after?.body).toContain("Said after another job had begun");
+  });
+
+  it("write again a job whose mark of how it ended came after it was built", async () => {
+    const [talk, record] = [new Talk(), await Record.open("a")];
+    talk.job("Monte o relatório");
+    await record.write(talk.take());
+    await record.build();
+    const mark = (at: number, status: string) => {
+      talk.at += at;
+      talk.add({
+        key: `mk:turn_unfinished:${at}`,
+        kind: "marker",
+        actor: "bastion",
+        visibility: "timeline",
+        turnId: talk.turn,
+        text: "The turn failed before it finished.",
+        meta: { marker: "turn_unfinished", status },
+      });
+    };
+    mark(MINUTE, "failed");
+    await record.write(talk.take());
+    expect(await record.build()).toMatchObject([{ rebuilt: true, ended: "failed", entries: 6 }]);
+    const [failed] = await record.jobs();
+    // Nothing but its end moved.
+    mark(2 * MINUTE, "failed");
+    await record.write(talk.take());
+    expect(await record.build()).toMatchObject([{ rebuilt: true, ended: "failed", entries: 6 }]);
+    expect((await record.jobs())[0]?.endedAt).toBeGreaterThan(failed?.endedAt ?? 0);
+    // Any other mark is not read.
+    talk.add({ kind: "marker", actor: "bastion", visibility: "timeline", meta: { marker: "x" } });
+    await record.write(talk.take());
+    expect(await record.build()).toEqual([]);
+  });
+
+  it("keep the request of the job before, however long that job was, and her words after this one", async () => {
+    const talk = new Talk();
+    const turns: MemoryEventInput[][] = [];
+    for (const part of [
+      () => talk.job("Monte o relatório", PROCESS_REREAD / 2 + 50),
+      () => talk.job("use dezembro em vez de novembro"),
+      () => answered(talk, "perfeito", "De nada."),
+      () => answered(talk, "só faltou a loja B", "Certo."),
+      () => answered(talk, "e a loja C", "Certo."),
+    ]) {
+      part();
+      turns.push(talk.take());
+    }
+    const { one, several } = await bothWays(turns);
+    const jobs = await one.jobs();
+    // The long one closes when more than it follows: that limit stands.
+    expect((await several.jobs())[1]).toEqual(jobs[1]);
+    const { id = 0 } = jobs[0] ?? {};
+    expect(jobs).toHaveLength(2);
+    expect(jobs[1]?.body).toContain(
+      `- Request of the job before this one, job -${id} (#${id}): "Monte o relatório"`,
+    );
+    for (const said of ["perfeito", "só faltou a loja B", "e a loja C"]) {
+      expect(jobs[1]?.body).toContain(`"${said}"`);
+    }
+  });
+
+  it("give the same bytes for any conversation with answers inside turns, yeses and marks", async () => {
+    let seed = 1;
+    const random = (below: number) => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed % below;
+    };
+    let [previous, marked, inside] = [0, 0, 0];
+    for (let round = 1; round <= 40; round += 1) {
+      seed = 7_000 + round;
+      const talk = new Talk();
+      const parts = Array.from({ length: 40 }, (_, turn) => () => {
+        talk.at += [0, 0, MINUTE, 30 * MINUTE, 3 * HOUR, 30 * HOUR][random(6)] ?? 0;
+        const kind = random(12);
+        if (kind < 3) talk.say(`pedido ${turn}`);
+        else if (kind < 8) talk.say(["ok", "sim", "continue"][random(3)] ?? "ok");
+        else if (kind < 10) talk.say(`rotina ${turn}`, { actor: "routine" });
+        else if (kind === 10) talk.say(`agente ${turn}`, { actor: "other_agent" });
+        else talk.say("/compact");
+        for (let asked = random(3) ? 0 : random(6); asked > 0; asked -= 1) {
+          talk.add({ key: `prompt:${turn}:${asked}:a`, turnId: talk.turn, text: `opção ${asked}` });
+        }
+        talk.work([0, 0, 1, 1, 2, 3][random(6)]);
+        if (random(4)) talk.answer(`fim ${turn}`);
+        if (random(4)) return;
+        const mark = { kind: "marker", actor: "bastion", visibility: "timeline" } as const;
+        const status = random(2) ? "failed" : "interrupted";
+        if (random(3)) {
+          const meta = { marker: "turn_unfinished", status };
+          talk.add({ ...mark, turnId: talk.turn, meta });
+        } else talk.add({ ...mark, meta: { marker: "provider_stopped" } });
+      });
+      const turns = parts.map((part) => {
+        part();
+        return talk.take();
+      });
+      const [one, several] = [
+        await Record.open(`any-one-${round}`),
+        await Record.open(`any-several-${round}`),
+      ];
+      for (const turn of turns) {
+        await one.write(turn);
+        await several.write(turn);
+        if (random(4)) await several.build();
+      }
+      await one.build();
+      await several.build();
+      const expected = await one.jobs();
+      expect(await several.jobs(), `round ${round}`).toEqual(expected);
+      for (const { body, ended } of expected) {
+        if (body.includes("Request of the job before")) previous += 1;
+        if (ended === "failed" || ended === "interrupted") marked += 1;
+        if (body.includes("The person answered you")) inside += 1;
+      }
+    }
+    // Without these the test would hold for nothing.
+    expect(Math.min(previous, marked, inside)).toBeGreaterThan(20);
+  }, 120_000);
 });
 
 describe("a late entry of a turn that began before what is read again", () => {

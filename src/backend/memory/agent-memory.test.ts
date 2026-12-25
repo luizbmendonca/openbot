@@ -124,6 +124,9 @@ function withAppend(
     processHeads: () => registro.processHeads(),
     processes: (ids) => registro.processes(ids),
     writeProcesses: (write) => registro.writeProcesses(write),
+    searchProcesses: (query) => registro.searchProcesses(query),
+    processProblem: () => registro.processProblem(),
+    changeLabels: (ids, decide) => registro.changeLabels(ids, decide),
   };
 }
 
@@ -900,6 +903,62 @@ describe("AgentMemory and the turn", () => {
     expect(events.map((event) => [event.text, event.meta])).toEqual([
       ["Vou conferir.", { phase: "commentary" }],
     ]);
+  });
+
+  it("marks how a Codex turn ended when it did not complete, once and with its turn", async () => {
+    for (const [turn, status] of [
+      ["turn-1", "failed"],
+      ["turn-2", "interrupted"],
+      ["turn-3", "completed"],
+    ] as const) {
+      const id = `delivery-${turn}`;
+      memory.message(delivery({ id }));
+      memory.answer("chief", turn, answer({ id: `${turn}:a`, text: "Agora vou salvar." }));
+      memory.turnEnded("chief", turn, status);
+      memory.turnEnded("chief", turn, status);
+      memory.headSettled("chief", id, turn, status);
+    }
+    const marks = (await recorded("chief")).filter(({ kind }) => kind === "marker");
+    expect(
+      marks.map(({ key, turnId, text, meta, visibility, actor }) => ({
+        key,
+        turnId,
+        text,
+        meta,
+        visibility,
+        actor,
+      })),
+    ).toEqual([
+      {
+        key: "mk:turn_unfinished:turn-1",
+        turnId: "turn-1",
+        text: "The turn failed before it finished.",
+        meta: { marker: "turn_unfinished", status: "failed" },
+        visibility: "timeline",
+        actor: "bastion",
+      },
+      {
+        key: "mk:turn_unfinished:turn-2",
+        turnId: "turn-2",
+        text: "The turn was interrupted before it finished.",
+        meta: { marker: "turn_unfinished", status: "interrupted" },
+        visibility: "timeline",
+        actor: "bastion",
+      },
+    ]);
+  });
+
+  it("marks no turn of a provider whose answer tells, and none that no message began", async () => {
+    memory.message(delivery({ recipientBotId: "scout" }));
+    memory.turnEnded("scout", "turn-1", "failed");
+    // On Codex a compaction is a turn of its own, after the turn of the message is over.
+    memory.message(delivery());
+    memory.turnEnded("chief", "turn-1", "completed");
+    memory.headSettled("chief", "delivery-1", "turn-1", "completed");
+    memory.turnEnded("chief", "compaction-1", "failed");
+    for (const botId of ["scout", "chief"]) {
+      expect((await recorded(botId)).map(({ kind }) => kind)).toEqual(["message"]);
+    }
   });
 
   it("does not touch an answer that is already written when the turn ends", async () => {

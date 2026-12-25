@@ -49,6 +49,8 @@ export const MEMORY_MARKER_TYPES = [
   "app_restarted",
   /** The provider stopped while a turn of the agent was running. */
   "provider_stopped",
+  /** A turn failed or was interrupted, on a provider whose answers cannot tell. */
+  "turn_unfinished",
 ] as const;
 export type MemoryMarkerType = (typeof MEMORY_MARKER_TYPES)[number];
 

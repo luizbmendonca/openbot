@@ -69,6 +69,18 @@ describe("the key of a group's name", () => {
     expect(familyKeyOf("週報")).toBe("週報");
     expect(familyKeyOf("+++")).not.toBe(familyKeyOf("???"));
   });
+
+  it("keeps apart names that a sign or a mark of their script tells apart", () => {
+    const names = ["C", "C++", "C#", "A+", "A"];
+    expect(new Set(names.map(familyKeyOf)).size).toBe(names.length);
+    expect(familyKeyOf(" Revisão de c++, SEMANAL")).toBe("revisao de c++ semanal");
+    // Between or before words a sign is punctuation.
+    expect(familyKeyOf("vendas+custos #3")).toBe("vendas custos 3");
+    // The vowels of Hindi and the voiced sounds of Japanese are marks, and tell words apart.
+    expect(familyKeyOf("की")).not.toBe(familyKeyOf("का"));
+    expect(familyKeyOf("がい")).not.toBe(familyKeyOf("かい"));
+    expect(familyKeyOf("がい".normalize("NFD"))).toBe(familyKeyOf("がい"));
+  });
 });
 
 describe("groups", () => {
@@ -144,6 +156,9 @@ describe("times a group was done", () => {
     expect(only([corrected, head(20, MINUTE + PROCESS_REDO_MS)]).times).toBe(1);
     expect(only([corrected, head(20, 2 * MINUTE + PROCESS_REDO_MS)]).times).toBe(2);
     expect(only([corrected, head(10, 2 * DAY)]).times).toBe(1);
+    // A clock that was set back between the two: near is near, either way round.
+    expect(only([corrected, head(20, -30 * MINUTE)]).times).toBe(1);
+    expect(only([corrected, head(20, -PROCESS_REDO_MS)]).times).toBe(2);
   });
 
   it("counts a chain of redos once, and a refused job when its redo is good", () => {

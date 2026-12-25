@@ -272,6 +272,9 @@ export type AgentMemoryRegistro = Pick<
   | "processHeads"
   | "processes"
   | "writeProcesses"
+  | "searchProcesses"
+  | "processProblem"
+  | "changeLabels"
 >;
 
 /** What AgentMemory needs of the memory store; MemoryStore provides it. */
@@ -798,6 +801,8 @@ function markerEvent(
   text: string,
   details: MemoryMeta,
   stamp: EventStamp,
+  /** Only for a mark that belongs to one turn and is read with it. */
+  turnId: string | null = null,
 ): MemoryEventInput {
   return {
     key: markerKey(type, discriminator),
@@ -805,6 +810,7 @@ function markerEvent(
     kind: "marker",
     actor: "bastion",
     visibility: visibilityFor("marker"),
+    ...(turnId === null ? {} : { turnId }),
     provider: stamp.provider,
     text,
     meta: { marker: type, ...details },
@@ -1081,12 +1087,27 @@ export class AgentMemory {
    * step as the turn, also when the turn was interrupted or failed: such an answer, captured a
    * moment ago and not written yet, is a partial one and takes the turn's status. Call it in the
    * same step as the turn's completion arrives. Codex completes each answer by itself, so its
-   * completed answers stay as they are.
+   * completed answers stay as they are, and a mark says how the turn ended: without it, a turn that
+   * failed after a completed text would read as one that finished. Only for the turn of a message:
+   * a compaction is a turn of its own on Codex, and a failed one says nothing of the work before it.
    */
   turnEnded(botId: string, turnId: string, status: string): void {
     this.nativeToolsEnded(botId, turnId);
     try {
       if (status !== "interrupted" && status !== "failed") return;
+      if (this.#underWay.has(botId) && this.#providerOf(botId) === ANSWER_COMPLETING_PROVIDER) {
+        const how = status === "failed" ? "The turn failed" : "The turn was interrupted";
+        this.#record(botId, (stamp) =>
+          markerEvent(
+            "turn_unfinished",
+            turnId,
+            `${how} before it finished.`,
+            { status },
+            stamp,
+            turnId,
+          ),
+        );
+      }
       for (const event of this.#lanes.get(botId)?.pending ?? []) {
         if (
           event.kind !== "answer" ||

@@ -21,13 +21,24 @@ export function jobName(id: number): string {
   return `job -${id}`;
 }
 
-/** A group's name without accents, case, punctuation or repeated spaces: what makes it one group. */
+/**
+ * A group's name without accents, case, punctuation or repeated spaces: what makes it one group.
+ * Marks go from Latin letters only: in other scripts they are part of the word (the vowels of
+ * Hindi). So are `+` and `#` at the end of one: C, C++ and C# are three names.
+ */
 export function familyKeyOf(family: string): string {
   const folded = family
     .normalize("NFD")
-    .replace(/\p{M}+/gu, "")
-    .toLowerCase();
-  const words = folded.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    .replace(/(\p{Script=Latin})\p{M}+/gu, "$1")
+    .toLowerCase()
+    .normalize("NFC");
+  const words = folded
+    .replace(
+      /(?<=[\p{L}\p{N}])([+#]+)(?![\p{L}\p{N}])|[^\p{L}\p{M}\p{N}]+/gu,
+      (_, sign) => sign ?? " ",
+    )
+    .replace(/\s+/gu, " ")
+    .trim();
   // A name of nothing but signs is still a name: without this, all of those would be one group.
   return words || folded.replace(/\s+/gu, " ").trim();
 }

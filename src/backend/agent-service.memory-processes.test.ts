@@ -188,7 +188,7 @@ describe.sequential("a memory of each job", () => {
       expect(made?.request).toBe(REQUEST);
       expect(made?.body).toContain("Asked by the person.\nHow it ended: the agent finished");
       expect(made?.body).toMatch(
-        /1\. scenario\.sales \{"week":"2026-W53"\} -> done: "loja A 120" \(#\d+, #\d+\)\n/,
+        /1\. scenario\.sales \{\\"week\\":\\"2026-W53\\"\} -> done: "loja A 120" \(#\d+, #\d+\)\n/,
       );
       expect(made?.body).toContain('"Está em report.md."\nThe person said nothing after it.');
 
@@ -284,6 +284,89 @@ describe.sequential("a memory of each job", () => {
         expect(jobs[0]?.body).toContain("- The person (#");
       },
     );
+  });
+
+  describe("when a Codex turn does not complete after a completed text", () => {
+    // The text that the fake began to stream, completed: the turn leaves no partial answer, whose
+    // own status would tell.
+    const SAID = {
+      told: {
+        method: "item/completed",
+        item: { type: "agentMessage", id: "message-turn-1", text: "Agora vou salvar o arquivo." },
+      },
+    };
+    const answers = async (bastion: Bastion) =>
+      (await bastion.agents.memoryEvents("chief"))
+        .filter(({ kind }) => kind === "answer")
+        .map(({ text, meta }) => [text, meta]);
+    const marks = async (bastion: Bastion) =>
+      (await bastion.agents.memoryEvents("chief"))
+        .filter(({ meta }) => meta.marker === "turn_unfinished")
+        .map(({ meta, text, turnId }) => [meta.status, text, typeof turnId]);
+
+    it("says that the turn failed", async () => {
+      const bastion = await start(await bench.provider("codex"));
+      await bastion.agent("chief");
+      await said(bastion, REQUEST, "failed", { calls: [SALES, SAVE, SAID], fails: "Usage limit" });
+      const [job] = await jobsWhen(bastion, (jobs) => jobs.length > 0);
+      expect(job).toMatchObject({ ended: "failed", steps: 2 });
+      expect(job?.body).toContain("How it ended: NOT FINISHED: the turn failed.\n");
+      expect(job?.body).toContain('"Agora vou salvar o arquivo."');
+      expect(await answers(bastion)).toEqual([["Agora vou salvar o arquivo.", {}]]);
+      expect(await marks(bastion)).toEqual([
+        ["failed", "The turn failed before it finished.", "string"],
+      ]);
+      // The agent reads the mark where it looks at the day.
+      const day = { from: "2027-01-04", to: "2027-01-04" };
+      await bastion.turn("chief", "E então?", {
+        calls: [{ namespace: "bastion_memory", tool: "timeline", arguments: day }],
+      });
+      expect((await bastion.provider.answers()).at(-1)?.text).toMatch(
+        /\] bastion: The turn failed before it finished\.\n/,
+      );
+    });
+
+    it("says that it was interrupted, and is one finished job once she says to go on", async () => {
+      const bastion = await start(await bench.provider("codex"));
+      await bastion.agent("chief");
+      await bastion.provider.script({ when: REQUEST, calls: [SALES, SAVE, SAID], hold: true });
+      await bastion.agents.sendMessage({ botId: "chief", text: REQUEST });
+      await waitFor(async () =>
+        (await bastion.agents.memoryEvents("chief")).some(
+          ({ text }) => text === SAID.told.item.text,
+        ),
+      );
+      const running = bastion.agents.listQueue("chief").deliveries.at(-1);
+      await bastion.agents.interrupt("chief", running?.turnId as string);
+      await waitFor(
+        () => bastion.agents.listQueue("chief").deliveries.at(-1)?.status === "interrupted",
+      );
+      await bastion.agents.setQueuePaused("chief", false);
+      const [stopped] = await jobsWhen(bastion, (jobs) => jobs.length > 0);
+      expect(stopped).toMatchObject({ ended: "interrupted", steps: 2 });
+      expect(stopped?.body).toContain("How it ended: NOT FINISHED: it was interrupted.\n");
+      expect(await answers(bastion)).toEqual([["Agora vou salvar o arquivo.", {}]]);
+      expect(await marks(bastion)).toEqual([
+        ["interrupted", "The turn was interrupted before it finished.", "string"],
+      ]);
+      later();
+      await bastion.turn("chief", "continue", { calls: [SALES, SAVE], answer: "Está salvo." });
+      const jobs = await jobsWhen(bastion, ([job]) => job?.steps === 4);
+      expect(numbers(jobs)).toEqual([stopped?.number]);
+      expect(jobs[0]?.body).toContain("How it ended: the agent finished and answered.\n");
+    });
+
+    it("leaves no such mark in the record of another provider", async () => {
+      const bastion = await start(await bench.provider("claude"));
+      await bastion.agent("chief");
+      await said(bastion, REQUEST, "failed", {
+        calls: [SALES, SAVE],
+        answer: "Vejo que",
+        fails: "Overloaded",
+      });
+      expect((await jobsWhen(bastion, (jobs) => jobs.length > 0))[0]?.ended).toBe("failed");
+      expect(await marks(bastion)).toEqual([]);
+    });
   });
 
   it("is of the job alone when Bastion closes in the middle of it, and is made by the next turn", async () => {

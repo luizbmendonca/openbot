@@ -40,6 +40,11 @@ export interface ProcessTalk {
   /** The tool calls that count, and what came of them. */
   steps: ProcessEntry[];
   results: ProcessEntry[];
+  /**
+   * What else the person said inside that exchange, by id: her answers to what the agent asked
+   * with its tool, and the messages to go on that joined it. A correction is often only there.
+   */
+  said: ProcessEntry[];
   /** It began a job itself. */
   job: boolean;
   /** Said after another job had begun: it may be about that one. */
@@ -53,9 +58,11 @@ export interface ProcessJob {
   /** The tool calls that count, by id. */
   steps: ProcessEntry[];
   ended: ProcessEnded;
+  /** The request of the job just before this one, whoever asked for it: this one can go on from it. */
+  previous: ProcessEntry | null;
   before: ProcessTalk[];
   after: ProcessTalk[];
-  /** When the last of `own` was recorded. */
+  /** When the last of `own` was recorded, a mark of how it ended included. */
   endedAt: number;
 }
 
@@ -82,6 +89,17 @@ function isUnread({ kind, visibility, tool }: ProcessEntry): boolean {
     kind === "marker" ||
     MEMORY_NAMESPACES.some((namespace) => (tool ?? "").startsWith(namespace))
   );
+}
+
+/**
+ * How a mark says that the turn it stands in ended, or null for every other entry. Such a mark is
+ * no part of the work, and it is not read: it only tells how the exchange it belongs to ended.
+ */
+export function endOfMark({ kind, meta }: ProcessEntry): "failed" | "interrupted" | null {
+  if (kind !== "marker") return null;
+  if (meta.marker === "provider_stopped") return "failed";
+  if (meta.marker !== "turn_unfinished") return null;
+  return meta.status === "interrupted" ? "interrupted" : "failed";
 }
 
 /** An ACP agent names its tools as it likes: the kind it gives a call tells that it only thought. */
@@ -163,6 +181,12 @@ function requestsIn(entries: readonly ProcessEntry[]): ProcessExchange[] {
       turns.get(entry.turnId)?.own.push(entry);
       continue;
     }
+    if (endOfMark(entry)) {
+      // By its turn where it carries one. It ends nothing and begins nothing.
+      const isKnown = entry.turnId !== null && turns.has(entry.turnId);
+      if (isKnown || current?.request.origin === entry.origin) place(entry)?.own.push(entry);
+      continue;
+    }
     if (isUnread(entry)) {
       // Not read, but it can be the first of its turn: a late entry of that turn is then known.
       if (current?.request.origin === entry.origin) place(entry);
@@ -192,32 +216,58 @@ function requestsIn(entries: readonly ProcessEntry[]): ProcessExchange[] {
 const isContinuation = ({ request }: ProcessExchange): boolean =>
   request.actor === "person" && isBareContinuation(request.head);
 
+/** An exchange ended as the last of these says: its result, a step, or a mark. */
 function endOf({ own }: Pick<ProcessExchange, "own">): ProcessEnded {
-  const answer = lastAnswerOf(own);
-  const step = own.findLast(isProcessStep);
-  if (!answer || (step && step.id > answer.id)) return "no_answer";
-  const { status } = answer.meta;
-  return status === "failed" || status === "interrupted" ? status : "finished";
+  for (const entry of own.toReversed()) {
+    if (isProcessStep(entry)) return "no_answer";
+    if (isFinalAnswer(entry)) {
+      const { status } = entry.meta;
+      return status === "failed" || status === "interrupted" ? status : "finished";
+    }
+    const marked = endOfMark(entry);
+    if (marked) return marked;
+  }
+  return "no_answer";
 }
 
 /**
- * The exchanges of a record, in order: a message that only says to go on is joined to the one
- * before it when it led to work or when that one had not finished. `entries` come in order of id.
+ * The place of the exchange that a message to go on joins when it leads to work: the nearest that
+ * is not itself only such a message, or the last one when there is none.
+ */
+export function joinedPlace(exchanges: readonly ProcessExchange[]): number {
+  const last = exchanges.length - 1;
+  for (let place = last; place >= 0; place -= 1) {
+    if (exchanges[place].request.origin !== exchanges[last].request.origin) break;
+    if (!isContinuation(exchanges[place])) return place;
+  }
+  return last;
+}
+
+/**
+ * The exchanges of a record, in order. A message that only says to go on is joined to what it goes
+ * on with: when it led to work, to the nearest exchange that is more than such a message, with
+ * those between them ("ok", then "sim"); else to the one before it, when that had not finished.
+ * `entries` come in order of id.
  */
 export function exchangesIn(entries: readonly ProcessEntry[]): ProcessExchange[] {
   const joined: ProcessExchange[] = [];
   for (const exchange of requestsIn(entries)) {
     const last = joined.at(-1);
+    const led = exchange.own.some(isProcessStep);
     if (
       last &&
       last.request.origin === exchange.request.origin &&
       isContinuation(exchange) &&
-      (exchange.own.some(isProcessStep) || endOf(last) !== "finished")
+      (led || endOf(last) !== "finished")
     ) {
+      const place = led ? joinedPlace(joined) : joined.length - 1;
+      const between = [...joined.splice(place + 1), exchange];
+      const target = joined[place];
       // By id again: a late entry of the first turn can stand after the message that joins it.
-      last.own = [...last.own, exchange.request, ...exchange.own].sort(
-        (left, right) => left.id - right.id,
-      );
+      target.own = [
+        ...target.own,
+        ...between.flatMap(({ request, own }) => [request, ...own]),
+      ].sort((left, right) => left.id - right.id);
       continue;
     }
     joined.push(exchange);
@@ -230,6 +280,7 @@ export function exchangesIn(entries: readonly ProcessEntry[]): ProcessExchange[]
 interface Judged extends ProcessExchange {
   steps: ProcessEntry[];
   job: boolean;
+  endedAt: number;
 }
 
 function talkOf({ request, own, steps, job }: Judged, later: boolean): ProcessTalk {
@@ -239,22 +290,33 @@ function talkOf({ request, own, steps, job }: Judged, later: boolean): ProcessTa
     answer: lastAnswerOf(own),
     steps,
     results: steps.flatMap((step) => resultOf(step) ?? []),
+    said: own.filter(({ kind, actor }) => kind === "message" && actor === "person"),
     job,
     later,
   };
 }
 
-function beforeOf(exchanges: readonly Judged[], index: number): ProcessTalk[] {
+/** Whether a job that ended then still counts as the one just before a request made at `at`. */
+export const isJustBefore = (endedAt: number, at: number): boolean =>
+  at - endedAt <= PROCESS_BEFORE_MS;
+
+/** What stands before a request. `contextOf` of process-builder looks for the same things. */
+function beforeOf(
+  exchanges: readonly Judged[],
+  index: number,
+): Pick<ProcessJob, "previous" | "before"> {
   const { at } = exchanges[index].request;
   const before: ProcessTalk[] = [];
   for (let back = index - 1; back >= 0 && before.length < PROCESS_BEFORE; back -= 1) {
     const exchange = exchanges[back];
-    if (exchange.job) break;
+    if (exchange.job) {
+      return { previous: isJustBefore(exchange.endedAt, at) ? exchange.request : null, before };
+    }
     if (exchange.request.actor !== "person") continue;
     if (at - exchange.request.at > PROCESS_BEFORE_MS) break;
     before.unshift(talkOf(exchange, false));
   }
-  return before;
+  return { previous: null, before };
 }
 
 /** What follows in the record, and not by the clock, which can be set back in between. */
@@ -263,9 +325,11 @@ function afterOf(exchanges: readonly Judged[], index: number, endedAt: number): 
   let later = false;
   for (let next = index + 1; next < exchanges.length && after.length < PROCESS_AFTER; next += 1) {
     const exchange = exchanges[next];
-    if (exchange.request.actor !== "person") continue;
-    if (exchange.request.at - endedAt > PROCESS_AFTER_MS) continue;
-    after.push(talkOf(exchange, later));
+    const { request } = exchange;
+    if (request.actor === "person" && request.at - endedAt <= PROCESS_AFTER_MS) {
+      after.push(talkOf(exchange, later));
+    }
+    // Whoever asked for it: what she says next can be about a routine's job just as well.
     if (exchange.job) later = true;
   }
   return after;
@@ -279,19 +343,19 @@ export function jobsIn(entries: readonly ProcessEntry[]): ProcessJob[] {
       ...exchange,
       steps,
       job: steps.length >= PROCESS_MIN_STEPS && !isContinuation(exchange),
+      endedAt: exchange.own.at(-1)?.at ?? exchange.request.at,
     };
   });
   return exchanges.flatMap((exchange, index) => {
     if (!exchange.job) return [];
-    const { request, own, steps } = exchange;
-    const endedAt = own.at(-1)?.at ?? request.at;
+    const { request, own, steps, endedAt } = exchange;
     return [
       {
         request,
         own,
         steps,
         ended: endOf(exchange),
-        before: beforeOf(exchanges, index),
+        ...beforeOf(exchanges, index),
         after: afterOf(exchanges, index, endedAt),
         endedAt,
       },
@@ -300,23 +364,41 @@ export function jobsIn(entries: readonly ProcessEntry[]): ProcessJob[] {
 }
 
 /**
+ * The newest thing the person said after a job that was not after another one had begun: a message,
+ * or what she answered or added inside its exchange.
+ */
+export function lastSaidOf({ after }: ProcessJob): ProcessEntry | null {
+  let newest = null as ProcessEntry | null;
+  for (const { message, said, later } of after) {
+    if (later) continue;
+    for (const entry of [message, ...said]) if (entry.id > (newest?.id ?? 0)) newest = entry;
+  }
+  return newest;
+}
+
+/**
  * Every entry a job rests on, by id, also those its body leaves out. Whenever the body of a job
- * would change, so do these or `ended`: that is how a build knows what to write again, before it
- * reads any text. All the agent did on the way is `step`, also a plan, a question or a comment;
- * `isProcessStep` tells which of them count.
+ * would change, so do these, `ended`, `endedAt` or `lastSaidOf`: that is how a build knows what to
+ * write again, before it reads any text. A mark of how a turn ended is not among them: its words
+ * are Bastion's, and the record finds jobs by the words of their sources. All the agent did on the
+ * way is `step`, also a plan, a question or a comment; `isProcessStep` tells which of them count.
  */
 export function processSources(job: ProcessJob): ProcessSource[] {
   const roles = new Map<number, ProcessSourceRole>([[job.request.id, "request"]]);
   const add = (role: ProcessSourceRole, entries: readonly (ProcessEntry | null | undefined)[]) => {
     for (const entry of entries) if (entry) roles.set(entry.id, role);
   };
-  for (const { message, answer } of job.before) add("before", [message, answer]);
-  for (const entry of job.own) add(entry.kind === "message" ? "said" : "step", [entry]);
+  add("before", [job.previous]);
+  for (const { message, said, answer } of job.before) add("before", [message, ...said, answer]);
+  for (const entry of job.own) {
+    if (entry.kind !== "marker") add(entry.kind === "message" ? "said" : "step", [entry]);
+  }
   add("result", [lastAnswerOf(job.own)]);
-  for (const { message, answer, steps, results, job: isJob } of job.after) {
+  for (const { message, said, answer, steps, results, job: isJob } of job.after) {
     // One that is a job has its own memory. Its last step is here because it moves whenever that
     // job grows, and this body tells how many steps it had.
-    add("after", isJob ? [message, steps.at(-1)] : [message, answer, ...steps, ...results]);
+    add("after", [message, ...said]);
+    add("after", isJob ? [steps.at(-1)] : [answer, ...steps, ...results]);
   }
   return [...roles]
     .map(([eventId, role]) => ({ eventId, role }))

@@ -6,8 +6,12 @@ import {
   processTextIds,
 } from "./process-body";
 import {
+  endOfMark,
   exchangesIn,
+  isJustBefore,
   jobsIn,
+  joinedPlace,
+  lastSaidOf,
   PROCESS_AFTER,
   PROCESS_AFTER_MS,
   PROCESS_BEFORE,
@@ -29,8 +33,8 @@ import type { Registro } from "./registro";
  */
 
 /**
- * The entries a pass reads again at most. When more follow the oldest job that can still change,
- * that job closes. `[ASSUMED]`
+ * The entries a pass reads again at most, not counting the job just before the oldest one that can
+ * still change. When more follow that one, it closes. `[ASSUMED]`
  */
 export const PROCESS_REREAD = 3_000;
 /** Entries read in one step. */
@@ -180,7 +184,7 @@ async function entriesAfter(
   for (let id = after; id < through; ) {
     const page = await registro.eventsAfter({
       id,
-      kinds: ["message", "answer", "tool_call", "tool_result"],
+      kinds: ["message", "answer", "tool_call", "tool_result", "marker"],
       // What was imported makes no job, and the first look at a long history stays short.
       origins: ["live", "seed", "sweep"],
       limit: PAGE,
@@ -193,6 +197,7 @@ async function entriesAfter(
       // come that late only when their provider told of them long after their turn ended. A result
       // is only ever shown with its call, and that one is not here: it changes no job.
       const { kind, turnId, origin } = entry;
+      if (kind === "marker" && !endOfMark(entry)) continue;
       if (kind === "tool_result" && turnId && !turns.has(turnId)) continue;
       if (turnId && origin !== "sweep") turns.add(turnId);
       entries.push(entry);
@@ -237,11 +242,20 @@ async function storedJobs(
   return stored;
 }
 
-/** Whether the stored memory is what a build would give, told without reading a text. */
-function isSame(job: ProcessJob, { ended, bodyVersion, sources }: ProcessRow): boolean {
+/**
+ * Whether the stored memory is what a build would give, told without reading a text. `lastSaid`
+ * tells when a job of a routine turned what she said after it into something said later, and
+ * `endedAt` when a mark of how it ended came: neither changes a source.
+ */
+function isSame(
+  job: ProcessJob,
+  { ended, endedAt, lastSaid, bodyVersion, sources }: ProcessRow,
+): boolean {
   const now = processSources(job);
   return (
     ended === job.ended &&
+    endedAt === job.endedAt &&
+    lastSaid === (lastSaidOf(job)?.id ?? 0) &&
     bodyVersion === PROCESS_BODY_VERSION &&
     sources.length === now.length &&
     now.every(({ eventId, role }, index) => {
@@ -289,7 +303,8 @@ interface Found {
 
 /**
  * What the next pass reads again: from the oldest job that can still change on, with what stands
- * before it. The last exchange always can. When that is too much, the oldest jobs close.
+ * before it. The last exchange always can, and so can the one that a message to go on would join
+ * past others that only said so. When that is too much, the oldest jobs close.
  */
 function nextState(
   state: ProcessBuildState,
@@ -297,9 +312,8 @@ function nextState(
   now: number,
 ): ProcessBuildState {
   const exchanges = exchangesIn(entries);
-  const last = exchanges.at(-1);
-  if (!last) return { read: end, open: Math.max(state.open, end + 1) };
-  const isJob = new Set(jobs.map(({ request }) => request.id));
+  if (!exchanges.length) return { read: end, open: Math.max(state.open, end + 1) };
+  const endOfJob = new Map(jobs.map(({ request, endedAt }) => [request.id, endedAt]));
   const place = new Map(entries.map(({ id }, index) => [id, index]));
   const startOf = (index: number) => place.get(exchanges[index].request.id) ?? 0;
   const from = (id: number, index: number) => ({
@@ -307,57 +321,80 @@ function nextState(
     open: Math.max(state.open, id),
   });
 
+  const growing = joinedPlace(exchanges);
+  const canGrow = new Set(exchanges.slice(growing).map(({ request }) => request.id));
   const changing = new Set(
-    open.filter((job) => canChange(job, last, now)).map(({ request }) => request.id),
+    open.filter((job) => canChange(job, canGrow, now)).map(({ request }) => request.id),
   );
-  for (const [index, { request }] of exchanges.entries()) {
-    if (!changing.has(request.id) || request.id === last.request.id) continue;
-    const context = contextOf(exchanges, index, isJob);
-    // Never without what stands before it: a rebuild would lose that from its body.
-    const fits = context.find((first) => entries.length - startOf(first) <= PROCESS_REREAD);
+  for (const [index, { request }] of exchanges.slice(0, growing).entries()) {
+    if (!changing.has(request.id)) continue;
+    const { whole, needed, previous } = contextOf(exchanges, index, endOfJob);
+    // Never without what stands before it: a rebuild would lose that from its body. The job before
+    // is read however long it is, and does not count: her words after this one must not be lost
+    // because that one was long.
+    const fits = [whole, needed].find(
+      (first) => entries.length - startOf(first === previous ? first + 1 : first) <= PROCESS_REREAD,
+    );
     if (fits !== undefined) return from(request.id, fits);
   }
 
-  const index = exchanges.length - 1;
-  const [whole, needed] = contextOf(exchanges, index, isJob);
+  const { whole, needed, previous } = contextOf(exchanges, growing, endOfJob);
   let first = entries.length - startOf(whole) <= PROCESS_REREAD ? whole : needed;
-  // Its own entries are read however many they are. What stands before it is only long when
-  // thousands of entries for routines came since the person last spoke.
-  while (startOf(index) - startOf(first) > PROCESS_REREAD) first += 1;
-  return from(last.request.id, first);
+  // Its own entries are read however many they are, and those of the job before, which its body
+  // names. What else stands before it is only long when thousands of entries for routines came
+  // since the person last spoke.
+  while (first !== previous && startOf(growing) - startOf(first) > PROCESS_REREAD) first += 1;
+  return from(exchanges[growing].request.id, first);
 }
 
 /**
  * Whether the memory of a job may still get something: a message of the person after it, or more of
- * the last exchange, which can go on ("continue") and which its body tells of.
+ * an exchange that can go on ("continue"), its own or one that its body tells of.
  */
-function canChange({ request, after, endedAt }: ProcessJob, last: ProcessExchange, now: number) {
-  const id = last.request.id;
-  if (request.id === id || after.some(({ message }) => message.id === id)) return true;
+function canChange(
+  { request, after, endedAt }: ProcessJob,
+  canGrow: ReadonlySet<number>,
+  now: number,
+): boolean {
+  if (canGrow.has(request.id) || after.some(({ message }) => canGrow.has(message.id))) return true;
   return after.length < PROCESS_AFTER && now - endedAt <= PROCESS_AFTER_MS;
+}
+
+/** Places of exchanges: from which one on to read, for what stands before another. */
+interface Context {
+  /** With the one that ended the search, so that its late entries are known as its own. */
+  whole: number;
+  /** Only what the body shows. */
+  needed: number;
+  /** The job whose request the body shows as the one just before; it is then in `needed` too. */
+  previous: number | null;
 }
 
 /**
  * From which exchange on to read so that the rule finds what stands before this one, as `beforeOf`
  * of process-jobs looks for it: two exchanges of the person, back to a job or to one of hers that
- * is too old. First with the one that ended the search, so that its late entries are known as its
- * own, then without it.
+ * is too old. `endOfJob`: when each job ended, by the id of its request.
  */
 function contextOf(
   exchanges: readonly ProcessExchange[],
   index: number,
-  isJob: ReadonlySet<number>,
-): [whole: number, needed: number] {
+  endOfJob: ReadonlyMap<number, number>,
+): Context {
   const { at } = exchanges[index].request;
   let needed = index;
   let found = 0;
   for (let back = index - 1; back >= 0 && found < PROCESS_BEFORE; back -= 1) {
     const { request } = exchanges[back];
-    if (isJob.has(request.id)) return [back, needed];
+    const endedAt = endOfJob.get(request.id);
+    if (endedAt !== undefined) {
+      return isJustBefore(endedAt, at)
+        ? { whole: back, needed: back, previous: back }
+        : { whole: back, needed, previous: null };
+    }
     if (request.actor !== "person") continue;
-    if (at - request.at > PROCESS_BEFORE_MS) return [back, needed];
+    if (at - request.at > PROCESS_BEFORE_MS) return { whole: back, needed, previous: null };
     needed = back;
     found += 1;
   }
-  return [needed, needed];
+  return { whole: needed, needed, previous: null };
 }
