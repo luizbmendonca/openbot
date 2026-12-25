@@ -166,6 +166,8 @@ const PROCESS_TERM_LETTERS = 2;
 /** Terms one search over jobs uses, the first of the query: each one is looked up by itself. */
 const PROCESS_WORK_TERMS = 16;
 const PROCESS_TIME_TERMS = 8;
+/** Digits that make a number a name when the query names no work: "1182", not "300" or "15". */
+const PROCESS_NAMING_DIGITS = 4;
 /** A word of so many letters is searched for in its forms; a shorter one as written. */
 const PROCESS_FORMS_LETTERS = 4;
 /** A word of so many letters is searched for by its beginning; a shorter one as a whole word. */
@@ -1237,8 +1239,8 @@ export interface ProcessSearchResult {
   /** How many jobs match, those beyond the limit included. */
   total: number;
   /**
-   * `all`: the first job holds every term of the query that names the work, or of time when none
-   * does. `any`: it does not.
+   * `all`: the first job holds every term of the query that names the work, or that finds a job
+   * by itself when none does. `any`: it does not.
    */
   matched: "all" | "any";
   /** The terms as read from the query, those that find no job included; a prefix term ends in `*`. */
@@ -1356,12 +1358,14 @@ export interface Registro {
    * term names the work, and is searched for in its forms ("semanais" finds "semanal").
    *
    * A job is listed when its label or what was said holds such a term, unless another holds two
-   * more of them. The jobs that hold more terms come first; but right after the best one come those
-   * that name a term it does not, however few they hold. Only when no job names one are the calls,
+   * more of them. The jobs that hold more terms come first; but right after the best one comes one
+   * that names a term it does not, however few it holds, and the others of that kind come among the
+   * rest, by the first term of the query that each names. Only when no job names one are the calls,
    * results and answers enough: two terms in them, or the only one of the query.
    *
-   * A query that names no work goes by its words of time and its terms with a digit: the jobs whose
-   * label or request holds one, those with more of them and then of its common words first.
+   * A query that names no work goes by its months, its days of the week and its terms with a digit
+   * that are no amount: the jobs whose label or request holds one, those with more of them first,
+   * then those with more of its other words of time, then of its common words.
    */
   searchProcesses(query: ProcessSearchQuery): Promise<ProcessSearchResult>;
   /**
@@ -1899,7 +1903,7 @@ const COMMON_WORDS = wordList(
   outro outra outros outras algum alguma alguns algumas cada tudo
   ser é são era foi foram está estão estava estar estou tem têm tinha ter há vai vão vou
   pode podem posso poderia quero queria preciso favor
-  faça façam faz fazem fazer fazendo feito feita fiz fez
+  faça façam faz fazem fazer fazendo feito feita fiz fez fizemos fizeram
   que quê quem qual quais quando quanto quanta quantos quantas onde como
   não sim já só mais menos muito ainda agora aqui antes depois
 
@@ -1912,26 +1916,36 @@ const COMMON_WORDS = wordList(
   `,
 );
 
+/** The months and the days of the week, in Portuguese and in English. */
+const NAMED_TIMES = wordList(
+  `
+  janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro
+  segunda terça quarta quinta sexta sábado domingo
+  segundas terças quartas quintas sextas sábados domingos
+
+  january february march april may june july august september october november december
+  monday tuesday wednesday thursday friday saturday sunday
+  mondays tuesdays wednesdays thursdays fridays saturdays sundays
+  `,
+);
+
 /**
  * Words of time and of repetition, in Portuguese and in English: the months, the days of the week,
  * and the words for the same work at another time. They tell when a job was asked for, not which.
  * Compared as the common words are.
  */
-const TIME_WORDS = wordList(
-  `
-  janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro
-  segunda terça quarta quinta sexta sábado domingo feira
-  segundas terças quartas quintas sextas sábados domingos
-  hoje amanhã ontem semana semanas mês meses ano anos dia dias vez vezes
+const TIME_WORDS: ReadonlySet<string> = new Set([
+  ...NAMED_TIMES,
+  ...wordList(
+    `
+  feira hoje amanhã ontem semana semanas mês meses ano anos dia dias vez vezes
   novo nova novos novas novamente mesmo mesma passado passada próximo próxima último última atual
 
-  january february march april may june july august september october november december
-  monday tuesday wednesday thursday friday saturday sunday
-  mondays tuesdays wednesdays thursdays fridays saturdays sundays
   today tomorrow yesterday week weeks month months year years day days time times
   again new same last next previous current latest
   `,
-);
+  ),
+]);
 
 /** The English possessive that ends a term: "month's" is the word "month". */
 const POSSESSIVE = /['\u2019]s(?=[^\p{L}\p{N}]*$)/iu;
@@ -1956,6 +1970,23 @@ function kindOf(term: SearchTerm): "common" | "time" | "work" {
     return "time";
   }
   return count(/\p{L}/gu) < PROCESS_TERM_LETTERS ? "common" : "work";
+}
+
+/**
+ * Whether a term of time finds a job when no word of the query names the work: a month, a day of
+ * the week, or a term with a digit that reads as a name ("NF5512", "Q3", "1182", "2027") and not as
+ * an amount or an hour ("15%", "R$ 300", "300", "10h"). The others only order: any job may say
+ * "hoje".
+ */
+function findsByItself(term: SearchTerm): boolean {
+  const digits = term.text.match(/\p{N}/gu)?.length ?? 0;
+  if (!digits) {
+    return plainTerm(term)
+      .split(" ")
+      .some((word) => NAMED_TIMES.has(word));
+  }
+  const isAmount = /[%\p{Sc}]/u.test(term.text);
+  return !isAmount && (digits >= PROCESS_NAMING_DIGITS || /^\P{N}*\p{L}/u.test(term.text));
 }
 
 /** The letters of a term that is one word of letters only; none for any other term. */
@@ -2014,8 +2045,8 @@ function otherNumbersOf(letters: readonly string[]): string[] {
  * word is searched for by its beginning, one of four or five letters as written and with a final
  * `s` more or less, and both also in the plural and the singular that their ending may have. A
  * shorter word, a phrase and a beginning the person wrote herself stay as they are. A word with
- * hyphens is searched for as the one word without them ("e-mails": "emails"), and as written with
- * its last part in the singular and in the plural.
+ * hyphens is searched for as written and as the one word without them ("e-mails": "emails"), both in
+ * the singular and in the plural and never by a beginning: "follow-up" is not "follow".
  */
 function formsOf(term: SearchTerm): SearchTerm[] {
   const whole = (text: string) => ({ text, prefix: false });
@@ -2027,7 +2058,9 @@ function formsOf(term: SearchTerm): SearchTerm[] {
       term.prefix || !last.length
         ? [term]
         : numbersOf(last).map((end) => whole([...parts.slice(0, -1), end].join(" ")));
-    return [...written, ...formsOf(joined)];
+    const word = lettersOf(joined);
+    const isShort = word.length < PROCESS_FORMS_LETTERS;
+    return [...written, ...(isShort ? [joined] : numbersOf(word).map(whole))];
   }
   const letters = lettersOf(term);
   if (letters.length < PROCESS_FORMS_LETTERS) return [term];
@@ -2598,6 +2631,7 @@ class SqliteRegistro implements Registro {
       const { ids, matched } = work.length
         ? this.#rankProcesses(differentTerms(work.map(formsOf)), when, filter)
         : this.#rankByTime(
+            differentTerms(time.filter(findsByItself).map(timeFormsOf)),
             when,
             differentTerms(read.filter(isCommon).map((term) => [term])),
             filter,
@@ -3048,8 +3082,8 @@ class SqliteRegistro implements Registro {
       [told, held, this.#termsHeld(time, filter), this.#termsHeld(work, filter, "label")],
       work,
     );
-    // The best job, then the best that names a term none before it names, then the rest: a client's
-    // name in many jobs must not hide the one job of the work asked for.
+    // After the best job, those that name a term none before them names: a client's name in many
+    // jobs must not hide the one job of the work asked for.
     const first: number[] = [];
     const rest: number[] = [];
     let seen = 0;
@@ -3059,24 +3093,45 @@ class SqliteRegistro implements Registro {
       else if (!most || heldBy(told, id) >= least) rest.push(id);
       seen |= terms;
     }
-    const ids = [...first, ...rest];
+    // One of them comes second. The others go among the rest by the first term of the query that
+    // each names: people say the work before its details, and a job that shares only a detail ("em
+    // PDF") must not come before a job of the work whose words the best one also holds.
+    const covered = told.get(ordered[0]) ?? 0;
+    const firstTerm = (id: number, besides = 0) => {
+      const terms = (told.get(id) ?? 0) & ~besides;
+      return terms & -terms;
+    };
+    const naming = first
+      .slice(1)
+      .sort((left, right) => firstTerm(left, covered) - firstTerm(right, covered));
+    const ids = [...first.slice(0, 1), ...naming.splice(0, 1)];
+    for (const id of rest) {
+      while (naming.length && firstTerm(naming[0], covered) <= firstTerm(id)) {
+        ids.push(...naming.splice(0, 1));
+      }
+      ids.push(id);
+    }
+    ids.push(...naming);
     return { ids, matched: ids.length && heldBy(held, ids[0]) === work.length ? "all" : "any" };
   }
 
   /**
    * The same for a query with no word of the work: the jobs whose request or label holds one of its
-   * terms of time. Its common words only order: "o DAS de outubro" is the tax slip of that month.
+   * terms that find a job by themselves. Its other words of time and its common words only order:
+   * "o DAS de outubro" is the tax slip of that month.
    */
   #rankByTime(
+    named: readonly string[],
     time: readonly string[],
     common: readonly string[],
     filter: Conditions,
   ): { ids: number[]; matched: ProcessSearchResult["matched"] } {
-    const told = this.#termsHeld(time, filter, "label said");
+    const told = this.#termsHeld(named, filter, "label said");
     if (!told.size) return { ids: [], matched: "any" };
+    const when = this.#termsHeld(time, filter, "label said");
     const words = this.#termsHeld(common, filter, "label said");
-    const ids = this.#inOrder([...told.keys()], [told, words], time);
-    return { ids, matched: heldBy(told, ids[0]) === time.length ? "all" : "any" };
+    const ids = this.#inOrder([...told.keys()], [told, when, words], named);
+    return { ids, matched: heldBy(told, ids[0]) === named.length ? "all" : "any" };
   }
 
   /**

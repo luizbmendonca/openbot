@@ -1470,17 +1470,20 @@ describe("searching jobs", () => {
     expect(ids.slice(1).sort()).toEqual(others.sort());
   });
 
-  it("finds a job by words of time and repetition, or by a term with a digit, only when no word names the work", async () => {
+  it("finds a job by a month, a day of the week or a number that is a name, and by no other word of time, only when no word names the work", async () => {
     const registro = await opened();
-    const words =
+    const finding =
       "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro " +
-      "segunda terça quarta quinta sexta sábado domingo feira segundas sábados " +
-      "hoje amanhã ontem semana semanas mês meses ano anos dia dias vez vezes novo nova novos " +
-      "novas novamente mesmo mesma passado passada próximo próxima último última atual " +
+      "segunda terça quarta quinta sexta sábado domingo segundas sábados " +
       "january february march april may june july august september october november december " +
-      "monday tuesday wednesday thursday friday saturday sunday mondays today tomorrow yesterday " +
+      "monday tuesday wednesday thursday friday saturday sunday mondays 2027 v2 Q3 NF-551 pedido1234";
+    const ordering =
+      "feira hoje amanhã ontem semana semanas mês meses ano anos dia dias vez vezes novo nova novos " +
+      "novas novamente mesmo mesma passado passada próximo próxima último última atual " +
+      "today tomorrow yesterday " +
       "week weeks month months year years day days time times again new same last next previous " +
-      "current latest 2027 15% v2 pedido1234";
+      "current latest 15% 1000% R$300 $1200 300 118 7 10h 9am";
+    const words = `${finding} ${ordering}`;
     const [all, report] = await asked(
       registro,
       words,
@@ -1489,12 +1492,11 @@ describe("searching jobs", () => {
       { request: "Isso", step: words },
     );
     for (const word of words.split(" ")) {
+      const isName = finding.split(" ").includes(word);
       for (const alone of [word, word.toUpperCase(), `"${word}"`, `o ${word}`]) {
-        expect(await registro.searchProcesses({ query: alone }), alone).toMatchObject({
-          hits: [{ id: all }],
-          total: 1,
-          matched: "all",
-        });
+        expect(await registro.searchProcesses({ query: alone }), alone).toMatchObject(
+          isName ? { hits: [{ id: all }], total: 1, matched: "all" } : { hits: [], total: 0 },
+        );
       }
       expect(await found(registro, `relatório ${word}`), word).toEqual([report]);
     }
@@ -1503,9 +1505,17 @@ describe("searching jobs", () => {
     }
     expect(await found(registro, "segunda-feira")).toEqual([]);
     expect(await found(registro, "passado 2027 1999")).toEqual([all]);
+    for (const talk of [
+      "o que você fez hoje",
+      "quanto é 15% de 300",
+      "what did you do last week",
+    ]) {
+      expect(await found(registro, talk), talk).toEqual([]);
+    }
     // One letter names no work, and nothing of time stands in "o que você fez".
     expect(await found(registro, "x")).toEqual([]);
     expect(await found(registro, "o que você fez")).toEqual([]);
+    expect(await found(registro, "o que fizemos em novembro")).toEqual([all]);
     expect(await found(registro, '"novembro dezembro segunda"')).toEqual([all]);
     expect(await found(registro, '"dezembro novembro segunda"')).toEqual([]);
     // Words of time do not make a phrase one of time when another word is in it.
@@ -1659,6 +1669,51 @@ describe("searching jobs", () => {
     expect(ids.slice(0, 2)).toEqual([mentions, budget]);
   });
 
+  it("does not put the jobs that share only a detail of the request before the job of the work", async () => {
+    const registro = await opened();
+    const [report, late, pdf, call, other] = await asked(
+      registro,
+      "Monte o relatório de vendas da loja",
+      "Avise a Lumen que o relatório de vendas atrasou",
+      "Converta o contrato em PDF",
+      "Ligue para o diretor",
+      "Leia o relatório de vendas",
+    );
+    // The best one holds every word of the reports: one job comes for a word it does not hold, of
+    // the words left the one said first, and the reports come before the next.
+    const query = "relatório de vendas da Lumen em PDF para o diretor";
+    expect(await registro.searchProcesses({ query })).toMatchObject({
+      hits: [{ id: late }, { id: pdf }, { id: other }, { id: report }, { id: call }],
+      total: 5,
+      matched: "any",
+    });
+    // A job that shares a word with the best one goes by the word that it adds.
+    const [english, both] = await asked(
+      registro,
+      "Traduza o manual para o inglês",
+      "Leia o relatório em planilha",
+    );
+    expect(await found(registro, "relatório de vendas da Lumen em inglês, planilha")).toEqual([
+      late,
+      english,
+      other,
+      report,
+      both,
+    ]);
+    // The jobs of a client that is said last come after each of those that name what is said first.
+    const [proposal, notes, ...client] = await asked(
+      registro,
+      "Escreva uma proposta para o Hotel Lagoa",
+      "Traduza as notas para o francês",
+      "Mande a cobrança para a Clínica Vida",
+      "Revise o contrato da Clínica Vida",
+      "Emita a fatura da Clínica Vida",
+    );
+    const ids = await found(registro, "proposta em francês para a Clínica Vida");
+    expect([ids[1], ids[2]]).toEqual([proposal, notes]);
+    expect([ids[0], ids[3], ids[4]].sort((left, right) => left - right)).toEqual(client);
+  });
+
   it("lists a job far below the best one when it alone names a word, and counts it", async () => {
     const registro = await opened();
     const day = { at: NOON + DAY };
@@ -1735,7 +1790,7 @@ describe("searching jobs", () => {
 
   it("finds a word with hyphens written as one word, and in its other number", async () => {
     const registro = await opened();
-    const [mail, mails, email, emails, up, ups] = await asked(
+    const [mail, mails, email, emails, up, ups, one, many] = await asked(
       registro,
       "Leia o e-mail",
       "Resuma os e-mails",
@@ -1743,6 +1798,9 @@ describe("searching jobs", () => {
       "Apague os emails",
       "Mark the follow-up",
       "List every follow-ups",
+      "Mark the followup",
+      "List the followups",
+      "Follow Globex on LinkedIn",
       "Mail us the plan",
     );
     const every = [mail, mails, email, emails];
@@ -1751,8 +1809,21 @@ describe("searching jobs", () => {
       expect(await listed(query), query).toEqual(every);
     }
     for (const query of ["follow-up", "follow-ups"]) {
-      expect(await listed(query), query).toEqual([up, ups]);
+      expect(await listed(query), query).toEqual([up, ups, one, many]);
     }
+    // Never by a beginning, nor cut to a letter.
+    const [login] = await asked(
+      registro,
+      "Open the login page",
+      "Follow Acme on LinkedIn",
+      "Check the stock",
+      "Prevenção de incêndio",
+      "Compre a letra t",
+    );
+    for (const query of ["check-in", "pré-venda", "t-s"]) {
+      expect(await listed(query), query).toEqual([]);
+    }
+    expect(await listed("log-in")).toEqual([login]);
     // One term, also beside the word without its hyphen.
     expect((await registro.searchProcesses({ query: "e-mails email" })).matched).toBe("all");
     // Quoted, it is the phrase she wrote; a beginning stays one.
@@ -1787,8 +1858,19 @@ describe("searching jobs", () => {
     const slip = await registro.searchProcesses({ query: "o DAS de outubro" });
     expect(slip).toMatchObject({ hits: [{ id: tax }, {}, {}, {}, {}, {}], total: 6 });
     expect(slip.matched).toBe("all");
-    // How many words of time a job holds comes first.
-    expect((await found(registro, "o DAS de outubro novembro"))[0]).toBe(both);
+    // The other words of time find nothing more; they order before the common words, and `matched`
+    // does not ask for them.
+    const [today] = await asked(registro, "Veja outubro hoje de novo", "Leia o jornal de hoje");
+    expect(await registro.searchProcesses({ query: "o DAS de outubro hoje" })).toMatchObject({
+      hits: [{ id: today }, { id: tax }, {}, {}, {}, {}, {}],
+      total: 7,
+      matched: "all",
+    });
+    expect((await registro.searchProcesses({ query: "o DAS de outubro ontem" })).matched).toBe(
+      "all",
+    );
+    // How many months a job holds comes first.
+    expect((await found(registro, "outubro novembro hoje novo"))[0]).toBe(both);
     expect((await registro.searchProcesses({ query: "o DAS de outubro 1999" })).matched).toBe(
       "any",
     );
@@ -1798,6 +1880,14 @@ describe("searching jobs", () => {
     const two = (await found(registro, "o DAS de outubro")).slice(0, 2);
     expect(two.sort((left, right) => left - right)).toEqual([tax, report]);
     expect(await found(registro, "outubro", { from: NOON + DAY })).toEqual([]);
+    // The rarer of the words that only order puts no job before a newer one.
+    const [rare, often] = await asked(
+      registro,
+      "Veja março ontem",
+      "Veja março amanhã",
+      ...Array.from({ length: 5 }, () => "Leia amanhã"),
+    );
+    expect(await found(registro, "março ontem amanhã")).toEqual([often, rare]);
   });
 
   it("puts the label that holds the words before a request that says them twice", async () => {
