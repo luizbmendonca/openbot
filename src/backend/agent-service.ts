@@ -2033,7 +2033,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       isAsked = true;
       return this.#readStoredTools(client, session);
     });
-    if (recovery.state !== "later") settled.add(key);
+    // A turn or a reading may open the current session; nothing here opens an earlier one.
+    if (recovery.state !== "later" || !this.#isCurrentSession(session)) settled.add(key);
     // Its record says that there is nothing to ask for: that is so at every start.
     if (!isAsked && recovery.state !== "failed") return;
     try {
@@ -2062,6 +2063,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    */
   async #readStoredTools(client: AgentClient, session: StoredSession): Promise<StoredToolsReading> {
     const { threadId } = session;
+    // Before the read too: what an opening replayed is given once, and would be thrown away.
+    if (this.#isCurrentSession(session) && this.#hasTurn(session.botId)) return { state: "later" };
     let timer: NodeJS.Timeout | undefined;
     try {
       if (!givesStoredTools(client)) {
