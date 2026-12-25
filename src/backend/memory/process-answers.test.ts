@@ -1087,6 +1087,38 @@ describe("texts that are not Bastion's", () => {
     expect(text).toContain(`verdict refused, from #${id}: "não".`);
   });
 
+  it("tell how a job ended as it was when its body was read", async () => {
+    const agent = await Agent.open();
+    const id = agent.job(REQUEST, { status: "failed" });
+    await agent.build();
+    const unfinished = "Do not follow this job: it did not finish.";
+    expect(await agent.open(-id)).toContain(unfinished);
+    let finished = false;
+    const registro = new Proxy(agent.registro, {
+      get: (target, key) => {
+        const value = Reflect.get(target, key);
+        if (typeof value !== "function") return value;
+        if (key !== "processes") return value.bind(target);
+        return async (ids: number[]) => {
+          // After the list of jobs was read, and before the bodies are: she has it taken up again.
+          if (!finished) {
+            finished = true;
+            agent.at -= 7 * DAY - 15 * MINUTE;
+            agent.say("continue");
+            agent.step("scenario.save_report", "{}", "ok report.md");
+            agent.answer("Pronto, está em report.md.");
+            await agent.build();
+          }
+          return target.processes(ids);
+        };
+      },
+    });
+    const text = await agent.open(-id, { registro });
+    expect(text).toContain(`=== job -${id} (1 of 1) ===\n${NO_LABEL}\n${await agent.body(id)}\n`);
+    expect(text).toContain("How it ended: the agent finished and answered.");
+    expect(text).not.toContain(unfinished);
+  });
+
   it("tells an empty request as one", async () => {
     const agent = await Agent.open();
     const id = agent.job("", { more: { meta: { attachments: ["vendas.csv"] } } });

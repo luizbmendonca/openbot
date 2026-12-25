@@ -4705,6 +4705,23 @@ describe("MemoryUpkeep and the labels of jobs", () => {
     expect(await waiting()).toEqual(isDue ? ["chief"] : []);
   });
 
+  it("do not tell what the first notes of a day on their provider are expected to cost", async () => {
+    await work.updateSettings({ dailyLimitTokens: 50_000 });
+    // On Codex only labels ran today; 6,500 tokens are left, less than those cost.
+    await pay(8_000, "codex", "labels");
+    await pay(35_500, "copilot");
+    await turn("Anote: o prazo é sexta", { steps: 0 });
+    // Refused, those would end the day for this one too, on Claude.
+    await turn("Anote: o teto é 100", { botId: "scout", steps: 0 });
+    later(5);
+    await look();
+    expect(observed.map((run) => [run.botId, run.work])).toEqual([
+      ["chief", "notes"],
+      ["scout", "notes"],
+    ]);
+    expect(await work.read()).toMatchObject({ limitReached: false, usedTokens: 45_500 });
+  });
+
   it("that do not fit in the day are passed over in the same look, also for the agent's own notes", async () => {
     await nearlySpent();
     await turn("Resumo", { routine: true });

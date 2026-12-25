@@ -238,10 +238,11 @@ export class MemoryWorkStore {
 
   /**
    * Writes a run down as begun, with what it may cost as already spent: `estimate`, or what the
-   * last run on the same provider that cost something cost today when that is more: one of the same
-   * work, or else of any. `share` is how much of the day, from 0 to 1, all runs of this work may
-   * take together. Only notes that do not fit end the day's upkeep. Without an `ok` nothing may be
-   * sent. Never rejects.
+   * last run of the same work on the same provider that cost something cost today when that is more.
+   * For labels, without one of those, the last run of any work tells; for notes, never one for
+   * labels. `share` is how much of the day, from 0 to 1, all runs of this work may take together.
+   * Only notes that do not fit end the day's upkeep. Without an `ok` nothing may be sent. Never
+   * rejects.
    */
   async reserve(run: {
     botId: string;
@@ -259,7 +260,9 @@ export class MemoryWorkStore {
           // One that sent nothing says nothing of what the next one costs.
           (one) => one.provider === run.provider && tokensOf(one) > 0,
         );
-        const last = paid.findLast(({ work }) => work === run.work) ?? paid.at(-1);
+        // One for labels can cost much more than short notes do: it says nothing of what these cost.
+        const last =
+          paid.findLast(({ work }) => work === run.work) ?? (run.work ? paid.at(-1) : undefined);
         const needed = Math.max(Math.ceil(run.estimate), last ? tokensOf(last) : 0);
         const { dailyLimitTokens } = state.settings;
         const ofThisWork = usedBy(state.runs.filter(({ work }) => work === run.work));

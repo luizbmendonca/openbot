@@ -285,6 +285,21 @@ describe("runs for labels", () => {
     expect(await setAside(request(1))).toBe(9_000);
   });
 
+  it("say nothing of what notes cost, which go by their own when no notes ran today", async () => {
+    await store.updateSettings({ dailyLimitTokens: 50_000 });
+    await store.settle(await begun(1, { provider: "claude" }), cost(35_500));
+    await labelled(1, 8_000);
+    // 6,500 are left: less than those labels cost, and more than these notes need.
+    const id = await begun(1_000);
+    expect(await usable()).toMatchObject({ limitReached: false, usedTokens: 44_500 });
+    expect((await usable()).runs.find((run) => run.id === id)?.inputTokens).toBe(1_000);
+    await store.settle(id, cost(1_200));
+    // Labels still go by the last labels, and notes by the last notes.
+    expect(await store.reserve(labels(1))).toEqual({ ok: false, reason: "share" });
+    const next = await begun(1);
+    expect((await usable()).runs.find((run) => run.id === next)?.inputTokens).toBe(1_200);
+  });
+
   it("are refused as any other when switched off or while another runs", async () => {
     await begun(1);
     expect(await store.reserve(labels(90_000))).toEqual({ ok: false, reason: "busy" });
