@@ -70,6 +70,7 @@ import {
   bridgedToolNames,
   NOTEBOOK_GUIDANCE,
   type NotebookBlock,
+  type NotebookJobs,
   type NotebookKnown,
   notebookBlocks,
   parseNotebookKnown,
@@ -87,7 +88,8 @@ import {
   firstProcessState,
   type ProcessBuildRegistro,
 } from "./process-builder";
-import type { ProcessRow } from "./process-types";
+import { jobsIndex } from "./process-index";
+import type { ProcessHead, ProcessRow } from "./process-types";
 import {
   type MemoryEventFilter,
   type MemoryRecentPage,
@@ -1026,6 +1028,8 @@ export class AgentMemory {
   readonly #jobBuilds = new Map<string, JobBuilds>();
   /** The agents whose last build failed: the log says it once. */
   readonly #jobsUnmade = new Set<string>();
+  /** The agents whose jobs could not be read for their latest turn: the log says it once. */
+  readonly #jobsUnread = new Set<string>();
   /** The plan updates of each agent's latest turn that had any. */
   readonly #plans = new Map<string, { turnId: string; updates: number }>();
   /** The records are being closed: an import or a sweep under way stops and runs again later. */
@@ -1657,6 +1661,7 @@ export class AgentMemory {
       this.#workRecords.delete(botId);
       this.#underWay.delete(botId);
       this.#jobsUnmade.delete(botId);
+      this.#jobsUnread.delete(botId);
       const builds = this.#jobBuilds.get(botId);
       if (builds) builds.cancelled = true;
       this.#jobBuilds.delete(botId);
@@ -2232,7 +2237,8 @@ export class AgentMemory {
   /**
    * Puts the blocks of the agent's next turn in `head`, from its record as it is now, each part as
    * soon as it is ready: the notes first, which are read at once, then the notice, which looks back
-   * in the conversation. `stop`: the turn left already, and nothing more is needed.
+   * in the conversation, and last the list of jobs, which joins the notes. `stop`: the turn left
+   * already, and nothing more is needed.
    */
   async #composeHead(
     registro: AgentMemoryRegistro,
@@ -2270,6 +2276,8 @@ export class AgentMemory {
     const interrupted = markers === null || markers.length > 0;
     let notebookChanges: string | null = null;
     let known: NotebookKnown | null | undefined;
+    /** Puts the notes in the head again, now with the list of these jobs. Null: no notes. */
+    let addJobs: ((heads: readonly ProcessHead[]) => void) | null = null;
     if (this.#notebook) {
       try {
         // A running turn was told what its receipt says, which is settled when it ends.
@@ -2277,28 +2285,36 @@ export class AgentMemory {
         const told = given ?? parseNotebookKnown(await registro.getMeta(NOTEBOOK_KNOWN_META_KEY));
         const notes = await registro.notes();
         if (stop()) return;
+        const now = this.#now();
         const session = request.session ?? "";
-        const blocks = notebookBlocks({
-          notes,
-          now: this.#now(),
-          zone: this.#timeZone,
-          mode: interrupted || told?.session !== session ? "full" : "changes",
-          session,
-          known: told,
-          claude: this.#providerOf(botId) === "claude",
-          bridged: request.bridged,
-          omitEmpty: !interrupted && told === null,
-        });
-        head.notebook = wholeBlock(blocks.notebook);
-        head.commitments = wholeBlock(blocks.commitments);
-        notebookChanges = blocks.noticeLine;
-        // Also when only notes that came and went since are told: they are told once.
-        if (
-          told?.session !== session ||
-          blocks.notebook !== null ||
-          !sameIds(told.ids, blocks.known.ids)
-        ) {
-          known = blocks.known;
+        const put = (jobs: NotebookJobs | null | undefined) => {
+          const blocks = notebookBlocks({
+            notes,
+            now,
+            zone: this.#timeZone,
+            mode: interrupted || told?.session !== session ? "full" : "changes",
+            session,
+            known: told,
+            claude: this.#providerOf(botId) === "claude",
+            bridged: request.bridged,
+            omitEmpty: !interrupted && told === null,
+            jobs,
+          });
+          head.notebook = wholeBlock(blocks.notebook);
+          head.commitments = wholeBlock(blocks.commitments);
+          notebookChanges = blocks.noticeLine;
+          // Also when only notes that came and went since are told: they are told once.
+          if (
+            told?.session !== session ||
+            blocks.notebook !== null ||
+            !sameIds(told.ids, blocks.known.ids)
+          ) {
+            known = blocks.known;
+          }
+        };
+        put(this.#processes ? null : undefined);
+        if (this.#processes) {
+          addJobs = (heads) => put(jobsIndex(heads, { now, zone: this.#timeZone }));
         }
         if (!midTurn) this.#notebooksUnread.delete(botId);
       } catch (error) {
@@ -2309,7 +2325,9 @@ export class AgentMemory {
         if (!midTurn) this.#notebookUnread(botId, error);
       }
     }
+    let settled: number | null = null;
     const settles = (noticeTo: number | null) => {
+      settled = noticeTo;
       if (request.probe || midTurn || (noticeTo === null && !known)) return;
       head.receipt = { noticeTo, ...(known === undefined ? {} : { known }) };
     };
@@ -2342,7 +2360,27 @@ export class AgentMemory {
         unread(error);
       }
     }
-    if (whole && !stop()) this.#headsUnread.delete(botId);
+    if (stop()) return;
+    if (whole) this.#headsUnread.delete(botId);
+    if (!addJobs) return;
+    try {
+      // Last, for a turn goes without the list sooner than without the rest.
+      const heads = await registro.processHeads();
+      if (stop()) return;
+      addJobs(heads);
+      settles(settled);
+      if (!midTurn) this.#jobsUnread.delete(botId);
+    } catch (error) {
+      if (isClosed(error)) throw error;
+      if (!midTurn) this.#jobsNotListed(botId, error);
+    }
+  }
+
+  /** The list of jobs alone cannot be read: as with the notebook, only the log says it. */
+  #jobsNotListed(botId: string, error: unknown): void {
+    if (this.#jobsUnread.has(botId)) return;
+    this.#jobsUnread.add(botId);
+    console.warn(`Jobs not read for a turn (${failureCode(error)}).`);
   }
 
   /** The notebook alone cannot be read: nothing the person can do about, so only the log says it. */

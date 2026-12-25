@@ -206,7 +206,7 @@ function firstOf(text: string, count: number): string[] {
 }
 
 /** A quotation mark of a text that is not hers, written so that it cannot end its quotation. */
-const marked = (line: string): string => line.replaceAll('"', '\\"');
+export const marked = (line: string): string => line.replaceAll('"', '\\"');
 
 /** A text of the record as a body shows it: the one way that a text of an entry gets into one. */
 function wordsOf(entry: ProcessEntry, texts: Texts): Words {
@@ -219,7 +219,7 @@ function wordsOf(entry: ProcessEntry, texts: Texts): Words {
  * A text between quotation marks. One that ends in a backslash gets a space: the closing mark would
  * else read as one more mark inside the text, and what follows as a part of it.
  */
-const quoted = (text: string): string => `"${text}${text.endsWith("\\") ? " " : ""}"`;
+export const quoted = (text: string): string => `"${text}${text.endsWith("\\") ? " " : ""}"`;
 
 function literalWordsOf(entry: ProcessEntry, texts: Texts): Words {
   const read = texts.get(entry.id);

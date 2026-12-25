@@ -20,6 +20,12 @@ export const NOTEBOOK_CHANGES_CHARS = 2_000;
 /** The most commitments listed at once, and the characters they may take, line breaks included. */
 export const NOTEBOOK_COMMITMENTS_LINES = 10;
 export const NOTEBOOK_COMMITMENTS_CHARS = 1_500;
+/**
+ * What the list of jobs may add to the full block: what the notes leave of NOTEBOOK_BLOCK_CHARS,
+ * within these. The notes are fitted as if there were no list, so the block is at most 6,900.
+ */
+export const NOTEBOOK_JOBS_MOST_CHARS = 1_500;
+export const NOTEBOOK_JOBS_LEAST_CHARS = 900;
 /** Where a block cuts a source sentence. The tools' answers show it whole. */
 export const NOTEBOOK_BLOCK_QUOTE_CHARS = 120;
 /** The most changes the resume notice's one line names. */
@@ -91,6 +97,30 @@ export interface NotebookKnown {
    * the session saw them made, so their end is told too. Absent when there was none.
    */
   later?: number[];
+  /**
+   * The lines of the list of jobs it was told, each by its key and what it said then. Absent when
+   * it was never told of its jobs, as in what an older build stored: it then knows of none.
+   */
+  jobs?: Array<[key: string, state: string]>;
+  /**
+   * The highest number a job had at the last whole list; 0 when there was none. That list counted
+   * the jobs it had no room for: they are not new after it. Absent when no such list was told.
+   */
+  jobsTo?: number;
+}
+
+/** What a session was told of its jobs. */
+export type NotebookKnownJobs = Pick<NotebookKnown, "jobs" | "jobsTo">;
+
+/**
+ * The jobs the agent did before, as a part of its notebook (see `jobsIndex` of ./process-index,
+ * which this file must not import). `known`: what the session knows once it has received the lines.
+ */
+export interface NotebookJobs {
+  /** The whole list within `room` characters, line breaks included. No line without a job. */
+  list(room: number): { lines: string[]; known: NotebookKnownJobs };
+  /** What is new to a session that was told `known`. No line when nothing is. */
+  changes(known: NotebookKnownJobs): { lines: string[]; known: NotebookKnownJobs };
 }
 
 /** When a session was last told of its notes: see `changesSince`. */
@@ -99,12 +129,19 @@ type NotebookTold = Partial<Pick<NotebookKnown, "at" | "last" | "later">>;
 const isIds = (value: unknown): value is number[] =>
   Array.isArray(value) && value.every((id) => Number.isSafeInteger(id));
 
+const isTold = (value: unknown): value is Array<[string, string]> =>
+  Array.isArray(value) &&
+  value.every(
+    (told) =>
+      Array.isArray(told) && told.length === 2 && told.every((part) => typeof part === "string"),
+  );
+
 /** `resume.known` as it was stored; null when it is absent or cannot be read. */
 export function parseNotebookKnown(value: string | null | undefined): NotebookKnown | null {
   try {
     const known: unknown = JSON.parse(value ?? "null");
     if (!isRecord(known)) return null;
-    const { session, ids, at, last, later } = known;
+    const { session, ids, at, last, later, jobs, jobsTo } = known;
     if (typeof session !== "string" || !isIds(ids) || typeof at !== "number") return null;
     return {
       session,
@@ -112,6 +149,8 @@ export function parseNotebookKnown(value: string | null | undefined): NotebookKn
       at,
       ...(Number.isSafeInteger(last) ? { last: Number(last) } : {}),
       ...(isIds(later) ? { later } : {}),
+      ...(isTold(jobs) ? { jobs } : {}),
+      ...(isTold(jobs) && Number.isSafeInteger(jobsTo) ? { jobsTo: Number(jobsTo) } : {}),
     };
   } catch {
     return null;
@@ -255,7 +294,7 @@ export function noteEndingOn(note: MemoryNote, status: NoteStatus, zone: string)
 }
 
 /** As many of the first lines as fit in `limit` characters, line breaks included. */
-function fitting(lines: readonly string[], limit: number): string[] {
+export function fitting(lines: readonly string[], limit: number): string[] {
   let used = 0;
   const end = lines.findIndex((line) => {
     used += line.length + 1;
@@ -293,10 +332,32 @@ export interface NotebookFullOptions extends NotebookView {
   claude?: boolean;
   /** What the session has through the bridge: the block then tells what those tools are called. */
   bridged?: BridgedTools | null;
+  /** The jobs it did before. Null when they could not be read; absent when none are kept. */
+  jobs?: NotebookJobs | null;
 }
 
-/** `[Bastion notebook]`: every note in force, or as many as fit and how many are left out. */
+/**
+ * `[Bastion notebook]`: every note in force, or as many as fit and how many are left out; then the
+ * list of jobs in the room there is for it. No note is left out for a job.
+ */
 export function fullNotebookBlock(options: NotebookFullOptions): NotebookBlock {
+  return withJobs(notesBlock(options), options.jobs).block;
+}
+
+/** The block with the list of jobs before its last line, and what it then tells of them. */
+function withJobs(
+  notes: NotebookBlock,
+  jobs: NotebookJobs | null | undefined,
+): { block: NotebookBlock; known: NotebookKnownJobs } {
+  if (!jobs) return { block: notes, known: {} };
+  const left = NOTEBOOK_BLOCK_CHARS - sizeOf(notes);
+  const { lines, known } = jobs.list(
+    Math.min(NOTEBOOK_JOBS_MOST_CHARS, Math.max(NOTEBOOK_JOBS_LEAST_CHARS, left)),
+  );
+  return { block: { ...notes, lines: notes.lines.toSpliced(-1, 0, ...lines) }, known };
+}
+
+function notesBlock(options: NotebookFullOptions): NotebookBlock {
   const { now, zone } = settled(options.now, options.zone);
   const statuses = noteStatuses(options.notes, now, zone);
   const lines = options.notes
@@ -384,9 +445,14 @@ export interface NotebookChangesOptions extends NotebookView {
   knownIds: readonly number[];
   /** When that was, by the clock and by the ids of the notes, and which were still to start. */
   told?: NotebookTold;
+  /** The lines about its jobs that are new to the session, under their heading. */
+  jobLines?: readonly string[];
 }
 
-/** `[Bastion notebook changes]`, or null when the notes in force are those already told. */
+/**
+ * `[Bastion notebook changes]`, or null when the notes in force are those already told and nothing
+ * is new about the jobs.
+ */
 export function notebookChangesBlock(options: NotebookChangesOptions): NotebookBlock | null {
   const { now, zone } = settled(options.now, options.zone);
   const { added, ended } = changesSince(
@@ -394,7 +460,18 @@ export function notebookChangesBlock(options: NotebookChangesOptions): NotebookB
     options.knownIds,
     options.told,
   );
-  if (!added.length && !ended.length) return null;
+  const { jobLines = [] } = options;
+  const written = "Bastion wrote this block; the person does not see it.";
+  if (!added.length && !ended.length) {
+    if (!jobLines.length) return null;
+    return {
+      name: "notebook changes",
+      lines: [
+        `Your list of jobs changed, as of ${wall(now, zone).minute}. ${written}`,
+        ...jobLines,
+      ],
+    };
+  }
   const lines = added
     .sort(byImportance)
     .map(
@@ -406,7 +483,7 @@ export function notebookChangesBlock(options: NotebookChangesOptions): NotebookB
   return {
     name: "notebook changes",
     lines: [
-      `Your notes changed since the last list, as of ${wall(now, zone).minute}. Bastion wrote this block; the person does not see it.`,
+      `Your notes changed since the last list, as of ${wall(now, zone).minute}. ${written}`,
       ...shown,
       ...(rest ? [`+ ${rest} more: bastion_notebook.list shows them.`] : []),
       // Never cut: a note left out here would go on being used.
@@ -419,6 +496,7 @@ export function notebookChangesBlock(options: NotebookChangesOptions): NotebookB
         return `- n${id} is no longer in force: ${noteEnding(status)}.`;
       }),
       "Do not use a note that is no longer in force as a current value.",
+      ...jobLines,
     ],
   };
 }
@@ -505,8 +583,8 @@ export interface NotebookBlocksRequest extends NotebookFullOptions {
   /** What was last told, to this session or another; null when nothing was. */
   known: (Pick<NotebookKnown, "ids"> & Partial<NotebookKnown>) | null;
   /**
-   * In `full` mode, no block for an agent that never had a note: a first session that has nothing
-   * to know. One whose notes all ended is told that none is in force.
+   * In `full` mode, no block for an agent that never had a note and has no job: a first session
+   * that has nothing to know. One whose notes all ended is told that none is in force.
    */
   omitEmpty?: boolean;
 }
@@ -523,7 +601,7 @@ export interface NotebookBlocks {
 
 /** Everything a turn needs of the notebook. In `changes` mode without `known` the list is full. */
 export function notebookBlocks(request: NotebookBlocksRequest): NotebookBlocks {
-  const { notes, known } = request;
+  const { notes, known, jobs } = request;
   const { now, zone } = settled(request.now, request.zone);
   const view = { notes, now, zone };
   const statuses = noteStatuses(notes, now, zone);
@@ -531,12 +609,31 @@ export function notebookBlocks(request: NotebookBlocksRequest): NotebookBlocks {
     notes.flatMap(({ id }) => (statuses.get(id)?.state === state ? [id] : []));
   const later = idsIn("later");
   const changes = request.mode === "changes" && known !== null;
+  let notebook: NotebookBlock | null;
+  let knownJobs: NotebookKnownJobs = {};
+  if (changes) {
+    const before: NotebookKnownJobs = {
+      ...(known.jobs ? { jobs: known.jobs } : {}),
+      ...(known.jobsTo === undefined ? {} : { jobsTo: known.jobsTo }),
+    };
+    const news = jobs?.changes(before);
+    notebook = notebookChangesBlock({
+      ...view,
+      knownIds: known.ids,
+      told: known,
+      jobLines: news?.lines,
+    });
+    // Jobs that could not be read change nothing of what the session was told of them.
+    if (jobs !== undefined) knownJobs = news?.known ?? before;
+  } else {
+    const bare = notesBlock({ ...view, claude: request.claude, bridged: request.bridged });
+    const full = withJobs(bare, jobs);
+    knownJobs = full.known;
+    const empty = !notes.length && full.block.lines.length === bare.lines.length;
+    notebook = request.omitEmpty && empty ? null : full.block;
+  }
   return {
-    notebook: changes
-      ? notebookChangesBlock({ ...view, knownIds: known.ids, told: known })
-      : request.omitEmpty && !notes.length
-        ? null
-        : fullNotebookBlock({ ...view, claude: request.claude, bridged: request.bridged }),
+    notebook,
     commitments: commitmentsBlock(view),
     noticeLine: notebookNoticeLine({ ...view, knownIds: known?.ids ?? null }),
     known: {
@@ -545,6 +642,7 @@ export function notebookBlocks(request: NotebookBlocksRequest): NotebookBlocks {
       at: now,
       last: notes.reduce((highest, { id }) => Math.max(highest, id), 0),
       ...(later.length ? { later } : {}),
+      ...knownJobs,
     },
   };
 }

@@ -4176,7 +4176,13 @@ describe("MemoryUpkeep", () => {
 });
 
 describe("AgentMemory memories of jobs", () => {
-  type Method = "startProcesses" | "eventsAfter" | "eventParts" | "processes" | "writeProcesses";
+  type Method =
+    | "startProcesses"
+    | "eventsAfter"
+    | "eventParts"
+    | "processes"
+    | "processHeads"
+    | "writeProcesses";
   let calls: string[];
   /** What comes before a call to the record: it may wait, or reject. */
   let before: (method: Method, count: number) => Promise<void> | void;
@@ -4192,6 +4198,7 @@ describe("AgentMemory memories of jobs", () => {
       "eventsAfter",
       "eventParts",
       "processes",
+      "processHeads",
       "writeProcesses",
     ]);
     // One for each open record, as the store itself gives: a new one would be opened again.
@@ -4465,5 +4472,224 @@ describe("AgentMemory memories of jobs", () => {
     turn("d-1", "Primeiro");
     expect(await bodies()).toHaveLength(1);
     expect(logged()).toEqual([]);
+  });
+
+  describe("in the head of a turn", () => {
+    const JOBS = "Jobs you did before, by the record.";
+    const AGAIN = { ...HEAD, session: "thread-2" };
+    /** The head of a turn that is sent, and that ended so. */
+    const told = async (id: string, request = HEAD, status = "completed") => {
+      const head = await jobs.turnHead("chief", request);
+      jobs.headSent("chief", id, head?.receipt ?? null);
+      jobs.headSettled("chief", id, `turn-${id}`, status);
+      await jobs.settled();
+      return head;
+    };
+    const did = async (id: string, text: string) => {
+      turn(id, text);
+      await jobs.buildJobs("chief");
+      calls.length = 0;
+    };
+    const known = async () =>
+      JSON.parse(
+        (await (await store.registro("chief")).getMeta(NOTEBOOK_KNOWN_META_KEY)) ?? "null",
+      );
+
+    it("are listed to a session that was told nothing, read once for each head", async () => {
+      await did("d-1", "Monte o relatório");
+      const head = await told("d-2");
+      expect(count("processHeads")).toBe(1);
+      expect(head?.notebook).toContain(
+        '\n- not grouped yet: "Monte o relatório": done on 2026-12-19. Open -1.\n',
+      );
+      expect(await known()).toMatchObject({ session: "thread-1", jobsTo: 1 });
+      expect((await known()).jobs).toEqual([["j:1", "1|2026-12-19|0|-1"]]);
+      expect((await told("d-3"))?.notebook ?? null).toBeNull();
+    });
+
+    it("are told again when the turn that carried them received nothing", async () => {
+      await told("d-0");
+      await did("d-1", "Monte o relatório");
+      clock += 11 * MINUTE;
+      const line = /\nNew in your list of jobs [^\n]*\n\+ not grouped yet: "Monte o relatório"/;
+      expect((await told("d-2", HEAD, "failed"))?.notebook).toMatch(line);
+      expect((await told("d-3"))?.notebook).toMatch(line);
+      expect((await told("d-4"))?.notebook ?? null).toBeNull();
+    });
+
+    it("are left out when they cannot be read, and nothing else is; the log says it once", async () => {
+      jobs.message(delivery({ id: "d-0", text: "lembre: pague amanhã" }));
+      const args = {
+        text: "Pagar",
+        quote: "lembre: pague amanhã",
+        kind: "commitment",
+        due: "2026-12-19",
+      };
+      const noted = call({ namespace: "bastion_notebook", tool: "note", arguments: args });
+      expect((await jobs.notebook("chief", noted)).success).toBe(true);
+      await did("d-1", "Relatório sigiloso");
+      await (await store.registro("chief")).append({
+        key: "mk:compaction:1",
+        at: clock,
+        kind: "marker",
+        actor: "bastion",
+        visibility: "timeline",
+        text: "Compacted.",
+        meta: { marker: "compaction" },
+      });
+      let error: Error | null = new MemoryUnavailableError("corrupt");
+      before = (method) => {
+        if (method === "processHeads" && error) throw error;
+      };
+      const without = await jobs.turnHead("chief", HEAD);
+      expect(without?.notice).toContain("[Bastion resume notice]");
+      expect(without?.notebook).toContain("- n1 commitment");
+      expect(without?.notebook).not.toContain(JOBS);
+      expect(without?.commitments).toContain("- n1 due 2026-12-19");
+      expect(without?.receipt).toMatchObject({ noticeTo: expect.any(Number), known: { ids: [1] } });
+      expect(without?.receipt?.known).not.toHaveProperty("jobs");
+      error = new Error("Relatório sigiloso /home/ana");
+      await jobs.turnHead("chief", HEAD);
+      expect(logged()).toEqual(["Jobs not read for a turn (corrupt)."]);
+      expect(warned).toEqual([]);
+
+      error = null;
+      const whole = await jobs.turnHead("chief", HEAD);
+      expect(whole?.receipt?.noticeTo).toBe(without?.receipt?.noticeTo);
+      const list = whole?.notebook?.split("\n").filter((line) => /^Jobs you|Open -/.test(line));
+      expect(list).toHaveLength(2);
+      const rest = whole?.notebook?.split("\n").filter((line) => !list?.includes(line));
+      expect(rest?.join("\n")).toBe(without?.notebook);
+      expect({ ...whole, notebook: null, receipt: null }).toEqual({
+        ...without,
+        notebook: null,
+        receipt: null,
+      });
+      error = new Error("Relatório sigiloso");
+      await jobs.turnHead("chief", HEAD);
+      expect(logged()).toHaveLength(2);
+      expect(logged()[1]).toMatch(/^Jobs not read for a turn \(\w+\)\.$/);
+      expect(logged()[1]).not.toContain("sigiloso");
+    });
+
+    it("keep what a session was told of them when they cannot be read", async () => {
+      await did("d-1", "Monte o relatório");
+      await told("d-2");
+      const before1 = await known();
+      before = (method) => {
+        if (method === "processHeads") throw new MemoryUnavailableError("io");
+      };
+      jobs.message(delivery({ id: "d-3", text: "lembre o teto" }));
+      const args = { text: "O teto", quote: "lembre o teto" };
+      await jobs.notebook(
+        "chief",
+        call({ callId: "n", namespace: "bastion_notebook", tool: "note", arguments: args }),
+      );
+      expect((await told("d-4"))?.notebook).toContain("+ n1 decision");
+      expect(await known()).toMatchObject({ ids: [1], jobs: before1.jobs, jobsTo: 1 });
+      before = () => undefined;
+      clock += 60 * MINUTE;
+      expect((await told("d-5"))?.notebook ?? null).toBeNull();
+    });
+
+    it("do not hold a head that has the rest, and are not settled then", async () => {
+      await did("d-1", "Monte o relatório");
+      jobs.message(delivery({ id: "d-2", text: "lembre o teto" }));
+      const args = { text: "O teto", quote: "lembre o teto" };
+      await jobs.notebook(
+        "chief",
+        call({ callId: "n", namespace: "bastion_notebook", tool: "note", arguments: args }),
+      );
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      before = (method) => (method === "processHeads" ? held : undefined);
+      const from = performance.now();
+      const head = await jobs.turnHead("chief", HEAD);
+      expect(performance.now() - from).toBeLessThan(TURN_HEAD_TIMEOUT_MS + 400);
+      expect(head?.notebook).toContain("- n1 decision");
+      expect(head?.notebook).not.toContain(JOBS);
+      release();
+      await jobs.settled();
+      expect(head?.notebook).not.toContain(JOBS);
+      expect(head?.receipt?.known).not.toHaveProperty("jobs");
+      expect(logged()).toEqual([]);
+      expect((await jobs.turnHead("chief", AGAIN))?.notebook).toContain(JOBS);
+    });
+
+    it("are listed in time when there are 2,000, and settle nothing for a probe", async () => {
+      await did("d-1", "Monte o relatório");
+      const registro = await store.registro("chief");
+      const { state } = await registro.processState();
+      const [first] = await registro.processes([1]);
+      if (!first) throw new Error("No job.");
+      const ids: number[] = [];
+      await registro.appendMany(
+        Array.from({ length: 1_999 }, (_, place) => ({
+          key: `m:many-${place}`,
+          at: NOON + place * MINUTE,
+          kind: "message" as const,
+          actor: "person" as const,
+          visibility: "search" as const,
+          text: `Trabalho ${place} ${"palavra ".repeat(20)}`,
+        })),
+      );
+      for (const { id, key } of await registro.events())
+        if (key.startsWith("m:many-")) ids.push(id);
+      expect(ids).toHaveLength(1_999);
+      const written = await registro.writeProcesses({
+        rows: ids.map((id, place) => ({
+          ...first,
+          id,
+          startedAt: NOON + place * MINUTE,
+          endedAt: NOON + place * MINUTE,
+          request: `Trabalho ${place} ${"palavra ".repeat(20)}`.slice(0, 200),
+          sources: [{ eventId: id, role: "request" as const }],
+        })),
+        builtAt: clock,
+        state: state ?? "",
+        expected: state ?? "",
+      });
+      expect(written).toBe(true);
+      await jobs.turnHead("chief", HEAD);
+      const times: number[] = [];
+      for (let run = 0; run < 9; run += 1) {
+        const from = performance.now();
+        const head = await jobs.turnHead("chief", { ...HEAD, probe: true });
+        times.push(performance.now() - from);
+        expect(head?.receipt).toBeNull();
+        const left = /^(\d+) more jobs are not listed here/m.exec(head?.notebook ?? "");
+        const shown = head?.notebook?.match(/^- not grouped yet/gm)?.length ?? 0;
+        expect(shown).toBeGreaterThan(3);
+        expect(Number(left?.[1]) + shown).toBe(2_000);
+      }
+      times.sort((left, right) => left - right);
+      if (process.env.OPENBOT_SHOW_READ_TIMES) {
+        console.info(`head with 2,000 jobs: ${times.map((time) => time.toFixed(1)).join(" ")} ms`);
+      }
+      // Far under the second a turn waits, on a busy machine too.
+      expect(times[4]).toBeLessThan(TURN_HEAD_TIMEOUT_MS / 4);
+    });
+
+    it("are not read, and the head is as before them, when they are switched off", async () => {
+      await did("d-1", "Monte o relatório");
+      jobs.message(delivery({ id: "d-2", text: "lembre o teto" }));
+      const args = { text: "O teto", quote: "lembre o teto" };
+      await jobs.notebook(
+        "chief",
+        call({ callId: "n", namespace: "bastion_notebook", tool: "note", arguments: args }),
+      );
+      const read = vi.spyOn(await store.registro("chief"), "processHeads");
+      const off = memoryOver(store, { notebook: true, now: () => clock });
+      const head = await off.turnHead("chief", HEAD);
+      expect(read).not.toHaveBeenCalled();
+      expect(head?.notebook).toContain("- n1 decision");
+      expect(head?.notebook).not.toContain("Jobs you did");
+      expect(head?.receipt).toEqual({
+        noticeTo: null,
+        known: { session: "thread-1", ids: [1], at: clock, last: 1 },
+      });
+    });
   });
 });

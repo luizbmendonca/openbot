@@ -11,7 +11,7 @@ import {
   writeRestorePending,
 } from "../main/profile-backup";
 import { LoopbackMcpBridge } from "./acp-mcp-bridge";
-import type { AgentServiceOptions, MemoryObservation } from "./agent-service";
+import type { AgentServiceOptions, ExtraTools, MemoryObservation } from "./agent-service";
 import { CodexAppServerClient } from "./app-server-client";
 import { registroPath } from "./memory";
 import {
@@ -1240,5 +1240,170 @@ describe.sequential("an ACP agent's own telling of a notebook call", () => {
     expect(tools.filter(({ tool }) => tool === "bastion_notebook.note")).toHaveLength(2);
     expect(tools.filter(({ kind }) => kind === "tool_result")).toHaveLength(1);
     expect(tools.every(({ visibility }) => visibility !== "search")).toBe(true);
+  });
+});
+
+describe.sequential("the jobs the agent did before", () => {
+  const REQUEST = "Monte o relatório semanal de vendas da loja";
+  const tool = (name: string) => ({
+    name,
+    description: "A tool.",
+    inputSchema: { type: "object" },
+  });
+  const scenario: ExtraTools = {
+    namespaces: [
+      {
+        type: "namespace",
+        name: "scenario",
+        description: "The scenario's tools.",
+        tools: [tool("sales"), tool("save_report")],
+      },
+    ],
+    handle: () => ({ contentItems: [{ type: "inputText", text: "ok" }], success: true }),
+  };
+  const WORK = [call("sales", {}, "scenario"), call("save_report", {}, "scenario")];
+  const withTools = (more: AgentServiceOptions = {}) => ({ extraTools: scenario, ...more });
+  /** The memories asked for by the turn that has just ended are written. */
+  const built = async (bastion: Bastion, count: number) => {
+    await waitFor(async () => (await bastion.agents.jobMemories("chief")).length === count);
+  };
+  const numberOf = async (bastion: Bastion, request: string) =>
+    (await bastion.agents.jobMemories("chief")).find((job) => job.request === request)?.number;
+  /** The lines of jobs in what the last turn was sent, and the line above them. */
+  const jobLines = (sent: string) => sent.split("\n").filter((line) => / Open -\d+\.$/.test(line));
+
+  describe.each(MEMORY_PROVIDERS)("on %s", (name) => {
+    it("are told once to a session that goes on, ten minutes after each, and again when they change", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await start(provider, withTools());
+      await bastion.agent("chief");
+      await bastion.turn("chief", REQUEST, { calls: WORK });
+      await built(bastion, 1);
+      const number = await numberOf(bastion, REQUEST);
+      later(10);
+      await bastion.turn("chief", "Bom dia");
+      expect(blocks(await lastSent(provider))).toEqual(["clock"]);
+      later();
+      await bastion.turn("chief", "Boa tarde");
+      expect(block(await lastSent(provider), "notebook changes")).toBe(
+        [
+          "[Bastion notebook changes] Your list of jobs changed, as of 2026-12-24 14:11. Bastion wrote this block; the person does not see it.",
+          "New in your list of jobs (a line replaces an earlier one with the same group or number):",
+          `+ not grouped yet: "${REQUEST}": done on 2026-12-24. Open ${number}.`,
+          "[end of Bastion notebook changes]",
+        ].join("\n"),
+      );
+      expect((await lastSent(provider)).endsWith("changes]\n\nBoa tarde")).toBe(true);
+      await bastion.turn("chief", "Boa noite");
+      expect(blocks(await lastSent(provider))).toEqual(["clock"]);
+
+      // Another job, and a turn that received nothing of it: it is told again.
+      await bastion.turn("chief", "Exporte os contratos", { calls: WORK });
+      await built(bastion, 2);
+      later(11);
+      await said(bastion, "Falhe", "failed", { fails: "The provider refused." });
+      expect(jobLines(await lastSent(provider))).toHaveLength(1);
+      await bastion.agents.setQueuePaused("chief", false);
+      await bastion.turn("chief", "Outra vez");
+      // The Codex fake streams words at the start of every turn: there it was received.
+      expect(jobLines(await lastSent(provider))).toEqual(
+        name === "codex"
+          ? []
+          : [expect.stringContaining('+ not grouped yet: "Exporte os contratos": done on')],
+      );
+      await bastion.turn("chief", "Obrigada");
+      expect(jobLines(await lastSent(provider))).toEqual([]);
+
+      const { messages } = await bastion.agents.readConversation("chief");
+      expect(JSON.stringify(messages)).not.toMatch(/list of jobs|Open -/);
+      await bastion.agents.stop();
+      expect(await conversationLogText(bench.userData)).not.toMatch(/list of jobs|Open -/);
+      const record = JSON.stringify(await bench.record("chief"));
+      expect(record).not.toMatch(/list of jobs|Open -/);
+    });
+
+    it("are listed whole after a compaction, a restart and a lost session", async () => {
+      const provider = await bench.provider(name);
+      let bastion = await start(provider, withTools());
+      await bastion.agent("chief");
+      await bastion.turn("chief", REQUEST, { calls: WORK });
+      await built(bastion, 1);
+      const line = `- not grouped yet: "${REQUEST}": done on 2026-12-24. Open ${await numberOf(bastion, REQUEST)}.`;
+      const listed = async () => {
+        const sent = await lastSent(provider);
+        expect(blocks(sent.split("<transcript>")[0] ?? "")).toEqual(FULL);
+        const lines = (block(sent, "notebook") ?? "").split("\n");
+        const heading = lines.findIndex((text) => text.startsWith("Jobs you did before, by the"));
+        // After the notes, and before how to use them.
+        expect(lines[heading - 1]).toBe("- The notebook is empty.");
+        expect(lines[heading + 1]).toBe(line);
+        expect(lines[heading + 2]).toMatch(/^When the person asks you to remember something/);
+        await bastion.turn("chief", "Certo");
+        expect(blocks(await lastSent(provider))).toEqual(["clock"]);
+      };
+      later();
+      await bastion.turn("chief", "Bom dia", { calls: provider.compaction("c-1") });
+      later();
+      await bastion.turn("chief", "Depois da compactação");
+      await listed();
+      bastion = await restarted(bastion, withTools());
+      await bastion.turn("chief", "Depois de abrir de novo");
+      await listed();
+      later();
+      await bastion.agents.dropSession("chief");
+      await bastion.turn("chief", "Em outra sessão");
+      await listed();
+    });
+
+    it("are listed whole after a switch to this provider, and on the way back", async () => {
+      const target = await bench.provider(name);
+      const from = await bench.provider(name === "claude" ? "codex" : "claude");
+      const bastion = await start(from, withTools(both(from, target)));
+      await bastion.agent("chief");
+      await bastion.turn("chief", REQUEST, { calls: WORK });
+      await built(bastion, 1);
+      const open = `Open ${await numberOf(bastion, REQUEST)}.`;
+      await bastion.agents.updateBot({ botId: "chief", model: target.model });
+      await bastion.turn("chief", "Aqui também?", {}, target);
+      const there = jobLines(block(await lastSent(target), "notebook") ?? "");
+      expect(there).toEqual([expect.stringContaining(open)]);
+      await bastion.turn("chief", "Certo", {}, target);
+      expect(blocks(await lastSent(target))).toEqual(["clock"]);
+      await bastion.agents.updateBot({ botId: "chief", model: from.model });
+      await bastion.turn("chief", "De volta");
+      expect(jobLines(block(await lastSent(from), "notebook") ?? "")).toEqual(there);
+    });
+  });
+
+  it("change no byte of any head when they are switched off", async () => {
+    const heads = async (memory: AgentServiceOptions["memory"]) => {
+      const provider = await bench.provider("claude");
+      let bastion = await start(provider, withTools({ memory }));
+      await bastion.agent("chief");
+      await bastion.turn("chief", REMEMBER, { calls: [CEILING, ...WORK] });
+      later(11);
+      await bastion.turn("chief", "Bom dia", { calls: provider.compaction("c-1") });
+      await bastion.turn("chief", "Boa tarde");
+      bastion = await restarted(bastion, withTools({ memory }));
+      await bastion.turn("chief", "Voltei");
+      await bastion.agents.stop();
+      return provider.turnTexts();
+    };
+    const off = await heads({ processes: false });
+    now = NOW;
+    await bench.close();
+    bench = await MemoryBench.open();
+    const on = await heads({});
+    expect(off.join("\n")).not.toMatch(/Jobs you did|list of jobs/);
+    const without = on.map((text) =>
+      text
+        .split("\n")
+        .filter(
+          (line) => !/^Jobs you did before|^New in your list of jobs| Open -\d+\.$/.test(line),
+        )
+        .join("\n"),
+    );
+    expect(on.join("\n")).toContain("Jobs you did before");
+    expect(without).toEqual(off);
   });
 });
