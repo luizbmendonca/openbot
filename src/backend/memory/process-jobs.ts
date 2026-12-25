@@ -313,6 +313,16 @@ const isNote = (exchange: ProcessExchange): boolean =>
   isFinished(exchange);
 
 /**
+ * Whether it can still become such a note: the agent did no step for it, and it did not finish. Its
+ * answer can come from the provider's files later, or once she says "ok".
+ */
+const canBeNote = (exchange: ProcessExchange): boolean =>
+  exchange.request.actor === "person" &&
+  !isContinuation(exchange) &&
+  !exchange.own.some(isProcessStep) &&
+  !isFinished(exchange);
+
+/**
  * What a message that says to go on, and leads to work, finds before it: `recent` without the notes
  * that stand nearest, up to the first exchange that is neither a note nor only a message to go on.
  */
@@ -330,6 +340,12 @@ function pastNotes<Exchange extends ProcessExchange>(
   }
   return from + kept.length === recent.length ? recent : [...recent.slice(0, from), ...kept];
 }
+
+/** Whether something is there to go on with, and not only messages that say so. */
+const hasMore = (recent: readonly ProcessExchange[], origin: string): boolean => {
+  const nearest = recent[joinedPlace(recent)];
+  return nearest?.request.origin === origin && !isOnlyToGoOn(nearest);
+};
 
 /** Whether what the person asked for did not finish, and is not too old to go on with at `at`. */
 const isWaiting = (exchange: ProcessExchange, at: number): boolean =>
@@ -383,7 +399,9 @@ export function exchangesIn(entries: readonly ProcessEntry[]): ProcessExchange[]
     const { request, own } = exchange;
     const led = own.some(isProcessStep);
     const goesOn = isContinuation(exchange) && saysToGoOn(request.head);
-    const found = led && goesOn ? pastNotes(recent) : recent;
+    const past = led && goesOn ? pastNotes(recent) : recent;
+    // With nothing behind it, what looks like a note is what she goes on with.
+    const found = hasMore(past, request.origin) ? past : recent;
     if (found.at(-1)?.request.origin === request.origin && isContinuation(exchange)) {
       const nearest = led ? joinedPlace(found) : found.length - 1;
       const waiting = goesOn ? waitingBehind(found, nearest, request.at) : null;
@@ -423,7 +441,8 @@ export function exchangesIn(entries: readonly ProcessEntry[]): ProcessExchange[]
  * The exchanges that what is recorded next can still belong to: `last`, those that a message to go
  * on would join as things stand, the last one among them; and `waiting`, what the person left
  * unfinished before others asked for something, whether that has finished or still may, with what
- * a message to go on would then join, and what stands behind the notes she gave last.
+ * a message to go on would then join, and what stands behind the notes she gave last, and behind
+ * what can still become one.
  */
 export function growingIn<Exchange extends ProcessExchange>(
   exchanges: readonly Exchange[],
@@ -431,21 +450,24 @@ export function growingIn<Exchange extends ProcessExchange>(
 ): { last: Exchange[]; waiting: Exchange[] } {
   const recent = [...exchanges].sort((left, right) => lastAskedOf(left) - lastAskedOf(right));
   const last = recent.slice(joinedPlace(recent));
-  const found = pastNotes(recent);
-  // Planted history and what is said now are never one exchange.
-  if (found.at(-1)?.request.origin !== recent.at(-1)?.request.origin) return { last, waiting: [] };
-  const nearest = joinedPlace(found);
-  const before = found.slice(0, nearest + 1);
-  const hers = before.findLastIndex(({ request }) => request.actor === "person");
-  const isBehind = hers >= 0 && hers < nearest && isWaiting(found[hers], now);
-  const from = isBehind ? herPlace(found, hers) : null;
-  return {
-    last,
-    waiting: [
-      ...(from === null ? [] : found.slice(from, hers + 1)),
-      ...(found === recent ? [] : found.slice(nearest)),
-    ],
-  };
+  const waiting = new Set<Exchange>();
+  for (let left: readonly Exchange[] = recent; ; ) {
+    const found = pastNotes(left);
+    // Planted history and what is said now are never one exchange.
+    if (found.at(-1)?.request.origin !== recent.at(-1)?.request.origin) break;
+    const nearest = joinedPlace(found);
+    const before = found.slice(0, nearest + 1);
+    const hers = before.findLastIndex(({ request }) => request.actor === "person");
+    const isBehind = hers >= 0 && hers < nearest && isWaiting(found[hers], now);
+    const from = isBehind ? herPlace(found, hers) : null;
+    if (from !== null) for (const exchange of found.slice(from, hers + 1)) waiting.add(exchange);
+    if (found !== recent) for (const exchange of found.slice(nearest)) waiting.add(exchange);
+    // Once it is a note, a message to go on finds what stands before it: that must not close.
+    const unsure = found[from ?? nearest];
+    if (!canBeNote(unsure)) break;
+    left = found.filter((exchange) => exchange !== unsure);
+  }
+  return { last, waiting: [...waiting] };
 }
 
 // --- Jobs ----------------------------------------------------------------------------------------

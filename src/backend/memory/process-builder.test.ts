@@ -962,6 +962,100 @@ describe("one pass or several, around what a job goes on with", () => {
     expect(jobs[0]?.body).toContain('"obrigada"');
   });
 
+  it("take her steps past a note that was only finished after a pass", async () => {
+    // Until then it is no note, and what stands behind it must not close.
+    const unanswered = (talk: Talk) => {
+      talk.note();
+      talk.events.pop();
+    };
+    const inSteps = (talk: Talk) =>
+      answered(talk, "Faça em três passos, espere depois do 1", "Passo 1 feito.", 1);
+    const goesOn = (talk: Talk) => answered(talk, "continue", "Os três estão feitos.", 2);
+    const ways: { [name: string]: (talk: Talk) => Array<() => void> } = {
+      ok: (talk) => [
+        () => inSteps(talk),
+        () => unanswered(talk),
+        () => answered(talk, "ok", "Anotado."),
+        () => goesOn(talk),
+      ],
+      // The provider died after the answer, which comes from its files.
+      swept: (talk) => [
+        () => inSteps(talk),
+        () => {
+          unanswered(talk);
+          const key = `mk:provider_stopped:${talk.turn}`;
+          const meta = { marker: "provider_stopped" };
+          talk.add({ key, kind: "marker", actor: "bastion", visibility: "timeline", meta });
+        },
+        () => {
+          talk.answer("Anotado.");
+          Object.assign(talk.events.at(-1) ?? {}, { origin: "sweep" });
+        },
+        () => goesOn(talk),
+      ],
+      // Both of hers did not finish, and a routine asked for something since.
+      behind: (talk) => [
+        () => {
+          talk.say("Faça em três passos, espere depois do 1");
+          talk.work(1);
+        },
+        () => unanswered(talk),
+        () => {
+          talk.say("Resumo das notícias", { actor: "routine" });
+          talk.answer("Nada de novo.");
+        },
+        () => answered(talk, "continue", "Anotado."),
+        () => goesOn(talk),
+      ],
+    };
+    for (const [name, parts] of Object.entries(ways)) {
+      const talk = new Talk();
+      const jobs = await sameJobs(talk, parts(talk), name);
+      expect(
+        jobs.map(({ id, steps, ended }) => [id, steps, ended]),
+        name,
+      ).toEqual([[1, 3, "finished"]]);
+    }
+  });
+
+  it("give the steps to a request that was noted when nothing stands behind it, and else to the job there (O70)", async () => {
+    const waits = (talk: Talk) => {
+      talk.note("Monte o relatório com teto de 57 mil");
+      Object.assign(talk.events.at(-1) ?? {}, { text: "Anotei o teto. Posso começar?" });
+    };
+    const goesOn = (talk: Talk) => {
+      talk.at += 6 * DAY;
+      answered(talk, "pode seguir", "Pronto.", 2);
+    };
+    const ways: { [name: string]: [(talk: Talk) => Array<() => void>, number, number] } = {
+      alone: [() => [], 1, 2],
+      yes: [(talk) => [() => answered(talk, "ok", "Certo.")], 3, 2],
+      planted: [
+        (talk) => [
+          () => {
+            answered(talk, "Faça em três passos", "Passo 1 feito.", 1);
+            for (const event of talk.events) event.origin = "seed";
+          },
+        ],
+        5,
+        2,
+      ],
+      older: [(talk) => [() => talk.job("Monte a proposta da clínica")], 1, 4],
+    };
+    for (const [name, [before, id, steps]] of Object.entries(ways)) {
+      const talk = new Talk();
+      const jobs = await sameJobs(
+        talk,
+        [...before(talk), () => waits(talk), () => goesOn(talk)],
+        name,
+      );
+      expect(
+        jobs.map((job) => [job.id, job.steps, job.ended]),
+        name,
+      ).toEqual([[id, steps, "finished"]]);
+    }
+  });
+
   it("tell that a note was said after another job had begun, when that one became a job past it", async () => {
     const routine = (talk: Talk, text: string, steps: number) => {
       talk.say(text, { actor: "routine" });

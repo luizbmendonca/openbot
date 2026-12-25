@@ -1297,10 +1297,10 @@ describe("a message to go on after a note she gave on the way (O51)", () => {
       ?.own.map((entry) => entry.id);
 
   it("goes on with the job she asked for, and leaves the note where it was", () => {
-    for (const tool of ["bastion_notebook.note", "bastion_notebook.replace"]) {
+    for (const tool of ["note", "replace", "withdraw", "done"]) {
       const l = new Log();
       inSteps(l);
-      const noted = note(l, tool);
+      const noted = note(l, `bastion_notebook.${tool}`);
       const before = own(l.entries, noted);
       goesOn(l);
       expect(inShort(l.entries)).toEqual([[1, 3, "finished"]]);
@@ -1382,6 +1382,8 @@ describe("a message to go on after a note she gave on the way (O51)", () => {
     const first = note(l);
     const second = note(l);
     const yes = l.say("ok");
+    // A yes is no note, whatever the agent did for it.
+    l.work(1, "bastion_notebook.note");
     l.answer("Certo.");
     const third = note(l);
     goesOn(l);
@@ -1462,20 +1464,47 @@ describe("a message to go on after a note she gave on the way (O51)", () => {
     expect(inShort(finished.entries)).toEqual([[other, 4, "finished"]]);
   });
 
-  it("stands alone when nothing but notes came before it, or only planted history", () => {
+  /** A request that fixes a value: the agent noted it, and waits for her to say go on. */
+  const waits = (l: Log) => {
+    const id = l.say("Monte o relatório com teto de 57 mil");
+    l.work(1, "bastion_notebook.note");
+    l.answer("Anotei o teto. Posso começar?");
+    return id;
+  };
+
+  it("gives the steps to the last note when nothing but notes came before it, or only planted history (O70)", () => {
     for (const planted of [false, true]) {
-      const l = new Log();
-      if (planted) {
-        l.origin = "seed";
-        inSteps(l);
-        l.origin = "live";
+      for (const asked of [waits, note]) {
+        for (const before of [() => 0, note, (l: Log) => [l.say("ok"), l.answer("Certo.")]]) {
+          const l = new Log();
+          if (planted) {
+            l.origin = "seed";
+            inSteps(l);
+            l.origin = "live";
+          }
+          before(l);
+          const stood = exchangesIn(l.entries);
+          const id = asked(l);
+          goesOn(l, "pode seguir");
+          expect(inShort(l.entries)).toEqual([[id, 2, "finished"]]);
+          // What came before stays as it was, and planted history is never gone on with.
+          expect(exchangesIn(l.entries).slice(0, -1)).toEqual(stood);
+        }
       }
-      note(l);
-      const id = l.id + 1;
-      goesOn(l);
-      expect(ids(l.entries)).toEqual([]);
-      expect(exchangesIn(l.entries).at(-1)?.request.id).toBe(id);
     }
+  });
+
+  // The known limit: nothing tells such a request from a note she gave on the way.
+  it("still gives the steps of a request that was noted to a job of hers that stands behind it", () => {
+    const l = new Log();
+    l.say("Monte a proposta da clínica");
+    l.work();
+    l.answer("Pronta.");
+    l.at += 30 * HOUR;
+    const id = waits(l);
+    goesOn(l, "pode seguir");
+    expect(inShort(l.entries)).toEqual([[1, 4, "finished"]]);
+    expect(own(l.entries, id)).toEqual([id + 3]);
   });
 
   it("changes nothing of what stood before a job, after two messages to go on", () => {

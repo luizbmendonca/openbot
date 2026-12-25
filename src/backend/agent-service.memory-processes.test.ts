@@ -479,9 +479,9 @@ describe.sequential("a memory of each job", () => {
     ];
     sdk?.exit();
     await waitFor(async () => (await recorded()).some(({ text }) => text === "Está em report.md."));
-    // The answer can come after the build of the turn's end: the next one reads it.
-    await bastion.agents.buildJobMemories("chief");
-    const [job, ...none] = await bastion.agents.jobMemories("chief");
+    // The answer can come after the build of the turn's end. No turn need end for it to be read:
+    // the next one would else be told that the job did not finish.
+    const [job, ...none] = await jobsWhen(bastion, ([found]) => found?.ended === "finished");
     expect(none).toEqual([]);
     expect(job).toMatchObject({ steps: 2, request: REQUEST, ended: "finished" });
     expect(job?.body).toContain("How it ended: the agent finished and answered.\n");

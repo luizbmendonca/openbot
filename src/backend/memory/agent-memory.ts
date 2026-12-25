@@ -1896,6 +1896,8 @@ export class AgentMemory {
             await this.#withRecord(botId, lane, async () => undefined);
           }
           if (wrote) this.#succeeded(botId, lane, wrote, sweep && "sweep");
+          // The answer of a turn whose provider died: its job was made without it, when it died.
+          if (sweep && wrote?.length && !lane.forgotten) void this.buildJobs(botId);
         } catch (error) {
           // What failed is lost: it is never retried, so nothing is ever written out of order. A
           // later sweep brings back the messages and answers the session still holds.
