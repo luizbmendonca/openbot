@@ -361,6 +361,11 @@ const COMPACTION_FALL = 0.6;
 /** How long the tools of a replayed session are kept for whoever may read them. */
 const REPLAYED_TOOLS_KEPT_MS = 10 * 60_000;
 /**
+ * How long an opening waits for a load made only for old tools. Longer than a load takes: the
+ * replays of two loads of one session at once would mix.
+ */
+const TOOLS_LOAD_WAIT_MS = 30_000;
+/**
  * The namespaces of Bastion's own tools. A stored session is read without its tools being served,
  * so there are no routes to tell them by.
  */
@@ -398,6 +403,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> implements Stored
   readonly #heldTools = new Map<string, HeldTools>();
   /** Sessions being loaded only for their tools, by session id. They are no open threads. */
   readonly #toolReadings = new Map<string, ThreadRuntime>();
+  /** The openings that are such loads: a turn does not wait for ever for one. */
+  readonly #toolsLoads = new WeakSet<Promise<ThreadRuntime>>();
   readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
   readonly #ledgers = new Map<string, Ledger>();
   readonly #routes = new WeakMap<ThreadRuntime, Map<string, ToolRoute>>();
@@ -528,6 +535,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> implements Stored
     if (this.#threads.get(threadId)?.config) return { state: "later" };
     const reading = this.#loadForTools(threadId);
     // A normal opening waits for it: two replays of one session at once would mix.
+    this.#toolsLoads.add(reading);
     this.#threadOpenings.set(threadId, reading);
     try {
       const { replayedTools, transcript } = await reading;
@@ -930,7 +938,14 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> implements Stored
       pending;
       pending = this.#threadOpenings.get(threadId)
     ) {
-      await pending.catch(() => undefined);
+      if (!this.#toolsLoads.has(pending)) await pending.catch(() => undefined);
+      else if (!(await settlesWithin(pending, TOOLS_LOAD_WAIT_MS))) {
+        // Given up: what the agent says of the session from here on is for the opening.
+        if (this.#threadOpenings.get(threadId) === pending) this.#threadOpenings.delete(threadId);
+        for (const [sessionId, { id }] of this.#toolReadings) {
+          if (id === threadId) this.#toolReadings.delete(sessionId);
+        }
+      }
       const opened = this.#threads.get(threadId);
       // To read a thread that was opened meanwhile, it must not lose its tools to another load.
       if (!config && opened && !this.#threadOpenings.has(threadId)) return opened;
@@ -2127,6 +2142,23 @@ function rememberToolCalls(runtime: ThreadRuntime, callIds: Iterable<string>): v
   for (const oldest of known) {
     if (known.size <= MAX_EARLIER_TOOL_CALLS) break;
     known.delete(oldest);
+  }
+}
+
+/** Whether the promise settles, either way, within this time. */
+async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const settled = promise.then(
+    () => true,
+    () => true,
+  );
+  const late = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([settled, late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

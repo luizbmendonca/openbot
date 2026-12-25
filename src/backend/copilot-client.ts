@@ -211,6 +211,8 @@ export const COPILOT_OWN_NAMESPACES = [
   "bastion_notebook",
   "bastion_setup",
 ] as const;
+/** How long an opening waits for one that was made, or is being closed, only to read old tools. */
+const TOOLS_OPENING_WAIT_MS = 5_000;
 const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 15_000;
 const SUPPORTED_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 /** Copilot's own model routing; every plan, Copilot Free included, offers it. */
@@ -269,6 +271,8 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
   readonly #healthCheckIntervalMs: number;
   readonly #threads = new Map<string, ThreadRuntime>();
   readonly #threadOpenings = new Map<string, Promise<ThreadRuntime>>();
+  /** Those of them that are only for the agent's memory: a turn does not wait long for one. */
+  readonly #toolsOpenings = new WeakSet<Promise<ThreadRuntime>>();
   readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
   readonly #models = new Map<string, ModelInfo>();
   /** The model catalog was read; until then no model is known to be unavailable. */
@@ -437,7 +441,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
         runtime = this.#threads.get(threadId);
       }
       if (!runtime) {
-        runtime = await this.#createRuntime(threadId, null, true);
+        runtime = await this.#createRuntime(threadId, null, true, true);
         opened = true;
       }
       const running = [runtime.activeTurn?.id];
@@ -473,6 +477,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
       () => runtime,
       () => runtime,
     );
+    this.#toolsOpenings.add(closing);
     this.#threadOpenings.set(id, closing);
     await closing;
     if (this.#threadOpenings.get(id) === closing) this.#threadOpenings.delete(id);
@@ -660,10 +665,25 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
     threadId: string,
     config: ThreadConfig | null,
     resume: boolean,
+    forTools = false,
   ): Promise<ThreadRuntime> {
-    const pending = this.#threadOpenings.get(threadId);
-    if (pending) await pending.catch(() => undefined);
+    // One at a time, also when several waited for the same one.
+    for (
+      let pending = this.#threadOpenings.get(threadId);
+      pending;
+      pending = this.#threadOpenings.get(threadId)
+    ) {
+      if (!this.#toolsOpenings.has(pending)) await pending.catch(() => undefined);
+      else if (!(await settlesWithin(pending, TOOLS_OPENING_WAIT_MS))) {
+        // Nobody waits for it any more.
+        if (this.#threadOpenings.get(threadId) === pending) this.#threadOpenings.delete(threadId);
+      }
+      const opened = this.#threads.get(threadId);
+      // To read a thread that was opened meanwhile, it must not lose its tools to another opening.
+      if (!config && opened && !this.#threadOpenings.has(threadId)) return opened;
+    }
     const opening = this.#openSession(threadId, config, resume);
+    if (forTools) this.#toolsOpenings.add(opening);
     this.#threadOpenings.set(threadId, opening);
     try {
       return await opening;
@@ -735,7 +755,8 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
           ...(config ? {} : { suppressResumeEvent: true }),
         })
       : await sdk.createSession({ ...base, sessionId: threadId, trustWorkingDirectory: "session" });
-    this.#threads.set(threadId, runtime);
+    // One that comes late, only to be read, does not take the place of the one with tools.
+    if (config || !this.#threads.get(threadId)?.config) this.#threads.set(threadId, runtime);
     return runtime;
   }
 
@@ -1263,6 +1284,23 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> implements St
  */
 function isPersonAgent(config: ThreadConfig | null): boolean {
   return config?.toolProfile === "agent" && !config.ephemeral;
+}
+
+/** Whether the promise settles, either way, within this time. */
+async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const settled = promise.then(
+    () => true,
+    () => true,
+  );
+  const late = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([settled, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
