@@ -6027,20 +6027,30 @@ describe.sequential("AgentService provider retry cooldown", () => {
     await unused.agents.stop();
 
     const used = failingCopilot({ cooldownMs });
+    const attempts: number[] = [];
+    const resolveCli = used.resolveCli.getMockImplementation();
+    used.resolveCli.mockImplementation(async (...args) => {
+      attempts.push(performance.now());
+      if (!resolveCli) throw new Error("Missing Copilot runtime.");
+      return resolveCli(...args);
+    });
     await used.store.getOrCreate("chief");
     await used.store.updateBot({ botId: "chief", model: "copilot:auto" });
     await used.agents.initialize();
-    expect(used.resolveCli).toHaveBeenCalledTimes(1);
     expect(copilotState(used.agents)).toBe("error");
-    // One automatic retry when the cooldown ends; a failed one waits a whole cooldown again.
-    await waitFor(() => used.resolveCli.mock.calls.length === 2);
-    await new Promise((resolve) => setTimeout(resolve, cooldownMs / 2));
-    expect(used.resolveCli).toHaveBeenCalledTimes(2);
+    // One automatic retry when the cooldown ends; a failed one waits a whole cooldown again. The
+    // time between attempts says so also when Codex takes longer than a cooldown to start.
+    await waitFor(() => attempts.length >= 2);
     used.control.failing = false;
     await waitFor(() => copilotState(used.agents) === "available");
-    expect(used.resolveCli).toHaveBeenCalledTimes(3);
+    const total = attempts.length;
+    expect(total).toBeGreaterThanOrEqual(3);
+    for (let index = 1; index < total; index += 1) {
+      // Timers may fire a moment early.
+      expect(attempts[index] - attempts[index - 1]).toBeGreaterThan(cooldownMs - 10);
+    }
     await new Promise((resolve) => setTimeout(resolve, cooldownMs + 100));
-    expect(used.resolveCli).toHaveBeenCalledTimes(3);
+    expect(attempts).toHaveLength(total);
   });
 
   it("does not retry a Copilot that needs sign-in by itself when its cooldown ends", async () => {
