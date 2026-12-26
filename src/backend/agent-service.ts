@@ -1051,7 +1051,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#loadedThreads.delete(previous.threadId);
       }
       if (bot.threadId) {
-        // A restored session is resumed with the previous instructions before its next turn.
+        // A restored session is resumed with the current instructions before its next turn.
         this.#loadedThreads.delete(bot.threadId);
         this.#restoredThreads.add(bot.threadId);
       }
@@ -1154,6 +1154,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       model: fallback,
       ...(reasoningEffort ? { reasoningEffort } : {}),
     });
+    // The person chose another model meanwhile: this switch did not happen.
+    if (updated.model !== fallback) return updated;
     this.#providerFailures.delete(botId);
     this.#dismissedOffers.delete(botId);
     if (failure?.deliveryId) {

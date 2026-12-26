@@ -5203,6 +5203,24 @@ describe.sequential("AgentService fallback model", () => {
     });
   });
 
+  it("keeps the fallback offer when another model is chosen during its switch", async () => {
+    const { service } = await failCopilotReply();
+    const offer = service.listQueue("chief").fallbackOffer;
+    expect(offer?.kind).toBe("switch");
+    const update = service.updateBot.bind(service);
+    let later: Promise<unknown> | null = null;
+    service.updateBot = (input) => {
+      const switching = update(input);
+      later = update({ botId: "chief", model: "copilot:gpt-5.4" });
+      return switching;
+    };
+    const bot = await service.switchToFallback("chief");
+    await later;
+    expect(bot.model).toBe("copilot:gpt-5.4");
+    // Nothing moved, so the offer is still the switch, not a resend on the provider that failed.
+    expect(service.listQueue("chief").fallbackOffer).toEqual(offer);
+  });
+
   it("offers no switch when a reply fails for a reason other than the provider", async () => {
     const { service } = await failCopilotReply({
       error: "The reply stream ended unexpectedly.",
