@@ -4112,8 +4112,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   /**
    * The agent's session, open on this client: resumed, or started when it has none. Throws
-   * `StartOvertakenError`, and stores nothing, when the agent was moved to another provider or
-   * deleted meanwhile: what it has now is not this client's to change.
+   * `StartOvertakenError`, and records nothing on the session the agent has now, when the agent was
+   * moved to another provider or deleted meanwhile: what it has now is not this client's to change.
    */
   async #ensureThread(bot: BotSummary, client: AgentClient): Promise<string> {
     if (bot.threadId) {
@@ -4177,6 +4177,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // The store files a session under the provider the agent has now, which must still be this one.
     this.#requireNotOvertaken(bot, client);
     const threadId = response.thread.id;
+    // Told before the save: an agent that moves meanwhile keeps this session for its return.
+    const dropped = `${client.provider}:${bot.id}`;
+    const replacedThreadId = this.#droppedSessions.get(dropped) ?? null;
+    this.#droppedSessions.delete(dropped);
+    if (replacedThreadId) this.#memory.sessionReplaced(bot.id, threadId, replacedThreadId);
+    else this.#memory.sessionStarted(bot.id, threadId);
     await this.#store.setThreadId(bot.id, threadId, {
       unused: true,
       memoryTools: this.#memorySearch,
@@ -4195,11 +4201,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#threadToBot.set(threadId, bot.id);
     this.#loadedThreads.set(threadId, params.developerInstructions);
     this.#ensureSnapshot(bot.id, threadId);
-    const dropped = `${client.provider}:${bot.id}`;
-    const replacedThreadId = this.#droppedSessions.get(dropped) ?? null;
-    this.#droppedSessions.delete(dropped);
-    if (replacedThreadId) this.#memory.sessionReplaced(bot.id, threadId, replacedThreadId);
-    else this.#memory.sessionStarted(bot.id, threadId);
     return threadId;
   }
 

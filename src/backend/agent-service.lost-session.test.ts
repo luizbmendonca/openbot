@@ -720,6 +720,39 @@ describe.sequential("a session that its provider refuses to resume", () => {
     expect(threadOf(bastion)).not.toBe(lost);
     expectTranscript((await provider.turnTexts()).at(-1), NEXT);
   });
+
+  it.each([
+    { says: "thread not found: ", next: ["thread/resume", "thread/inject_items", "turn/start"] },
+    { says: "the disk is full: ", next: ["thread/inject_items", "turn/start"] },
+  ])(
+    "is resumed after its instructions were refused only when Codex let go of it ($says)",
+    async ({ says, next }) => {
+      const provider = await bench.provider("codex");
+      const bastion = await bench.start(provider);
+      await bastion.agent("chief");
+      await bastion.turn("chief", FIRST, { answer: ANSWER });
+      await bastion.agents.updateBot({ botId: "chief", description: "Looks after the codes." });
+      await bastion.turn("chief", "Thank you");
+      const kept = threadOf(bastion);
+      expect(await bastion.agents.compactNow("chief")).toBe(true);
+      let refuses = true;
+      const asked: string[] = [];
+      answerCodex((method, { threadId }) => {
+        if (threadId !== kept) return undefined;
+        if (refuses && method === "thread/inject_items") return refused(`${says}${kept}`);
+        if (["thread/resume", "thread/inject_items", "turn/start"].includes(method)) {
+          asked.push(method);
+        }
+        return undefined;
+      });
+      await failedMessage(bastion, "Refused");
+      expect(asked).toEqual([]);
+      refuses = false;
+      await bastion.turn("chief", NEXT);
+      expect(asked).toEqual(next);
+      expect(threadOf(bastion)).toBe(kept);
+    },
+  );
 });
 
 describe.sequential("a session whose agent moved before it was saved", () => {
@@ -758,6 +791,7 @@ describe.sequential("a session whose agent moved before it was saved", () => {
     });
     const sent = await bastion.agents.sendMessage({ botId: "chief", text: "On Codex" });
     await waitFor(() => reached);
+    const left = threadOf(bastion);
     // Codex dies meanwhile, which ends the message: the agent can move.
     for (const client of clients) client.emit("exit", new Error("Codex died."));
     await bastion.agents.updateBot({ botId: "chief", model: claude.model });
@@ -775,6 +809,8 @@ describe.sequential("a session whose agent moved before it was saved", () => {
       instructionsBlock((await claude.sessions()).at(-1)?.instructions ?? ""),
     );
     expect(items?.[0]).toContain("Looks after the codes.");
+    // Memory was told of the one it left, which it may go back to.
+    expect(await markers()).toContainEqual({ marker: "session_started", threadId: left });
   });
 });
 

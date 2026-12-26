@@ -2038,7 +2038,13 @@ describe.sequential("AgentService memory capture", () => {
           ? registro.call(this, botId)
           : Promise.reject(new MemoryUnavailableError("io"));
       });
-      const { agents, events } = newService();
+      // The reading of old tool results: one that ended "later" is asked again, any other is over.
+      let isRecoveryOver = false;
+      const { agents, events } = newService({
+        observeMemory: (event) => {
+          if (event.kind === "recovery" && event.state !== "later") isRecoveryOver = true;
+        },
+      });
       await agents.initialize();
       const warnings = () => memoryWarnings(events);
       const turn = async (text: string) => {
@@ -2056,6 +2062,9 @@ describe.sequential("AgentService memory capture", () => {
       // lost and Bastion still holds, so there are the two answers.
       await recordedWhen("chief", (found) => ofKind(found, "answer").length === 2);
       expect(warnings()).toHaveLength(1);
+      // It works beside the turns and has a log line of its own, which it would write if the record
+      // failed under it. It may be asked for only after the turn ended, so its end is awaited.
+      await waitFor(() => isRecoveryOver);
       // Second episode: the record fails anew, and the person is told anew.
       writable = false;
       await turn("PRIVATE-LOST-AGAIN");
