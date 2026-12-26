@@ -394,12 +394,15 @@ describe("resultsOf", () => {
     );
     expect(within(rows[0]).queryByTestId("result-email")).toBeNull();
     expect(within(rows[0]).getByRole("button", { name: "Open step session" })).toBeDisabled();
-    expect(
-      within(rows[0]).getByRole("button", { name: "Open the reply of the routine “Inbox”" }),
-    ).toBeDisabled();
-    await fireEvent.click(
-      within(rows[0]).getByRole("button", { name: "Open the reply of the routine “Daily survey”" }),
-    );
+    // Each source reply is named by its routine, in the visible text and the accessible name.
+    const inbox = within(rows[0]).getByRole("button", { name: "Open “Inbox” reply" });
+    const survey = within(rows[0]).getByRole("button", { name: "Open “Daily survey” reply" });
+    expect(inbox).toHaveTextContent("Open “Inbox” reply");
+    expect(survey).toHaveTextContent("Open “Daily survey” reply");
+    expect(inbox).not.toHaveAttribute("aria-label");
+    expect(within(rows[0]).queryByRole("button", { name: "Open source reply" })).toBeNull();
+    expect(inbox).toBeDisabled();
+    await fireEvent.click(survey);
     expect(onOpenSourceReply).toHaveBeenCalledWith(
       expect.objectContaining({ id: "round-2" }),
       expect.objectContaining({ routineId: "routine-1" }),
