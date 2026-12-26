@@ -79,11 +79,11 @@ mentira). A fase 02 conta com instruções permanentes para o caderno e precisa 
   Change): as chamadas e os resultados de ferramenta anteriores à atualização são lidos das sessões
   que cada provedor ainda entrega, em segundo plano e uma sessão por vez, e entram no registro com a
   origem `recovered`. São achados e abertos como os outros. O aviso de retomada, o consolidador, os
-  rótulos e as lembranças não os usam por conta própria. O que volta muda com o provedor e com a versão
-  que escreveu a sessão: no Codex, uma sessão escrita pelo 0.150.0 ou anterior não devolve o que os
-  comandos imprimiram. O Codex e o Claude são lidos sem abrir a sessão, também a de um provedor
-  anterior. No Copilot, no Gemini e no Grok só é lida a sessão que já foi aberta para um turno ou para a
-  tela: abrir uma só para isso podia prender ou estragar um turno da pessoa.
+  rótulos e as lembranças não os usam por conta própria. O que volta muda com o provedor e com a
+  versão que escreveu a sessão: no Codex, uma sessão escrita pelo 0.150.0 ou anterior não devolve o
+  que os comandos imprimiram. O Codex e o Claude são lidos sem abrir a sessão, também a de um
+  provedor anterior. No Copilot, no Gemini e no Grok só é lida a sessão que já foi aberta para um
+  turno ou para a tela: abrir uma só para isso podia prender ou estragar um turno da pessoa.
 
 ### Busca pelo agente
 
@@ -121,9 +121,9 @@ mentira). A fase 02 conta com instruções permanentes para o caderno e precisa 
 - **Escolha do desenvolvimento:** o que conta como ação executada (toda chamada de ferramenta com
   efeito, com o resultado resumido), o tamanho do aviso e por onde ele entra em cada provedor.
 - `[EVIDENCED]` **Construído nos reparos de 25/12/2026** (sob o padrão anunciado ao owner, que os
-  manteve em 26/12/2026): um pedido citado no aviso leva uma marca
-  quando uma nota feita daquela mensagem foi substituída, retirada ou venceu. A marca vem das notas já
-  lidas para o caderno, sem consulta nova e sem modelo. A frase citada não muda.
+  manteve em 26/12/2026): um pedido citado no aviso leva uma marca quando uma nota feita daquela
+  mensagem foi substituída, retirada ou venceu. A marca vem das notas já lidas para o caderno, sem
+  consulta nova e sem modelo. A frase citada não muda.
 
 ### Caderno
 

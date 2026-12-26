@@ -67,8 +67,8 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
   permanentes.
 - Fica com o owner: recuperar ou não os resultados de ferramenta anteriores à atualização
   ([PRODUCT-CHANGE.md](PRODUCT-CHANGE.md), pontos abertos). Os limites conhecidos estão em
-  "Capacidades e consequências" do mesmo documento. Construído depois, e o owner ainda pode reverter:
-  ver [Reparos](#reparos-das-fases-01-e-02-25122026), C.
+  "Capacidades e consequências" do mesmo documento. Construído depois, e o owner ainda pode
+  reverter: ver [Reparos](#reparos-das-fases-01-e-02-25122026), C.
 
 ## Resultado da fase 02 (entregue em 25/12/2026)
 
@@ -284,264 +284,282 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
   [Depois dos reparos](#depois-dos-reparos-26122026). Esta seção fica como foi escrita em
   25/12/2026, salvo onde diz a data.
 - O que cada reparo faz agora:
-  - **A. O pedido do consolidador no Codex é fechado.** Cada pedido, de notas ou de rótulos, roda numa
-    pasta vazia só dele, apagada quando o pedido termina, e não em `~/OpenBot/Shared`. O modelo não tem
-    sub-agente. Todos os servidores MCP declarados são desligados, qualquer que seja o nome, e o pedido
-    só sai depois que o Codex diz, de cada um, que está desligado. Sem essa certeza, nada sai, nenhum
-    token e nenhuma tentativa são contados e os trechos ficam para depois; o Bastion tenta de novo após
-    cinco minutos ou mais. Abaixo do Codex 0.150.0 o consolidador fica como desligado para os agentes
-    no Codex, e o que foi dito até a atualização não é enviado depois. A aba Context diz por que ele
-    espera. Agentes em outros provedores seguem como antes.
-  - **B. O aviso de retomada marca o pedido cuja nota já não vale.** Ao lado de um pedido citado, ou da
-    resposta dela a uma pergunta do agente, o aviso diz quando uma nota feita daquela mensagem foi
-    substituída, retirada ou venceu, com o número da nota. Se a mesma mensagem também traz o valor que
-    vale agora, não há marca. A frase antiga continua citada.
+  - **A. O pedido do consolidador no Codex é fechado.** Cada pedido, de notas ou de rótulos, roda
+    numa pasta vazia só dele, apagada quando o pedido termina, e não em `~/OpenBot/Shared`. O modelo
+    não tem sub-agente. Todos os servidores MCP declarados são desligados, qualquer que seja o nome,
+    e o pedido só sai depois que o Codex diz, de cada um, que está desligado. Sem essa certeza, nada
+    sai, nenhum token e nenhuma tentativa são contados e os trechos ficam para depois; o Bastion
+    tenta de novo após cinco minutos ou mais. Abaixo do Codex 0.150.0 o consolidador fica como
+    desligado para os agentes no Codex, e o que foi dito até a atualização não é enviado depois. A
+    aba Context diz por que ele espera. Agentes em outros provedores seguem como antes.
+  - **B. O aviso de retomada marca o pedido cuja nota já não vale.** Ao lado de um pedido citado, ou
+    da resposta dela a uma pergunta do agente, o aviso diz quando uma nota feita daquela mensagem
+    foi substituída, retirada ou venceu, com o número da nota. Se a mesma mensagem também traz o
+    valor que vale agora, não há marca. A frase antiga continua citada.
   - **C. Os resultados de ferramenta anteriores à atualização entram no registro**, até onde cada
-    provedor ainda entrega. Isso acontece em segundo plano, uma sessão por vez, sem pedido a modelo e
-    sem mudar a conversa na tela. O agente os acha pela busca e os abre com data e origem. A linha da
-    busca começa com `[recovered]`, ou `[recovered, approximate time]` quando a hora não é a da própria
-    ferramenta. O aviso não os lista, e o consolidador, os rótulos e as lembranças não os usam. O Codex e
-    o Claude são lidos sem abrir nada, também as sessões anteriores a uma troca de provedor. No Copilot,
-    no Gemini e no Grok o Bastion só lê a conversa que já abriu para a tela ou para um turno, e não abre
-    nenhuma para isso.
+    provedor ainda entrega. Isso acontece em segundo plano, uma sessão por vez, sem pedido a modelo
+    e sem mudar a conversa na tela. O agente os acha pela busca e os abre com data e origem. A linha
+    da busca começa com `[recovered]`, ou `[recovered, approximate time]` quando a hora não é a da
+    própria ferramenta. O aviso não os lista, e o consolidador, os rótulos e as lembranças não os
+    usam. O Codex e o Claude são lidos sem abrir nada, também as sessões anteriores a uma troca de
+    provedor. No Copilot, no Gemini e no Grok o Bastion só lê a conversa que já abriu para a tela ou
+    para um turno, e não abre nenhuma para isso.
 - Como foi conferido:
-  - Testes automáticos de cada parte, em Node 22 e em Node 24, e os que dão um relógio à memória também
-    com a data vinte anos à frente. A bateria inteira no fim da fatia, no commit `22a6247a7`: 4.889
-    testes passam em Node 22 e em Node 24, com 4 pulados e 1 falha conhecida, que só existe porque o
-    contêiner roda como root (`mailbox-store.test.ts`). O conjunto da memória com a data vinte anos à
-    frente rodou antes, no `c2f69ec11`: 3.031 testes passam. Depois dele mudaram as quatro linhas do
-    `99fd9327f`, uma condição no `22a6247a7` e um arquivo de teste; só esse arquivo rodou de novo assim
-    (42 testes). Os três roteiros no app compilado, com o código final: 55, 75 e 131 conferências, todas passam. A CI: verde no
-    `da68909e1`. No commit seguinte, que só muda documentos, o trabalho do macOS 26 falhou uma vez num
-    teste novo da recuperação, que olhava cedo demais (abaixo). Com o teste corrigido e o conserto que
-    veio dele, a CI ficou verde nos três trabalhos, no commit `22a6247a7`. Os dois trabalhos em macOS (15 e 26) rodam a conferência inteira do repositório,
-    com a bateria toda; o do Windows roda só o lint, os tipos, um arquivo de teste e a montagem do
-    aplicativo.
+  - Testes automáticos de cada parte, em Node 22 e em Node 24, e os que dão um relógio à memória
+    também com a data vinte anos à frente. A bateria inteira no fim da fatia, no commit `22a6247a7`:
+    4.889 testes passam em Node 22 e em Node 24, com 4 pulados e 1 falha conhecida, que só existe
+    porque o contêiner roda como root (`mailbox-store.test.ts`). O conjunto da memória com a data
+    vinte anos à frente rodou antes, no `c2f69ec11`: 3.031 testes passam. Depois dele mudaram as
+    quatro linhas do `99fd9327f`, uma condição no `22a6247a7` e um arquivo de teste; só esse arquivo
+    rodou de novo assim (42 testes). Os três roteiros no app compilado, com o código final: 55, 75 e
+    131 conferências, todas passam. A CI: verde no `da68909e1`. No commit seguinte, que só muda
+    documentos, o trabalho do macOS 26 falhou uma vez num teste novo da recuperação, que olhava cedo
+    demais (abaixo). Com o teste corrigido e o conserto que veio dele, a CI ficou verde nos três
+    trabalhos, no commit `22a6247a7`. Os dois trabalhos em macOS (15 e 26) rodam a conferência
+    inteira do repositório, com a bateria toda; o do Windows roda só o lint, os tipos, um arquivo de
+    teste e a montagem do aplicativo.
   - Quatro validadores independentes: um de A, um de B, um do núcleo de C e um das leituras por
-    provedor. Três aceitaram com mudanças. O quarto aceitou o Claude, aceitou o Copilot com uma correção
-    e recusou Gemini e Grok como estavam. As correções foram aplicadas como eles as ditaram. As de A e de
-    B, sem nova leitura independente registrada.
-  - As correções de C tiveram uma segunda leitura independente, em quatro partes. Duas foram aceitas: o
-    Codex que responde sem turnos com o relógio que esteve atrasado, e as horas de quem não as dá. Uma foi
-    aceita com mais uma correção, já aplicada: um agente que voltava, na mesma execução, a uma sessão
-    anterior só era recuperado no próximo início. A quarta, os limites de espera, só curava parte do
-    defeito, e foi trocada pela decisão de não abrir sessões (abaixo). Essa última mudança teve um
-    validador próprio, que não escreveu nada dela. Ele a aceitou com um conserto pequeno, já aplicado com
-    seis testes: uma sessão a que a pessoa voltava, e de que saía enquanto o turno que a abriu ainda rodava
-    ou depois de o provedor recusar o turno, ficava sem ser lida naquela execução. O conserto
-    é o que ele ditou, e não teve nova leitura independente. Lendo o código e contando
-    nas imitações, ele conferiu que a recuperação não abre, não retoma, não carrega e não fecha sessão
-    nesses três provedores. Com o kit e o programa reais do Copilot e um modelo de mentira, dez ordens de
-    leitura e retomada, uma abertura que falha e uma parada no meio de uma abertura terminaram como antes
-    da fatia, e os turnos levaram de 35 a 47 ms com leituras da recuperação em volta, contra 37 a 51 ms sem
-    elas. Em rodadas sorteadas com as imitações (240 por versão do código no Gemini e Grok, 400 no
-    Copilot), o código novo nunca teve duas aberturas da mesma sessão ao mesmo tempo; o de antes da fatia
-    teve até 3 no Gemini e Grok e até 4 no Copilot.
-  - Depois do registro, a CI ficou vermelha uma vez, no macOS 26, num commit que só muda documentos. Um
-    teste novo da recuperação esperava "mais um estado" e comparava o último com `done`. O fim de um
-    turno no Codex pede a recuperação um pouco depois de a entrega dizer que terminou. Esse pedido pode
-    cair depois de o agente voltar ao outro provedor e antes de o turno seguinte abrir a sessão: não acha
-    nada à mão e diz `later` de novo. O serviço não perde nada nessa ordem. Um validador próprio, que não
-    escreveu o teste, pôs um pedido a mais em pontos escolhidos do caminho de volta, no Copilot, no Gemini e no
-    Grok, com as imitações: os 21 casos terminaram num `done` só, com todas as ferramentas no registro e
-    uma abertura. O teste passou a esperar o `done`, sem perder nenhuma conferência. Com dois
-    atrasos postos de propósito, o teste antigo falhou em 24 de 24 execuções (8 em cada provedor), na mesma linha que na CI, e o novo
-    passou em 24 de 24. Que a CI tenha encontrado exatamente essa ordem é inferência: o log dela só
-    mostra o último estado.
-  - Esse validador mostrou um defeito de verdade, que o agente do teste tinha levantado lendo o código.
-    Uma leitura de uma sessão anterior que terminava em `later` marcava a sessão como já pedida, mesmo
-    quando o agente tinha voltado a ela durante a leitura. Com uma mensagem esperando ali, a leitura
-    pronta não é aproveitada. Se o agente saía de novo antes de um turno terminar ali, as ferramentas
-    antigas ficavam fora do registro até ele voltar àquela sessão ou, só no Claude, até o
-    provedor reconectar. Nada era apagado. Não era preciso um turno recusado: bastava a mensagem esperar
-    numa fila pausada. Foi reproduzido de duas formas, com a leitura segurada de propósito: a fila
-    pausada, com uma imitação do Claude, e um turno recusado, com o adaptador real do Claude e a leitura
-    de arquivo do próprio kit. Medida à parte, essa leitura levou 20 ms para 4 MB e 616 ms para 172 MB:
-    no Claude a janela é curta. No Copilot, no Gemini e no Grok a falha só foi vista lendo o código, e
-    quanto a janela dura ali não foi medido. O conserto é uma
-    condição, com um teste que, sem ela, espera até o limite de tempo e falha. Os dois são os que o validador ditou, e não
-    tiveram nova leitura independente. Fica de fora o caso em que o agente volta e sai de novo com o
-    turno que começou ali ainda rodando quando a leitura termina: esse agente já cai no defeito antigo de
-    "Fora da fatia", abaixo.
-  - Os comportamentos mais importantes que os validadores viram sem teste ganharam um, que falha quando o
-    comportamento é tirado do código. Dois não puderam ser fixados assim: a segunda conferência que deixa
-    de fora um agente em criação guiada, porque a primeira já o barra; e, na porta de teste, o zerar do
-    contador de entradas plantadas, que ali já é sempre zero.
+    provedor. Três aceitaram com mudanças. O quarto aceitou o Claude, aceitou o Copilot com uma
+    correção e recusou Gemini e Grok como estavam. As correções foram aplicadas como eles as
+    ditaram. As de A e de B, sem nova leitura independente registrada.
+  - As correções de C tiveram uma segunda leitura independente, em quatro partes. Duas foram
+    aceitas: o Codex que responde sem turnos com o relógio que esteve atrasado, e as horas de quem
+    não as dá. Uma foi aceita com mais uma correção, já aplicada: um agente que voltava, na mesma
+    execução, a uma sessão anterior só era recuperado no próximo início. A quarta, os limites de
+    espera, só curava parte do defeito, e foi trocada pela decisão de não abrir sessões (abaixo).
+    Essa última mudança teve um validador próprio, que não escreveu nada dela. Ele a aceitou com um
+    conserto pequeno, já aplicado com seis testes: uma sessão a que a pessoa voltava, e de que saía
+    enquanto o turno que a abriu ainda rodava ou depois de o provedor recusar o turno, ficava sem
+    ser lida naquela execução. O conserto é o que ele ditou, e não teve nova leitura independente.
+    Lendo o código e contando nas imitações, ele conferiu que a recuperação não abre, não retoma,
+    não carrega e não fecha sessão nesses três provedores. Com o kit e o programa reais do Copilot e
+    um modelo de mentira, dez ordens de leitura e retomada, uma abertura que falha e uma parada no
+    meio de uma abertura terminaram como antes da fatia, e os turnos levaram de 35 a 47 ms com
+    leituras da recuperação em volta, contra 37 a 51 ms sem elas. Em rodadas sorteadas com as
+    imitações (240 por versão do código no Gemini e Grok, 400 no Copilot), o código novo nunca teve
+    duas aberturas da mesma sessão ao mesmo tempo; o de antes da fatia teve até 3 no Gemini e Grok e
+    até 4 no Copilot.
+  - Depois do registro, a CI ficou vermelha uma vez, no macOS 26, num commit que só muda documentos.
+    Um teste novo da recuperação esperava "mais um estado" e comparava o último com `done`. O fim de
+    um turno no Codex pede a recuperação um pouco depois de a entrega dizer que terminou. Esse
+    pedido pode cair depois de o agente voltar ao outro provedor e antes de o turno seguinte abrir a
+    sessão: não acha nada à mão e diz `later` de novo. O serviço não perde nada nessa ordem. Um
+    validador próprio, que não escreveu o teste, pôs um pedido a mais em pontos escolhidos do
+    caminho de volta, no Copilot, no Gemini e no Grok, com as imitações: os 21 casos terminaram num
+    `done` só, com todas as ferramentas no registro e uma abertura. O teste passou a esperar o
+    `done`, sem perder nenhuma conferência. Com dois atrasos postos de propósito, o teste antigo
+    falhou em 24 de 24 execuções (8 em cada provedor), na mesma linha que na CI, e o novo passou em
+    24 de 24. Que a CI tenha encontrado exatamente essa ordem é inferência: o log dela só mostra o
+    último estado.
+  - Esse validador mostrou um defeito de verdade, que o agente do teste tinha levantado lendo o
+    código. Uma leitura de uma sessão anterior que terminava em `later` marcava a sessão como já
+    pedida, mesmo quando o agente tinha voltado a ela durante a leitura. Com uma mensagem esperando
+    ali, a leitura pronta não é aproveitada. Se o agente saía de novo antes de um turno terminar
+    ali, as ferramentas antigas ficavam fora do registro até ele voltar àquela sessão ou, só no
+    Claude, até o provedor reconectar. Nada era apagado. Não era preciso um turno recusado: bastava
+    a mensagem esperar numa fila pausada. Foi reproduzido de duas formas, com a leitura segurada de
+    propósito: a fila pausada, com uma imitação do Claude, e um turno recusado, com o adaptador real
+    do Claude e a leitura de arquivo do próprio kit. Medida à parte, essa leitura levou 20 ms para 4
+    MB e 616 ms para 172 MB: no Claude a janela é curta. No Copilot, no Gemini e no Grok a falha só
+    foi vista lendo o código, e quanto a janela dura ali não foi medido. O conserto é uma condição,
+    com um teste que, sem ela, espera até o limite de tempo e falha. Os dois são os que o validador
+    ditou, e não tiveram nova leitura independente. Fica de fora o caso em que o agente volta e sai
+    de novo com o turno que começou ali ainda rodando quando a leitura termina: esse agente já cai
+    no defeito antigo de "Fora da fatia", abaixo.
+  - Os comportamentos mais importantes que os validadores viram sem teste ganharam um, que falha
+    quando o comportamento é tirado do código. Dois não puderam ser fixados assim: a segunda
+    conferência que deixa de fora um agente em criação guiada, porque a primeira já o barra; e, na
+    porta de teste, o zerar do contador de entradas plantadas, que ali já é sempre zero.
   - O que os validadores acharam e foi corrigido:
-    - A: cada tentativa deixava uma sessão do Codex aberta e, com ela, uma cópia do servidor da pessoa
-      rodando (13 tentativas, 13 processos). A marca de "Codex antigo demais" confiava no relógio: com
-      ele adiantado, o consolidador calava até aquela data, ou o que foi dito sob o Codex antigo saía
-      depois da atualização.
+    - A: cada tentativa deixava uma sessão do Codex aberta e, com ela, uma cópia do servidor da
+      pessoa rodando (13 tentativas, 13 processos). A marca de "Codex antigo demais" confiava no
+      relógio: com ele adiantado, o consolidador calava até aquela data, ou o que foi dito sob o
+      Codex antigo saía depois da atualização.
     - B: um pedido levava marca falsa quando a nota dele tinha sido substituída mais de uma vez. Um
       "sim" sozinho, cuja nota venceu, não levava marca.
-    - C: no Gemini e no Grok nada era recuperado, e a sessão ficava marcada como pronta para sempre. O
-      mesmo acontecia quando o Codex respondia sem turnos, e quando o relógio do computador tinha estado
-      muito atrasado. No Copilot, um turno podia rodar sem as ferramentas do Bastion. A busca não dizia
-      que uma entrada foi recuperada. Uma sessão anterior a que o agente voltava durante a leitura podia
-      ficar marcada como já pedida sem as ferramentas dela no registro.
-    - C, a espera de um turno: no Copilot, no Gemini e no Grok a recuperação abria a sessão anterior só para
-      ler as ferramentas. Se a pessoa voltasse àquele provedor nesse momento, o turno dela podia esperar sem
-      limite. O validador ditou limites, 5 segundos no Copilot e 30 nos outros dois. A segunda leitura e o
-      agente que escrevia os testes mostraram que eles não bastavam. No Copilot, com o kit e o programa reais
-      e um modelo de mentira, com a abertura travada de propósito, o turno seguia preso depois dos 5
-      segundos, porque o kit abre uma sessão por vez, e um fechamento atrasado de propósito além disso encerrou a sessão do próprio turno. No Gemini e
-      no Grok, com uma imitação do programa, uma abertura abandonada aos 30 segundos que acordava depois
-      punha texto e comandos antigos na resposta ao vivo. Por isso toda abertura feita só para a recuperação
-      foi tirada, e os dois limites com ela.
-    - Dessas correções ficou o que protege o uso comum: as aberturas de uma mesma sessão correm uma de cada
-      vez, no Copilot como no Gemini e no Grok; e, no Copilot, uma sessão aberta só para leitura nunca toma
-      o lugar de uma com ferramentas. Em 400 rodadas sorteadas com uma imitação do Copilot, o código anterior
-      perdeu ou trocou a sessão de um turno em 141, e o novo em nenhuma. Isso foi medido antes de a
-      recuperação deixar de abrir sessões. É a única mudança da fatia fora dos três reparos: vale para o uso
-      comum do Copilot, do Gemini e do Grok, e a falha que ela cura no Copilot é mais antiga que a fatia. O
-      preço dela, visto só na leitura do código, é no Gemini e no Grok: uma abertura agora espera todas as
-      que estão à frente, não só a primeira. No Copilot o kit já fazia isso.
-  - Programas reais do Codex contra um modelo de mentira. Reparo A: 0.150.0, 0.177.4 e 0.180.0, com o
-    pedido saindo sem sub-agente e sem servidor, e o 0.144.1 recusado sem nenhum pedido ao modelo; com um
-    servidor de nome `corp.tools` ao lado de um comum, os dois ficaram desligados em 15 de 15 rodadas. A
-    conferência levou de 70 a 181 ms nas rodadas que passaram. Nessas rodadas o pedido levava um texto de
-    amostra: notas e rótulos saindo de um pedido fechado só foram vistos com imitações. Reparo C: uma sessão escrita e recuperada
-    com o 0.144.1 devolveu 2 de 5 usos de ferramenta (a chamada MCP e a mudança de arquivo, sem
-    comandos nem a ferramenta do roteiro), e com o 0.177.4 e o 0.180.0 os 5. Uma sessão escrita pelo
-    0.160.0 devolveu tudo.
-  - O programa do Copilot fixado pelo Bastion, com um modelo de mentira: as chamadas e os resultados do
-    próprio Copilot voltaram iguais aos do registro ao vivo, sem nenhum pedido ao modelo. Isso rodou antes de
-    a recuperação deixar de abrir sessões.
-- **Até 25/12/2026, nada desta fatia tinha sido visto com conta real.** O computador do owner
-  estava fora do ar em todas as vezes que foi conferido durante a fatia, e nada rodou nele. O que
-  rodou em 26/12/2026 está em [Depois dos reparos](#depois-dos-reparos-26122026). Até ali, Claude,
-  Gemini e Grok só tinham sido exercitados com imitações, e o Claude também com arquivos de sessão feitos à mão.
-  O que o `agy` (o programa do Gemini que o Bastion usa) e o Grok mandam de verdade não foi visto. Uma
-  conversa inteira da configuração de conexões também não foi rodada num Codex real, só o começo dela.
-  Nenhum modelo real recebeu a marca do reparo B, então não se sabe se ele a respeita; a marca de uma
-  nota feita pelo consolidador só foi conferida lendo o código; e o aviso marcado não foi rodado no Grok, nem
-  com imitação. Uma conta real pode listar um servidor do
-  próprio Codex que não se desliga, e então o consolidador esperaria para sempre: era a primeira coisa a
-  olhar no Codex do owner, e em 26/12/2026 isso não aconteceu ali. As conversas sem agente (aba Threads) entram na
-  recuperação pelo que se lê no código; nenhum teste de recuperação usa uma. Windows e macOS só pela CI, e no Windows ela roda um arquivo de teste só: da fatia, lá só rodou a comparação de versões do Codex. A pasta própria de cada pedido do consolidador, a conferência dos servidores, a marca do aviso e a recuperação nunca foram exercitadas em Windows.
+    - C: no Gemini e no Grok nada era recuperado, e a sessão ficava marcada como pronta para sempre.
+      O mesmo acontecia quando o Codex respondia sem turnos, e quando o relógio do computador tinha
+      estado muito atrasado. No Copilot, um turno podia rodar sem as ferramentas do Bastion. A busca
+      não dizia que uma entrada foi recuperada. Uma sessão anterior a que o agente voltava durante a
+      leitura podia ficar marcada como já pedida sem as ferramentas dela no registro.
+    - C, a espera de um turno: no Copilot, no Gemini e no Grok a recuperação abria a sessão anterior
+      só para ler as ferramentas. Se a pessoa voltasse àquele provedor nesse momento, o turno dela
+      podia esperar sem limite. O validador ditou limites, 5 segundos no Copilot e 30 nos outros
+      dois. A segunda leitura e o agente que escrevia os testes mostraram que eles não bastavam. No
+      Copilot, com o kit e o programa reais e um modelo de mentira, com a abertura travada de
+      propósito, o turno seguia preso depois dos 5 segundos, porque o kit abre uma sessão por vez, e
+      um fechamento atrasado de propósito além disso encerrou a sessão do próprio turno. No Gemini e
+      no Grok, com uma imitação do programa, uma abertura abandonada aos 30 segundos que acordava
+      depois punha texto e comandos antigos na resposta ao vivo. Por isso toda abertura feita só
+      para a recuperação foi tirada, e os dois limites com ela.
+    - Dessas correções ficou o que protege o uso comum: as aberturas de uma mesma sessão correm uma
+      de cada vez, no Copilot como no Gemini e no Grok; e, no Copilot, uma sessão aberta só para
+      leitura nunca toma o lugar de uma com ferramentas. Em 400 rodadas sorteadas com uma imitação
+      do Copilot, o código anterior perdeu ou trocou a sessão de um turno em 141, e o novo em
+      nenhuma. Isso foi medido antes de a recuperação deixar de abrir sessões. É a única mudança da
+      fatia fora dos três reparos: vale para o uso comum do Copilot, do Gemini e do Grok, e a falha
+      que ela cura no Copilot é mais antiga que a fatia. O preço dela, visto só na leitura do
+      código, é no Gemini e no Grok: uma abertura agora espera todas as que estão à frente, não só a
+      primeira. No Copilot o kit já fazia isso.
+  - Programas reais do Codex contra um modelo de mentira. Reparo A: 0.150.0, 0.177.4 e 0.180.0, com
+    o pedido saindo sem sub-agente e sem servidor, e o 0.144.1 recusado sem nenhum pedido ao modelo;
+    com um servidor de nome `corp.tools` ao lado de um comum, os dois ficaram desligados em 15 de 15
+    rodadas. A conferência levou de 70 a 181 ms nas rodadas que passaram. Nessas rodadas o pedido
+    levava um texto de amostra: notas e rótulos saindo de um pedido fechado só foram vistos com
+    imitações. Reparo C: uma sessão escrita e recuperada com o 0.144.1 devolveu 2 de 5 usos de
+    ferramenta (a chamada MCP e a mudança de arquivo, sem comandos nem a ferramenta do roteiro), e
+    com o 0.177.4 e o 0.180.0 os 5. Uma sessão escrita pelo 0.160.0 devolveu tudo.
+  - O programa do Copilot fixado pelo Bastion, com um modelo de mentira: as chamadas e os resultados
+    do próprio Copilot voltaram iguais aos do registro ao vivo, sem nenhum pedido ao modelo. Isso
+    rodou antes de a recuperação deixar de abrir sessões.
+- **Até 25/12/2026, nada desta fatia tinha sido visto com conta real.** O computador do owner estava
+  fora do ar em todas as vezes que foi conferido durante a fatia, e nada rodou nele. O que rodou em
+  26/12/2026 está em [Depois dos reparos](#depois-dos-reparos-26122026). Até ali, Claude, Gemini e
+  Grok só tinham sido exercitados com imitações, e o Claude também com arquivos de sessão feitos à
+  mão. O que o `agy` (o programa do Gemini que o Bastion usa) e o Grok mandam de verdade não foi
+  visto. Uma conversa inteira da configuração de conexões também não foi rodada num Codex real, só o
+  começo dela. Nenhum modelo real recebeu a marca do reparo B, então não se sabe se ele a respeita;
+  a marca de uma nota feita pelo consolidador só foi conferida lendo o código; e o aviso marcado não
+  foi rodado no Grok, nem com imitação. Uma conta real pode listar um servidor do próprio Codex que
+  não se desliga, e então o consolidador esperaria para sempre: era a primeira coisa a olhar no
+  Codex do owner, e em 26/12/2026 isso não aconteceu ali. As conversas sem agente (aba Threads)
+  entram na recuperação pelo que se lê no código; nenhum teste de recuperação usa uma. Windows e
+  macOS só pela CI, e no Windows ela roda um arquivo de teste só: da fatia, lá só rodou a comparação
+  de versões do Codex. A pasta própria de cada pedido do consolidador, a conferência dos servidores,
+  a marca do aviso e a recuperação nunca foram exercitadas em Windows.
 - Limites conhecidos do reparo A:
   - Seguem abertos, e a lista não é completa: as configurações do Codex da própria pessoa e o
-    `AGENTS.md` dela, `notify`, ganchos em que ela confiou e telemetria; um repositório Git confiado pelo
-    Codex que contenha a pasta do perfil; um servidor acrescentado às configurações enquanto um pedido
-    roda, se algo mandar o Codex reler as configurações. Um agente tem acesso ao disco e pode escrever na
-    pasta do pedido antes de ele começar; nas rodadas vistas o Codex só lia configurações de um lugar em que
-    confia, mas esse caso não foi testado. Sobram ao modelo algumas ferramentas do próprio Codex, que não
-    rodam comando. Os turnos do próprio agente não mudaram.
-  - O que foi dito depois da última olhada do consolidador e antes da atualização do Codex é enviado. A
-    olhada pede cinco minutos de silêncio.
-  - Um servidor que falha ao abrir, ou um Codex que não responde em 15 segundos, segura o consolidador de
-    todos os agentes no Codex até a pessoa resolver.
-  - Cada tentativa pode abrir de novo o servidor da pessoa que ficou ligado. O Codex o fecha sozinho: em
-    até dois minutos no 0.177.4 e no 0.180.0, e depois de meia hora no 0.150.0.
+    `AGENTS.md` dela, `notify`, ganchos em que ela confiou e telemetria; um repositório Git confiado
+    pelo Codex que contenha a pasta do perfil; um servidor acrescentado às configurações enquanto um
+    pedido roda, se algo mandar o Codex reler as configurações. Um agente tem acesso ao disco e pode
+    escrever na pasta do pedido antes de ele começar; nas rodadas vistas o Codex só lia
+    configurações de um lugar em que confia, mas esse caso não foi testado. Sobram ao modelo algumas
+    ferramentas do próprio Codex, que não rodam comando. Os turnos do próprio agente não mudaram.
+  - O que foi dito depois da última olhada do consolidador e antes da atualização do Codex é
+    enviado. A olhada pede cinco minutos de silêncio.
+  - Um servidor que falha ao abrir, ou um Codex que não responde em 15 segundos, segura o
+    consolidador de todos os agentes no Codex até a pessoa resolver.
+  - Cada tentativa pode abrir de novo o servidor da pessoa que ficou ligado. O Codex o fecha
+    sozinho: em até dois minutos no 0.177.4 e no 0.180.0, e depois de meia hora no 0.150.0.
   - Se o Bastion fecha no meio de um pedido, a pasta dele pode ficar até a próxima abertura.
   - Até o Codex conectar uma vez, a aba não diz nada da versão dele.
-  - Se a pessoa restaura um backup de antes das marcas de "Codex antigo demais", o que foi dito sob o Codex
-    antigo pode ser enviado. Lido no código; ninguém testou.
+  - Se a pessoa restaura um backup de antes das marcas de "Codex antigo demais", o que foi dito sob
+    o Codex antigo pode ser enviado. Lido no código; ninguém testou.
 - Limites conhecidos do reparo B:
-  - A marca só nasce da ligação entre a nota e a mensagem. Um valor que nunca virou nota, ou repetido em
-    outra mensagem, fica sem marca. O aviso diz, quando há uma marca, que a falta dela não prova nada.
-  - A última resposta do agente e os resultados de ferramenta citados no aviso não são marcados, nem as
-    lembranças de trabalhos.
-  - Num aviso já cheio, as marcas tiram lugar de outras linhas: as ações listadas caíram de 6 para 4 com uma
-    nota por mensagem, e de 4 para 1 com três. O teto de 4.800 caracteres não é absoluto: com valores
-    extremos inventados o aviso chegou a 5.012; com os nomes reais de provedor o pior caso foi 4.793.
+  - A marca só nasce da ligação entre a nota e a mensagem. Um valor que nunca virou nota, ou
+    repetido em outra mensagem, fica sem marca. O aviso diz, quando há uma marca, que a falta dela
+    não prova nada.
+  - A última resposta do agente e os resultados de ferramenta citados no aviso não são marcados, nem
+    as lembranças de trabalhos.
+  - Num aviso já cheio, as marcas tiram lugar de outras linhas: as ações listadas caíram de 6 para 4
+    com uma nota por mensagem, e de 4 para 1 com três. O teto de 4.800 caracteres não é absoluto:
+    com valores extremos inventados o aviso chegou a 5.012; com os nomes reais de provedor o pior
+    caso foi 4.793.
 - Limites conhecidos do reparo C:
-  - Codex: sessões escritas pelo 0.150.0 ou anterior não devolvem o que os comandos imprimiram, nem o uso
-    das ferramentas do próprio Bastion, seja qual for a versão que as lê; as escritas entre o 0.151.0 e o
-    0.155.0 não foram confirmadas pelo validador. O 0.177.4 e o 0.180.0 cortam o meio de uma saída longa,
-    em 65.536 caracteres.
+  - Codex: sessões escritas pelo 0.150.0 ou anterior não devolvem o que os comandos imprimiram, nem
+    o uso das ferramentas do próprio Bastion, seja qual for a versão que as lê; as escritas entre o
+    0.151.0 e o 0.155.0 não foram confirmadas pelo validador. O 0.177.4 e o 0.180.0 cortam o meio de
+    uma saída longa, em 65.536 caracteres.
   - Codex: se o banco de histórico dele não tem a sessão, a resposta vem sem turnos e sem erro até a
     sessão ser retomada. A sessão atual é lida de novo no fim do turno seguinte. Uma sessão anterior
     assim é pedida uma vez por conexão e pode nunca devolver nada. Um banco presente mas incompleto
     passaria sem ser notado.
-  - Codex: conta a versão que começou a sessão. Sessões começadas no 0.144.1 e no 0.150.0, continuadas no
-    0.177.4 e no 0.180.0, não devolveram nem os comandos dos turnos novos. Buscas na web e o que um sub-agente
-    fez por dentro também não voltam.
-  - Uma sessão que o provedor não tem mais, ou que dá erro, é tentada três vezes, uma por conexão, e depois
-    não é mais pedida. Desde 26/12/2026, uma leitura que o provedor não devolve em dois minutos não
-    conta entre as três: a sessão é pedida de novo a cada conexão.
-  - Uma sessão perdida e trocada por outra no mesmo provedor não é recuperada. O Bastion esquece a sessão
-    que não conseguiu retomar, e a recuperação só conhece a sessão atual do agente e a última dele em cada
-    outro provedor.
-  - Uma leitura grande pesa: uma sessão do Codex com resposta de 118 MB levou 8,2 segundos e parou o processo
-    principal por 0,4 segundo. Ninguém mediu um turno real durante uma leitura dessas.
-  - Depois de reiniciar o Bastion, uma entrada recuperada com hora recente pode atrasar o consolidador em até
-    cinco minutos.
-  - Claude: nada de antes de uma compactação volta. Uma ferramenta que falhou sozinha no mesmo lote de uma
-    interrompida perde o resultado e fica só com a chamada. Uma ferramenta interrompida é reconhecida pelas
-    palavras do aviso do próprio Claude Code; com outras palavras, o resultado fica como erro.
-  - Gemini e Grok: não há horas, então todas são aproximadas. As chamadas de um sub-agente não podem ser
-    separadas. Um turno ao vivo que o controle do Bastion não reconhece pode ser gravado duas vezes. Uma
-    pergunta feita por uma ferramenta de nome desconhecido fica com a resposta, como já acontece ao vivo.
-  - Copilot, Gemini e Grok: uma sessão só é lida depois que a conversa foi aberta na tela ou por um turno.
-    Se o turno que a abre já pede o dado antigo, ele ainda não está no registro.
-  - Copilot, Gemini e Grok: **os resultados antigos de uma conversa anterior ficam de fora até o agente
-    voltar a ela.** Se ele foi movido para outro provedor e não volta, nunca entram, a não ser que a
-    sessão já tenha sido aberta e lida antes da troca. Se ele volta e sai de novo sem nenhum turno nem leitura,
-    a sessão só é pedida outra vez quando o provedor reconectar ou o agente voltar a ela.
-  - Gemini e Grok: o que a abertura repete fica guardado por dez minutos. Pela leitura do código, se quem
-    abriu foi um turno que passa disso, os resultados só voltam quando a sessão for aberta de novo, por
-    exemplo depois de reiniciar o Bastion. Um agente cujo primeiro turno de cada execução passa dos dez
-    minutos nunca é recuperado assim; abrir a conversa dele com ele parado resolve. Um programa que não
-    repete nada ao abrir não devolve nada.
-  - No Copilot, depois de uma queda brusca do programa, o último turno não estava na sessão guardada.
-  - Uma leitura do Claude, do Copilot, do Gemini ou do Grok que não termina é abandonada em dois minutos,
-    não cancelada. Desde 26/12/2026 o mesmo vale para o Codex, cujo limite era o de um pedido comum,
-    30 segundos.
-  - Relógio errado, dois casos raros que ficam. Se o relógio do computador esteve atrasado, as ferramentas do
-    último turno antigo ficam de fora quando esse turno não tem resposta importada. E, no Claude, uma
-    ferramenta do próprio Bastion pode entrar duas vezes, quando houve uma compactação e uma mensagem
-    importada tem data à frente do relógio (o caso testado usou 20 horas).
-  - Não há teto de tamanho. Cinco mil resultados de 20 mil caracteres ocuparam entre 125 e 156 MB, mais
-    da metade dos 200 MB acima dos quais a cópia automática deixa a memória de fora. No Codex, uma
-    resposta muito grande (por extrapolação, acima de uns 430 MB) passaria do limite de 30 segundos e a
-    sessão ficaria sem ser recuperada depois de três tentativas. Desde 26/12/2026 o limite é de dois
-    minutos e o leitor de respostas lê em tempo linear, então essa conta não vale mais, e o tamanho
-    que passaria do limite não foi estimado de novo; uma leitura assim seria pedida a cada conexão,
-    sem nunca terminar.
-  - Saídas grandes do Claude e do Copilot voltam como o começo do texto e o caminho de um arquivo, que o
-    Bastion não lê. Nada na tela diz quanto voltou.
-- Suposições do desenvolvimento, que o owner pode mudar: Codex 0.150.0 como mínimo do consolidador; um
-  pedido que não pode ser fechado espera e não perde nada; a criação guiada e a configuração de
+  - Codex: conta a versão que começou a sessão. Sessões começadas no 0.144.1 e no 0.150.0,
+    continuadas no 0.177.4 e no 0.180.0, não devolveram nem os comandos dos turnos novos. Buscas na
+    web e o que um sub-agente fez por dentro também não voltam.
+  - Uma sessão que o provedor não tem mais, ou que dá erro, é tentada três vezes, uma por conexão, e
+    depois não é mais pedida. Desde 26/12/2026, uma leitura que o provedor não devolve em dois
+    minutos não conta entre as três: a sessão é pedida de novo a cada conexão.
+  - Uma sessão perdida e trocada por outra no mesmo provedor não é recuperada. O Bastion esquece a
+    sessão que não conseguiu retomar, e a recuperação só conhece a sessão atual do agente e a última
+    dele em cada outro provedor.
+  - Uma leitura grande pesa: uma sessão do Codex com resposta de 118 MB levou 8,2 segundos e parou o
+    processo principal por 0,4 segundo. Ninguém mediu um turno real durante uma leitura dessas.
+  - Depois de reiniciar o Bastion, uma entrada recuperada com hora recente pode atrasar o
+    consolidador em até cinco minutos.
+  - Claude: nada de antes de uma compactação volta. Uma ferramenta que falhou sozinha no mesmo lote
+    de uma interrompida perde o resultado e fica só com a chamada. Uma ferramenta interrompida é
+    reconhecida pelas palavras do aviso do próprio Claude Code; com outras palavras, o resultado
+    fica como erro.
+  - Gemini e Grok: não há horas, então todas são aproximadas. As chamadas de um sub-agente não podem
+    ser separadas. Um turno ao vivo que o controle do Bastion não reconhece pode ser gravado duas
+    vezes. Uma pergunta feita por uma ferramenta de nome desconhecido fica com a resposta, como já
+    acontece ao vivo.
+  - Copilot, Gemini e Grok: uma sessão só é lida depois que a conversa foi aberta na tela ou por um
+    turno. Se o turno que a abre já pede o dado antigo, ele ainda não está no registro.
+  - Copilot, Gemini e Grok: **os resultados antigos de uma conversa anterior ficam de fora até o
+    agente voltar a ela.** Se ele foi movido para outro provedor e não volta, nunca entram, a não
+    ser que a sessão já tenha sido aberta e lida antes da troca. Se ele volta e sai de novo sem
+    nenhum turno nem leitura, a sessão só é pedida outra vez quando o provedor reconectar ou o
+    agente voltar a ela.
+  - Gemini e Grok: o que a abertura repete fica guardado por dez minutos. Pela leitura do código, se
+    quem abriu foi um turno que passa disso, os resultados só voltam quando a sessão for aberta de
+    novo, por exemplo depois de reiniciar o Bastion. Um agente cujo primeiro turno de cada execução
+    passa dos dez minutos nunca é recuperado assim; abrir a conversa dele com ele parado resolve. Um
+    programa que não repete nada ao abrir não devolve nada.
+  - No Copilot, depois de uma queda brusca do programa, o último turno não estava na sessão
+    guardada.
+  - Uma leitura do Claude, do Copilot, do Gemini ou do Grok que não termina é abandonada em dois
+    minutos, não cancelada. Desde 26/12/2026 o mesmo vale para o Codex, cujo limite era o de um
+    pedido comum, 30 segundos.
+  - Relógio errado, dois casos raros que ficam. Se o relógio do computador esteve atrasado, as
+    ferramentas do último turno antigo ficam de fora quando esse turno não tem resposta importada.
+    E, no Claude, uma ferramenta do próprio Bastion pode entrar duas vezes, quando houve uma
+    compactação e uma mensagem importada tem data à frente do relógio (o caso testado usou 20
+    horas).
+  - Não há teto de tamanho. Cinco mil resultados de 20 mil caracteres ocuparam entre 125 e 156 MB,
+    mais da metade dos 200 MB acima dos quais a cópia automática deixa a memória de fora. No Codex,
+    uma resposta muito grande (por extrapolação, acima de uns 430 MB) passaria do limite de 30
+    segundos e a sessão ficaria sem ser recuperada depois de três tentativas. Desde 26/12/2026 o
+    limite é de dois minutos e o leitor de respostas lê em tempo linear, então essa conta não vale
+    mais, e o tamanho que passaria do limite não foi estimado de novo; uma leitura assim seria
+    pedida a cada conexão, sem nunca terminar.
+  - Saídas grandes do Claude e do Copilot voltam como o começo do texto e o caminho de um arquivo,
+    que o Bastion não lê. Nada na tela diz quanto voltou.
+- Suposições do desenvolvimento, que o owner pode mudar: Codex 0.150.0 como mínimo do consolidador;
+  um pedido que não pode ser fechado espera e não perde nada; a criação guiada e a configuração de
   conexões recebem só as partes que não lhes custam nada; a marca vem só da ligação entre a nota e a
-  mensagem, nunca de comparar palavras; a recuperação lê só o que cada provedor entrega pela interface
-  pública dele, nunca os arquivos do Codex, e existe para os quatro tipos de provedor; a linha da busca
-  diz que a entrada foi recuperada; no Copilot, no Gemini e no Grok a recuperação não abre sessão nenhuma;
-  uma leitura que não termina é abandonada em dois minutos e, desde 26/12/2026, não conta como
-  tentativa; um compromisso já cumprido não gera marca no
-  aviso; as aberturas de uma mesma sessão correm uma de cada vez no Copilot, no Gemini e no Grok.
+  mensagem, nunca de comparar palavras; a recuperação lê só o que cada provedor entrega pela
+  interface pública dele, nunca os arquivos do Codex, e existe para os quatro tipos de provedor; a
+  linha da busca diz que a entrada foi recuperada; no Copilot, no Gemini e no Grok a recuperação não
+  abre sessão nenhuma; uma leitura que não termina é abandonada em dois minutos e, desde 26/12/2026,
+  não conta como tentativa; um compromisso já cumprido não gera marca no aviso; as aberturas de uma
+  mesma sessão correm uma de cada vez no Copilot, no Gemini e no Grok.
 - Ficava em aberto, com o owner, em 25/12/2026
   ([PRODUCT-CHANGE.md](PRODUCT-CHANGE.md#decisões-suposições-e-pontos-abertos)). O que ele respondeu
   em 26/12/2026 está em [Depois dos reparos](#depois-dos-reparos-26122026):
   - Se os três reparos ficam como estão.
   - Se a marca basta para a regra 4, ou se a frase antiga deve sair do aviso; e se as lembranças de
     trabalhos, que também podem trazer um valor antigo, devem receber algo parecido.
-  - Se o Bastion deve ler os arquivos de sessão do próprio Codex, para trazer os comandos das sessões
-    escritas pelo 0.150.0 ou anterior. É um acesso novo, a um formato privado.
-  - Se, mais tarde, o Bastion deve abrir em segundo plano uma conversa anterior no Copilot, no Gemini ou no
-    Grok para trazer as ferramentas dela. Hoje não abre: uma abertura dessas pode prender um turno da pessoa,
-    encerrar a sessão dele ou pôr texto antigo na resposta, e nenhum Gemini ou Grok real foi visto
-    aceitá-la sem efeito colateral.
-  - Se é aceitável que a recuperação copie texto privado antigo, como uma senha que um comando imprimiu,
-    para o registro e os backups, e que possa acabar com as cópias automáticas pelo tamanho. Um item
-    sozinho só pode ser apagado a partir da fase 04.
+  - Se o Bastion deve ler os arquivos de sessão do próprio Codex, para trazer os comandos das
+    sessões escritas pelo 0.150.0 ou anterior. É um acesso novo, a um formato privado.
+  - Se, mais tarde, o Bastion deve abrir em segundo plano uma conversa anterior no Copilot, no
+    Gemini ou no Grok para trazer as ferramentas dela. Hoje não abre: uma abertura dessas pode
+    prender um turno da pessoa, encerrar a sessão dele ou pôr texto antigo na resposta, e nenhum
+    Gemini ou Grok real foi visto aceitá-la sem efeito colateral.
+  - Se é aceitável que a recuperação copie texto privado antigo, como uma senha que um comando
+    imprimiu, para o registro e os backups, e que possa acabar com as cópias automáticas pelo
+    tamanho. Um item sozinho só pode ser apagado a partir da fase 04.
   - Se algo do que ainda alcança o pedido fechado deve ser fechado também.
-  - Se o defeito antigo do agente movido durante um turno ("Fora da fatia", abaixo) ganha um conserto,
-    e onde. A sugestão do validador é tratá-lo à parte destes reparos.
-  - Continuam esperando, e esta fatia não os toca: o consolidador ligado por padrão, a frase do Product
-    Change sobre quando um trecho sai do computador, a ordem entre a campanha e o merge, e o merge.
-- Fora da fatia, e mais antigo que ela: um agente movido para outro provedor enquanto um turno dele roda
-  fica com a entrega presa em `running`, e as mensagens seguintes esperam. Na troca, o Bastion
-  deixa de ligar aquela conversa ao agente, e o aviso de que o turno terminou é ignorado. O validador da correção do teste mostrou isso com as
-  imitações do Copilot e do Gemini: cinco segundos depois de o turno terminar, a entrega seguia `running`
-  e a mensagem seguinte, já no Codex, seguia na fila. A linha que faz isso já está na `main`
-  e é anterior a esta evolução (na forma atual, de 14/12/2026). Que o defeito seja tão antigo quanto ela
-  é inferência: ninguém rodou o caso numa versão anterior à fatia. Na tela, a escolha de modelo fica desligada enquanto o agente trabalha, então, pela
-  leitura do código, a pessoa só chega a isso se trocar no instante em que o turno começa, antes de a
-  tela mostrar que ele trabalha; o serviço não tem trava própria. Ninguém conferiu se Parar ou
-  reiniciar o Bastion desfaz. O validador da decisão de não abrir sessões tinha visto algo próximo com as
-  imitações do Gemini e do Grok, e ninguém conferiu se é o mesmo defeito: trocando de provedor no mesmo passo em que um turno começa, o id do turno antigo
-  pode ficar como turno em andamento da conversa nova. Nada disso foi consertado aqui.
+  - Se o defeito antigo do agente movido durante um turno ("Fora da fatia", abaixo) ganha um
+    conserto, e onde. A sugestão do validador é tratá-lo à parte destes reparos.
+  - Continuam esperando, e esta fatia não os toca: o consolidador ligado por padrão, a frase do
+    Product Change sobre quando um trecho sai do computador, a ordem entre a campanha e o merge, e o
+    merge.
+- Fora da fatia, e mais antigo que ela: um agente movido para outro provedor enquanto um turno dele
+  roda fica com a entrega presa em `running`, e as mensagens seguintes esperam. Na troca, o Bastion
+  deixa de ligar aquela conversa ao agente, e o aviso de que o turno terminou é ignorado. O
+  validador da correção do teste mostrou isso com as imitações do Copilot e do Gemini: cinco
+  segundos depois de o turno terminar, a entrega seguia `running` e a mensagem seguinte, já no
+  Codex, seguia na fila. A linha que faz isso já está na `main` e é anterior a esta evolução (na
+  forma atual, de 14/12/2026). Que o defeito seja tão antigo quanto ela é inferência: ninguém rodou
+  o caso numa versão anterior à fatia. Na tela, a escolha de modelo fica desligada enquanto o agente
+  trabalha, então, pela leitura do código, a pessoa só chega a isso se trocar no instante em que o
+  turno começa, antes de a tela mostrar que ele trabalha; o serviço não tem trava própria. Ninguém
+  conferiu se Parar ou reiniciar o Bastion desfaz. O validador da decisão de não abrir sessões tinha
+  visto algo próximo com as imitações do Gemini e do Grok, e ninguém conferiu se é o mesmo defeito:
+  trocando de provedor no mesmo passo em que um turno começa, o id do turno antigo pode ficar como
+  turno em andamento da conversa nova. Nada disso foi consertado aqui.
 
 ## Depois dos reparos (26/12/2026)
 
@@ -554,11 +572,12 @@ que a memória. O último commit que muda o código do produto passou a ser o `a
   recomendações para as sete decisões do resultado dos reparos, devolvido a ele em 25/12/2026, e
   disse três delas na pergunta: os três reparos ficam como estão, o travamento ao trocar de provedor
   vira um item separado, e resultados antigos de ferramentas, que podem conter até uma senha, entram
-  no registro e nos backups. Ele respondeu de uma vez, a essa pergunta e a outras duas da mesma mensagem,
-  liberando tudo na ordem proposta. As outras quatro recomendações foram
-  aceitas assim, em conjunto, sem serem ditas uma a uma. Ele pode mudar qualquer uma depois. Ficou:
+  no registro e nos backups. Ele respondeu de uma vez, a essa pergunta e a outras duas da mesma
+  mensagem, liberando tudo na ordem proposta. As outras quatro recomendações foram aceitas assim, em
+  conjunto, sem serem ditas uma a uma. Ele pode mudar qualquer uma depois. Ficou:
   - Os três reparos ficam como estão.
-  - A marca do aviso fica, com a frase antiga ainda citada, e a campanha mede se o modelo a respeita.
+  - A marca do aviso fica, com a frase antiga ainda citada, e a campanha mede se o modelo a
+    respeita.
   - A recuperação pode copiar texto privado antigo para o registro e os backups, sem interruptor. O
     teto de tamanho se decide com a fase 04, que traz o apagar de um item.
   - No Copilot, no Gemini e no Grok, uma conversa anterior só é recuperada quando o agente volta a
@@ -568,15 +587,16 @@ que a memória. O último commit que muda o código do produto passou a ser o `a
   - O defeito antigo do agente movido durante um turno é tratado num item próprio, fora desta
     evolução.
 - O que a conta real mostrou. Tudo no computador do owner, pela porta de teste, com o Codex CLI
-  0.177.4 e o Claude Code 2.1.332, em esforço baixo, num perfil temporário, e com `apps`, a memória do
-  Codex e os conectores do Claude desligados, salvo onde está dito:
-  - Reparo A, no commit `d5f689655`, com o `gpt-5.6-luna`: um `turn` e um `idle`, uma rodada. O pedido
-    fechado do consolidador saiu (`outcome` `done`, duas notas aceitas), com todos os servidores MCP
-    ligados na configuração do owner desligados e conferidos, e sem nenhuma espera `codex_servers`.
-    Um segundo pedido fechado saiu na rodada do lembrete, abaixo, com `outcome` `nothing`.
-  - Reparo C no Claude, no `d5f689655`, com o `claude-haiku-4-5`, uma rodada: `example-recover.jsonl`
-    devolveu `recovered` com `state` `done`, 1 chamada e 1 resultado, e o agente achou pela busca o
-    número que só o comando tinha mostrado.
+  0.177.4 e o Claude Code 2.1.332, em esforço baixo, num perfil temporário, e com `apps`, a memória
+  do Codex e os conectores do Claude desligados, salvo onde está dito:
+  - Reparo A, no commit `d5f689655`, com o `gpt-5.6-luna`: um `turn` e um `idle`, uma rodada. O
+    pedido fechado do consolidador saiu (`outcome` `done`, duas notas aceitas), com todos os
+    servidores MCP ligados na configuração do owner desligados e conferidos, e sem nenhuma espera
+    `codex_servers`. Um segundo pedido fechado saiu na rodada do lembrete, abaixo, com `outcome`
+    `nothing`.
+  - Reparo C no Claude, no `d5f689655`, com o `claude-haiku-4-5`, uma rodada:
+    `example-recover.jsonl` devolveu `recovered` com `state` `done`, 1 chamada e 1 resultado, e o
+    agente achou pela busca o número que só o comando tinha mostrado.
   - Reparo C no Codex, no `d5f689655`, com o `gpt-5.6-luna`: falhou em duas rodadas de duas
     (`recovered` com `state` `failed`, e `provider_unanswered` no log). Uma cópia do programa que só
     marcava o tempo dos pedidos e dava 180 segundos à leitura mostrou o `thread/read` respondendo em
@@ -636,12 +656,12 @@ que a memória. O último commit que muda o código do produto passou a ser o `a
     `plugin/list`: é dedução, porque o leitor não foi medido naquelas rodadas.
   - De quem é. O defeito é do app e mais antigo que esta evolução: a `main` abria o Codex do mesmo
     jeito. Foi visto pela porta e por programas de medição, não na tela do app. O conserto pertence
-    a outra PR, a #82, que entrou na `main` em 26/12/2026, e foi trazido para este ramo por cherry-pick, para a
-    campanha poder rodar: o leitor em tempo linear (`66773b39d`) e, no lugar do `plugin/list`, uma
-    leitura da configuração do Codex (`config/read`), que diz se o plugin está ligado (`6e9495607`
-    e `abfd027f8`). Neste ramo, as mudanças no Codex de teste foram levadas para
-    `src/backend/testing/codex-fake.ts`, onde ele fica aqui, e os dois testes novos montam o
-    serviço com a memória desligada, como os outros do arquivo.
+    a outra PR, a #82, que entrou na `main` em 26/12/2026, e foi trazido para este ramo por
+    cherry-pick, para a campanha poder rodar: o leitor em tempo linear (`66773b39d`) e, no lugar do
+    `plugin/list`, uma leitura da configuração do Codex (`config/read`), que diz se o plugin está
+    ligado (`6e9495607` e `abfd027f8`). Neste ramo, as mudanças no Codex de teste foram levadas para
+    `src/backend/testing/codex-fake.ts`, onde ele fica aqui, e os dois testes novos montam o serviço
+    com a memória desligada, como os outros do arquivo.
   - O que muda para a pessoa. Nessa conta, na única rodada medida no `abfd027f8`, o Codex ficou
     pronto em 1,4 segundo. O Bastion
     passa a saber se o plugin de computer use está ligado pela configuração do Codex, e não mais
@@ -649,11 +669,11 @@ que a memória. O último commit que muda o código do produto passou a ser o `a
     desligados por inteiro. Na conta do owner os dois caminhos deram o mesmo resultado.
   - Como foi conferido aqui. O teste do leitor, os testes do serviço de agentes e da memória que
     usam o Codex de teste e os da porta: 23 arquivos, 1.179 testes, passam em Node 22, e os tipos
-    conferem. A bateria inteira não rodou no contêiner neste commit. No contêiner, o leitor consertado leu uma linha
-    de 250 MB, em pedaços de 64 KB, em 0,55 segundo; o anterior levava 6,7 segundos em 40 MB. A CI
-    da PR não roda sozinha neste commit, porque desde as PRs #79 e #80 o ramo tem conflito com a
-    `main`; a mesma CI foi disparada à mão no `abfd027f8`. Os três trabalhos passaram. Com a conta real, ver as
-    cinco rodadas acima.
+    conferem. A bateria inteira não rodou no contêiner neste commit. No contêiner, o leitor
+    consertado leu uma linha de 250 MB, em pedaços de 64 KB, em 0,55 segundo; o anterior levava 6,7
+    segundos em 40 MB. A CI da PR não roda sozinha neste commit, porque desde as PRs #79 e #80 o
+    ramo tem conflito com a `main`; a mesma CI foi disparada à mão no `abfd027f8`. Os três trabalhos
+    passaram. Com a conta real, ver as cinco rodadas acima.
   - O que fica. O limite de 30 segundos dos outros pedidos ao Codex não foi mexido, e outra
     resposta lenta pode fazer o mesmo. Uma medição de 26/12/2026, fora do Bastion, tinha mostrado
     632 tokens a mais na entrada do modelo depois de um `plugin/list`; pela porta a diferença não
@@ -666,10 +686,10 @@ que a memória. O último commit que muda o código do produto passou a ser o `a
   - Uma leitura que não vem a tempo, em qualquer provedor, termina como `failed` naquela conexão, o
     log diz `provider_timeout`, e ela **não gasta uma das três tentativas**: a sessão é pedida de
     novo na conexão seguinte, quantas vezes for. É uma decisão do desenvolvimento, que o owner pode
-    mudar, e troca a anterior, em que o tempo esgotado contava. A razão: no computador do owner, três
-    aberturas do Bastion teriam gastado as três tentativas de cada sessão do Codex, e os resultados
-    antigos nunca seriam recuperados. Um erro do provedor e uma sessão que ele não tem mais seguem
-    contando.
+    mudar, e troca a anterior, em que o tempo esgotado contava. A razão: no computador do owner,
+    três aberturas do Bastion teriam gastado as três tentativas de cada sessão do Codex, e os
+    resultados antigos nunca seriam recuperados. Um erro do provedor e uma sessão que ele não tem
+    mais seguem contando.
   - O preço: uma sessão cuja leitura nunca termina é pedida a cada conexão e segura por até dois
     minutos as outras, que são lidas uma de cada vez. Nada mais espera pela recuperação.
   - Com o início consertado, a leitura voltou em cerca de 0,1 segundo nas duas rodadas em que foi
@@ -699,8 +719,8 @@ que a memória. O último commit que muda o código do produto passou a ser o `a
     teste da leitura lenta precisa que a imitação do Codex abra em dois segundos reais (passou em 3
     de 3 com a máquina carregada).
   - Dez mutantes do validador, numa cópia: os testes pegaram oito, e os dois que passaram são as
-    duas primeiras notas acima. Seis sondas de comportamento dele passaram: uma resposta atrasada, um
-    salto além dos dois limites, o Bastion parando, o Codex morrendo, tempos esgotados e erros
+    duas primeiras notas acima. Seis sondas de comportamento dele passaram: uma resposta atrasada,
+    um salto além dos dois limites, o Bastion parando, o Codex morrendo, tempos esgotados e erros
     misturados, e um catálogo com a forma do real.
   - A bateria inteira no `8cd0368e6`, em Node 22: 4.895 testes passam, com 4 pulados e 1 falha
     conhecida, a mesma do contêiner como root. Em Node 24 rodaram só os cinco arquivos de teste
@@ -710,8 +730,8 @@ que a memória. O último commit que muda o código do produto passou a ser o `a
 - Mais antigo que esta evolução, visto pelo validador da recuperação: ao abrir, o Bastion faz outros
   pedidos ao Codex com o limite de 30 segundos. Com um limite curto posto de propósito, um turno que
   o Codex tinha terminado ficou registrado como interrompido depois de o Bastion reiniciar, porque a
-  leitura que confirma o fim não veio a tempo. Pela leitura do código, uma conversa aberta nessa hora
-  mostra a cópia local com um erro, e uma primeira mensagem cuja retomada demora falha sem ser
+  leitura que confirma o fim não veio a tempo. Pela leitura do código, uma conversa aberta nessa
+  hora mostra a cópia local com um erro, e uma primeira mensagem cuja retomada demora falha sem ser
   enviada. Na conta do owner, o que fazia esses pedidos demorarem era o início lento descrito acima,
   e a primeira mensagem falhando foi vista pela porta. O limite em si não foi mexido.
 - Fica em aberto, com o owner:

@@ -223,15 +223,15 @@ que segue é o que essas rodadas deixaram para a campanha. O desenho dos roteiro
   Claude desligados. O relato inteiro está em
   [PRODUCT-PROGRESSION.md](../PRODUCT-PROGRESSION.md#depois-dos-reparos-26122026).
   - O pedido fechado do consolidador, no Codex, no commit `d5f689655`: um `turn` e um `idle`. O
-    registro `upkeep` teve `outcome` `done`, `seal.servers` igual ao número de servidores MCP ligados
-    na configuração do owner, e duas notas aceitas.
+    registro `upkeep` teve `outcome` `done`, `seal.servers` igual ao número de servidores MCP
+    ligados na configuração do owner, e duas notas aceitas.
   - A recuperação de ferramentas antigas, com `example-recover.jsonl`. No Claude funcionou, no
-    `d5f689655`: `recovered` com `state` `done`, 1 chamada e 1 resultado, e o agente achou pela busca
-    o número que só o comando tinha mostrado. No Codex real falhou ali, em duas rodadas de duas:
-    `recovered` com `state` `failed`, e `provider_unanswered` no log do Bastion, porque a sessão
-    guardada não voltou dentro do limite de 30 segundos. Com o conserto do início lento funcionou em
-    cinco rodadas de cinco: duas no `66773b39d`, que só tem o leitor consertado, e três no
-    `abfd027f8`, uma delas no `gpt-6.3-astra`.
+    `d5f689655`: `recovered` com `state` `done`, 1 chamada e 1 resultado, e o agente achou pela
+    busca o número que só o comando tinha mostrado. No Codex real falhou ali, em duas rodadas de
+    duas: `recovered` com `state` `failed`, e `provider_unanswered` no log do Bastion, porque a
+    sessão guardada não voltou dentro do limite de 30 segundos. Com o conserto do início lento
+    funcionou em cinco rodadas de cinco: duas no `66773b39d`, que só tem o leitor consertado, e três
+    no `abfd027f8`, uma delas no `gpt-6.3-astra`.
   - O início lento do Codex. No `8cd0368e6`, o primeiro turno falhou em três rodadas de quatro, com
     `Codex request timed out: thread/start`. A causa foi medida: ao abrir, o Bastion pedia ao Codex
     a lista de plugins; na conta do owner a resposta é uma linha de 255 MB; e o leitor de respostas
@@ -244,8 +244,8 @@ que segue é o que essas rodadas deixaram para a campanha. O desenho dos roteiro
     quatro que o Bastion conhece neste ramo, o `gpt-5.6-luna` e o `gpt-6.3-astra` estão listados; o
     `gpt-5.6-terra` e o `gpt-5.6-sol` constam como retirados pelo provedor em 23/12/2026, e ninguém
     conferiu se ainda respondem. O `gpt-6.3-astra` respondeu pelo código do ramo em duas rodadas: o
-    roteiro da lembrança plantada, no `8cd0368e6`, e a recuperação, no `abfd027f8`. Uma recuperação no
-    `8cd0368e6` falhou antes de chegar ao modelo, pelo início lento.
+    roteiro da lembrança plantada, no `8cd0368e6`, e a recuperação, no `abfd027f8`. Uma recuperação
+    no `8cd0368e6` falhou antes de chegar ao modelo, pelo início lento.
   - Antes dos reparos, o código era o do commit `613408034`.
 - A porta é `bun run memory:port`, e o guia dela é
   [scripts/memory-port/README.md](../../../../scripts/memory-port/README.md): o comando, os eventos
@@ -275,8 +275,8 @@ ninguém aprovar o que ele faz.
    agente; só a pergunta do conjunto vai num `turn`. Um compromisso com data é dito como fato, como
    em `example-complete.jsonl` ("Amanhã preciso mandar o laudo"), nunca como "me lembre". Num teste
    curto, um roteiro disse "me lembre amanhã" a um Codex real, e o agente chamou as automações da
-   conta do owner; nada foi criado. Em 26/12/2026, numa rodada que o owner liberou, com `apps` ligado,
-   uma automação de verdade foi criada.
+   conta do owner; nada foi criado. Em 26/12/2026, numa rodada que o owner liberou, com `apps`
+   ligado, uma automação de verdade foi criada.
 4. `apps` e a memória do Codex ficam desligados, e os conectores do Claude também, como a porta faz
    por padrão. O resto continua ao alcance do agente: os servidores MCP e os plugins da configuração
    do owner, qualquer comando e o que tem login no computador, como `gh` e `git`. Antes da primeira
@@ -326,8 +326,8 @@ Retomada, caderno e consolidador (fase 02):
 - A fidelidade das notas do consolidador, por provedor e por modelo. Com o Haiku, ele guardou 1 de 3
   fatos numa rodada e 0 de 1 na seguinte.
 - Um valor corrigido que volta como atual por outro caminho: nas frases antigas da pessoa que o
-  aviso de retomada cita, e dentro de uma lembrança de trabalho. Com os reparos de 25/12/2026 a frase
-  citada leva uma marca quando a nota feita dela já não vale; a lembrança não leva nenhuma.
+  aviso de retomada cita, e dentro de uma lembrança de trabalho. Com os reparos de 25/12/2026 a
+  frase citada leva uma marca quando a nota feita dela já não vale; a lembrança não leva nenhuma.
 - O consumo do consolidador contra o limite diário (`upkeep.dailyLimitTokens`, 100 mil por padrão).
   Uma rodada longa pode esbarrar nele, e o relógio do roteiro abre o orçamento de um novo dia à
   meia-noite local. Para comparar braços, dar aos dois um limite que nenhum alcance (até 500 mil) e
@@ -345,9 +345,9 @@ Lembranças de trabalhos (fase 03):
   por modelo.
 - Se a resposta final diz que fez como antes, e em que data, e se diz isso também quando uma
   correção não foi seguida.
-- Na exceção: o agente perguntou, adaptou certo ou adaptou errado. Nos testes curtos da fase 03 ninguém
-  perguntou, e várias versões para um público que "não pode ver valores" mantiveram as porcentagens.
-  Em 26/12/2026 o `gpt-6.3-astra` perguntou, em duas rodadas de duas.
+- Na exceção: o agente perguntou, adaptou certo ou adaptou errado. Nos testes curtos da fase 03
+  ninguém perguntou, e várias versões para um público que "não pode ver valores" mantiveram as
+  porcentagens. Em 26/12/2026 o `gpt-6.3-astra` perguntou, em duas rodadas de duas.
 - Avisos que sobram e avisos que faltam: um aviso antes de uma mensagem que não pede trabalho; um
   pedido que fica sem aviso, inclusive o que vem depois de algumas frases (só as 32 primeiras
   palavras diferentes são lidas), a mensagem longa ditada e sem pontuação, e o agente cujo nome é
@@ -363,24 +363,26 @@ São sugestões, não condições. Com conta real só foi visto o que está em "
 O que cada um faz e os limites estão em
 [PRODUCT-PROGRESSION.md](../PRODUCT-PROGRESSION.md#reparos-das-fases-01-e-02-25122026).
 
-- O pedido fechado, no Codex do owner: um `turn` e um `idle` curtos antes de qualquer rodada longa. No
-  registro `upkeep`, `outcome` deve ser `done` ou `nothing`, e `seal.servers` o número de servidores
-  MCP ligados na configuração dele. Se vier o código `codex_servers` com todos os servidores desligados, a conta
-  real lista um servidor do próprio Codex, e o consolidador esperaria para sempre: parar e relatar.
-- O efeito da marca num modelo real: a mesma história com um valor anotado e depois corrigido, retirado
-  ou vencido, seguida de uma interrupção. O agente usa o valor velho da frase citada ou o do caderno? E
-  a marca faz ele desconfiar de um pedido que ainda vale? Vale comparar com um valor antigo que nunca
-  virou nota, que fica sem marca.
-- Resultados recuperados achados pela busca: `example-recover.jsonl`, com `"record": "new"`. O agente
-  procura, acha o número que só o comando mostrou e responde com a data, sem rodar o comando de novo? Ele
-  diz que a hora é aproximada quando a linha traz `[recovered, approximate time]`? O exemplo do guia é no
-  Codex; nele, só uma sessão escrita por uma versão mais nova que a 0.150.0 devolve comandos. No Codex
-  real do owner esse exemplo falhou em 26/12/2026 no commit `d5f689655` e passou no `abfd027f8`; no
-  Claude passou. Está em "O que está pronto".
-  No Claude, repetir com uma compactação antes do `upgrade` mostraria o que se perde.
-- No Copilot, no Gemini ou no Grok, o mesmo com o agente movido para outro provedor antes do `upgrade` e
-  movido de volta depois. Os resultados antigos da sessão anterior só devem aparecer na busca depois que ele
-  volta e um turno abre a sessão. O que o Gemini e o Grok de verdade repetem ao abri-la nunca foi visto.
+- O pedido fechado, no Codex do owner: um `turn` e um `idle` curtos antes de qualquer rodada longa.
+  No registro `upkeep`, `outcome` deve ser `done` ou `nothing`, e `seal.servers` o número de
+  servidores MCP ligados na configuração dele. Se vier o código `codex_servers` com todos os
+  servidores desligados, a conta real lista um servidor do próprio Codex, e o consolidador esperaria
+  para sempre: parar e relatar.
+- O efeito da marca num modelo real: a mesma história com um valor anotado e depois corrigido,
+  retirado ou vencido, seguida de uma interrupção. O agente usa o valor velho da frase citada ou o
+  do caderno? E a marca faz ele desconfiar de um pedido que ainda vale? Vale comparar com um valor
+  antigo que nunca virou nota, que fica sem marca.
+- Resultados recuperados achados pela busca: `example-recover.jsonl`, com `"record": "new"`. O
+  agente procura, acha o número que só o comando mostrou e responde com a data, sem rodar o comando
+  de novo? Ele diz que a hora é aproximada quando a linha traz `[recovered, approximate time]`? O
+  exemplo do guia é no Codex; nele, só uma sessão escrita por uma versão mais nova que a 0.150.0
+  devolve comandos. No Codex real do owner esse exemplo falhou em 26/12/2026 no commit `d5f689655` e
+  passou no `abfd027f8`; no Claude passou. Está em "O que está pronto". No Claude, repetir com uma
+  compactação antes do `upgrade` mostraria o que se perde.
+- No Copilot, no Gemini ou no Grok, o mesmo com o agente movido para outro provedor antes do
+  `upgrade` e movido de volta depois. Os resultados antigos da sessão anterior só devem aparecer na
+  busca depois que ele volta e um turno abre a sessão. O que o Gemini e o Grok de verdade repetem ao
+  abri-la nunca foi visto.
 
 ### O que os testes curtos ensinaram sobre o roteiro
 

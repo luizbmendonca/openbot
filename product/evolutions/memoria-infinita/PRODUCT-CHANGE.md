@@ -200,8 +200,9 @@ O detalhe de cada número, com as ressalvas de leitura, está em
 - `[EVIDENCED]` O piloto G04 não mediu memória longa. A conversa de 200 turnos somava 26 mil tokens
   numa janela de 31 mil, as compactações tiraram cerca de 5% do contexto cada uma, e o Nativo não
   errou nenhuma lembrança. O que o G04 prova é que o extrator por regras não generaliza (25% no
-  roteiro reservado) e que manter memória dentro do turno custa caro (nove vezes a entrada).
-  Fonte: [relatório G04](https://github.com/luizbmendonca/openbot/blob/73bc2ab344c65a122cb817b56f87f5d5faad17b2/docs/evolucoes/operador-individual/G04-ESTRATEGIAS.md)
+  roteiro reservado) e que manter memória dentro do turno custa caro (nove vezes a entrada). Fonte:
+  [relatório
+  G04](https://github.com/luizbmendonca/openbot/blob/73bc2ab344c65a122cb817b56f87f5d5faad17b2/docs/evolucoes/operador-individual/G04-ESTRATEGIAS.md)
   e os registros brutos do mesmo commit.
 - `[EVIDENCED]` Guardar o original importa. No
   [LongMemEval-V2](https://arxiv.org/html/2605.12493v1), tirar os trechos originais derruba a
@@ -253,11 +254,11 @@ O detalhe de cada número, com as ressalvas de leitura, está em
   há teto de tamanho, e isso pode, sozinho, levar um registro além de 1 GB ou a memória inteira além
   de 200 MB, e então ela sai do backup ou da cópia automática. "Nada se perde" segue limitado para o
   tempo antes da atualização: há sessões que devolvem só uma parte, ou nada. No Copilot, no Gemini e
-  no Grok uma conversa só é lida depois de aberta na tela ou por um turno, e o Bastion não abre nenhuma
-  para isso: se o agente foi movido para outro provedor, os resultados antigos da conversa anterior num
-  desses três, quando ela não foi lida antes da troca, ficam de fora até ele voltar a ela. Conferido com os
-  programas reais do Codex e um modelo de mentira; no Copilot, com o programa real e um modelo de
-  mentira; nos outros, só com imitações.
+  no Grok uma conversa só é lida depois de aberta na tela ou por um turno, e o Bastion não abre
+  nenhuma para isso: se o agente foi movido para outro provedor, os resultados antigos da conversa
+  anterior num desses três, quando ela não foi lida antes da troca, ficam de fora até ele voltar a
+  ela. Conferido com os programas reais do Codex e um modelo de mentira; no Copilot, com o programa
+  real e um modelo de mentira; nos outros, só com imitações.
 - O que as ferramentas devolvem pode ser sensível, como e-mails e documentos. Tudo fica no
   computador. Um trecho só sai dele quando o agente o usa numa conversa com o provedor, como já
   acontece hoje com o que ele lê. A exportação de diagnóstico continua sem dados privados.
@@ -276,13 +277,13 @@ O detalhe de cada número, com as ressalvas de leitura, está em
 - `[EVIDENCED]` (reparos, 25/12/2026) No Codex, o pedido do consolidador agora roda numa pasta vazia
   só dele, sem sub-agente, com todos os servidores MCP declarados desligados, e só sai depois que o
   Codex confirma isso de cada um. Abaixo do Codex 0.150.0 nada sai. Visto com os programas reais
-  0.150.0, 0.177.4 e 0.180.0 e um modelo de mentira; com conta real, em dois pedidos de 26/12/2026, no 0.177.4. A base acima chama a geração
-  avulsa de "sem ferramentas". Para o consolidador no Codex isso ainda não é exato: sobram algumas
-  ferramentas do próprio Codex, que não rodam comando, e as que abrem imagem ou mudam arquivo foram
-  recusadas nos testes com o 0.177.4 e o 0.180.0. A criação guiada e a configuração de conexões só perderam o sub-agente (a
-  partir do 0.145.0) e os servidores de nome incomum. O que segue aberto, como as configurações do
-  Codex da própria pessoa, está em [PRIVACY.md](../../../PRIVACY.md), parte "Memory upkeep", que diz
-  que a lista não é completa.
+  0.150.0, 0.177.4 e 0.180.0 e um modelo de mentira; com conta real, em dois pedidos de 26/12/2026,
+  no 0.177.4. A base acima chama a geração avulsa de "sem ferramentas". Para o consolidador no Codex
+  isso ainda não é exato: sobram algumas ferramentas do próprio Codex, que não rodam comando, e as
+  que abrem imagem ou mudam arquivo foram recusadas nos testes com o 0.177.4 e o 0.180.0. A criação
+  guiada e a configuração de conexões só perderam o sub-agente (a partir do 0.145.0) e os servidores
+  de nome incomum. O que segue aberto, como as configurações do Codex da própria pessoa, está em
+  [PRIVACY.md](../../../PRIVACY.md), parte "Memory upkeep", que diz que a lista não é completa.
 - `[EVIDENCED]` (fase 03) Com o consolidador ligado, um trabalho terminado é enviado ao provedor do
   agente, com o agente ocioso, para receber o rótulo: o pedido da pessoa, os nomes das ferramentas
   com até 100 caracteres do que cada uma recebeu, o começo da resposta e o que a pessoa disse em
@@ -339,23 +340,25 @@ os itens abaixo ainda dizem como pendente.
   difíceis falharem no teste.
 - `[OPEN]` (fase 01) Se o Bastion recupera o que as ferramentas devolveram antes da atualização.
   Decisão do owner pendente. O resultado da fase 02 avisou que isso seria construído antes do merge,
-  a não ser que ele decidisse outra coisa, e ele ainda não respondeu. Foi construído em 25/12/2026: as
-  chamadas e os resultados que os provedores ainda entregam entram no registro, marcados como
+  a não ser que ele decidisse outra coisa, e ele ainda não respondeu. Foi construído em 25/12/2026:
+  as chamadas e os resultados que os provedores ainda entregam entram no registro, marcados como
   recuperados. O owner pode reverter. Também são dele: se é aceitável copiar texto privado antigo
-  para o registro e os backups, e poder acabar com as cópias automáticas pelo tamanho; e se o Bastion
-  deve ler os arquivos de sessão do próprio Codex para trazer os comandos das sessões escritas pelo
-  0.150.0 ou anterior, que hoje não voltam. Isso seria um acesso novo, a um formato privado. E se,
-  mais tarde, o Bastion deve abrir em segundo plano uma conversa anterior no Copilot, no Gemini ou no
-  Grok para trazer as ferramentas dela, já que isso pode prender ou estragar um turno da pessoa.
-- `[OPEN]` (fase 02) Se o aviso de retomada pode citar uma frase antiga da pessoa. A regra 4 diz
-  que o que foi substituído é filtrado antes de chegar ao modelo. O caderno filtra. O aviso cita os
-  três últimos pedidos dela ao pé da letra, cortados quando longos, com a data, e um valor depois
+  para o registro e os backups, e poder acabar com as cópias automáticas pelo tamanho; e se o
+  Bastion deve ler os arquivos de sessão do próprio Codex para trazer os comandos das sessões
+  escritas pelo 0.150.0 ou anterior, que hoje não voltam. Isso seria um acesso novo, a um formato
+  privado. E se, mais tarde, o Bastion deve abrir em segundo plano uma conversa anterior no Copilot,
+  no Gemini ou no Grok para trazer as ferramentas dela, já que isso pode prender ou estragar um
+  turno da pessoa.
+- `[OPEN]` (fase 02) Se o aviso de retomada pode citar uma frase antiga da pessoa. A regra 4 diz que
+  o que foi substituído é filtrado antes de chegar ao modelo. O caderno filtra. O aviso cita os três
+  últimos pedidos dela ao pé da letra, cortados quando longos, com a data, e um valor depois
   corrigido pode estar numa dessas frases. Decisão do owner pendente. Como avisado no resultado da
   fase 02, e sem resposta dele até aqui, foi construída em 25/12/2026 a marca: ao lado de um pedido
   citado, o aviso diz quando uma nota feita daquela mensagem foi substituída, retirada ou venceu. A
   frase antiga continua ali. A marca é mais fraca que o filtro da regra 4, então o texto da regra
-  ainda não é cumprido pelo aviso. Um valor que nunca virou nota, ou repetido em outra mensagem, fica
-  sem marca. O owner diz se a marca basta ou se a frase antiga deve sair do aviso, e pode reverter.
+  ainda não é cumprido pelo aviso. Um valor que nunca virou nota, ou repetido em outra mensagem,
+  fica sem marca. O owner diz se a marca basta ou se a frase antiga deve sair do aviso, e pode
+  reverter.
 - `[OPEN]` (fase 02) Se uma sessão do Claude perdida pede reenvio automático. Hoje a mensagem que
   encontra a sessão recusada pelo provedor falha à vista, a pessoa reenvia e a conversa segue com o
   aviso de retomada. O resultado da fase diz "sem a pessoa reexplicar"; reenviar não é reexplicar,
