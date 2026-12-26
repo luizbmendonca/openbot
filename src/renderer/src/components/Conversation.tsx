@@ -60,6 +60,13 @@ import { SubagentsPanel } from "./SubagentsPanel";
 import { ThreadTitle } from "./ThreadTitle";
 
 interface ConversationProps {
+  /**
+   * A group is shown in its place: the conversation stays mounted (its drafts are kept) but is
+   * hidden and inert, so nothing of it can be read, focused or typed into.
+   */
+  hidden?: boolean;
+  /** "Add to group…" from this agent's conversation; absent for a thread. */
+  onAddToGroup?: () => void;
   agentStatus: AgentStatus;
   bot: BotProfile | undefined;
   bots: BotProfile[];
@@ -1232,11 +1239,15 @@ export function Conversation(props: ConversationProps) {
     } else if (event.key === "Escape") props.onCloseAgentPicker();
   }
 
+  // Inert while a group is shown in its place: nothing of it can be focused or typed into.
+  createEffect(() => conversationPanel?.toggleAttribute("inert", props.hidden === true));
+
   return (
     <main
       ref={(element) => (conversationPanel = element)}
       aria-label="Conversation"
       class="conversation-panel"
+      hidden={props.hidden === true}
       classList={{
         "conversation-drop-active": dropActive(),
         "browser-panel-active": screenOpen(),
@@ -1327,6 +1338,17 @@ export function Conversation(props: ConversationProps) {
                     onFallbackChange={(model) => void saveBotPatch({ fallbackModel: model })}
                     onRetryProvider={props.onRetryProvider}
                   />
+                </Show>
+                <Show when={props.bot && !isThreadBot() && props.onAddToGroup}>
+                  <button
+                    type="button"
+                    class="header-panel-toggle add-to-group-button"
+                    aria-label="Add to group…"
+                    title="Add to group…"
+                    onClick={() => props.onAddToGroup?.()}
+                  >
+                    <AddToGroupIcon />
+                  </button>
                 </Show>
                 <Show when={props.bot}>
                   <button
@@ -2322,6 +2344,24 @@ export function Conversation(props: ConversationProps) {
         </aside>
       </Show>
     </main>
+  );
+}
+
+/** The group mark drawn like its header neighbors: 14px, no circle behind it. */
+function AddToGroupIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      class="size-[14px] fill-none stroke-current"
+      stroke-width="1.3"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="7" cy="7.5" r="2.6" />
+      <circle cx="13.4" cy="7.5" r="2.6" />
+      <path d="M2.6 15.6c.5-2.4 2.3-3.9 4.4-3.9s3.9 1.5 4.4 3.9M9.6 12.3c.9-.4 1.8-.6 2.9-.6 2.1 0 3.9 1.5 4.4 3.9" />
+    </svg>
   );
 }
 

@@ -94,6 +94,16 @@ export function EmailSendStatus(props: EmailSendStatusProps) {
                 </small>
               )}
             </Show>
+            <Show when={props.send.proposedFrom}>
+              {(proposedFrom) => (
+                <small class="email-proposed-from">
+                  From: {proposedFrom()}
+                  {props.send.account && props.send.account !== proposedFrom()
+                    ? ` (was ${props.send.account})`
+                    : ""}
+                </small>
+              )}
+            </Show>
             <pre class="email-preview-text">{props.send.text}</pre>
           </Show>
           <span class="routine-row-actions">

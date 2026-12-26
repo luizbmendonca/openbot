@@ -5,13 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ConnectionTool, McpConnection } from "../../shared/ipc";
+import type { AgentClient } from "../agent-client";
 import { AppServerError } from "../app-server-client";
 import {
-  type CodexOriginBridge,
+  CodexOriginBridge,
   checkArguments,
   classifyCallError,
   classifyCallResult,
   type McpCallResult,
+  OriginCallNotSentError,
   type OriginServer,
   requiresInput,
   toolApp,
@@ -24,6 +26,7 @@ import {
   describeText,
   LIST_BUDGET_CHARS,
 } from "./connections-service";
+import { UNCERTAIN_RESULT } from "./direct-errors";
 import { hasWriteName, isAutoTestTool, pickTestCandidates } from "./test-candidates";
 
 let root: string;
@@ -256,6 +259,65 @@ describe("ConnectionsService list size", () => {
     );
     expect(result.success).toBe(false);
     expect(JSON.stringify(result)).toContain("describe_connection_tool");
+  });
+});
+
+describe("ConnectionsService origin call failures", () => {
+  /** A real origin bridge over a fake Codex: thread/start and mcpServer/tool/call as given. */
+  function originBridge(handlers: {
+    start: () => Promise<unknown>;
+    call?: () => Promise<unknown>;
+  }): CodexOriginBridge {
+    const client = {
+      request: async (method: string) => {
+        if (method === "thread/start") return handlers.start();
+        if (method === "mcpServer/tool/call") return (handlers.call ?? (async () => ({})))();
+        return {};
+      },
+    } as unknown as AgentClient;
+    return new CodexOriginBridge(async () => client, root);
+  }
+
+  async function callWith(bridge: CodexOriginBridge) {
+    const service = await createService([]);
+    const saved = await service.save(DOCS);
+    service.bridge.callTool = bridge.callTool.bind(bridge);
+    return service.handleTool(
+      toolCall("call_connection_tool", { connectionId: saved.id, tool: "read_document" }),
+    );
+  }
+
+  it("reports a call that failed before it was sent as not sent, not uncertain", async () => {
+    const bridge = originBridge({
+      start: async () => {
+        throw new Error("Codex request timed out: thread/start");
+      },
+    });
+    await expect(bridge.callTool("docs", "read_document", {})).rejects.toBeInstanceOf(
+      OriginCallNotSentError,
+    );
+    const result = await callWith(bridge);
+    expect(result.success).toBe(false);
+    const text = JSON.stringify(result);
+    expect(text).not.toContain(UNCERTAIN_RESULT);
+    expect(text).toContain("thread/start");
+  });
+
+  it("reports a call that timed out or lost its connection as uncertain", async () => {
+    for (const message of [
+      "Codex request timed out: mcpServer/tool/call",
+      "connection reset by peer",
+    ]) {
+      const bridge = originBridge({
+        start: async () => ({ thread: { id: "bridge-1" } }),
+        call: async () => {
+          throw new Error(message);
+        },
+      });
+      const result = await callWith(bridge);
+      expect(result.success).toBe(false);
+      expect(JSON.stringify(result)).toContain(UNCERTAIN_RESULT);
+    }
   });
 });
 
@@ -928,6 +990,27 @@ describe("connection outcome classification", () => {
       failure: "invalid-arguments",
       reason: expect.not.stringContaining("TEST-x"),
     });
+  });
+
+  it("keeps the JSON-RPC code of a failure wrapped before the call was sent", () => {
+    // thread/start answers -32601 in words that match none of the usual patterns.
+    const cause = new AppServerError("thread/start: no handler registered", -32601);
+    const wrapped = new OriginCallNotSentError(cause);
+    expect(wrapped.cause).toBe(cause);
+    expect(wrapped.code).toBe(-32601);
+    expect(classifyCallError(wrapped, "drive")).toMatchObject({
+      state: "unavailable",
+      failure: "incompatible",
+    });
+    expect(
+      classifyCallError(
+        new OriginCallNotSentError(new AppServerError("bad request shape", -32602)),
+        "drive",
+      ),
+    ).toMatchObject({ failure: "invalid-arguments" });
+    expect(
+      classifyCallError(new OriginCallNotSentError(new Error("socket closed")), "drive"),
+    ).toMatchObject({ failure: "transport" });
   });
 
   it("tells an agent that the tool rejected its arguments", async () => {

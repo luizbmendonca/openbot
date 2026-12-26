@@ -509,7 +509,9 @@ try {
     (await navButton(page, "Threads").getAttribute("aria-current")) === "page",
     "the Threads item of the navigation is open",
   );
-  await page.getByRole("button", { name: "New thread" }).click();
+  // The Threads "+" offers New thread and New group (Chat em grupo).
+  await page.getByRole("button", { name: "New thread or group" }).click();
+  await page.getByRole("menuitem", { name: "New thread" }).click();
   const thread = await waitUntil("the new thread", async () =>
     (await listBots(page)).find((bot) => bot.kind === "thread"),
   );

@@ -22,9 +22,10 @@ export interface StoredConnector {
 /**
  * Highest state file version this build reads and writes; listed in src/main/profile-compat.ts.
  * Version 2 added sends of workflow results. A version 1 file has the same shape without them and
- * is read as it is; it is written as version 2 from the first change on.
+ * is read as it is; it is written as version 2 from the first change on. Version 3 added sends a
+ * group proposed and the person confirmed; versions 1 and 2 are read as they are.
  */
-export const PUBLICATION_STATE_VERSION = 2;
+export const PUBLICATION_STATE_VERSION = 3;
 
 export interface PublicationState {
   version: typeof PUBLICATION_STATE_VERSION;
@@ -80,6 +81,14 @@ export class PublicationStore {
     for (const send of this.#state.sends) {
       send.lastAttemptAt ??= null;
       send.proposedTo ??= null;
+      // A group send's confirmation stored before proposedFrom: proposedTo named the account.
+      // Since then both are always set together, so a proposedTo without proposedFrom is one of
+      // those, even when the group addressed it to the sending account itself.
+      if (send.source.kind === "group" && send.proposedTo !== null && send.proposedFrom == null) {
+        send.proposedFrom = send.proposedTo;
+        send.proposedTo = send.source.recipients.join(", ");
+      }
+      send.proposedFrom ??= null;
     }
     // Whether Gmail accepted a send cut by a restart is unknown: it must be checked, not resent.
     let interrupted = false;
@@ -142,7 +151,7 @@ const isNullableString = (value: unknown): value is string | null =>
 function isStoredState(value: unknown): value is PublicationState {
   return (
     isRecord(value) &&
-    (value.version === 1 || value.version === PUBLICATION_STATE_VERSION) &&
+    (value.version === 1 || value.version === 2 || value.version === PUBLICATION_STATE_VERSION) &&
     (value.connector === null || isConnector(value.connector)) &&
     Array.isArray(value.sends) &&
     value.sends.every(isSend)
@@ -164,6 +173,18 @@ function isSource(value: unknown): value is EmailSendSource {
   if (value.kind === "conversation") return isString(value.botId) && isString(value.botName);
   if (value.kind === "workflow") {
     return isString(value.workflowId) && isString(value.workflowName) && isString(value.runId);
+  }
+  if (value.kind === "group") {
+    return (
+      isString(value.groupId) &&
+      isString(value.groupTitle) &&
+      isString(value.actionId) &&
+      isString(value.proposedBy) &&
+      isString(value.subject) &&
+      Array.isArray(value.recipients) &&
+      value.recipients.length > 0 &&
+      value.recipients.every(isString)
+    );
   }
   return (
     value.kind === "routine" &&
@@ -190,7 +211,10 @@ function isSend(value: unknown): value is EmailSend {
     isRecord(value) &&
     isString(value.id) &&
     isString(value.key) &&
-    (value.kind === "routine" || value.kind === "conversation" || value.kind === "workflow") &&
+    (value.kind === "routine" ||
+      value.kind === "conversation" ||
+      value.kind === "workflow" ||
+      value.kind === "group") &&
     isSource(value.source) &&
     value.source.kind === value.kind &&
     isString(value.botId) &&
@@ -201,6 +225,7 @@ function isSend(value: unknown): value is EmailSend {
     isNullableString(value.account) &&
     isNullableString(value.to) &&
     (value.proposedTo === undefined || isNullableString(value.proposedTo)) &&
+    (value.proposedFrom === undefined || isNullableString(value.proposedFrom)) &&
     isNullableString(value.rfcMessageId) &&
     STATES.includes(value.state as EmailSendState) &&
     (value.waitingFor === null || WAITING.includes(value.waitingFor as EmailWaitingFor)) &&

@@ -1653,8 +1653,12 @@ export function mcpToolResult(result: unknown): McpBridgeToolResult {
   return failed ? { content, isError: true } : { content };
 }
 
+/** ACP runtimes decide their own tools: they cannot be limited to reading, so no group voice. */
+export const ACP_GROUP_VOICE_REFUSED = "This provider can't be limited to read-only tools yet.";
+
 function readToolProfile(params: unknown): AcpToolProfile {
   const requested = getString(params, "toolProfile");
+  if (requested === "group-voice") throw new Error(ACP_GROUP_VOICE_REFUSED);
   return requested === "research-child" || requested === "workflow-step" ? requested : "agent";
 }
 

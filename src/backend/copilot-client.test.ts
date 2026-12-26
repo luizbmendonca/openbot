@@ -14,8 +14,10 @@ import {
   copilotPremiumUsage,
   copilotSignInMessage,
   copilotUsage,
+  GROUP_VOICE_APPROVED_PERMISSIONS,
   isConnectionClosed,
   isCopilotNoAccess,
+  isGroupVoicePermissionApproved,
 } from "./copilot-client";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
 import {
@@ -282,6 +284,67 @@ describe("CopilotAgentClient", () => {
       customAgents: [],
     });
     expect(config.tools?.map((tool) => tool.name)).toEqual(["openbot_browser__open"]);
+  });
+
+  it("approves only fetching pages and reading inside its own folder for a group voice", async () => {
+    const { client, sdk } = await createHarness();
+    await client.request("model/list", {});
+    await client.request("thread/start", {
+      cwd: "/work/agent",
+      model: "copilot:gpt-5.4",
+      developerInstructions: "",
+      ephemeral: true,
+      toolProfile: "group-voice",
+      dynamicTools: [],
+    });
+    const config = sdk.created[0] as SessionConfig;
+    expect(config).toMatchObject({
+      excludedTools: [...COPILOT_RESEARCH_CHILD_EXCLUDED_TOOLS],
+      includedBuiltinAgents: [],
+      customAgents: [],
+    });
+    const decide = (kind: string, extra: Record<string, unknown> = {}) =>
+      config.onPermissionRequest?.({ kind, ...extra } as never, { sessionId: "s" } as never);
+    expect(GROUP_VOICE_APPROVED_PERMISSIONS).toEqual(["read", "url"]);
+    expect(await decide("url", { url: "https://example.com" })).toEqual({ kind: "approve-once" });
+    // Reading only inside the voice's own folder, never the person's files.
+    for (const path of ["/work/agent", "/work/agent/notes.md", "notes.md"]) {
+      expect(await decide("read", { path })).toEqual({ kind: "approve-once" });
+    }
+    for (const path of ["/home/person/.ssh/id_rsa", "/work/agent/../other/x", "../x", "/work"]) {
+      expect(await decide("read", { path })).toMatchObject({ kind: "reject" });
+    }
+    expect(
+      await decide("read", { path: "/work/agent/link", resolvedPath: "/etc/passwd" }),
+    ).toMatchObject({ kind: "reject" });
+    expect(await decide("read", {})).toMatchObject({ kind: "reject" });
+    for (const kind of ["shell", "write", "mcp", "custom-tool", "memory"]) {
+      expect(await decide(kind)).toMatchObject({ kind: "reject" });
+    }
+  });
+
+  it("refuses every local read of a group voice without its own absolute folder", async () => {
+    const { client, sdk } = await createHarness();
+    await client.request("model/list", {});
+    await client.request("thread/start", {
+      cwd: "voice-folder",
+      model: "copilot:gpt-5.4",
+      developerInstructions: "",
+      ephemeral: true,
+      toolProfile: "group-voice",
+      dynamicTools: [],
+    });
+    const config = sdk.created[0] as SessionConfig;
+    const decide = (kind: string, extra: Record<string, unknown> = {}) =>
+      config.onPermissionRequest?.({ kind, ...extra } as never, { sessionId: "s" } as never);
+    // A relative or empty folder would otherwise resolve against Bastion's own working folder.
+    for (const path of ["notes.md", ".", `${process.cwd()}/voice-folder/notes.md`]) {
+      expect(await decide("read", { path })).toMatchObject({ kind: "reject" });
+    }
+    expect(await decide("url", { url: "https://example.com" })).toEqual({ kind: "approve-once" });
+    for (const cwd of ["", "   ", "relative/folder"]) {
+      expect(isGroupVoicePermissionApproved({ kind: "read", path: "notes.md" }, cwd)).toBe(false);
+    }
   });
 
   it("keeps an agent's session and its sub-agents", async () => {

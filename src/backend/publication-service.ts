@@ -8,6 +8,7 @@ import type {
   EmailSendTrigger,
   EmailWaitingFor,
 } from "../shared/email";
+import { groupEmailFooter } from "../shared/groups";
 import { workflowEmailKey } from "../shared/workflows";
 import {
   type SentMailboxFactory,
@@ -63,7 +64,20 @@ export interface WorkflowSendInput {
   text: string;
 }
 
-const ACCOUNT = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+/** What a group's confirmed email send is created from: the card the person confirmed. */
+export interface GroupSendInput {
+  groupId: string;
+  groupTitle: string;
+  actionId: string;
+  proposedBy: string;
+  recipients: string[];
+  subject: string;
+  body: string;
+}
+
+/** local@label.label…: domain labels never start or end with a hyphen. */
+const ACCOUNT =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 const MAX_TEXT = 200_000;
 const NO_CONNECTOR = "Connect a Gmail account first.";
 const WAITING_CONNECTOR = "Waiting for a connected Gmail account.";
@@ -87,6 +101,16 @@ export function conversationSendKey(botId: string, messageId: string): string {
 /** The same key as the routine's mailbox delivery: one occurrence, one email. */
 export function routineSendKey(routineId: string, occurrenceId: string): string {
   return `routine.${routineId}.${occurrenceId}`;
+}
+
+/** One confirmed group action, one email. */
+export function groupSendKey(groupId: string, actionId: string): string {
+  return `group.${groupId}.${actionId}`;
+}
+
+/** Where a send goes: the account itself, or a group send's confirmed recipients. */
+export function sendDestination(send: Pick<EmailSend, "source">, account: string): string {
+  return send.source.kind === "group" ? send.source.recipients.join(", ") : account;
 }
 
 /** One run of a workflow, one email; the same key the run carries as emailKey. */
@@ -118,6 +142,12 @@ export function composeEmail(
     return {
       subject: `Bastion: reply from ${source.botName}`,
       body: `${text}\n\n-- \nSent by Bastion from your conversation with ${source.botName} (sent by hand, ${stamp(createdAt)}).\n`,
+    };
+  }
+  if (source.kind === "group") {
+    return {
+      subject: source.subject,
+      body: `${text}\n\n${groupEmailFooter(source.groupTitle, source.proposedBy, stamp(createdAt))}\n`,
     };
   }
   if (source.kind === "workflow") {
@@ -257,10 +287,12 @@ export class PublicationService {
         if (send.account === null || send.account === account) {
           send.waitingFor = "connector";
           send.proposedTo = null;
+          send.proposedFrom = null;
           send.detail = WAITING_CONNECTOR;
         } else {
-          send.proposedTo = account;
-          send.detail = confirmationDetail(send.account, account);
+          send.proposedTo = sendDestination(send, account);
+          send.proposedFrom = account;
+          send.detail = confirmationDetail(send, account);
         }
         send.updatedAt = this.#now();
       }
@@ -482,6 +514,46 @@ export class PublicationService {
   }
 
   /**
+   * Sends the email a group voice proposed, once the person confirmed its card: to the confirmed
+   * recipients, from the connected account. Idempotent per action: a second call returns the send
+   * that exists, whatever its state, and dispatches nothing. A send cut by a restart is reconciled
+   * like any other (uncertain until Gmail is checked).
+   */
+  async createGroupSend(input: GroupSendInput): Promise<EmailSend> {
+    const key = groupSendKey(input.groupId, input.actionId);
+    const existing = this.sendByKey(key);
+    if (existing) return existing;
+    if (!this.#store.state.connector) throw new Error(NO_CONNECTOR);
+    if (!input.body.trim()) throw new Error("The email has no text to send.");
+    if (input.body.length > MAX_TEXT) throw new Error("This email is too long to send.");
+    if (input.recipients.length === 0 || !input.recipients.every((item) => ACCOUNT.test(item))) {
+      throw new Error("The email needs valid recipients.");
+    }
+    const sent = await this.#dispatch((state) => {
+      if (state.sends.some((item) => item.key === key)) return null;
+      const send = newSend(
+        key,
+        {
+          kind: "group",
+          groupId: input.groupId,
+          groupTitle: input.groupTitle,
+          actionId: input.actionId,
+          proposedBy: input.proposedBy,
+          subject: input.subject,
+          recipients: [...input.recipients],
+        },
+        "",
+        this.#now(),
+      );
+      send.text = input.body;
+      send.textSha256 = textDigest(input.body);
+      state.sends.push(send);
+      return send;
+    });
+    return sent ?? (this.sendByKey(key) as EmailSend);
+  }
+
+  /**
    * The agent answered a send waiting for its reply: the text is frozen and the send goes, or
    * waits for a connector or a confirmation. An empty reply cancels it.
    */
@@ -556,11 +628,19 @@ export class PublicationService {
 
   /**
    * The person reviewed the text and the destination `to` and accepts sending from the connected
-   * account. A review of another address than the one proposed now (the account changed since the
-   * card was shown) sends nothing.
+   * account. Two separate checks: the account connected now must be the one proposed (it changed
+   * since the review: nothing is sent), and the reviewed `to` must be where the send goes, the
+   * account itself or, for a group send, its confirmed recipients.
    */
   async confirm(sendId: string, sha256: string, to: string): Promise<EmailSend> {
-    const reviewed = typeof to === "string" ? to.trim().toLowerCase() : "";
+    const reviewed =
+      typeof to === "string"
+        ? to
+            .split(",")
+            .map((item) => item.trim().toLowerCase())
+            .filter(Boolean)
+            .join(", ")
+        : "";
     const sent = await this.#dispatch((state, connector) => {
       const send = requireSend(state, sendId);
       if (send.state !== "waiting" || send.waitingFor !== "confirmation") {
@@ -569,18 +649,22 @@ export class PublicationService {
       if (send.textSha256 !== sha256) {
         throw new Error("The text changed since you reviewed it. Review it again.");
       }
-      if (send.proposedTo !== null && send.proposedTo !== connector.account) {
+      // Stored before proposedFrom existed: a non-group send's proposedTo was the account.
+      const proposedFrom =
+        send.proposedFrom ?? (send.source.kind === "group" ? null : send.proposedTo);
+      if (proposedFrom !== null && proposedFrom !== connector.account) {
         throw new Error(
-          `Gmail is now connected as ${connector.account}, not ${send.proposedTo}. Review it again.`,
+          `Gmail is now connected as ${connector.account}, not ${proposedFrom}. Review it again.`,
         );
       }
-      if (reviewed !== send.proposedTo || reviewed !== connector.account) {
+      const destination = sendDestination(send, connector.account);
+      if (reviewed !== send.proposedTo || reviewed !== destination) {
         throw new Error(
-          `This send now goes to ${send.proposedTo ?? connector.account}, not ${reviewed || "the address you reviewed"}. Review it again.`,
+          `This send now goes to ${send.proposedTo ?? destination}, not ${reviewed || "the address you reviewed"}. Review it again.`,
         );
       }
       send.account = connector.account;
-      send.to = connector.account;
+      send.to = sendDestination(send, connector.account);
       return send;
     });
     return sent as EmailSend;
@@ -713,8 +797,9 @@ export class PublicationService {
       if (!from.includes(send.state)) return structuredClone(send);
       send.state = "waiting";
       send.waitingFor = "confirmation";
-      send.proposedTo = connected;
-      send.detail = confirmationDetail(send.account, connected);
+      send.proposedTo = sendDestination(send, connected);
+      send.proposedFrom = connected;
+      send.detail = confirmationDetail(send, connected);
       send.updatedAt = this.#now();
       return structuredClone(send);
     });
@@ -744,6 +829,7 @@ export class PublicationService {
       send.updatedAt = now;
       send.waitingFor = null;
       send.proposedTo = null;
+      send.proposedFrom = null;
       send.notFoundAt = null;
       if (secret === null) {
         send.state = "failed";
@@ -751,7 +837,7 @@ export class PublicationService {
         return { send: structuredClone(send), transmit: false };
       }
       send.account ??= connector.account;
-      send.to = send.account;
+      send.to = sendDestination(send, send.account);
       send.rfcMessageId ??= rfcMessageIdFor(send.key, send.account);
       send.state = "sending";
       send.detail = null;
@@ -889,6 +975,7 @@ function newSend(key: string, source: EmailSendSource, botId: string, stamp: str
     account: null,
     to: null,
     proposedTo: null,
+    proposedFrom: null,
     rfcMessageId: null,
     state: "waiting",
     waitingFor: null,
@@ -902,8 +989,14 @@ function newSend(key: string, source: EmailSendSource, botId: string, stamp: str
   };
 }
 
-function confirmationDetail(account: string | null, connected: string): string {
-  return `This send was for ${account}; Gmail is now connected as ${connected}. Review it to send to ${connected}.`;
+function confirmationDetail(
+  send: Pick<EmailSend, "account" | "source">,
+  connected: string,
+): string {
+  if (send.source.kind === "group") {
+    return `This send was from ${send.account}; Gmail is now connected as ${connected}. Review it to send from ${connected} to ${sendDestination(send, connected)}.`;
+  }
+  return `This send was for ${send.account}; Gmail is now connected as ${connected}. Review it to send to ${connected}.`;
 }
 
 function isWaitingConnector(send: EmailSend): boolean {
@@ -968,7 +1061,11 @@ export function matchingReceipt(
     (match) =>
       bareMessageId(match.messageId) === bareMessageId(rfcMessageId) &&
       match.from.some((address) => sameAddress(address, account)) &&
-      match.to.some((address) => sameAddress(address, to)),
+      to
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean)
+        .every((wanted) => match.to.some((address) => sameAddress(address, wanted))),
   );
   exact.sort((left, right) => compareGmailIds(left.gmailId, right.gmailId));
   return exact[0] ?? null;

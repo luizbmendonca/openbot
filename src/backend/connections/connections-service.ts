@@ -29,6 +29,8 @@ import {
   needsOriginInteraction,
   needsSignIn,
   notFound,
+  OriginCallNotSentError,
+  OriginUnavailableError,
   scopedTools,
   toConnectionTool,
 } from "./codex-origin";
@@ -1034,6 +1036,16 @@ export class ConnectionsService {
       const outcome = classifyCallError(error, server);
       if (outcome.failure === "invalid-arguments") {
         return textResult(false, rejectedArguments(redactError(error)));
+      }
+      // Codex lost the server or timed out mid-call: the tool may have run. Codex itself out of
+      // reach, or a failure before the call was sent (the bridge thread did not start), means
+      // the call was never made.
+      if (
+        outcome.failure === "transport" &&
+        !(error instanceof OriginUnavailableError) &&
+        !(error instanceof OriginCallNotSentError)
+      ) {
+        return textResult(false, `${UNCERTAIN_RESULT} (${outcome.reason ?? redactError(error)})`);
       }
       return textResult(false, outcome.reason ?? redactError(error));
     }

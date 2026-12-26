@@ -48,8 +48,54 @@ interface ClientEvents {
  * `openbot_research` server, without the `openbot` server and without sub-agents (depth 1).
  * "workflow-step": a workflow step session: like a research child (no `openbot` server, no
  * sub-agents, no question to the person) and without the `openbot_research` server.
+ * "group-voice": a voice of a group chat, safe by construction: Claude Code's default permission
+ * mode (never bypass), no settings files, no shell, writes, notebooks, local file reading or
+ * sub-agents, and only the tools of GROUP_VOICE_ALLOWED_TOOLS; every other tool is refused.
  */
-export type ClaudeToolProfile = "agent" | "research-child" | "workflow-step";
+export type ClaudeToolProfile = "agent" | "research-child" | "workflow-step" | "group-voice";
+
+/**
+ * Claude Code tools a group voice never has: the shell, writes, notebooks, sub-agents, and local
+ * file reading (a voice reads the web and the person's connections, never the person's files).
+ */
+export const GROUP_VOICE_DISALLOWED_TOOLS = [
+  "Bash",
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "NotebookEdit",
+  "NotebookRead",
+  "Read",
+  "Glob",
+  "Grep",
+  "LS",
+  "Task",
+  "Agent",
+] as const;
+
+/**
+ * Tools a group voice may use, by exact name: web search and fetch, the browser for reading, the
+ * connections (read-only calls enforced by GroupVoiceBridge) and the group's own request_action.
+ */
+const GROUP_VOICE_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
+  "WebSearch",
+  "WebFetch",
+  "mcp__openbot_browser__open",
+  "mcp__openbot_browser__list_tabs",
+  "mcp__openbot_browser__snapshot",
+  "mcp__openbot_browser__screenshot",
+  "mcp__openbot_browser__close_tab",
+  // The connections proxy runs only tools marked read-only (GroupVoiceBridge checks each call).
+  "mcp__bastion_connections__list_connections",
+  "mcp__bastion_connections__describe_connection_tool",
+  "mcp__bastion_connections__call_connection_tool",
+  "mcp__bastion_group__request_action",
+]);
+
+/** True for a tool a group voice may use. */
+export function isGroupVoiceAllowedTool(toolName: string): boolean {
+  return GROUP_VOICE_ALLOWED_TOOLS.has(toolName);
+}
 
 /** Claude Code's sub-agent tools: a research child does not delegate. */
 export const RESEARCH_CHILD_DISALLOWED_TOOLS = ["Task", "Agent"] as const;
@@ -333,9 +379,18 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
 
   #startThread(threadId: string, config: ThreadConfig, resume: boolean): ThreadRuntime {
     const input = new AsyncMessageQueue();
-    const step = config.toolProfile === "workflow-step";
+    const voice = config.toolProfile === "group-voice";
+    const step = config.toolProfile === "workflow-step" || voice;
     const child = step || config.toolProfile === "research-child";
     const canUseTool: CanUseTool = async (toolName, toolInput, options) => {
+      if (voice && !isGroupVoiceAllowedTool(toolName)) {
+        // A group voice reads; anything with effects is proposed to the person, never run.
+        return {
+          behavior: "deny",
+          message:
+            "A group voice can only read. Propose actions with effects to the person instead.",
+        };
+      }
       if (child && (isResearchChildRefusedTool(toolName) || toolName === "AskUserQuestion")) {
         // Defense in depth: depth 1, and the child does not talk to the person.
         return {
@@ -354,6 +409,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       ? {
           ...this.#createOpenBotServers(threadId, false, false),
           ...(step ? {} : this.#createResearchChildServers(threadId)),
+          ...(voice ? this.#createGroupVoiceServers(threadId) : {}),
         }
       : this.#createOpenBotServers(threadId, config.research);
     const claudeQuery = this.#createQuery({
@@ -371,11 +427,20 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           preset: "claude_code",
           append: config.developerInstructions,
         },
-        settingSources: ["user", "project", "local"] as const,
-        permissionMode: "bypassPermissions" as const,
-        allowDangerouslySkipPermissions: true,
+        // A group voice reads no settings file: none can widen its permissions.
+        ...(voice
+          ? { settingSources: [], permissionMode: "default" as const }
+          : {
+              settingSources: ["user", "project", "local"] as const,
+              permissionMode: "bypassPermissions" as const,
+              allowDangerouslySkipPermissions: true,
+            }),
         // A research child or a workflow step has the agent's tools except sub-agents.
-        ...(child ? { disallowedTools: [...RESEARCH_CHILD_DISALLOWED_TOOLS] } : {}),
+        ...(voice
+          ? { disallowedTools: [...GROUP_VOICE_DISALLOWED_TOOLS] }
+          : child
+            ? { disallowedTools: [...RESEARCH_CHILD_DISALLOWED_TOOLS] }
+            : {}),
         includePartialMessages: true,
         additionalDirectories: config.additionalDirectories,
         canUseTool,
@@ -834,6 +899,34 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     return withoutOpenBot;
   }
 
+  /** A group voice's own tool: it proposes an action to the person and never runs it. */
+  #createGroupVoiceServers(threadId: string) {
+    return {
+      bastion_group: createSdkMcpServer({
+        name: "bastion_group",
+        version: "0.1.0",
+        tools: [
+          tool(
+            "request_action",
+            'Propose one action with effects to the person: send_email {to, subject, body}, connection_write {connectionId, tool, args}, run_workflow {workflowId} or run_routine {routineId}. It returns at once with "Proposed": the person decides on a card, so never say or assume it happened.',
+            {
+              kind: z.enum(["send_email", "connection_write", "run_workflow", "run_routine"]),
+              to: z.array(z.string()).optional(),
+              subject: z.string().optional(),
+              body: z.string().optional(),
+              connectionId: z.string().optional(),
+              tool: z.string().optional(),
+              args: z.record(z.string(), z.unknown()).optional(),
+              workflowId: z.string().optional(),
+              routineId: z.string().optional(),
+            },
+            (args) => this.#callDynamicTool(threadId, "bastion_group", "request_action", args),
+          ),
+        ],
+      }),
+    };
+  }
+
   async #callDynamicTool(
     threadId: string,
     namespace: string,
@@ -984,6 +1077,7 @@ function readThreadConfig(
   const toolProfile: ClaudeToolProfile =
     requestedProfile === "research-child" ||
     requestedProfile === "workflow-step" ||
+    requestedProfile === "group-voice" ||
     requestedProfile === "agent"
       ? requestedProfile
       : rememberedProfile;

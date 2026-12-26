@@ -189,10 +189,15 @@ export class GmailSmtp implements SmtpPort {
       input.secret,
       (connection) =>
         new Promise<SmtpAccepted>((resolve, reject) => {
-          connection.send({ from: input.account, to: [input.to] }, raw, (error, info) => {
-            if (error) reject(error);
-            else resolve({ acceptedAt: new Date().toISOString(), response: info?.response ?? "" });
-          });
+          connection.send(
+            { from: input.account, to: envelopeRecipients(input.to) },
+            raw,
+            (error, info) => {
+              if (error) reject(error);
+              else
+                resolve({ acceptedAt: new Date().toISOString(), response: info?.response ?? "" });
+            },
+          );
         }),
     );
   }
@@ -406,4 +411,12 @@ function imapMessage(error: unknown): string {
   const response =
     isRecord(error) && typeof error.responseText === "string" ? error.responseText : "";
   return response && !base.includes(response) ? `${base} (${response})` : base;
+}
+
+/** `to` holds one address, or a group send's comma-separated recipients. */
+export function envelopeRecipients(to: string): string[] {
+  return to
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
 }

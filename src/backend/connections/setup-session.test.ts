@@ -60,7 +60,8 @@ describe("ConnectionSetupSession proposals", () => {
 
     const preview = snapshots.at(-1)?.preview;
     expect(preview?.items[0]?.tools).toEqual([
-      { name: "get_page", description: "Read a page" },
+      // Annotated read-only: a group voice may call it (GroupVoiceBridge).
+      { name: "get_page", description: "Read a page", readOnly: true },
       { name: "search", description: "Search pages" },
       { name: "update_page", description: "Change a page", writes: true },
       { name: "delete_page", description: "Delete a page", writes: true },
@@ -1262,6 +1263,7 @@ describe("ConnectionSetupSession tool schemas", () => {
     expect(listed.servers[0].tools[0]).toEqual({
       name: "get_file",
       description: "Read a file",
+      readOnly: true,
       inputSchema: {
         type: "object",
         properties: { fileId: { type: "string" }, api_key: "••••" },

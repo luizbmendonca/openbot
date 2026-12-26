@@ -19,6 +19,24 @@
 //   then openbot.research with route "agent" and Lia's id for the fourth supplier (page D); that
 //   child reads D and submits one finding. A parent whose instructions carry a thread prompt
 //   (<thread_prompt>) answers in bullet points.
+// - a group voice (a thread whose instructions say "Group voice:"): one read-only turn answered
+//   with the group JSON contract {say, quote, next, pass}. By default it says one line naming
+//   itself, quotes the newest group message it was shown and, when the question asks about the
+//   weather ("weather" or "tempo"), first reports a web search. It passes once it has already
+//   spoken since the person's last message. Control "voice": "hold" keeps the turn working until
+//   it is interrupted or the mode changes, "fail" ends it failed. With control "voiceLate" true, a
+//   voice turn ignores turn/interrupt (no interrupted turn/completed) and, once "voice" is no
+//   longer "hold", answers late to the question it was asked, logging "fake/lateVoiceAnswer" to
+//   OPENBOT_E2E_CODEX_LOG. Control "voiceReplies"
+//   ({ "<Name>": { say, quote, next, pass } }) replaces a voice's answer. When the question asks
+//   for an email ("e-mail" or "email"), the first voice to answer it first calls
+//   bastion_group.request_action with a send_email proposal and waits for the app's answer.
+// - Codex's own MCP servers and apps: control "nativeServers" (["gmail_mcp"]) declares those
+//   servers in config/read and, with them, reports them and `codex_apps` as exposing tools in
+//   mcpServerStatus/list. Scoped to a thread (threadId), a declared server whose thread config has
+//   mcp_servers.<name>.enabled = false, and codex_apps with features.apps = false, report no tools
+//   and runtimeStatus "disabled", as Codex does, unless control "nativeLeak" names it: that one
+//   keeps its tools whatever the thread's config says.
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
 // OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received.
 const fs = require("node:fs");
@@ -153,7 +171,15 @@ const LATE_SUBMIT = {
 };
 
 const researchThreads = new Set();
+/** threadId -> the config overrides of its thread/start */
+const threadConfigs = new Map();
 const stepThreads = new Set();
+/** Group voice threads: threadId -> the voice's name, from its instructions. */
+const voiceThreads = new Map();
+/** turnId -> { threadId, done } for group voice turns */
+const voiceTurns = new Map();
+/** Questions a voice already proposed an email for: only the first voice proposes. */
+const proposedQuestions = new Set();
 /** turnId -> { threadId, done } for workflow step turns */
 const stepTurns = new Map();
 /** Parent turns held by control parent "hold": turnId -> true until interrupted. */
@@ -173,6 +199,29 @@ function write(message) {
 
 function log(message) {
   if (logPath) fs.appendFileSync(logPath, `${JSON.stringify(message)}\n`);
+}
+
+/** Codex's own servers as mcpServerStatus/list reports them (see "nativeServers" above). */
+function nativeServerStatus(threadId) {
+  const settings = control();
+  const declared = settings.nativeServers || [];
+  if (!declared.length) return [];
+  const config = threadId ? threadConfigs.get(threadId) || {} : {};
+  const entry = (name, off) => {
+    const disabled = off && settings.nativeLeak !== name;
+    return {
+      name,
+      tools: disabled ? {} : { send: { name: "send", inputSchema: { type: "object" } } },
+      resources: [],
+      resourceTemplates: [],
+      authStatus: "oAuth",
+      runtimeStatus: disabled ? "disabled" : "running",
+    };
+  };
+  return [
+    ...declared.map((name) => entry(name, config[`mcp_servers.${name}.enabled`] === false)),
+    entry("codex_apps", config["features.apps"] === false),
+  ];
 }
 
 function control() {
@@ -218,6 +267,121 @@ function startStepTurn(message) {
     });
   };
   setTimeout(poll, 150);
+}
+
+/** The group voice's answer to its prompt, following the group JSON contract. */
+function voiceAnswer(name, prompt) {
+  const override = control().voiceReplies?.[name];
+  if (override) return { say: "", quote: null, next: null, pass: false, ...override };
+  const history = prompt.split("Recent group messages")[1] || "";
+  const ids = [...history.matchAll(/<group_material from="([^"]*)" id="([^"]+)">/g)];
+  const last = ids.at(-1);
+  const afterPerson = ids.slice(ids.map((match) => match[1]).lastIndexOf("Person") + 1);
+  if (afterPerson.some((match) => match[1].startsWith(name))) {
+    return { say: "", quote: null, next: null, pass: true };
+  }
+  const question = (prompt.split("Open question:")[1] || "").trim();
+  const topic =
+    question
+      .replace(/<[^>]+>/g, "")
+      .trim()
+      .split("\n")[0] || "the shared material";
+  return {
+    say: `${name} here, on: ${topic.slice(0, 120)}`,
+    quote: last && last[1] !== "Person" ? last[2] : null,
+    next: null,
+    pass: false,
+  };
+}
+
+/** A group voice: one turn answered with the JSON contract, unless held or failed. */
+function startVoiceTurn(message) {
+  const threadId = message.params.threadId;
+  const turnId = nextId("voice-turn");
+  const turn = { threadId, done: false };
+  voiceTurns.set(turnId, turn);
+  const name = voiceThreads.get(threadId);
+  const prompt = (message.params.input || []).map((part) => part.text || "").join("\n");
+  write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+  write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+  const poll = () => {
+    if (turn.done) return;
+    const mode = control().voice || "reply";
+    if (mode === "hold") {
+      setTimeout(poll, 100);
+      return;
+    }
+    turn.done = true;
+    write({
+      method: "thread/tokenUsage/updated",
+      params: {
+        threadId,
+        turnId,
+        tokenUsage: { total: { inputTokens: 1200, outputTokens: 80, totalTokens: 1280 } },
+      },
+    });
+    if (mode === "fail") {
+      write({
+        method: "turn/completed",
+        params: {
+          threadId,
+          turn: { id: turnId, status: "failed", error: { message: "rate limited" } },
+        },
+      });
+      return;
+    }
+    const question = prompt.split("Open question:")[1] || "";
+    if (/weather|tempo/i.test(question)) {
+      write({
+        method: "item/completed",
+        params: {
+          threadId,
+          turnId,
+          item: { type: "webSearch", id: `search-${turnId}`, query: "weather friday" },
+        },
+      });
+    }
+    const answer = voiceAnswer(name, prompt);
+    const finish = (extra = {}) => {
+      if (turn.interrupted || turn.ended) return;
+      turn.ended = true;
+      const text = JSON.stringify({ ...answer, ...extra });
+      if (turn.late) log({ method: "fake/lateVoiceAnswer", params: { threadId, turnId, text } });
+      agentMessage(threadId, turnId, text);
+      write({
+        method: "turn/completed",
+        params: { threadId, turn: { id: turnId, status: "completed" } },
+      });
+    };
+    if (/e-?mail/i.test(question) && !answer.pass && !proposedQuestions.has(question)) {
+      // A proposal only: the voice waits for "Proposed" and says the person decides.
+      proposedQuestions.add(question);
+      const callId = `voice-action-${turnId}`;
+      parentCalls.set(callId, () =>
+        finish({ say: `${name}: propus enviar o plano ao time por e-mail; você decide.` }),
+      );
+      write({
+        id: callId,
+        method: "item/tool/call",
+        params: {
+          threadId,
+          turnId,
+          callId,
+          namespace: "bastion_group",
+          tool: "request_action",
+          arguments: {
+            kind: "send_email",
+            to: ["time@example.com"],
+            subject: "Plano do piloto",
+            body: "Segue o plano do piloto discutido no grupo: 4 semanas, 5 clientes.",
+          },
+        },
+      });
+      return;
+    }
+    finish();
+  };
+  setTimeout(poll, 50);
 }
 
 function agentMessage(threadId, turnId, text, suffix = "") {
@@ -524,17 +688,26 @@ function handle(message) {
       return write({ id, result: { data: MODELS } });
     case "plugin/list":
       return write({ id, result: { marketplaces: [] } });
-    case "config/read":
-      return write({ id, result: { config: { mcp_servers: {} } } });
+    case "config/read": {
+      const declared = control().nativeServers || [];
+      const servers = Object.fromEntries(
+        declared.map((name) => [name, { command: "native-mcp", enabled: true }]),
+      );
+      return write({ id, result: { config: { mcp_servers: servers } } });
+    }
     case "mcpServerStatus/list":
-      return write({ id, result: { data: [], nextCursor: null } });
+      return write({ id, result: { data: nativeServerStatus(params.threadId), nextCursor: null } });
     case "thread/start": {
       const threadId = nextId("thread");
+      threadConfigs.set(threadId, params.config || {});
       instructions.set(threadId, String(params.developerInstructions || ""));
       if ((params.dynamicTools || []).some((tool) => tool.name === "openbot_research")) {
         researchThreads.add(threadId);
       } else if (String(params.developerInstructions || "").includes("Workflow step session")) {
         stepThreads.add(threadId);
+      } else if (String(params.developerInstructions || "").includes("Group voice:")) {
+        const named = /you are (.+?)(?: ·|,| one voice)/.exec(String(params.developerInstructions));
+        voiceThreads.set(threadId, named ? named[1].trim() : "Voice");
       }
       return write({ id, result: { thread: { id: threadId, turns: [] } } });
     }
@@ -562,9 +735,20 @@ function handle(message) {
     case "turn/start":
       if (researchThreads.has(params.threadId)) return startResearchTurn(message);
       if (stepThreads.has(params.threadId)) return startStepTurn(message);
+      if (voiceThreads.has(params.threadId)) return startVoiceTurn(message);
       return startParentTurn(message);
     case "turn/interrupt": {
       write({ id, result: {} });
+      const voice = voiceTurns.get(params.turnId);
+      if (voice && control().voiceLate && !voice.done) {
+        // Ignores the interrupt: keeps working and answers the old question later.
+        voice.late = true;
+        return;
+      }
+      if (voice) {
+        voice.done = true;
+        voice.interrupted = true;
+      }
       const step = stepTurns.get(params.turnId);
       if (step) {
         // A stuck step never ends, whatever it is told.

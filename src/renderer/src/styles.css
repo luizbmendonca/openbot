@@ -7760,3 +7760,475 @@ textarea {
   align-items: center;
   gap: 8px;
 }
+
+/* Chat em grupo: group rows, the group pane and the Add to group dialog. */
+.sidebar-topbar {
+  position: relative;
+}
+
+.sidebar-new-menu {
+  position: absolute;
+  top: 36px;
+  right: 12px;
+}
+
+.group-mark svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+
+.bot-context-menu .group-mark.bot-context-icon {
+  width: 16px;
+  height: 16px;
+  background: transparent;
+}
+
+.group-row-state {
+  color: var(--openbot-dim);
+  font-size: 11px;
+}
+
+.group-pane {
+  overflow: hidden;
+}
+
+.group-pane .conversation-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.group-pane .conversation-title h1 {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.group-rename {
+  display: flex;
+  gap: 6px;
+}
+
+.group-state {
+  color: var(--openbot-muted);
+  font-size: 12px;
+}
+
+.group-header-button,
+.group-add button,
+.group-participant button,
+.group-review-close,
+.group-start,
+.group-rename button {
+  border: 0.5px solid var(--openbot-line-strong);
+  border-radius: 7px;
+  background: var(--openbot-hover);
+  padding: 3px 9px;
+  color: var(--openbot-white);
+  font-size: 12px;
+}
+
+.group-header-danger {
+  color: #ff8a80;
+}
+
+.group-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 18px;
+  overflow-y: auto;
+  padding: 18px 28px 32px;
+}
+
+/* Participants and preview: their sections join the body's column; folded after the first round. */
+.group-setup {
+  display: contents;
+}
+
+.group-setup[hidden] {
+  display: none;
+}
+
+.group-setup-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.group-setup-bar .group-start {
+  margin-top: 0;
+}
+
+.group-setup-toggle {
+  border: 0.5px solid var(--openbot-line-strong);
+  border-radius: 7px;
+  background: transparent;
+  padding: 3px 9px;
+  color: var(--openbot-muted);
+  font-size: 12px;
+}
+
+.group-section h2 {
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.group-empty,
+.group-muted {
+  color: var(--openbot-muted);
+  font-size: 12.5px;
+}
+
+.group-error,
+.group-preview-unavailable {
+  color: #ffb4a8;
+  font-size: 12.5px;
+}
+
+.group-participants,
+.group-preview-list,
+.group-excerpt-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  list-style: none;
+}
+
+.group-participant {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 9px;
+  padding: 6px 8px;
+}
+
+.group-participant-active {
+  background: var(--openbot-active);
+}
+
+.group-participant-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+.group-participant-copy small,
+.group-excerpt-entries small {
+  color: var(--openbot-dim);
+  font-size: 11px;
+}
+
+.group-add,
+.group-excerpt-controls,
+.group-preview-model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12.5px;
+}
+
+.group-add select,
+.group-excerpt-controls select,
+.group-preview-model select,
+.group-rename input,
+.group-dialog-title {
+  border: 0.5px solid var(--openbot-line-strong);
+  border-radius: 7px;
+  background: var(--openbot-sidebar);
+  padding: 3px 6px;
+  color: var(--openbot-white);
+  font-size: 12.5px;
+}
+
+.group-excerpt-entries li,
+.group-preview-row {
+  border: 0.5px solid var(--openbot-line);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+
+.group-preview-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.group-preview-provider {
+  color: var(--openbot-muted);
+}
+
+.group-preview-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 10px;
+  margin-top: 6px;
+}
+
+.group-preview-facts dt {
+  color: var(--openbot-dim);
+}
+
+.group-start {
+  margin-top: 12px;
+}
+
+.group-start:disabled {
+  opacity: 0.5;
+}
+
+.group-dialog {
+  align-items: stretch;
+  gap: 12px;
+  text-align: left;
+}
+
+.group-dialog-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 0;
+  padding: 0;
+}
+
+.group-dialog-fieldset legend {
+  margin-bottom: 4px;
+  color: var(--openbot-muted);
+  font-size: 12px;
+}
+
+.group-dialog-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.group-dialog-option small {
+  display: block;
+  color: var(--openbot-muted);
+  font-size: 11.5px;
+}
+
+/* A group shown in the conversation's place: the conversation stays mounted, hidden and inert. */
+.conversation-panel[hidden] {
+  display: none;
+}
+
+.group-conversation .group-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.group-speaker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  color: var(--openbot-dim);
+  font-size: 12px;
+}
+
+.group-speaker-name {
+  color: var(--openbot-text, inherit);
+  font-weight: 600;
+}
+
+.group-speaker-quote,
+.group-speaker-tools {
+  font-style: italic;
+}
+
+.group-speaker-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.group-speaker-actions button,
+.group-speaking button,
+.group-send {
+  border: 1px solid var(--openbot-border, currentColor);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  padding: 2px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.group-speaking {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--openbot-dim);
+  font-size: 12px;
+}
+
+.group-usage {
+  font-size: 11px;
+}
+
+/* A voice's proposal: what exactly will happen, and the person's Confirm or Refuse. */
+.group-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.group-action-card {
+  border: 1px solid var(--openbot-border, currentColor);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  max-width: 640px;
+}
+
+.group-action-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.group-action-who,
+.group-action-state,
+.group-action-expiry,
+.group-action-blocked,
+.group-action-detail {
+  color: var(--openbot-dim);
+  font-size: 11.5px;
+}
+
+.group-action-state {
+  margin-left: auto;
+}
+
+.group-action-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 3px 10px;
+  margin: 0 0 6px;
+}
+
+.group-action-facts dt {
+  color: var(--openbot-muted);
+}
+
+.group-action-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The whole email or the whole arguments, scrolled inside the card: what is shown is what runs. */
+.group-action-body,
+.group-action-args {
+  max-height: 220px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+}
+
+.group-action-body {
+  margin: 0;
+  font: inherit;
+}
+
+.group-action-args {
+  margin: 0;
+  font-size: 11px;
+}
+
+.group-action-footer {
+  color: var(--openbot-muted);
+  font-size: 11px;
+}
+
+.group-action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.group-action-buttons button {
+  border: 1px solid var(--openbot-border, currentColor);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  padding: 3px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.group-action-buttons button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.group-action-confirm {
+  font-weight: 600;
+}
+
+.group-action-blocked,
+.group-action-detail {
+  margin: 6px 0 0;
+}
+
+.group-composer {
+  display: flex;
+  flex: 0 0 auto;
+  align-self: stretch;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 0 16px 14px;
+  padding: 7px 8px 7px 14px;
+}
+
+.group-composer > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The person's message in a group takes the same width as in an agent's conversation. */
+.group-messages .message-entry-user .message-shell {
+  width: 100%;
+}
+
+.group-excerpt-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.group-excerpt-controls {
+  column-gap: 14px;
+}
+
+.group-excerpt-plain {
+  margin: 0;
+}
+
+.group-preview-excerpt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.group-preview-excerpt-entry small {
+  display: block;
+  color: var(--openbot-dim);
+  font-size: 11px;
+}

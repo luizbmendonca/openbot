@@ -9,6 +9,7 @@ import { SMTPServer } from "smtp-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { EmailSend, VaultKind } from "../shared/email";
 import {
+  envelopeRecipients,
   GmailSmtp,
   type SentMailbox,
   type SentMatch,
@@ -21,6 +22,7 @@ import {
   type ConversationReplyPort,
   conversationSendKey,
   GMAIL_INDEX_GRACE_MS,
+  groupSendKey,
   matchingReceipt,
   normalizeGmailAddress,
   PublicationService,
@@ -1076,7 +1078,7 @@ describe("PublicationStore versions", () => {
     await writeFile(statePath, legacy, "utf8");
 
     const { service, store } = await setup();
-    expect(PUBLICATION_STATE_VERSION).toBe(2);
+    expect(PUBLICATION_STATE_VERSION).toBe(3);
     // Loading alone leaves the file as the older build wrote it.
     expect(await disk()).toBe(legacy);
     expect(store.state.version).toBe(PUBLICATION_STATE_VERSION);
@@ -1115,7 +1117,7 @@ describe("PublicationStore versions", () => {
     await writeFile(statePath, JSON.stringify(good), "utf8");
     await expect(new PublicationStore(directory).load()).rejects.toThrow(/refusing to overwrite/);
 
-    await writeFile(statePath, JSON.stringify({ version: 3, connector: null, sends: [] }), "utf8");
+    await writeFile(statePath, JSON.stringify({ version: 4, connector: null, sends: [] }), "utf8");
     await expect(new PublicationStore(directory).load()).rejects.toThrow(/refusing to overwrite/);
   });
 });
@@ -1197,5 +1199,156 @@ describe("PublicationService with a real SMTP server", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe("PublicationService group sends", () => {
+  const input = {
+    groupId: "g1",
+    groupTitle: "Pilot",
+    actionId: "a1",
+    proposedBy: "Bia",
+    recipients: ["ana@example.com", "rui@example.com"],
+    subject: "Pilot plan",
+    body: "The plan, as discussed.",
+  };
+
+  it("sends a confirmed group email once, to its recipients, with its subject", async () => {
+    const { service, smtp, mailbox, later } = await setup();
+    await expect(service.createGroupSend(input)).rejects.toThrow("Connect a Gmail account");
+    expect(smtp.sends).toHaveLength(0);
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    const send = await service.createGroupSend(input);
+    const again = await service.createGroupSend(input);
+    expect(again.id).toBe(send.id);
+    expect(smtp.sends).toHaveLength(1);
+    expect(smtp.persistedBeforeDispatch).toEqual([true]);
+    const [sent] = smtp.sends;
+    expect(sent?.to).toBe("ana@example.com, rui@example.com");
+    expect(sent?.subject).toBe("Pilot plan");
+    expect(sent?.text).toContain("The plan, as discussed.");
+    expect(sent?.text).toContain('the group "Pilot": proposed by Bia, confirmed by you');
+    expect(envelopeRecipients(sent?.to ?? "")).toEqual(["ana@example.com", "rui@example.com"]);
+    expect(service.sendByKey(groupSendKey("g1", "a1"))).toMatchObject({
+      state: "sent",
+      kind: "group",
+      to: "ana@example.com, rui@example.com",
+    });
+    // An uncertain group send is reconciled like any other: found in Gmail by its Message-ID.
+    smtp.outcomes.push("uncertain");
+    const uncertain = await service.createGroupSend({ ...input, actionId: "a2" });
+    expect(uncertain.state).toBe("uncertain");
+    later();
+    mailbox.matches = [
+      match("77", uncertain.rfcMessageId as string, {
+        to: ["ana@example.com", "rui@example.com"],
+      }),
+    ];
+    expect((await service.reconcile(uncertain.id)).state).toBe("sent");
+    expect(smtp.sends).toHaveLength(2);
+  });
+
+  it("retried under another account, reviews the group's recipients and the new account apart", async () => {
+    const { service, smtp } = await setup();
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    smtp.outcomes = ["not-sent"];
+    const failed = await service.createGroupSend(input);
+    expect(failed).toMatchObject({ state: "failed", account: ACCOUNT });
+    await service.disconnect();
+    await service.connect({ account: OTHER, appPassword: SECRET });
+    const waiting = await service.retry(failed.id);
+    // Where it goes is the group's recipients, never the account; the account is shown apart.
+    expect(waiting).toMatchObject({
+      state: "waiting",
+      waitingFor: "confirmation",
+      proposedTo: "ana@example.com, rui@example.com",
+      proposedFrom: OTHER,
+    });
+    expect(waiting.detail).toContain(`from ${OTHER} to ana@example.com, rui@example.com`);
+    expect(waiting.detail).not.toContain(`send to ${OTHER}`);
+    expect(smtp.sends).toHaveLength(1);
+    const sha = waiting.textSha256 as string;
+    // A review of the account as the destination sends nothing.
+    await expect(service.confirm(failed.id, sha, OTHER)).rejects.toThrow("Review it again");
+    // The account changed again after the review: nothing is sent either.
+    await service.disconnect();
+    await service.connect({ account: "third@gmail.com", appPassword: SECRET });
+    expect(service.send(failed.id)).toMatchObject({
+      proposedTo: "ana@example.com, rui@example.com",
+      proposedFrom: "third@gmail.com",
+    });
+    await service.disconnect();
+    await service.connect({ account: OTHER, appPassword: SECRET });
+    expect(service.send(failed.id)?.proposedFrom).toBe(OTHER);
+    const sent = await service.confirm(failed.id, sha, "ana@example.com, rui@example.com");
+    expect(sent).toMatchObject({
+      state: "sent",
+      account: OTHER,
+      to: "ana@example.com, rui@example.com",
+      proposedTo: null,
+      proposedFrom: null,
+    });
+    expect(smtp.sends.map((item) => [item.account, item.to])).toEqual([
+      [ACCOUNT, "ana@example.com, rui@example.com"],
+      [OTHER, "ana@example.com, rui@example.com"],
+    ]);
+  });
+
+  it("refuses a confirmation when another account than the one proposed is connected", async () => {
+    const { service, smtp, store } = await setup();
+    await service.connect({ account: ACCOUNT, appPassword: SECRET });
+    smtp.outcomes = ["not-sent"];
+    const failed = await service.createGroupSend(input);
+    await service.disconnect();
+    await service.connect({ account: OTHER, appPassword: SECRET });
+    const waiting = await service.retry(failed.id);
+    // Stale proposal: another account got connected without the proposal following it.
+    await store.update((state) => {
+      const send = state.sends.find((item) => item.id === failed.id);
+      if (send) send.proposedFrom = "third@gmail.com";
+    });
+    await expect(
+      service.confirm(failed.id, waiting.textSha256 as string, "ana@example.com, rui@example.com"),
+    ).rejects.toThrow(`Gmail is now connected as ${OTHER}, not third@gmail.com`);
+    expect(smtp.sends).toHaveLength(1);
+  });
+
+  it("reads a group confirmation stored before proposedFrom, even one addressed to the account", async () => {
+    const first = await setup();
+    await first.service.connect({ account: ACCOUNT, appPassword: SECRET });
+    first.smtp.outcomes = ["not-sent", "not-sent"];
+    // One to other people, one the group addressed to the sending account itself.
+    const others = await first.service.createGroupSend(input);
+    const self = await first.service.createGroupSend({
+      ...input,
+      actionId: "a-self",
+      recipients: [OTHER],
+    });
+    await first.service.disconnect();
+    await first.service.connect({ account: OTHER, appPassword: SECRET });
+    await first.service.retry(others.id);
+    await first.service.retry(self.id);
+    // As stored before proposedFrom existed: proposedTo named the account.
+    const legacy = JSON.parse(await disk());
+    for (const send of legacy.sends) {
+      expect(send.proposedFrom).toBe(OTHER);
+      send.proposedTo = OTHER;
+      delete send.proposedFrom;
+    }
+    await writeFile(statePath, JSON.stringify(legacy), "utf8");
+    const second = await setup();
+    expect(second.service.send(others.id)).toMatchObject({
+      proposedTo: "ana@example.com, rui@example.com",
+      proposedFrom: OTHER,
+    });
+    expect(second.service.send(self.id)).toMatchObject({ proposedTo: OTHER, proposedFrom: OTHER });
+  });
+
+  it("matches a receipt only when every recipient is on it", () => {
+    const id = "<x@gmail.com>";
+    const both = match("1", id, { to: ["a@example.com", "b@example.com"] });
+    expect(matchingReceipt([both], id, ACCOUNT, "a@example.com, b@example.com")).toBe(both);
+    const one = match("2", id, { to: ["a@example.com"] });
+    expect(matchingReceipt([one], id, ACCOUNT, "a@example.com, b@example.com")).toBeNull();
   });
 });

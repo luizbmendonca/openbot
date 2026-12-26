@@ -29,7 +29,20 @@ export type EmailSendSource =
     }
   | { kind: "conversation"; botId: string; botName: string }
   /** The result of one run of a workflow, approved by activating the version the run is on. */
-  | { kind: "workflow"; workflowId: string; workflowName: string; runId: string };
+  | { kind: "workflow"; workflowId: string; workflowName: string; runId: string }
+  /**
+   * An email a group voice proposed and the person confirmed on its card: to the recipients the
+   * card showed, with the subject and body it showed.
+   */
+  | {
+      kind: "group";
+      groupId: string;
+      groupTitle: string;
+      actionId: string;
+      proposedBy: string;
+      subject: string;
+      recipients: string[];
+    };
 
 /** What Gmail accepted: shown to the person as the send's receipt. */
 export interface EmailReceipt {
@@ -44,8 +57,8 @@ export interface EmailReceipt {
 export interface EmailSend {
   id: string;
   /**
-   * routine.<routineId>.<occurrenceId>, conversation.<botId>.<messageId> or
-   * workflow.<workflowId>.<runId>.
+   * routine.<routineId>.<occurrenceId>, conversation.<botId>.<messageId>,
+   * workflow.<workflowId>.<runId> or group.<groupId>.<actionId>.
    */
   key: string;
   kind: EmailSendSource["kind"];
@@ -61,14 +74,23 @@ export interface EmailSend {
   /** The reply, frozen before the first dispatch. */
   text: string | null;
   textSha256: string | null;
-  /** The Gmail account the send is bound to; the destination is always the same address. */
+  /**
+   * The Gmail account the send is bound to; the destination is the same address, except for a
+   * group send, which goes to the recipients the person confirmed (comma-separated in `to`).
+   */
   account: string | null;
   to: string | null;
   /**
-   * While waiting for a confirmation: the connected account the send would go from and to once
-   * the person confirms. Null otherwise.
+   * While waiting for a confirmation: where the send would go once the person confirms. That is
+   * the connected account, except for a group send: its confirmed recipients (comma-separated,
+   * as in `to`). Null otherwise.
    */
   proposedTo: string | null;
+  /**
+   * While waiting for a confirmation: the connected account the send would go from. Null
+   * otherwise. Stored sends without it: null (proposedTo was the account).
+   */
+  proposedFrom?: string | null;
   /** Fixed once bound to an account, so Gmail can be searched for it. */
   rfcMessageId: string | null;
   state: EmailSendState;
@@ -123,7 +145,8 @@ export interface EmailDesktopApi {
   sendConversation: (input: ConversationSendInput) => Promise<EmailSend>;
   /**
    * Binds a waiting send to the connected account after the person reviewed its text and its
-   * destination `to` (the proposedTo shown); refused if that is no longer the proposed account.
+   * destination `to` (the proposedTo shown); refused if that is no longer where it goes, or if
+   * another account than the one proposed is connected now.
    */
   confirm: (sendId: string, sha256: string, to: string) => Promise<EmailSend>;
   retry: (sendId: string) => Promise<EmailSend>;
@@ -139,6 +162,8 @@ export function emailSourceLabel(source: EmailSendSource): string {
       return `Routine ${source.routineName}`;
     case "workflow":
       return `Workflow ${source.workflowName}`;
+    case "group":
+      return `Group ${source.groupTitle}`;
     default:
       return `Conversation with ${source.botName}`;
   }

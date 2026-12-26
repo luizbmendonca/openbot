@@ -565,6 +565,13 @@ describe("AcpAgentClient", () => {
     ).rejects.toThrow("Unknown Gemini thread");
   });
 
+  it("refuses to run a group voice: an ACP runtime can't be limited to reading", async () => {
+    const h = await harness();
+    await expect(startThread(h, { toolProfile: "group-voice", ephemeral: true })).rejects.toThrow(
+      "read-only",
+    );
+  });
+
   it("runs a workflow step without ask_user and closes its session after one turn", async () => {
     const h = await harness();
     let tools: string[] = [];
