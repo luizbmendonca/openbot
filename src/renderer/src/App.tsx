@@ -657,13 +657,18 @@ export function App() {
     }
   }
 
-  /** The thread list's "+": opens an empty thread on the default model, in the thread list. */
-  async function createThread() {
+  /**
+   * The thread list's "+": opens an empty thread on the default model, in the thread list. With
+   * `agentId` it follows that agent from its first message.
+   */
+  async function createThread(agentId?: string) {
     if (creatingThread()) return;
     setCreatingThread(true);
     setThreadCreateError(null);
     try {
-      const stored = await window.openbot.agent.createThread();
+      const stored = await (agentId
+        ? window.openbot.agent.createThread({ agentId })
+        : window.openbot.agent.createThread());
       const thread = createMutable(toBotProfile(stored));
       setBotList((current) => [thread, ...current.filter((item) => item.id !== thread.id)]);
       setLiveMessages((current) => ({ ...current, [thread.id]: [] }));
@@ -786,6 +791,17 @@ export function App() {
     } catch (error) {
       appendUiError(botId, error, "Settings failed");
       throw error;
+    }
+  }
+
+  /** The picker shows the stored choice, so a refused change leaves it as it was. */
+  async function setThreadAgent(threadId: string, agentId: string | null) {
+    try {
+      const stored = await window.openbot.agent.setThreadAgent({ botId: threadId, agentId });
+      // Deleted meanwhile: the answer must not bring the thread back to the list.
+      if (botList().some((bot) => bot.id === threadId)) applyStoredBot(stored);
+    } catch (error) {
+      appendUiError(threadId, ipcErrorMessage(error), "Agent change failed");
     }
   }
 
@@ -1270,6 +1286,8 @@ export function App() {
               onCreateBot={() =>
                 sidebarMode() === "threads" ? void createThread() : setAgentPickerOpen(true)
               }
+              agents={agents()}
+              onCreateThreadWithAgent={(agentId) => void createThread(agentId)}
               createError={sidebarMode() === "threads" ? threadCreateError() : null}
               onEditBot={editBot}
               onDeleteBot={deleteBot}
@@ -1323,6 +1341,7 @@ export function App() {
             onCreateAgent={() => void createAgent()}
             onSelectAgent={selectBot}
             onUpdateBot={updateBot}
+            onSetThreadAgent={(threadId, agentId) => void setThreadAgent(threadId, agentId)}
             researchBoard={researchBoard()}
             researchConversations={researchConversations}
             onResearchBoardChange={setResearchBoard}
@@ -1567,8 +1586,10 @@ function toBotProfile(stored: BotSummary): BotProfile {
     time: stored.updatedAt ? formatTime(stored.updatedAt) : "now",
     preview: cleanPreview(stored.preview),
     updatedAt: stored.updatedAt,
-    // Always set, so a stored change (a rename clears titlePending) reaches the kept profile.
+    // Always set, so a stored change (a rename clears titlePending, removing a thread's agent
+    // clears agentId) reaches the kept profile.
     kind: stored.kind,
+    agentId: stored.kind === "thread" ? (stored.agentId ?? null) : null,
     titlePending: stored.titlePending === true,
   };
 }
