@@ -24,6 +24,7 @@ import type { BotProfile } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
 import { BastionMark } from "./BastionMark";
 import { markdownPlainText } from "./MessageMarkdown";
+import { choosableAgents, ThreadAgentList, threadAgentOf } from "./ThreadAgentPicker";
 
 /** Which list the sidebar shows: the agents, or the standalone threads. */
 export type SidebarMode = "agents" | "threads";
@@ -61,6 +62,10 @@ interface SidebarProps {
   onCreateGroup?: () => void;
   /** "Add to group…" on an agent row. */
   onAddToGroup?: (botId: string) => void;
+  /** Every agent: the ones a thread can follow, and the avatars of the ones threads follow. */
+  agents?: BotProfile[];
+  /** "New thread with an agent…" in the threads list's "+". */
+  onCreateThreadWithAgent?: (agentId: string) => void;
   /** Shown in the threads list when the groups file could not be read. */
   groupsNotice?: string | null;
 }
@@ -340,9 +345,13 @@ export function Sidebar(props: SidebarProps) {
   const [usageLoading, setUsageLoading] = createSignal(false);
   const [accountError, setAccountError] = createSignal<string | null>(null);
   const [newMenuOpen, setNewMenuOpen] = createSignal(false);
+  /** The "+" menu shows the agents to start a thread with. */
+  const [newWithAgent, setNewWithAgent] = createSignal(false);
+  let newButton: HTMLButtonElement | undefined;
   let firstMenuItem: HTMLButtonElement | undefined;
   let botList: HTMLElement | undefined;
   const threads = () => props.mode === "threads";
+  const threadAgents = createMemo(() => choosableAgents(props.agents ?? []));
   // Each list starts unfiltered: a search typed for agents never hides threads.
   createEffect(
     on(
@@ -616,11 +625,14 @@ export function Sidebar(props: SidebarProps) {
           <SidebarToggleIcon />
         </button>
         <button
+          ref={(element) => (newButton = element)}
           type="button"
           class="sidebar-icon-button sidebar-new-button no-drag"
           onClick={() => {
-            if (threads() && props.onCreateGroup) setNewMenuOpen((open) => !open);
-            else props.onCreateBot();
+            if (threads() && props.onCreateGroup) {
+              setNewWithAgent(false);
+              setNewMenuOpen((open) => !open);
+            } else props.onCreateBot();
           }}
           onPointerDown={(event) => {
             if (threads() && props.onCreateGroup) event.stopPropagation();
@@ -636,7 +648,23 @@ export function Sidebar(props: SidebarProps) {
         >
           <PlusIcon />
         </button>
-        <Show when={newMenuOpen()}>
+        <Show when={newMenuOpen() && newWithAgent()}>
+          <div class="sidebar-new-agents" onPointerDown={(event) => event.stopPropagation()}>
+            <ThreadAgentList
+              agents={threadAgents()}
+              label="New thread with an agent"
+              onChoose={(agentId) => {
+                setNewMenuOpen(false);
+                if (agentId) props.onCreateThreadWithAgent?.(agentId);
+              }}
+              onClose={() => {
+                setNewMenuOpen(false);
+                newButton?.focus();
+              }}
+            />
+          </div>
+        </Show>
+        <Show when={newMenuOpen() && !newWithAgent()}>
           <div
             class="bot-context-menu sidebar-new-menu no-drag"
             role="menu"
@@ -653,6 +681,17 @@ export function Sidebar(props: SidebarProps) {
             >
               <span>New thread</span>
             </button>
+            <Show when={props.onCreateThreadWithAgent}>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={threadAgents().length === 0}
+                title={threadAgents().length === 0 ? "Create an agent first" : undefined}
+                onClick={() => setNewWithAgent(true)}
+              >
+                <span>New thread with an agent…</span>
+              </button>
+            </Show>
             <button
               type="button"
               role="menuitem"
@@ -755,7 +794,12 @@ export function Sidebar(props: SidebarProps) {
                   >
                     <span class="bot-row-avatar">
                       <Show when={threads()} fallback={<AgentAvatar bot={bot} />}>
-                        <ThreadMark />
+                        <Show
+                          when={threadAgentOf(bot, props.agents ?? [])}
+                          fallback={<ThreadMark />}
+                        >
+                          {(agent) => <AgentAvatar bot={agent()} />}
+                        </Show>
                       </Show>
                       <Show when={props.agentStates[bot.id]}>
                         {(state) => <SidebarAgentIndicator state={state()} />}
@@ -770,6 +814,9 @@ export function Sidebar(props: SidebarProps) {
                     </span>
                     <Show when={props.agentStates[bot.id]}>
                       {(state) => <span class="sr-only">{sidebarAgentStateLabel(state())}</span>}
+                    </Show>
+                    <Show when={threadAgentOf(bot, props.agents ?? [])}>
+                      {(agent) => <span class="sr-only">Follows {agent().name}</span>}
                     </Show>
                   </button>
                 )}

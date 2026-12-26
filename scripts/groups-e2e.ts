@@ -525,7 +525,7 @@ async function createAgent(page: Page, name: string, role: string): Promise<BotV
   await creation.getByRole("button", { name: /^Onboarding model/ }).click();
   await page
     .getByRole("dialog", { name: "Choose agent model" })
-    .getByRole("option", { name: /^Luna/ })
+    .getByRole("option", { name: /Luna/ })
     .click();
   await creation.getByLabel("New agent name").fill(name);
   await creation.getByLabel("What it's for").fill(role);

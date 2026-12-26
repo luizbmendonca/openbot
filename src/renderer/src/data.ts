@@ -1,4 +1,5 @@
 import {
+  AGENT_CHANGED_ITEM_TYPE,
   type AgentExchangeSummary,
   type AgentModelId,
   type AgentReasoningEffort,
@@ -19,7 +20,7 @@ export const AVATAR_SHAPES: BotAvatarShape[] = [...BOT_AVATAR_SHAPES];
 
 export const AVATAR_COLORS: BotAvatarColor[] = [...BOT_AVATAR_COLORS];
 
-/** `notice` is a discreet centered line, such as "Instructions updated". */
+/** `notice` is a discreet centered line, such as "Instructions updated" or "Now following Lia". */
 export type MessageKind = "text" | "thinking" | "exchange" | "notice";
 
 export interface BotMessage {
@@ -69,6 +70,8 @@ export interface BotProfile {
   preview: string;
   /** "thread": a standalone thread (Threads), never offered as an agent. Absent: an agent. */
   kind?: "thread";
+  /** The agent a thread follows; `null` or absent for a standalone thread and for an agent. */
+  agentId?: string | null;
   /** A thread still titled "New thread": its first message names it. */
   titlePending?: boolean;
   /** ISO time of the last activity, for ordering threads (most recent first). */
@@ -118,7 +121,8 @@ export function toBotMessage(message: ConversationMessage): BotMessage {
     itemType: message.itemType,
     kind: message.exchange
       ? "exchange"
-      : message.itemType === INSTRUCTIONS_UPDATED_ITEM_TYPE
+      : message.itemType === INSTRUCTIONS_UPDATED_ITEM_TYPE ||
+          message.itemType === AGENT_CHANGED_ITEM_TYPE
         ? "notice"
         : "text",
     senderBotId: exchangeSenderId,

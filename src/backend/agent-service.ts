@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdir, rm } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
@@ -43,11 +43,15 @@ import type {
   UpdateBotInput,
 } from "../shared/ipc";
 import {
+  AGENT_CHANGED_ITEM_TYPE,
+  type CreateThreadInput,
   INSTRUCTIONS_UPDATED_ITEM_TYPE,
   isAgentModel,
   isCodexModelId,
   isReasoningEffort,
   isThread,
+  type SetThreadAgentInput,
+  type ThreadAgentChange,
 } from "../shared/ipc";
 import {
   AGENT_PROVIDER_IDS,
@@ -563,7 +567,29 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #requestTimeoutMs: number;
   readonly #snapshots = new Map<string, ConversationSnapshot>();
   readonly #threadToBot = new Map<string, string>();
-  readonly #loadedThreads = new Set<string>();
+  /** Sessions open in their runtime, with the instructions each was last started or resumed with. */
+  readonly #loadedThreads = new Map<string, string>();
+  /**
+   * Codex sessions open in a client. `opened`: the instructions the session was started or first
+   * resumed with there, which Codex puts back when it compacts (a later resume does not change
+   * them). `turn`: those its latest turn was sent with.
+   */
+  readonly #codexSessions = new Map<
+    string,
+    { client: AgentClient; opened: string; turn: string | null }
+  >();
+  /**
+   * Per Claude session: the digest of the instructions its latest message carried. The session
+   * holds them once that turn completes; after one that failed or stopped they are sent again.
+   */
+  readonly #sentClaudeInstructions = new Map<string, string>();
+  /** Instructions being put back into a session compacted during a turn. */
+  readonly #instructionRestores = new Map<string, Promise<void>>();
+  /**
+   * Per thread: the agent its latest turn started with (null: none), as the choice may change
+   * before the turn ends. `turnId` is null until the provider names the turn.
+   */
+  readonly #turnAgents = new Map<string, { turnId: string | null; agentName: string | null }>();
   /** Sessions a switch back to their provider restored; one that cannot resume is replaced. */
   readonly #restoredThreads = new Set<string>();
   readonly #pendingPrompts = new Map<RequestId, PendingPrompt>();
@@ -916,11 +942,41 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return bot;
   }
 
-  /** Opens an empty standalone thread with the model a new agent would get. */
-  async createThread(): Promise<BotSummary> {
-    const bot = await this.#applyDefaultModel(await this.#store.createThread());
+  /** Opens an empty thread, standalone or with an agent, with the model a new agent would get. */
+  async createThread(input: CreateThreadInput = {}): Promise<BotSummary> {
+    const bot = await this.#applyDefaultModel(await this.#store.createThread(input));
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
     return bot;
+  }
+
+  /**
+   * Changes the agent a thread follows, from its next turn: a running turn ends as it started.
+   * The thread's session, model, folder, title and queue stay. A conversation shows a note.
+   */
+  async setThreadAgent(input: SetThreadAgentInput): Promise<BotSummary> {
+    const { botId, agentId } = input;
+    const thread = this.#requireExistingBot(botId);
+    const messages = this.#mailbox.conversationMessages(botId);
+    const logged = this.#conversationLog.entries(botId);
+    let change: { at: string } | undefined;
+    if (thread.threadId || messages.length > 0 || logged.length > 0) {
+      const said = [...messages, ...logged, ...(this.#snapshots.get(botId)?.messages ?? [])];
+      change = { at: await conversationBreakTime(said.map((message) => message.createdAt)) };
+    }
+    const bot = await this.#store.setThreadAgent(botId, agentId, change);
+    this.#emit({ type: "bots-changed", bots: this.#store.list() });
+    this.#refreshOpenConversations([botId]);
+    return bot;
+  }
+
+  /** Shows new notes right away in the conversations already on screen. */
+  #refreshOpenConversations(botIds: string[]): void {
+    for (const botId of botIds) {
+      const snapshot = this.#snapshots.get(botId);
+      if (!snapshot) continue;
+      this.#syncMailboxMessages(snapshot);
+      this.#emitConversation(snapshot);
+    }
   }
 
   /** Every agent: all conversations except standalone threads. */
@@ -1118,11 +1174,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
     this.#refreshFallbackOffers();
-    const snapshot = this.#snapshots.get(bot.id);
-    if (snapshot && input.description !== undefined) {
-      // Shows the "Instructions updated" line of a prompt edit right away.
-      this.#syncMailboxMessages(snapshot);
-      this.#emitConversation(snapshot);
+    if (input.description !== undefined) {
+      // Shows the "Instructions updated" line of a prompt edit right away, also in the threads
+      // that follow this agent.
+      const followers = this.#store.list().filter((thread) => thread.agentId === bot.id);
+      this.#refreshOpenConversations([bot.id, ...followers.map((thread) => thread.id)]);
     }
     return bot;
   }
@@ -1430,10 +1486,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async #forgetOwner(bot: BotSummary): Promise<void> {
     const botId = bot.id;
     await this.#mailbox.deleteBotData(botId);
-    await this.#store.deleteBot(botId);
+    const followers = await this.#store.deleteBot(botId);
     await this.#conversationLog.deleteBot(botId);
     this.#snapshots.delete(botId);
     this.#lastConversationSignatures.delete(botId);
+    this.#turnAgents.delete(botId);
     this.#drainingBots.delete(botId);
     this.#scheduledDrains.delete(botId);
     if (bot.threadId) {
@@ -1452,6 +1509,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     for (const threadId of threads) {
       this.#threadToBot.delete(threadId);
       this.#loadedThreads.delete(threadId);
+      this.#codexSessions.delete(threadId);
+      this.#sentClaudeInstructions.delete(threadId);
       this.#restoredThreads.delete(threadId);
       await this.#forgetProviderThread(threadId);
     }
@@ -1464,6 +1523,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (turnError.botId === botId) this.#turnErrors.delete(turnId);
     }
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
+    // The threads that followed a deleted agent say that they continue without it.
+    this.#refreshOpenConversations(followers);
   }
 
   /** Removes what providers keep about a deleted agent's thread (Gemini's turn ledger). */
@@ -1707,9 +1768,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#syncMailboxMessages(current);
         return structuredClone(current);
       }
-      const read = snapshotFromThread(botId, response.thread, (deliveryId) =>
-        this.#mailbox.getDelivery(deliveryId),
-      );
+      const read = this.#readSnapshot(botId, response.thread);
       const fromThread = isLazyProvider(providerForBot(bot))
         ? keepStoppedReplies(read, live)
         : read;
@@ -1732,6 +1791,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#syncMailboxMessages(snapshot);
       return structuredClone(snapshot);
     }
+  }
+
+  #readSnapshot(botId: string, thread: ThreadResponse["thread"]): ConversationSnapshot {
+    return snapshotFromThread(
+      botId,
+      thread,
+      (deliveryId) => this.#mailbox.getDelivery(deliveryId),
+      this.#store.find(botId)?.agentChanges?.map((change) => change.at),
+    );
   }
 
   prepareAttachments(paths: string[]): Promise<DraftAttachment[]> {
@@ -2270,7 +2338,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       // A child works like its executor: same thread setup, without the research route rules.
       childThreadParams: (executor) => ({
         ...this.#threadParams(executor),
-        developerInstructions: developerInstructions(executor, this.#store.sharedRoot),
+        developerInstructions: this.#baseInstructions(executor),
       }),
       browser: this.#browser,
       connections: this.#connections,
@@ -2379,8 +2447,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return { ...base, tools: [...base.tools, OPENBOT_RESEARCH_TOOL] };
   }
 
+  /**
+   * The agent a thread follows. Used only for its instructions and its name in transcripts: the
+   * session, queue, preview, folder, tools and sender are always the thread's own.
+   */
+  #agentOf(bot: BotSummary): BotSummary | undefined {
+    return isThread(bot) && bot.agentId ? this.#store.find(bot.agentId) : undefined;
+  }
+
+  #baseInstructions(bot: BotSummary): string {
+    return developerInstructions(bot, this.#store.sharedRoot, this.#agentOf(bot));
+  }
+
   #developerInstructions(bot: BotSummary): string {
-    const base = developerInstructions(bot, this.#store.sharedRoot);
+    const base = this.#baseInstructions(bot);
     return this.#research ? `${base}\n${RESEARCH_ROUTE_INSTRUCTIONS}` : base;
   }
 
@@ -2855,14 +2935,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async #ensureThread(bot: BotSummary, client: AgentClient): Promise<string> {
     if (bot.threadId) {
       this.#threadToBot.set(bot.threadId, bot.id);
-      if (!this.#loadedThreads.has(bot.threadId)) {
+      const instructions = this.#developerInstructions(bot);
+      // Compared, not only invalidated: an edited, renamed or changed agent reaches every thread
+      // that follows it, also when it changed while the session was being resumed.
+      if (this.#loadedThreads.get(bot.threadId) !== instructions) {
         const restored = this.#restoredThreads.has(bot.threadId);
         try {
           await this.#resumeThread(bot, client);
         } catch (error) {
-          if (!restored || !isMissingSession(error)) throw error;
-          // The session a switch back restored is gone: a new one starts, and as it has seen
-          // nothing, the whole transcript goes with its first message.
+          const replaceable = restored || this.#store.isUnusedSession(bot.threadId);
+          if (!replaceable || !isMissingSession(error)) throw error;
+          // The session a switch back restored is gone, or this one never had a turn and so was
+          // never saved: a new one starts, and as it has seen nothing, the whole transcript goes
+          // with its first message.
           this.#restoredThreads.delete(bot.threadId);
           this.#threadToBot.delete(bot.threadId);
           // clearThreadId marks the provider's session fresh, also across a restart.
@@ -2871,11 +2956,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         this.#restoredThreads.delete(bot.threadId);
       }
+      if (client.provider === "codex") {
+        await this.#instructionRestores.get(bot.threadId);
+        await this.#injectChangedInstructions(bot, client, bot.threadId, instructions);
+        const session = this.#codexSessions.get(bot.threadId);
+        if (session) session.turn = instructions;
+      }
       return bot.threadId;
     }
 
+    const params = this.#threadParams(bot);
     const response = await client.request<ThreadResponse>("thread/start", {
-      ...this.#threadParams(bot),
+      ...params,
       ephemeral: false,
       serviceName: "openbot",
       dynamicTools: [
@@ -2885,11 +2977,104 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ],
     });
     const threadId = response.thread.id;
-    await this.#store.setThreadId(bot.id, threadId);
+    await this.#store.setThreadId(bot.id, threadId, true);
+    const instructions = params.developerInstructions;
+    if (client.provider === "codex") {
+      this.#codexSessions.set(threadId, { client, opened: instructions, turn: instructions });
+    }
+    if (client.provider === "codex" || client.provider === "claude") {
+      await this.#store.setSessionInstructions(bot.id, instructionsDigest(instructions));
+    }
     this.#threadToBot.set(threadId, bot.id);
-    this.#loadedThreads.add(threadId);
+    this.#loadedThreads.set(threadId, params.developerInstructions);
     this.#ensureSnapshot(bot.id, threadId);
     return threadId;
+  }
+
+  /**
+   * Codex keeps the instructions a session started with in its history: a resume with other ones
+   * never reaches the model. Changed instructions go in as a developer item, once, before the next
+   * message. A session with no recorded instructions (older than the record, or compacted) gets
+   * them once too. A failure fails the delivery: it is never answered with the wrong profile.
+   */
+  async #injectChangedInstructions(
+    bot: BotSummary,
+    client: AgentClient,
+    threadId: string,
+    instructions: string,
+  ): Promise<void> {
+    const digest = instructionsDigest(instructions);
+    const current = this.#store.find(bot.id);
+    // Deleted while its session resumed: nothing is sent.
+    if (!current || current.sessionInstructions === digest) return;
+    await this.#requestWithArchivedThreadRecovery(bot, client, "thread/inject_items", {
+      threadId,
+      items: instructionItems(instructions),
+    });
+    // Its provider may have changed meanwhile: the record is only of the current session.
+    if (this.#store.find(bot.id)?.threadId === threadId) {
+      await this.#store.setSessionInstructions(bot.id, digest);
+    }
+  }
+
+  /**
+   * Claude Code records the system prompt on a session's first request and reuses it on every
+   * resume until it compacts, when it takes the current one. Changed instructions go with the next
+   * message, once, as its documentation asks. Null when the session already holds them.
+   */
+  #changedClaudeInstructions(
+    botId: string,
+    client: AgentClient,
+    threadId: string,
+  ): { text: string; digest: string } | null {
+    if (client.provider !== "claude") return null;
+    const instructions = this.#loadedThreads.get(threadId);
+    if (!instructions) return null;
+    const digest = instructionsDigest(instructions);
+    if (this.#store.find(botId)?.sessionInstructions === digest) return null;
+    return {
+      text: `<bastion_instructions>\n${REPLACED_INSTRUCTIONS_HEADER}\n${instructions}\n</bastion_instructions>\n\n`,
+      digest,
+    };
+  }
+
+  /**
+   * Codex compacted a session: it dropped the injected instructions and put back the ones the
+   * session was opened with. Between turns, the next turn sends them again. During a turn, that
+   * turn's own go back in right away, as it goes on answering; if that fails the turn goes on, the
+   * error is reported and the next turn sends them.
+   */
+  #restoreCompactedInstructions(botId: string, threadId: string, duringTurn: boolean): void {
+    const save = (digest: string | null) =>
+      this.#store
+        .setSessionInstructions(botId, digest)
+        .catch((error) => this.#emitError("agent_state_save_failed", error, botId));
+    const session = this.#codexSessions.get(threadId);
+    const instructions = duringTurn ? session?.turn : null;
+    if (!session || !instructions || this.#clients.get("codex") !== session.client) {
+      void save(null);
+      return;
+    }
+    if (instructions === session.opened) {
+      void save(instructionsDigest(instructions));
+      return;
+    }
+    void save(null);
+    const restore = session.client
+      .request("thread/inject_items", { threadId, items: instructionItems(instructions) })
+      .then(async () => {
+        // A later compaction dropped these again, or the session is no longer the current one.
+        if (this.#instructionRestores.get(threadId) !== restore) return;
+        if (this.#store.find(botId)?.threadId !== threadId) return;
+        await save(instructionsDigest(instructions));
+      })
+      .catch((error) => this.#emitError("instructions_restore_failed", error, botId))
+      .finally(() => {
+        if (this.#instructionRestores.get(threadId) === restore) {
+          this.#instructionRestores.delete(threadId);
+        }
+      });
+    this.#instructionRestores.set(threadId, restore);
   }
 
   async #resumeThread(bot: BotSummary, client: AgentClient): Promise<void> {
@@ -2910,8 +3095,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (client.provider !== "codex" || !isArchivedThreadError(error)) throw error;
       await client.request("thread/unarchive", { threadId: bot.threadId });
       await client.request("thread/resume", params);
+      this.#codexSessions.delete(bot.threadId);
     }
-    this.#loadedThreads.add(bot.threadId);
+    if (client.provider === "codex" && this.#codexSessions.get(bot.threadId)?.client !== client) {
+      this.#codexSessions.set(bot.threadId, {
+        client,
+        opened: params.developerInstructions,
+        turn: null,
+      });
+    }
+    this.#loadedThreads.set(bot.threadId, params.developerInstructions);
   }
 
   async #requestWithArchivedThreadRecovery<T>(
@@ -3227,10 +3420,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#emitQueue(delivery.recipientBotId);
       // The recipient may not exist yet: getOrCreate creates it.
       if (!stillStarting(false)) return;
-      const bot = await this.#store.getOrCreate(delivery.recipientBotId);
-      await this.ensureProvider(providerForBot(bot), { implicit: true });
+      const recipient = await this.#store.getOrCreate(delivery.recipientBotId);
+      await this.ensureProvider(providerForBot(recipient), { implicit: true });
       if (!stillStarting()) return;
+      // Read again: its prompt, agent or model may have changed while the provider connected.
+      const bot = this.#store.find(recipient.id) ?? recipient;
       const client = this.#requireReadyClient(providerForBot(bot));
+      if (isThread(bot)) {
+        this.#mailbox.noteTurnStart(delivery.id);
+        this.#turnAgents.set(bot.id, {
+          turnId: null,
+          agentName: this.#agentOf(bot)?.name ?? null,
+        });
+      }
       const threadId = await this.#ensureThread(bot, client);
       if (!stillStarting()) return;
       const snapshot = this.#ensureSnapshot(bot.id, threadId);
@@ -3306,6 +3508,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const transcriptBot = this.#store.find(bot.id) ?? bot;
       const transcript = this.#transcriptFor(transcriptBot, waitingIds);
       if (transcript.text) text = `${transcript.text}${text}`;
+      const changedInstructions = this.#changedClaudeInstructions(bot.id, client, threadId);
+      if (changedInstructions) {
+        text = `${changedInstructions.text}${text}`;
+        this.#sentClaudeInstructions.set(threadId, changedInstructions.digest);
+        // Until the turn completes nobody knows which ones the session holds, not even a return to
+        // the earlier ones.
+        await this.#store.setSessionInstructions(bot.id, null);
+        if (!stillStarting()) return;
+      } else this.#sentClaudeInstructions.delete(threadId);
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       for (const attachment of managedAttachments) {
         input.push(
@@ -3348,6 +3559,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         },
       );
       await this.#mailbox.markRunning(delivery.id, response.turn.id);
+      await this.#store.markSessionUsed(threadId);
       await this.#store.clearFreshSession(bot.id, providerForBot(bot));
       // The switch note says how many messages the transcript really left out, now that it went.
       const omittedChanged =
@@ -3593,9 +3805,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           if (turn?.status === "completed") {
             terminal = "completed";
             reason = "Recovered completed delivery after restart.";
-            const snapshot = snapshotFromThread(bot.id, response.thread, (deliveryId) =>
-              this.#mailbox.getDelivery(deliveryId),
-            );
+            const snapshot = this.#readSnapshot(bot.id, response.thread);
             reply = finalAssistantReply(snapshot.messages, turn.id) ?? null;
             recovered = { bot, snapshot };
           } else if (turn?.status === "failed") {
@@ -3764,9 +3974,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       seenUntil: bot.providerSeenUntil?.[provider],
       includeOwn: bot.providerFreshSessions?.includes(provider) === true,
       excludedIds,
-      agentName: bot.name,
+      agentName: (at) => this.#speakerAt(bot, at),
       nameOf: (botId) => this.#store.find(botId)?.name,
     });
+  }
+
+  /** Who spoke for a conversation at a time: the agent a thread followed then, or its own name. */
+  #speakerAt(bot: BotSummary, at: string): string {
+    const next = bot.agentChanges?.find((change) => Date.parse(change.at) > Date.parse(at));
+    return (next ? next.from?.name : this.#agentOf(bot)?.name) ?? bot.name;
   }
 
   /**
@@ -3803,6 +4019,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       providerForBot(bot),
       this.#conversationLog.entries(bot.id),
       (botId) => this.#store.find(botId)?.name,
+      (turnId) => {
+        const turnAgent = bot.agentChanges?.length ? this.#turnAgents.get(bot.id) : undefined;
+        return turnAgent?.turnId === turnId ? (turnAgent.agentName ?? bot.name) : undefined;
+      },
     );
     this.#conversationLog.upsert(bot.id, inputs, new Date().toISOString());
   }
@@ -3823,6 +4043,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       else snapshot.messages.push(note);
     }
     this.#syncInstructionUpdates(snapshot);
+    this.#syncAgentChanges(snapshot);
     // What the session read back does not hold, such as what another provider answered, comes
     // from the log. A reply the session holds under other ids (the same turn) is not repeated.
     const entries = this.#conversationLog.entries(snapshot.botId);
@@ -3879,6 +4100,28 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         itemType: INSTRUCTIONS_UPDATED_ITEM_TYPE,
         text: "Instructions updated",
         createdAt: time,
+        status: "completed",
+      });
+    }
+  }
+
+  /** One discreet line per change of a thread's agent, at its time. */
+  #syncAgentChanges(snapshot: ConversationSnapshot): void {
+    const changes = this.#store.find(snapshot.botId)?.agentChanges ?? [];
+    const lines = new Map(changes.map((change) => [`agent-change-${change.at}`, change]));
+    snapshot.messages = snapshot.messages.filter(
+      (message) => message.itemType !== AGENT_CHANGED_ITEM_TYPE || lines.has(message.id),
+    );
+    const present = new Set(snapshot.messages.map((message) => message.id));
+    for (const [id, change] of lines) {
+      if (present.has(id)) continue;
+      snapshot.messages.push({
+        id,
+        author: "system",
+        source: "system",
+        itemType: AGENT_CHANGED_ITEM_TYPE,
+        text: agentChangeText(change),
+        createdAt: change.at,
         status: "completed",
       });
     }
@@ -3945,6 +4188,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         const snapshot = this.#ensureSnapshot(botId, threadId);
         snapshot.activeTurnId = turnId;
+        void this.#store
+          .markSessionUsed(threadId)
+          .catch((error) => this.#emitError("agent_state_save_failed", error, botId));
+        const turnAgent = this.#turnAgents.get(botId);
+        if (turnAgent) turnAgent.turnId ??= turnId;
         const association = this.#associateStartedTurn(botId, threadId, turnId);
         this.#turnAssociations.set(turnId, association);
         void association.finally(() => {
@@ -3967,6 +4215,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         if (item.type === "contextCompaction") {
           if (notification.method === "item/completed") {
             this.#markContextCompacted(threadId);
+            // Bastion's own compaction runs between turns, in a turn of its own.
+            const duringTurn =
+              this.#contextBudgets.get(threadId)?.compactionTurnId !== turnId &&
+              Boolean(this.#snapshots.get(botId)?.activeTurnId);
+            this.#restoreCompactedInstructions(botId, threadId, duringTurn);
           }
           return;
         }
@@ -4023,6 +4276,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           });
         }
         this.#rememberFinishedTurn(turnId);
+        const sentInstructions = this.#sentClaudeInstructions.get(threadId);
+        this.#sentClaudeInstructions.delete(threadId);
+        if (
+          sentInstructions &&
+          status === "completed" &&
+          this.#store.find(botId)?.threadId === threadId
+        ) {
+          void this.#store
+            .setSessionInstructions(botId, sentInstructions)
+            .catch((error) => this.#emitError("agent_state_save_failed", error, botId));
+        }
         if (this.#contextBudgets.get(threadId)?.compactionTurnId === turnId) {
           this.#turnErrors.delete(turnId);
           this.#finishContextCompaction(botId, threadId, status);
@@ -4041,7 +4305,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         return;
       }
       case "thread/archived": {
-        if (threadId) this.#loadedThreads.delete(threadId);
+        if (threadId) {
+          this.#loadedThreads.delete(threadId);
+          this.#codexSessions.delete(threadId);
+        }
         return;
       }
       case "mcpServer/startupStatus/updated": {
@@ -4286,7 +4553,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       // A thread no current agent owns cannot be attributed; forgetting it only costs a resume.
       return !bot || providerForBot(bot) === provider;
     };
-    for (const threadId of [...this.#loadedThreads]) {
+    for (const threadId of [...this.#loadedThreads.keys()]) {
       if (ownsThread(threadId)) this.#loadedThreads.delete(threadId);
     }
     for (const threadId of [...this.#contextBudgets.keys()]) {
@@ -4663,22 +4930,44 @@ const OPENBOT_THREAD_DYNAMIC_TOOLS = {
   tools: [OPENBOT_DYNAMIC_TOOLS.tools[0]],
 } as const;
 
-function developerInstructions(bot: BotSummary, sharedRoot: string): string {
-  if (isThread(bot)) return threadInstructions(bot, sharedRoot);
-  const profile = JSON.stringify(
-    {
-      name: bot.name,
-      title: bot.role.trim() || "General assistant",
-      description: bot.description.trim() || "No additional description configured.",
-    },
-    null,
-    2,
-  );
+/** What a Codex session is told before instructions that replace the ones in its history. */
+const REPLACED_INSTRUCTIONS_HEADER =
+  "These instructions replace all earlier Bastion instructions in this conversation:";
+
+function instructionItems(instructions: string) {
+  const text = `${REPLACED_INSTRUCTIONS_HEADER}\n${instructions}`;
+  return [{ type: "message", role: "developer", content: [{ type: "input_text", text }] }];
+}
+
+function instructionsDigest(instructions: string): string {
+  return createHash("sha256").update(instructions).digest("hex");
+}
+
+function agentChangeText(change: ThreadAgentChange): string {
+  if (change.deleted) {
+    return `${change.from?.name ?? "The agent"} was deleted. This thread continues without an agent.`;
+  }
+  if (!change.to) return `Stopped following ${change.from?.name ?? "the agent"}`;
+  return change.from
+    ? `Switched from ${change.from.name} to ${change.to.name}`
+    : `Now following ${change.to.name}`;
+}
+
+function agentProfile(bot: BotSummary): string[] {
+  const profile = {
+    name: bot.name,
+    title: bot.role.trim() || "General assistant",
+    description: bot.description.trim() || "No additional description configured.",
+  };
+  return ["<agent_profile>", JSON.stringify(profile, null, 2), "</agent_profile>"];
+}
+
+/** `agent` is the one a thread follows; an agent's own instructions take none. */
+function developerInstructions(bot: BotSummary, sharedRoot: string, agent?: BotSummary): string {
+  if (isThread(bot)) return threadInstructions(bot, sharedRoot, agent);
   return [
     `You are a persistent local ${APP_NAME} teammate with this user-configured profile:`,
-    "<agent_profile>",
-    profile,
-    "</agent_profile>",
+    ...agentProfile(bot),
     `The profile title and description are your standing remit. Use them to understand your responsibilities, prioritize work, choose relevant expertise, and decide when to delegate to another ${APP_NAME} teammate. Keep following this profile across turns unless the user explicitly gives a more specific instruction for the current task.`,
     `Your own working directory is ${bot.workspacePath}.`,
     `The shared directory available to every ${APP_NAME} agent is ${sharedRoot}.`,
@@ -4694,13 +4983,30 @@ function developerInstructions(bot: BotSummary, sharedRoot: string): string {
 
 /**
  * A standalone thread's instructions: Bastion's base without an agent's identity (no profile,
- * name, role or teammates), plus the thread's own Context prompt when it has one.
+ * name, role or teammates), plus the thread's own Context prompt when it has one. With an agent,
+ * its profile takes the place of that prompt; the working folder stays the thread's.
  */
-function threadInstructions(bot: BotSummary, sharedRoot: string): string {
-  const prompt = bot.description.trim();
+function threadInstructions(bot: BotSummary, sharedRoot: string, agent?: BotSummary): string {
+  const prompt = agent ? "" : bot.description.trim();
   return [
-    `You are ${APP_NAME}, a local assistant in a standalone conversation with the person.`,
+    ...(agent
+      ? [
+          `You are ${agent.name}, a local ${APP_NAME} agent, talking with the person in a separate thread, apart from your main conversation. This is your user-configured profile:`,
+          ...agentProfile(agent),
+          "The profile title and description are your standing remit. Keep following this profile across turns unless the user explicitly gives a more specific instruction for the current task.",
+        ]
+      : [`You are ${APP_NAME}, a local assistant in a standalone conversation with the person.`]),
+    ...(bot.agentChanges?.length
+      ? [
+          "These instructions replace any earlier profile or prompt in this conversation; earlier replies may have followed another one.",
+        ]
+      : []),
     `Your own working directory is ${bot.workspacePath}.`,
+    ...(agent
+      ? [
+          `${agent.name}'s own folder is ${agent.workspacePath}. Read it if you need to; do not write in it.`,
+        ]
+      : []),
     `The shared directory available to every ${APP_NAME} conversation is ${sharedRoot}.`,
     "You have full local computer, filesystem, command, and network access as requested by the user.",
     `For every browser task, use ${OPENBOT_BROWSER_NAMESPACE} directly. It is ${APP_NAME}'s private embedded browser and is available through its dynamic tools. Never use browser:control-in-app-browser, browser-use, Chrome, or another browser plugin inside ${APP_NAME}; those tools target a different host and can report a false unavailable state. Use the installed Computer Use plugin only for macOS GUI tasks outside the browser.`,

@@ -21,7 +21,10 @@ const EXCLUDED_IDS_MAX = 200;
 export interface ConversationLogEntry {
   id: string;
   author: "user" | "assistant" | "agent";
-  /** Who sent an `agent` message: the other agent's name when it was captured. */
+  /**
+   * Who sent an `agent` message: the other agent's name when it was captured. For an `assistant`
+   * message of a thread that changed agents: who answered that turn.
+   */
   authorName?: string;
   senderBotId?: string;
   turnId?: string;

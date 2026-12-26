@@ -77,8 +77,14 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_AUTO_COMPLETE;
   delete process.env.OPENBOT_FAKE_COMPACTION_HANGS;
   delete process.env.OPENBOT_FAKE_TURN_STATUS;
+  delete process.env.OPENBOT_FAKE_INJECT_ERROR;
+  delete process.env.OPENBOT_FAKE_INJECT_DELAY;
+  delete process.env.OPENBOT_FAKE_TURN_OFFSET;
   delete process.env.OPENBOT_FAKE_EXTERNAL_TURN_MS;
   delete process.env.OPENBOT_FAKE_CONTEXT_USAGE;
+  delete process.env.OPENBOT_FAKE_INJECT_ERROR_AT;
+  delete process.env.OPENBOT_FAKE_REFUSED_TURNS;
+  delete process.env.OPENBOT_FAKE_LOST_ROLLOUTS;
   delete process.env.OPENBOT_FAKE_COMPACTION_ERROR;
   delete process.env.OPENBOT_FAKE_ARCHIVED_THREAD;
   delete process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY;
@@ -1401,6 +1407,605 @@ describe.sequential("AgentService standalone threads", () => {
   });
 });
 
+describe.sequential("AgentService a thread's agent", () => {
+  async function open(existing = stores()) {
+    const agents = new AgentService(existing.store, existing.mailbox, fakeBrowser());
+    service = agents;
+    await agents.initialize();
+    return { agents, ...existing };
+  }
+
+  /** Bastion again on the same profile; its Codex never repeats a turn id, as the real one. */
+  async function reopen(agents: AgentService) {
+    await agents.stop();
+    process.env.OPENBOT_FAKE_TURN_OFFSET = "100";
+    return open(stores());
+  }
+
+  /** Lia and Rui, set up, on a Codex that answers every turn. */
+  async function withAgents() {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+    const opened = await open();
+    await opened.store.getOrCreate("lia", "Lia", "Supplier analyst");
+    await opened.store.updateBot({ botId: "lia", description: "Lia answers in bullets." });
+    await opened.store.getOrCreate("rui", "Rui", "Lawyer");
+    await opened.store.updateBot({ botId: "rui", description: "Rui cites clauses." });
+    return opened;
+  }
+
+  async function ask(agents: AgentService, botId: string, text: string): Promise<void> {
+    const receipt = await agents.sendMessage({ botId, text });
+    await waitFor(
+      () =>
+        agents.listQueue(botId).deliveries.find((item) => item.id === receipt.deliveries[0]?.id)
+          ?.status === "completed",
+    );
+  }
+
+  interface Sent {
+    method: string;
+    threadId?: string;
+    text: string;
+  }
+
+  /** What reached Codex, in order: instructions put into a session, and turns. */
+  async function sent(): Promise<Sent[]> {
+    return (await protocolMessages()).flatMap((message) => {
+      const params = message.params as Record<string, unknown>;
+      const base = { method: String(message.method), threadId: params?.threadId as string };
+      if (message.method === "thread/inject_items") {
+        const [item] = params.items as Array<{ role: string; content: Array<{ text: string }> }>;
+        expect(item).toMatchObject({ type: "message", role: "developer" });
+        return [{ ...base, text: item?.content[0]?.text ?? "" }];
+      }
+      if (message.method === "turn/start") return [{ ...base, text: turnText(params) }];
+      return [];
+    });
+  }
+  const injected = async () =>
+    (await sent()).filter((message) => message.method === "thread/inject_items");
+
+  async function notes(agents: AgentService, botId: string): Promise<string[]> {
+    return (await agents.readConversation(botId)).messages
+      .filter((message) => message.itemType === "agentChanged")
+      .map((message) => message.text);
+  }
+
+  it("answers with the agent's profile and leaves the agent's own conversation untouched", async () => {
+    const { agents, store } = await withAgents();
+    await ask(agents, "lia", "Hello Lia");
+    // Her preview is saved just after the delivery completes.
+    await waitFor(() => store.find("lia")?.preview === "DONE");
+    const said = async () =>
+      (await agents.readConversation("lia")).messages.map(({ id, author, text }) => ({
+        id,
+        author,
+        text,
+      }));
+    const before = {
+      bot: store.find("lia"),
+      queue: agents.listQueue("lia"),
+      messages: await said(),
+    };
+    const thread = await agents.createThread({ agentId: "lia" });
+    await store.updateBot({ botId: thread.id, description: "The thread's own prompt" });
+    await ask(agents, thread.id, "Compare the prices");
+
+    const start = (await protocolMessages()).findLast((item) => item.method === "thread/start")
+      ?.params as Record<string, unknown>;
+    expect(start.cwd).toBe(thread.workspacePath);
+    expect(start.runtimeWorkspaceRoots).toEqual([thread.workspacePath, store.sharedRoot]);
+    const instructions = String(start.developerInstructions);
+    expect(instructions).toContain("You are Lia,");
+    expect(instructions).toContain('"title": "Supplier analyst"');
+    expect(instructions).toContain("Lia answers in bullets.");
+    expect(instructions).toContain(`Your own working directory is ${thread.workspacePath}.`);
+    expect(instructions).toContain(
+      `Lia's own folder is ${store.find("lia")?.workspacePath}. Read it if you need to; do not write in it.`,
+    );
+    expect(instructions).not.toContain("send_message");
+    expect(instructions).not.toContain("The thread's own prompt");
+    expect(instructions).not.toContain("standalone conversation");
+    const tools = (start.dynamicTools as Array<{ name: string; tools: Array<{ name: string }> }>)
+      .find((tool) => tool.name === "openbot")
+      ?.tools.map((tool) => tool.name);
+    expect(tools).toEqual(["list_agents"]);
+    // The session just started with these instructions: nothing is injected.
+    expect(await injected()).toEqual([]);
+
+    expect(store.find("lia")).toEqual(before.bot);
+    expect(agents.listQueue("lia")).toEqual(before.queue);
+    expect(await said()).toEqual(before.messages);
+    await waitFor(() => store.find(thread.id)?.preview === "DONE");
+    expect(store.find(thread.id)?.name).toBe("Compare the prices");
+  });
+
+  it("still refuses send_message from a thread with an agent", async () => {
+    process.env.OPENBOT_FAKE_AGENT_TOOL = "1";
+    const { agents, store } = await open();
+    await Promise.all(
+      ["lia", "sales-outbound", "inbox-manager"].map((id) => store.getOrCreate(id)),
+    );
+    const thread = await agents.createThread({ agentId: "lia" });
+    await agents.sendMessage({ botId: thread.id, text: "Coordinate the team" });
+    const answer = async () =>
+      (await protocolMessages()).find((item) => item.id === "agent-tool-1" && !item.method);
+    await waitFor(async () => Boolean(await answer()));
+    expect(JSON.stringify(await answer())).toContain("A thread cannot message agents.");
+    expect(agents.listQueue("sales-outbound").deliveries).toEqual([]);
+  });
+
+  it("puts each change into the same Codex session once, also after a restart", async () => {
+    const { agents, store } = await withAgents();
+    const thread = await agents.createThread();
+    await agents.updateBot({ botId: thread.id, description: "My own prompt" });
+    await ask(agents, thread.id, "One");
+    const session = store.find(thread.id)?.threadId;
+
+    const changes: Array<[() => Promise<unknown>, string]> = [
+      [
+        () => agents.setThreadAgent({ botId: thread.id, agentId: "lia" }),
+        "Lia answers in bullets.",
+      ],
+      [() => agents.setThreadAgent({ botId: thread.id, agentId: "rui" }), "Rui cites clauses."],
+      [() => agents.updateBot({ botId: "rui", description: "Rui is brief." }), "Rui is brief."],
+      [() => agents.updateBot({ botId: "rui", name: "Rui Reis" }), "You are Rui Reis,"],
+      [() => agents.setThreadAgent({ botId: thread.id, agentId: null }), "My own prompt"],
+    ];
+    for (const [index, [change, expected]] of changes.entries()) {
+      await change();
+      await ask(agents, thread.id, `After ${index}`);
+      await ask(agents, thread.id, `Again ${index}`);
+      const all = await injected();
+      expect(all).toHaveLength(index + 1);
+      expect(all.at(-1)?.threadId).toBe(session);
+      expect(all.at(-1)?.text).toMatch(/^These instructions replace all earlier Bastion/);
+      expect(all.at(-1)?.text).toContain(expected);
+      expect(all.at(-1)?.text).toContain("replace any earlier profile or prompt");
+    }
+    const last = (await injected()).at(-1)?.text ?? "";
+    expect(last).not.toContain("<agent_profile>");
+    const order = (await sent()).map((message) => message.text);
+    expect(order[1]).toContain("Lia answers in bullets.");
+    expect(order[2]).toBe("After 0");
+    expect(store.find(thread.id)).toMatchObject({ threadId: session, model: thread.model });
+
+    const again = await reopen(agents);
+    await ask(again.agents, thread.id, "After the restart");
+    expect(await injected()).toHaveLength(changes.length);
+    expect(again.store.find(thread.id)?.threadId).toBe(session);
+  });
+
+  it("reaches every thread that follows an edited agent, and the agent itself", async () => {
+    const { agents, store } = await withAgents();
+    const threads = [
+      await agents.createThread({ agentId: "lia" }),
+      await agents.createThread({ agentId: "lia" }),
+    ];
+    const ids = [...threads.map((thread) => thread.id), "lia"];
+    for (const id of ids) await ask(agents, id, "Hi");
+    await agents.updateBot({ botId: "lia", description: "Lia answers in one line." });
+    for (const id of ids) {
+      const lines = (await agents.readConversation(id)).messages.filter(
+        (message) => message.itemType === "instructionsUpdated",
+      );
+      expect(lines).toHaveLength(1);
+      await ask(agents, id, "Hi again");
+    }
+    const all = await injected();
+    expect(all.map((message) => message.threadId)).toEqual(
+      ids.map((id) => store.find(id)?.threadId),
+    );
+    expect(all.every((message) => message.text.includes("Lia answers in one line."))).toBe(true);
+  });
+
+  it("sends the instructions once to a session older than their record", async () => {
+    const { agents, store } = await withAgents();
+    await ask(agents, "lia", "Hi");
+    // As a session saved by the previous version.
+    await store.setSessionInstructions("lia", null);
+    const again = await reopen(agents);
+    await ask(again.agents, "lia", "After the update");
+    await ask(again.agents, "lia", "And again");
+    expect(await injected()).toHaveLength(1);
+  });
+
+  it("sends the instructions again after the context was compacted", async () => {
+    process.env.OPENBOT_FAKE_CONTEXT_USAGE = "82000";
+    const { agents } = await withAgents();
+    const thread = await agents.createThread({ agentId: "lia" });
+    await ask(agents, thread.id, "Large task");
+    await ask(agents, thread.id, "After compaction");
+    expect((await sent()).map((message) => message.method)).toEqual([
+      "turn/start",
+      "thread/inject_items",
+      "turn/start",
+    ]);
+    expect((await injected())[0]?.text).toContain("Lia answers in bullets.");
+  });
+
+  describe("when Codex compacts during a turn", () => {
+    /** A thread whose session started without an agent and now holds Lia's instructions. */
+    async function followingLia() {
+      const opened = await withAgents();
+      const thread = await opened.agents.createThread();
+      await ask(opened.agents, thread.id, "One");
+      await opened.agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+      return { ...opened, thread };
+    }
+
+    it("puts that turn's instructions back at once, and never twice", async () => {
+      // The answer comes after the turn ended: the next one waits for it.
+      process.env.OPENBOT_FAKE_INJECT_DELAY = "80";
+      const { agents, thread } = await followingLia();
+      await ask(agents, thread.id, "Compact while you work");
+      await waitFor(async () => (await injected()).length === 2);
+      await ask(agents, thread.id, "Next");
+      const all = (await sent()).slice(1);
+      expect(all.map((message) => message.method)).toEqual([
+        "thread/inject_items",
+        "turn/start",
+        "thread/inject_items",
+        "turn/start",
+      ]);
+      expect(all[2]).toEqual(all[0]);
+      expect(all[2]?.text).toContain("Lia answers in bullets.");
+    });
+
+    it("puts back the instructions the turn had, not a choice made meanwhile", async () => {
+      const { agents, thread } = await followingLia();
+      agents.on("event", (event) => {
+        if (event.type !== "turn-started") return;
+        void agents.setThreadAgent({ botId: thread.id, agentId: "rui" });
+        void agents.updateBot({ botId: thread.id, reasoningEffort: "high" });
+      });
+      await ask(agents, thread.id, "Compact while you work");
+      await ask(agents, thread.id, "Next");
+      const texts = (await injected()).map((message) => message.text);
+      expect(texts).toHaveLength(3);
+      expect(texts[1]).toBe(texts[0]);
+      expect(texts[2]).toContain("Rui cites clauses.");
+    });
+
+    it("sends nothing when the session was opened with those instructions", async () => {
+      const { agents } = await withAgents();
+      const thread = await agents.createThread({ agentId: "lia" });
+      await ask(agents, thread.id, "Compact while you work");
+      await ask(agents, thread.id, "Next");
+      expect(await injected()).toEqual([]);
+    });
+
+    it("reports a refusal and sends them with the next turn", async () => {
+      process.env.OPENBOT_FAKE_INJECT_ERROR = "inject refused";
+      process.env.OPENBOT_FAKE_INJECT_ERROR_AT = "2";
+      const { agents, store, thread } = await followingLia();
+      const errors: AgentEvent[] = [];
+      agents.on("event", (event) => {
+        if (event.type === "error") errors.push(event);
+      });
+      await ask(agents, thread.id, "Compact while you work");
+      await waitFor(() => errors.length > 0);
+      expect(JSON.stringify(errors)).toContain("inject refused");
+      expect(store.find(thread.id)).not.toHaveProperty("sessionInstructions");
+      await ask(agents, thread.id, "Next");
+      expect((await sent()).slice(-2)).toEqual([
+        expect.objectContaining({
+          method: "thread/inject_items",
+          text: expect.stringContaining("Lia answers in bullets."),
+        }),
+        expect.objectContaining({ method: "turn/start", text: "Next" }),
+      ]);
+    });
+  });
+
+  it.each([false, true])(
+    "replaces a session that never had a turn when Codex has no rollout of it (restart: %s)",
+    async (restart) => {
+      process.env.OPENBOT_FAKE_LOST_ROLLOUTS = "1";
+      process.env.OPENBOT_FAKE_REFUSED_TURNS = "1";
+      let { agents, store } = await withAgents();
+      const thread = await agents.createThread({ agentId: "lia" });
+      await agents.sendMessage({ botId: thread.id, text: "One" });
+      await waitFor(() => agents.listQueue(thread.id).deliveries[0]?.status === "failed");
+      const unused = store.find(thread.id)?.threadId as string;
+      expect(store.isUnusedSession(unused)).toBe(true);
+      if (restart) {
+        delete process.env.OPENBOT_FAKE_REFUSED_TURNS;
+        ({ agents, store } = await reopen(agents));
+      }
+      await agents.setThreadAgent({ botId: thread.id, agentId: "rui" });
+      await ask(agents, thread.id, "Two");
+      const starts = (await protocolMessages()).filter((item) => item.method === "thread/start");
+      expect(starts).toHaveLength(2);
+      expect(JSON.stringify(starts[1]?.params)).toContain("Rui cites clauses.");
+      expect(store.isUnusedSession(unused)).toBe(false);
+      expect(store.isUnusedSession(store.find(thread.id)?.threadId as string)).toBe(false);
+    },
+  );
+
+  it("keeps a session that had turns when Codex lost its rollout", async () => {
+    process.env.OPENBOT_FAKE_LOST_ROLLOUTS = "1";
+    const { agents, store } = await withAgents();
+    const thread = await agents.createThread({ agentId: "lia" });
+    await ask(agents, thread.id, "One");
+    const session = store.find(thread.id)?.threadId;
+    // The fake forgets its turns when it restarts.
+    const again = await reopen(agents);
+    await again.agents.sendMessage({ botId: thread.id, text: "Two" });
+    await waitFor(() => again.agents.listQueue(thread.id).deliveries[1]?.status === "failed");
+    expect(again.agents.listQueue(thread.id).deliveries[1]?.error).toContain("no rollout found");
+    expect(again.store.find(thread.id)?.threadId).toBe(session);
+  });
+
+  it("fails the delivery when Codex refuses the instructions, and sends them next time", async () => {
+    process.env.OPENBOT_FAKE_INJECT_ERROR = "inject refused";
+    const { agents } = await withAgents();
+    const thread = await agents.createThread({ agentId: "lia" });
+    await ask(agents, thread.id, "One");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "rui" });
+    await agents.sendMessage({ botId: thread.id, text: "Two" });
+    await waitFor(() => agents.listQueue(thread.id).deliveries[1]?.status === "failed");
+    expect(agents.listQueue(thread.id).deliveries[1]?.error).toContain("inject refused");
+    expect((await sent()).filter((message) => message.method === "turn/start")).toHaveLength(1);
+
+    delete process.env.OPENBOT_FAKE_INJECT_ERROR;
+    const again = await reopen(agents);
+    await ask(again.agents, thread.id, "Three");
+    const all = await sent();
+    expect(all.at(-2)?.text).toContain("Rui cites clauses.");
+    expect(all.at(-1)?.text).toBe("Three");
+  });
+
+  it("applies a choice made while a turn starts to the next queued message", async () => {
+    process.env.OPENBOT_FAKE_INJECT_DELAY = "80";
+    const { agents, store } = await withAgents();
+    const thread = await agents.createThread();
+    await ask(agents, thread.id, "One");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await agents.sendMessage({ botId: thread.id, text: "Two" });
+    await agents.sendMessage({ botId: thread.id, text: "Three" });
+    await waitFor(async () => (await injected()).length === 1);
+    await agents.setThreadAgent({ botId: thread.id, agentId: "rui" });
+    await waitFor(() =>
+      agents.listQueue(thread.id).deliveries.every((item) => item.status === "completed"),
+    );
+    const all = (await sent()).slice(1).map((message) => message.text);
+    expect(all).toHaveLength(4);
+    expect(all[0]).toContain("Lia answers in bullets.");
+    expect(all[1]).toBe("Two");
+    expect(all[2]).toContain("Rui cites clauses.");
+    expect(all[3]).toBe("Three");
+    expect(store.find(thread.id)?.agentId).toBe("rui");
+  });
+
+  it("lets a running turn end when its agent is changed and deleted", async () => {
+    const { agents, store } = await open();
+    await store.getOrCreate("lia", "Lia");
+    await store.getOrCreate("rui", "Rui");
+    const thread = await agents.createThread({ agentId: "lia" });
+    await agents.sendMessage({ botId: thread.id, text: "Long work" });
+    await agents.sendMessage({ botId: thread.id, text: "Then this" });
+    const queue = () => agents.listQueue(thread.id).deliveries;
+    await waitFor(() => queue()[0]?.status === "running");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "rui" });
+    await agents.deleteBot("rui");
+    await agents.deleteBot("lia");
+    expect(queue().map((item) => item.status)).toEqual(["running", "queued"]);
+    expect(store.find(thread.id)).not.toHaveProperty("agentId");
+    expect(await notes(agents, thread.id)).toEqual([
+      "Switched from Lia to Rui",
+      "Rui was deleted. This thread continues without an agent.",
+    ]);
+
+    await agents.interrupt(thread.id, queue()[0]?.turnId as string);
+    await waitFor(() => queue()[0]?.status === "interrupted");
+    await agents.setQueuePaused(thread.id, false);
+    await waitFor(() => queue()[1]?.status === "running");
+    expect((await injected()).map((message) => message.text)).toEqual([
+      expect.stringContaining("standalone conversation"),
+    ]);
+  });
+
+  it("notes each change of a conversation, in order, and keeps them after a restart", async () => {
+    const { agents, store } = await withAgents();
+    const thread = await agents.createThread();
+    // Before the first message there is no conversation to note it in.
+    await agents.setThreadAgent({ botId: thread.id, agentId: "rui" });
+    await agents.setThreadAgent({ botId: thread.id, agentId: null });
+    expect(await notes(agents, thread.id)).toEqual([]);
+    await ask(agents, thread.id, "One");
+
+    const events: AgentEvent[] = [];
+    agents.on("event", (event) => events.push(event));
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    const shown = events.findLast((event) => event.type === "conversation");
+    expect(shown?.type === "conversation" ? shown.snapshot.messages.at(-1) : null).toMatchObject({
+      author: "system",
+      source: "system",
+      text: "Now following Lia",
+    });
+    await ask(agents, thread.id, "Two");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "rui" });
+    await agents.setThreadAgent({ botId: thread.id, agentId: null });
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await agents.deleteBot("lia");
+    const expected = [
+      "Now following Lia",
+      "Switched from Lia to Rui",
+      "Stopped following Rui",
+      "Now following Lia",
+      "Lia was deleted. This thread continues without an agent.",
+    ];
+    expect(await notes(agents, thread.id)).toEqual(expected);
+    const texts = (await agents.readConversation(thread.id)).messages.map((item) => item.text);
+    expect(texts.indexOf("One")).toBeLessThan(texts.indexOf("Now following Lia"));
+    expect(texts.indexOf("Now following Lia")).toBeLessThan(texts.indexOf("Two"));
+    expect(texts.indexOf("Two")).toBeLessThan(texts.indexOf("Switched from Lia to Rui"));
+
+    const again = await reopen(agents);
+    expect(await notes(again.agents, thread.id)).toEqual(expected);
+    expect(store.find(thread.id)?.agentChanges).toHaveLength(expected.length);
+  });
+
+  it.each(["completed", "interrupted"])(
+    "reads a %s answer back after the note of a change made while its message waited",
+    async (outcome) => {
+      const claude = fakeClaudeRuntime();
+      const { store, mailbox } = stores();
+      const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+        providers: { claude: claude.runtime },
+      });
+      service = agents;
+      await agents.initialize();
+      await store.getOrCreate("lia", "Lia");
+      await store.getOrCreate("rui", "Rui");
+      const thread = await agents.createThread({ agentId: "lia" });
+      await agents.updateBot({ botId: thread.id, model: "claude-opus-5" });
+      const notify = (method: string, params: Record<string, unknown>) =>
+        claude.client?.emit("notification", {
+          method,
+          params: { threadId: claude.threadId, ...params },
+        });
+      const finish = async (count: number, text: string, status = "completed") => {
+        const turnId = claude.turns[count - 1];
+        notify("turn/started", { turn: { id: turnId } });
+        notify("item/completed", {
+          turnId,
+          item: { id: `reply-${count}`, type: "agentMessage", text },
+        });
+        notify("turn/completed", { turn: { id: turnId, status } });
+        await waitFor(() => agents.listQueue(thread.id).deliveries[count - 1]?.status === status);
+      };
+      await agents.sendMessage({ botId: thread.id, text: "One" });
+      await waitFor(() => claude.turns.length === 1);
+      await agents.sendMessage({ botId: thread.id, text: "Two" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await agents.setThreadAgent({ botId: thread.id, agentId: "rui" });
+      await finish(1, "Reply one");
+      await waitFor(() => claude.turns.length === 2);
+      await finish(2, "Reply two", outcome);
+      // Claude names a read turn after its message, and tells no times.
+      claude.readTurns = agents.listQueue(thread.id).deliveries.map((delivery, index) => ({
+        id: delivery.id,
+        status: index ? outcome : "completed",
+        items: [
+          {
+            id: delivery.id,
+            type: "userMessage",
+            clientId: delivery.id,
+            content: [{ type: "text", text: delivery.text }],
+          },
+          {
+            id: `reply-${index + 1}`,
+            type: "agentMessage",
+            text: `Reply ${index ? "two" : "one"}`,
+          },
+        ],
+      }));
+      const reads = claude.reads;
+      const texts = (await agents.readConversation(thread.id)).messages.map((item) => item.text);
+      expect(claude.reads).toBe(reads + 1);
+      expect(texts.indexOf("Reply two")).toBeGreaterThan(texts.indexOf("Switched from Lia to Rui"));
+      expect(texts.indexOf("Switched from Lia to Rui")).toBeGreaterThan(texts.indexOf("Two"));
+    },
+  );
+
+  it("credits each reply to the agent that gave it, across a provider switch", async () => {
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Codex answer";
+    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: { claude: claude.runtime },
+    });
+    service = agents;
+    await agents.initialize();
+    await store.getOrCreate("lia", "Lia");
+    await store.getOrCreate("rui", "Rui");
+    const thread = await agents.createThread({ agentId: "lia" });
+    await agents.updateBot({ botId: thread.id, model: "claude-opus-5" });
+
+    const answer = async (
+      text: string,
+      reply: string,
+      during?: () => Promise<unknown>,
+      status = "completed",
+    ) => {
+      const count = claude.turns.length;
+      await agents.sendMessage({ botId: thread.id, text });
+      await waitFor(() => claude.turns.length === count + 1);
+      const turnId = claude.turns.at(-1);
+      const { threadId } = claude;
+      const notify = (method: string, params: Record<string, unknown>) =>
+        claude.client?.emit("notification", { method, params: { threadId, ...params } });
+      notify("turn/started", { turn: { id: turnId } });
+      await during?.();
+      const item = { id: `${turnId}-reply`, type: "agentMessage", text: reply };
+      notify("item/completed", { turnId, item });
+      notify("turn/completed", { turn: { id: turnId, status } });
+      await waitFor(() => agents.listQueue(thread.id).deliveries.at(-1)?.status === status);
+    };
+    await answer("One", "Reply one");
+    // The choice changes while Lia still answers: that reply stays hers.
+    await answer("Two", "Reply two", () =>
+      agents.setThreadAgent({ botId: thread.id, agentId: "rui" }),
+    );
+    // A turn that failed may never have reached Claude: the next one carries the change again.
+    await answer("Lost", "", undefined, "failed");
+    // Also when the choice went back meanwhile to the agent the session had before.
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await answer("Back", "", undefined, "interrupted");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "rui" });
+    await answer("Three", "Reply three");
+    const resumes = claude.requests.filter((request) => request.method === "thread/resume");
+    expect(resumes).toHaveLength(3);
+    expect(JSON.stringify(resumes[0]?.params)).toContain("You are Rui,");
+    expect(claude.requests.some((item) => item.method === "thread/inject_items")).toBe(false);
+    // Claude Code keeps a session's first system prompt: a change goes with the next message, once.
+    await answer("Four", "Reply four");
+    const prompts = claude.requests
+      .filter((request) => request.method === "turn/start")
+      .map((request) => (request.params as { input: Array<{ text: string }> }).input[0]?.text);
+    expect(prompts[0]).toBe("One");
+    expect(prompts[1]).toBe("Two");
+    expect(prompts[2]).toMatch(/^<bastion_instructions>.*You are Rui,.*\n\nLost$/s);
+    expect(prompts[3]).toMatch(/^<bastion_instructions>.*You are Lia,.*\n\nBack$/s);
+    expect(prompts[4]).toMatch(/^<bastion_instructions>\nThese instructions replace all earlier/);
+    expect(prompts[4]).toContain("You are Rui,");
+    expect(prompts[4]).toMatch(/<\/bastion_instructions>\n\nThree$/);
+    expect(prompts[5]).toBe("Four");
+    // The conversation shows only what the person wrote.
+    const third = agents.listQueue(thread.id).deliveries.find((item) => item.text === "Three");
+    claude.readTurns = [
+      {
+        id: third?.id,
+        status: "completed",
+        items: [
+          {
+            id: third?.id,
+            type: "userMessage",
+            clientId: third?.id,
+            content: [{ type: "text", text: prompts[4] }],
+          },
+        ],
+      },
+    ];
+    const shown = (await agents.readConversation(thread.id)).messages.map((item) => item.text);
+    expect(shown).toContain("Three");
+    expect(shown.join()).not.toContain("bastion_instructions");
+
+    await agents.setThreadAgent({ botId: thread.id, agentId: null });
+    await agents.updateBot({ botId: thread.id, model: "gpt-5.6-luna" });
+    await ask(agents, thread.id, "Who said what?");
+    const text = (await sent()).at(-1)?.text ?? "";
+    expect(text).toContain("Lia (Claude): Reply one");
+    expect(text).toContain("Lia (Claude): Reply two");
+    expect(text).toContain("Rui (Claude): Reply three");
+    expect(text).not.toContain("Now following");
+    expect(text).not.toContain("Stopped following");
+  });
+});
+
 describe.sequential("AgentService routine messages", () => {
   it("queues a routine message once per key without a ready provider", async () => {
     const { store, mailbox } = stores();
@@ -2589,6 +3194,20 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     expect(store.find(thread.id)).toMatchObject({ name: "Compare os fornecedores" });
     expect(store.find(thread.id)).not.toHaveProperty("titlePending");
     expect(agent.listAgents()).toEqual([]);
+  });
+
+  it("gives a thread's temporary helper the agent the thread follows", async () => {
+    researchCall({ question: "Preço?", urls: [PAGE_A], route: "ephemeral", reason: "uma página" });
+    process.env.OPENBOT_FAKE_RESEARCH = "hold";
+    const { agent, store } = await harness();
+    await store.getOrCreate("lia", "Lia", "Supplier analyst");
+    const thread = await agent.createThread({ agentId: "lia" });
+    await agent.sendMessage({ botId: thread.id, text: `Compare ${PAGE_A}` });
+    await waitFor(async () => Boolean(await childStart()));
+    const child = await childStart();
+    expect(child?.developerInstructions).toContain("Supplier analyst");
+    expect(child?.developerInstructions).not.toContain("Route: direct — because");
+    expect(child?.cwd).toBe(thread.workspacePath);
   });
 
   it("lets a thread delegate research to an agent that accepts it", async () => {
@@ -6394,7 +7013,9 @@ if (process.argv.includes("--version")) {
 const log = process.env.OPENBOT_FAKE_CODEX_LOG;
 let buffer = "";
 let threadCounter = 0;
-let turnCounter = 0;
+let injectCounter = 0;
+let refusedTurns = Number(process.env.OPENBOT_FAKE_REFUSED_TURNS || 0);
+let turnCounter = Number(process.env.OPENBOT_FAKE_TURN_OFFSET || 0);
 let heldByPluginList = false;
 const turns = new Map();
 let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
@@ -6488,8 +7109,18 @@ process.stdin.on("data", (chunk) => {
         else if (mode !== "hang") write({ id: message.id, result: { content: [{ type: "text", text: "DOC-SYNTH-42: synthetic onboarding document for " + message.params.arguments.id }] } });
       }
       if (message.method === "thread/resume") {
-        if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
+        const hasRollout = [...turns.values()].some((turn) => turn.threadId === message.params.threadId);
+        if (process.env.OPENBOT_FAKE_LOST_ROLLOUTS && !hasRollout) write({ id: message.id, error: { code: -32600, message: "no rollout found for thread id " + message.params.threadId } });
+        else if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
         else write({ id: message.id, result: { thread: { id: message.params.threadId, turns: [] } } });
+      }
+      if (message.method === "thread/inject_items") {
+        injectCounter += 1;
+        const refused = Number(process.env.OPENBOT_FAKE_INJECT_ERROR_AT || injectCounter) === injectCounter;
+        const inject = () => process.env.OPENBOT_FAKE_INJECT_ERROR && refused
+          ? write({ id: message.id, error: { code: -32603, message: process.env.OPENBOT_FAKE_INJECT_ERROR } })
+          : write({ id: message.id, result: {} });
+        setTimeout(inject, Number(process.env.OPENBOT_FAKE_INJECT_DELAY || 0));
       }
       if (message.method === "thread/unarchive") {
         archivedThread = false;
@@ -6551,6 +7182,8 @@ process.stdin.on("data", (chunk) => {
         if (process.env.OPENBOT_FAKE_SETUP_TOOL !== "hold") {
           write({ id: "setup-list-" + turnId, method: "item/tool/call", params: { threadId, turnId, callId: "list-" + turnId, namespace: "bastion_setup", tool: "list_codex_mcp_servers", arguments: {} } });
         }
+      } else if (message.method === "turn/start" && refusedTurns-- > 0) {
+        write({ id: message.id, error: { code: -32603, message: "turn refused" } });
       } else if (message.method === "turn/start") {
         const turnId = "turn-" + (++turnCounter);
         turns.set(turnId, { id: turnId, status: "inProgress", items: [], threadId: message.params.threadId });
@@ -6573,6 +7206,11 @@ process.stdin.on("data", (chunk) => {
         if (process.env.OPENBOT_FAKE_DYNAMIC_CALL && turnCounter === 1) {
           const call = JSON.parse(process.env.OPENBOT_FAKE_DYNAMIC_CALL);
           setTimeout(() => write({ id: "agent-dynamic-1", method: "item/tool/call", params: { threadId: message.params.threadId, turnId, callId: "call-dyn-1", namespace: call.namespace, tool: call.tool, arguments: call.arguments } }), 30);
+        }
+        if (message.params.input.some((item) => item.text === "Compact while you work")) {
+          const item = { type: "contextCompaction", id: "compact-item-" + turnId };
+          write({ method: "item/started", params: { threadId: message.params.threadId, turnId, item } });
+          setTimeout(() => write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } }), 10);
         }
         if (process.env.OPENBOT_FAKE_AUTO_COMPLETE) {
           setTimeout(() => {

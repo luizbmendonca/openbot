@@ -99,6 +99,7 @@ import {
 import { createResearchReader } from "./research-browser";
 import { registerResearchHandlers } from "./research-ipc";
 import { readSetupState, writeSetupState } from "./setup-store";
+import { parseCreateThread, parseSetThreadAgent } from "./thread-input";
 import { handleTrusted } from "./trusted-ipc";
 import { isTrustedRendererUrl } from "./trusted-renderer";
 import { parseUpdateBot } from "./update-bot-input";
@@ -273,7 +274,12 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.agentDeleteBot, (botId: unknown) =>
     service.deleteBot(requireString(botId, "botId")),
   );
-  handleTrusted(IPC_CHANNELS.agentCreateThread, () => service.createThread());
+  handleTrusted(IPC_CHANNELS.agentCreateThread, (input: unknown) =>
+    service.createThread(parseCreateThread(input)),
+  );
+  handleTrusted(IPC_CHANNELS.agentSetThreadAgent, (input: unknown) =>
+    service.setThreadAgent(parseSetThreadAgent(input)),
+  );
   handleTrusted(IPC_CHANNELS.agentDeleteThread, (botId: unknown) =>
     service.deleteThread(requireString(botId, "botId")),
   );

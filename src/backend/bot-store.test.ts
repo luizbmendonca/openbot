@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -877,6 +877,147 @@ describe("BotStore", () => {
     const again = new BotStore(userData, home);
     await again.initialize();
     expect(again.find("chief")).not.toHaveProperty("titlePending");
+  });
+
+  describe("a thread's agent", () => {
+    async function setup() {
+      const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+      temporaryRoots.push(root);
+      const open = async () => {
+        const store = new BotStore(join(root, "user-data"), join(root, "home"));
+        await store.initialize();
+        return store;
+      };
+      const store = await open();
+      await store.getOrCreate("lia", "Lia");
+      await store.getOrCreate("rui", "Rui");
+      return { root, store, open, statePath: join(root, "user-data", "bots.json") };
+    }
+
+    it("starts a thread with an agent and refuses what cannot be followed", async () => {
+      const { root, store, open } = await setup();
+      const thread = await store.createThread({ agentId: "lia" });
+      expect(thread.agentId).toBe("lia");
+      expect(thread).not.toHaveProperty("agentChanges");
+      const draft = await store.createBot();
+
+      const folders = await readdir(join(root, "home", "OpenBot", "Threads"));
+      for (const agentId of ["nobody", thread.id, draft.id]) {
+        await expect(store.createThread({ agentId })).rejects.toThrow();
+        await expect(store.setThreadAgent(thread.id, agentId)).rejects.toThrow();
+      }
+      await expect(readdir(join(root, "home", "OpenBot", "Threads"))).resolves.toEqual(folders);
+      await expect(store.setThreadAgent("lia", "rui")).rejects.toThrow("Only a thread");
+      expect((await open()).find(thread.id)).toEqual(thread);
+    });
+
+    it("records a change only when asked, each later than the last", async () => {
+      const { store } = await setup();
+      const thread = await store.createThread();
+      const at = "2026-12-20T10:00:00.000Z";
+      const silent = await store.setThreadAgent(thread.id, "lia");
+      expect(silent).toMatchObject({ agentId: "lia" });
+      expect(silent).not.toHaveProperty("agentChanges");
+      const same = await store.setThreadAgent(thread.id, "lia", { at });
+      expect(same).not.toHaveProperty("agentChanges");
+
+      await store.setThreadAgent(thread.id, "rui", { at });
+      const removed = await store.setThreadAgent(thread.id, null, { at });
+      expect(removed).not.toHaveProperty("agentId");
+      const lia = { id: "lia", name: "Lia" };
+      const rui = { id: "rui", name: "Rui" };
+      expect(removed.agentChanges).toEqual([
+        { at, from: lia, to: rui },
+        { at: "2026-12-20T10:00:00.001Z", from: rui, to: null },
+      ]);
+      for (let index = 0; index < 60; index += 1) {
+        await store.setThreadAgent(thread.id, index % 2 ? "rui" : "lia", { at });
+      }
+      expect(store.find(thread.id)?.agentChanges).toHaveLength(50);
+    });
+
+    it("leaves the threads of a deleted agent loose, in the same write", async () => {
+      const { store, open } = await setup();
+      const first = await store.createThread({ agentId: "lia" });
+      const second = await store.createThread({ agentId: "lia" });
+      const other = await store.createThread({ agentId: "rui" });
+      await expect(store.deleteBot("lia")).resolves.toEqual([second.id, first.id]);
+
+      const reloaded = await open();
+      for (const id of [first.id, second.id]) {
+        expect(reloaded.find(id)).not.toHaveProperty("agentId");
+        expect(reloaded.find(id)?.agentChanges).toEqual([
+          { at: expect.any(String), from: { id: "lia", name: "Lia" }, to: null, deleted: true },
+        ]);
+      }
+      expect(reloaded.find(other.id)).toEqual(other);
+    });
+
+    it("marks a prompt edit in the threads that follow the agent and have a session", async () => {
+      const { store } = await setup();
+      const started = await store.createThread({ agentId: "lia" });
+      await store.setThreadId(started.id, "session-1");
+      const fresh = await store.createThread({ agentId: "lia" });
+      const edited = await store.updateBot({ botId: "lia", description: "Use bullets." });
+      expect(store.find(started.id)?.instructionUpdates).toEqual([edited.instructionsUpdatedAt]);
+      expect(store.find(fresh.id)?.instructionUpdates).toBeUndefined();
+
+      // Its own prompt is saved but not in use, so it adds no line.
+      const own = await store.updateBot({ botId: started.id, description: "Mine." });
+      expect(own).toMatchObject({ description: "Mine." });
+      expect(own.instructionUpdates).toHaveLength(1);
+    });
+
+    it("forgets what the session was told when the session is no longer the current one", async () => {
+      const { store } = await setup();
+      await store.setThreadId("lia", "session-1");
+      await store.setSessionInstructions("lia", "digest");
+      expect(store.find("lia")?.sessionInstructions).toBe("digest");
+      await store.updateBot({ botId: "lia", model: "gpt-5.6-terra" });
+      expect(store.find("lia")?.sessionInstructions).toBe("digest");
+      await store.updateBot({ botId: "lia", model: "claude-opus-5" });
+      expect(store.find("lia")).not.toHaveProperty("sessionInstructions");
+      await store.setSessionInstructions("lia", "digest");
+      await store.clearThreadId("lia");
+      expect(store.find("lia")).not.toHaveProperty("sessionInstructions");
+    });
+
+    it("drops orphan and malformed values when it loads", async () => {
+      const { store, open, statePath } = await setup();
+      const draft = await store.createBot();
+      const threads = [];
+      for (let index = 0; index < 5; index += 1) {
+        threads.push(await store.createThread({ agentId: "lia" }));
+      }
+      const [orphan, ofThread, ofDraft, malformed, good] = threads.map((thread) => thread.id);
+      const parsed = JSON.parse(await readFile(statePath, "utf8"));
+      const patch = (id: string | undefined, values: Record<string, unknown>) =>
+        Object.assign(
+          parsed.bots.find((bot: { id: string }) => bot.id === id),
+          values,
+        );
+      const change = { at: "2026-12-20T10:00:00.000Z", from: null, to: { id: "lia", name: "Lia" } };
+      patch(orphan, { agentId: "gone" });
+      patch(ofThread, { agentId: good });
+      patch(ofDraft, { agentId: draft.id });
+      patch(malformed, { agentId: 7, agentChanges: "x", sessionInstructions: 3 });
+      patch(good, {
+        agentChanges: [change, { ...change, at: "never" }, { at: change.at, from: null, to: null }],
+      });
+      patch("rui", { agentId: "lia", agentChanges: [change] });
+      await writeFile(statePath, JSON.stringify(parsed));
+
+      const reloaded = await open();
+      for (const id of [orphan, ofThread, ofDraft, malformed, "rui"]) {
+        expect(reloaded.find(id as string)).not.toHaveProperty("agentId");
+        expect(reloaded.find(id as string)).not.toHaveProperty("agentChanges");
+      }
+      expect(reloaded.find(malformed as string)).not.toHaveProperty("sessionInstructions");
+      expect(reloaded.find(good as string)).toMatchObject({
+        agentId: "lia",
+        agentChanges: [change],
+      });
+    });
   });
 
   it("deletes agents persistently without reseeding examples", async () => {

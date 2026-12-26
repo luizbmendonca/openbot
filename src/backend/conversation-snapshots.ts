@@ -1,12 +1,22 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { ConversationMessage, ConversationSnapshot } from "../shared/ipc";
+import {
+  AGENT_CHANGED_ITEM_TYPE,
+  type ConversationMessage,
+  type ConversationSnapshot,
+} from "../shared/ipc";
 import type { DeliveryContext } from "./mailbox-store";
 import type { ThreadItem, ThreadResponse } from "./protocol";
 
+/**
+ * The conversation a runtime read back. What a turn said is timed from the message it answers, so
+ * both stay together; when that message waited in the queue while the thread's agent changed (one
+ * of `agentChangeTimes`), from the turn's own start, so the answer stays after the change's note.
+ */
 export function snapshotFromThread(
   botId: string,
   thread: ThreadResponse["thread"],
   findDelivery: (deliveryId: string) => DeliveryContext | null,
+  agentChangeTimes: readonly string[] = [],
 ): ConversationSnapshot {
   const messages: ConversationMessage[] = [];
   for (const turn of thread.turns ?? []) {
@@ -16,12 +26,23 @@ export function snapshotFromThread(
     );
     const firstDelivery = firstUserItem?.clientId ? findDelivery(firstUserItem.clientId) : null;
     const deliveryTime = firstDelivery ? Date.parse(firstDelivery.delivery.createdAt) : Number.NaN;
-    const turnStartedAt = turn.startedAt ? turn.startedAt * 1_000 : Number.NaN;
-    const baseTime = Number.isFinite(deliveryTime)
-      ? deliveryTime
-      : Number.isFinite(turnStartedAt)
-        ? turnStartedAt
-        : Date.now();
+    // Bastion's own record of the start, else the runtime's, which only Codex tells (in seconds).
+    const recordedStart = Date.parse(firstDelivery?.startedAt ?? "");
+    const turnStartedAt = Number.isFinite(recordedStart)
+      ? recordedStart
+      : turn.startedAt
+        ? turn.startedAt * 1_000
+        : Number.NaN;
+    const waitedThroughChange = agentChangeTimes.some((at) => {
+      const time = Date.parse(at);
+      return deliveryTime < time && time <= turnStartedAt;
+    });
+    const baseTime =
+      Number.isFinite(deliveryTime) && !waitedThroughChange
+        ? deliveryTime
+        : Number.isFinite(turnStartedAt)
+          ? turnStartedAt
+          : Date.now();
     for (const [itemIndex, item] of items.entries()) {
       const createdAt = new Date(baseTime + itemIndex).toISOString();
       if (item.type === "userMessage" && typeof item.id === "string") {
@@ -130,6 +151,11 @@ export function isConversationBreakNote(message: ConversationMessage): boolean {
   return message.id.startsWith(CONVERSATION_BREAK_ID_PREFIX);
 }
 
+/** A note of a provider switch or of a thread's agent change. */
+function isSwitchNote(message: ConversationMessage): boolean {
+  return isConversationBreakNote(message) || message.itemType === AGENT_CHANGED_ITEM_TYPE;
+}
+
 export function sortConversationMessages(messages: ConversationMessage[]): void {
   messages.sort((left, right) => {
     if (left.turnId && left.turnId === right.turnId) {
@@ -142,12 +168,12 @@ export function sortConversationMessages(messages: ConversationMessage[]): void 
     if (leftTime !== rightTime) return leftTime - rightTime;
     // A switch note is later than everything said before it (see `conversationBreakTime`), so a
     // message within the same millisecond was said after the switch and follows the note.
-    return Number(isConversationBreakNote(right)) - Number(isConversationBreakNote(left));
+    return Number(isSwitchNote(right)) - Number(isSwitchNote(left));
   });
 }
 
 /**
- * The time of a provider switch's note, strictly later than every message said before the switch.
+ * The time of a provider switch's or an agent change's note, strictly later than every message said before the switch.
  * A switch within the millisecond of the latest message waits that millisecond out, so the time
  * stays true and whatever is said after the switch carries the note's time or a later one; a
  * message stamped further ahead (another clock) is passed by a millisecond instead.

@@ -12,6 +12,10 @@ All notable changes to Bastion will be documented here. The project follows
   reply, when the last one arrives. Past its deadline a round shows as incomplete; close it without
   the step, or **Run again** a routine that failed. Results lists incomplete rounds and keeps the
   last complete result. Days missed while Bastion was closed show as a gap; nothing is caught up.
+- A thread can follow an agent: choose one in the thread's header, or start with **New thread with an
+  agent…**. From the next message the thread answers with that agent's name, role and prompt, keeps
+  its own history, folder and model, and marks each change with a note. The agent's own conversation
+  does not change. Deleting the agent leaves the thread without one.
 
 ### Changed
 
@@ -20,6 +24,8 @@ All notable changes to Bastion will be documented here. The project follows
 
 ### Fixed
 
+- On Codex and Claude, a change to an agent's prompt now reaches a conversation that already started.
+  Both kept the instructions of the first message, also after a restart.
 - Changing an agent's provider while it works no longer leaves its queue stuck: Bastion asks you to
   stop the current reply first. A message sent during the change goes to the new provider, and one
   cut off by a provider that stopped ends as interrupted instead of holding the next ones.

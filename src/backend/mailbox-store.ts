@@ -48,6 +48,8 @@ interface StoredDelivery {
   turnId: string | null;
   error: string | null;
   createdAt: string;
+  /** Threads only: when its turn took the thread's agent. A later change is for the next turn. */
+  startedAt?: string;
 }
 
 /** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
@@ -82,6 +84,7 @@ interface EnqueueInput {
 
 export interface DeliveryContext {
   delivery: QueueDelivery;
+  startedAt?: string;
   managedAttachments: Array<AttachmentSummary & { path: string }>;
 }
 
@@ -610,6 +613,12 @@ export class MailboxStore {
     await this.#updateDelivery(deliveryId, ["queued"], { status: "starting", error: null });
   }
 
+  /** Records when a starting delivery's turn took its agent; saved with its next status. */
+  noteTurnStart(deliveryId: string): void {
+    const delivery = this.#state.deliveries.find((candidate) => candidate.id === deliveryId);
+    if (delivery) delivery.startedAt = new Date().toISOString();
+  }
+
   async markRunning(deliveryId: string, turnId: string): Promise<void> {
     await this.#updateDelivery(deliveryId, ["starting", "running"], {
       status: "running",
@@ -690,6 +699,7 @@ export class MailboxStore {
     const message = this.#requireMessage(delivery.messageId);
     return {
       delivery: this.#publicDelivery(delivery),
+      ...(delivery.startedAt ? { startedAt: delivery.startedAt } : {}),
       managedAttachments: message.attachments.map((attachment) => ({
         ...toAttachmentSummary(attachment),
         path: attachment.path,
@@ -1017,7 +1027,8 @@ function isStoredDelivery(value: unknown): value is StoredDelivery {
       value.status === "cancelled") &&
     (typeof value.turnId === "string" || value.turnId === null) &&
     (typeof value.error === "string" || value.error === null) &&
-    typeof value.createdAt === "string"
+    typeof value.createdAt === "string" &&
+    (value.startedAt === undefined || typeof value.startedAt === "string")
   );
 }
 

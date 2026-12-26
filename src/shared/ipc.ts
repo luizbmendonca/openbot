@@ -31,6 +31,7 @@ export const IPC_CHANNELS = {
   agentDeleteBot: "agent:delete-bot",
   agentCreateThread: "agent:create-thread",
   agentDeleteThread: "agent:delete-thread",
+  agentSetThreadAgent: "agent:set-thread-agent",
   agentSaveSetupStep: "agent:save-setup-step",
   agentConfirmSetup: "agent:confirm-setup",
   agentDraftSetup: "agent:draft-setup",
@@ -355,6 +356,49 @@ export interface BotSummary {
   kind?: "thread";
   /** A thread still titled "New thread": its first message names it. A manual rename clears it. */
   titlePending?: true;
+  /**
+   * The agent a thread follows: only its instructions and its name in transcripts. The thread keeps
+   * its own session, queue, folder, model and title. Absent: a standalone thread.
+   */
+  agentId?: string;
+  /** Each change of a thread's agent, oldest first (at most AGENT_CHANGES_MAX); each shows a note. */
+  agentChanges?: ThreadAgentChange[];
+  /**
+   * Internal: the digest of the instructions the Codex or Claude session holds. Absent when
+   * unknown (a session older than this field, or compacted): they are sent again with the next turn.
+   */
+  sessionInstructions?: string;
+}
+
+/** An agent as it was called when a thread started or stopped following it. */
+export interface ThreadAgentRef {
+  id: string;
+  name: string;
+}
+
+export interface ThreadAgentChange {
+  at: string;
+  /** Null: the thread followed no agent. */
+  from: ThreadAgentRef | null;
+  to: ThreadAgentRef | null;
+  /** The thread stopped following the agent because it was deleted. */
+  deleted?: true;
+}
+
+/** How many agent changes a thread keeps notes for. */
+export const AGENT_CHANGES_MAX = 50;
+/** `itemType` of the conversation line added when a thread's agent changes. */
+export const AGENT_CHANGED_ITEM_TYPE = "agentChanged";
+
+export interface CreateThreadInput {
+  /** The agent the thread follows from its first message. */
+  agentId?: string;
+}
+
+/** Chooses the agent a thread follows from its next turn, or none. */
+export interface SetThreadAgentInput {
+  botId: string;
+  agentId: string | null;
 }
 
 /** True for a standalone thread (Threads), false for an agent. */
@@ -1130,8 +1174,10 @@ export interface AgentDesktopApi {
   createBot: () => Promise<BotSummary>;
   updateBot: (input: UpdateBotInput) => Promise<BotSummary>;
   deleteBot: (botId: string) => Promise<void>;
-  /** Opens an empty standalone thread with the default model (no guided setup). */
-  createThread: () => Promise<BotSummary>;
+  /** Opens an empty thread with the default model (no guided setup), standalone or with an agent. */
+  createThread: (input?: CreateThreadInput) => Promise<BotSummary>;
+  /** Changes the agent a thread follows, from its next turn; null leaves it standalone. */
+  setThreadAgent: (input: SetThreadAgentInput) => Promise<BotSummary>;
   /** Deletes a thread: stops its work, removes its conversation, research and workspace folder. */
   deleteThread: (botId: string) => Promise<void>;
   saveSetupStep: (input: SaveAgentSetupStepInput) => Promise<BotSummary>;

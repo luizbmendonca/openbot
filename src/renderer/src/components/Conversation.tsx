@@ -57,6 +57,7 @@ import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
 import { effectiveModel, ProviderModelPicker } from "./ProviderModelPicker";
 import { SidebarToggleIcon, ThreadMark } from "./Sidebar";
 import { SubagentsPanel } from "./SubagentsPanel";
+import { ThreadAgentPicker, type TurnAgent, threadAgentOf } from "./ThreadAgentPicker";
 import { ThreadTitle } from "./ThreadTitle";
 
 interface ConversationProps {
@@ -74,6 +75,8 @@ interface ConversationProps {
   messages: BotMessage[];
   loaded: boolean;
   activeTurnId: string | null | undefined;
+  /** The agent the open thread's latest turn started with. */
+  turnAgent?: TurnAgent;
   agentPickerOpen: boolean;
   creatingAgent: boolean;
   settingsRequest: { botId: string; nonce: number } | null;
@@ -86,7 +89,14 @@ interface ConversationProps {
   onCloseAgentPicker: () => void;
   onCreateAgent: () => void;
   onSelectAgent: (botId: string) => void;
-  onUpdateBot: (botId: string, updates: Omit<UpdateBotInput, "botId">) => Promise<void>;
+  /** Changes the agent a thread follows; `null` leaves it standalone. */
+  onSetThreadAgent: (threadId: string, agentId: string | null) => void;
+  /** `reportTo` is the conversation that shows a failure; the changed one by default. */
+  onUpdateBot: (
+    botId: string,
+    updates: Omit<UpdateBotInput, "botId">,
+    reportTo?: string,
+  ) => Promise<void>;
   /** Live research board; research result messages and the subagents panel render from it. */
   researchBoard?: ResearchBoard | null;
   /** Live child chats of the research runs (the app keeps them current from agent events). */
@@ -459,6 +469,8 @@ function FallbackOfferNotice(props: {
 
 function AgentActivityIndicator(props: {
   bot: BotProfile | undefined;
+  /** The agent a thread follows. */
+  threadAgent: BotProfile | undefined;
   state: "Queued" | "Working" | null;
 }) {
   return (
@@ -472,8 +484,10 @@ function AgentActivityIndicator(props: {
       }
     >
       <Show
-        when={props.bot?.kind === "thread"}
-        fallback={<AgentAvatar bot={props.bot} class="agent-activity-avatar" />}
+        when={props.bot?.kind === "thread" && !props.threadAgent}
+        fallback={
+          <AgentAvatar bot={props.threadAgent ?? props.bot} class="agent-activity-avatar" />
+        }
       >
         <ThreadMark class="agent-activity-avatar" />
       </Show>
@@ -565,6 +579,8 @@ export function Conversation(props: ConversationProps) {
   const isThreadBot = () => props.bot?.kind === "thread";
   /** Agents only: what pickers offer. `props.bots` keeps threads too, for name lookups. */
   const agentBots = createMemo(() => props.bots.filter((bot) => bot.kind !== "thread"));
+  /** The agent the open thread follows. */
+  const threadAgent = createMemo(() => threadAgentOf(props.bot, props.bots));
   /** The thread the sidebar's "Rename thread" asked to rename, until its title field opens. */
   const [pendingRename, setPendingRename] = createSignal<string | null>(null);
   const filteredPickerBots = createMemo(() => {
@@ -686,6 +702,14 @@ export function Conversation(props: ConversationProps) {
     }
     return null;
   });
+  /**
+   * The agent shown at work: the one the turn started with, as a choice made meanwhile only
+   * applies from the next turn.
+   */
+  const workingAgent = () => {
+    const started = props.turnAgent;
+    return started && started.turnId === props.activeTurnId ? started.agent : threadAgent();
+  };
   const queueBarVisible = createMemo(
     () =>
       Boolean(props.queue?.paused) ||
@@ -1163,6 +1187,14 @@ export function Conversation(props: ConversationProps) {
     setActiveRightPanel("subagents");
   }
 
+  /** For the Context tab of a thread that follows an agent. */
+  const followedAgent = () => {
+    const agent = threadAgent();
+    return agent
+      ? { name: agent.name, threadHasPrompt: Boolean(props.bot?.description.trim()) }
+      : undefined;
+  };
+
   /** The first lines of the agent's prompt, for the Instructions preview in Settings. */
   const instructionsPreview = createMemo(() =>
     (props.bot?.description ?? "")
@@ -1307,13 +1339,20 @@ export function Conversation(props: ConversationProps) {
                       </button>
                     }
                   >
-                    <ThreadTitle
-                      botId={bot().id}
-                      name={bot().name}
-                      renamePending={pendingRename() === bot().id}
-                      onRenameStarted={() => setPendingRename(null)}
-                      onRename={(name) => props.onUpdateBot(bot().id, { name })}
-                    />
+                    <div class="thread-heading">
+                      <ThreadTitle
+                        botId={bot().id}
+                        name={bot().name}
+                        renamePending={pendingRename() === bot().id}
+                        onRenameStarted={() => setPendingRename(null)}
+                        onRename={(name) => props.onUpdateBot(bot().id, { name })}
+                      />
+                      <ThreadAgentPicker
+                        agent={threadAgent()}
+                        agents={props.bots}
+                        onChange={(agentId) => props.onSetThreadAgent(bot().id, agentId)}
+                      />
+                    </div>
                   </Show>
                 )}
               </Show>
@@ -1568,7 +1607,11 @@ export function Conversation(props: ConversationProps) {
             emailSends={props.emailSends}
             onSendByEmail={props.onSendByEmail}
           />
-          <AgentActivityIndicator bot={props.bot} state={agentActivity()} />
+          <AgentActivityIndicator
+            bot={props.bot}
+            threadAgent={workingAgent()}
+            state={agentActivity()}
+          />
           <Show when={props.prompt}>
             {(prompt) => (
               <PromptCard questions={prompt().questions} onSubmit={props.onAnswerPrompt} />
@@ -2031,12 +2074,15 @@ export function Conversation(props: ConversationProps) {
                 content: () => (
                   <div class="agent-panel-scroll">
                     <ContextTab
-                      botId={bot().id}
-                      prompt={bot().description}
-                      updatedAt={bot().instructionsUpdatedAt}
+                      botId={(threadAgent() ?? bot()).id}
+                      prompt={(threadAgent() ?? bot()).description}
+                      updatedAt={(threadAgent() ?? bot()).instructionsUpdatedAt}
                       settingUp={Boolean(bot().setup)}
                       thread={bot().kind === "thread"}
-                      onSave={(description) => props.onUpdateBot(bot().id, { description })}
+                      followedAgent={followedAgent()}
+                      onSave={(botId, description) =>
+                        props.onUpdateBot(botId, { description }, bot().id)
+                      }
                     />
                   </div>
                 ),
