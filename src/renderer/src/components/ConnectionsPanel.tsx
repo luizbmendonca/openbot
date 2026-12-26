@@ -41,6 +41,12 @@ interface ConnectionsPanelProps {
   /** The add-a-server flow in progress; direct-add events keep it current. */
   directFlow: DirectAddSnapshot | null;
   onDirectFlowChange: (flow: DirectAddSnapshot | null) => void;
+  /**
+   * A catalog entry the setup assistant asked to open (catalog-open): the add dialog opens on
+   * its details. Cleared through onCatalogEntryChange once the dialog closes.
+   */
+  catalogEntry?: string | null;
+  onCatalogEntryChange?: (entryId: string | null) => void;
   onClose: () => void;
 }
 
@@ -145,7 +151,10 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   const [saving, setSaving] = createSignal(false);
   const [saveError, setSaveError] = createSignal("");
   // The connections the user just saved, looked up live so the note follows their test reads.
-  const [savedBatch, setSavedBatch] = createSignal<{ ids: string[]; single: boolean } | null>(null);
+  // listed: saved one after another by the add dialog (a catalog queue), named in the note.
+  const [savedBatch, setSavedBatch] = createSignal<SavedBatch | null>(null);
+  // The connections a catalog queue saved so far, while the add dialog goes on.
+  let queueSaved: string[] = [];
   // Preview items the user checked or unchecked, per proposal; the others follow defaultSelected.
   const [choices, setChoices] = createSignal<Map<string, boolean>>(new Map());
   const [dismissedProposal, setDismissedProposal] = createSignal<string | null>(null);
@@ -167,6 +176,20 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   // A preview the screen opened, until the shared preview (connection-preview) reports it.
   const [screenPreview, setScreenPreview] = createSignal<ConnectionPreview | null>(null);
   const directOpen = () => adding() || props.directFlow !== null;
+  // The assistant opened a catalog entry: the add dialog shows it, over the chat.
+  createEffect(
+    on(
+      () => props.catalogEntry,
+      (entryId) => {
+        if (!entryId) return;
+        setError("");
+        setSavedBatch(null);
+        setRemovedNote("");
+        if (!adding()) queueSaved = [];
+        setAdding(true);
+      },
+    ),
+  );
   const codexConnections = createMemo(() =>
     props.connections.filter((connection) => connection.origin !== "direct"),
   );
@@ -198,7 +221,9 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     const connections = batch.ids
       .map((id) => props.connections.find((candidate) => candidate.id === id))
       .filter((connection): connection is McpConnection => Boolean(connection));
-    return connections.length ? { single: batch.single, connections } : null;
+    return connections.length
+      ? { single: batch.single, connections, ...(batch.listed ? { listed: true } : {}) }
+      : null;
   });
   const sharedPreview = () =>
     props.preview !== undefined ? props.preview : (props.setup?.preview ?? null);
@@ -751,16 +776,30 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
     setError("");
     setSavedBatch(null);
     setRemovedNote("");
+    queueSaved = [];
     setAdding(true);
   }
 
   function closeAdd(): void {
     setAdding(false);
+    props.onCatalogEntryChange?.(null);
+    // A queue cancelled part way: the servers it saved stay, and the note names them.
+    if (queueSaved.length) setSavedBatch(queuedBatch(queueSaved));
+    queueSaved = [];
   }
 
-  function directSaved(connection: McpConnection): void {
-    setAdding(false);
-    setSavedBatch({ ids: [connection.id], single: true });
+  function directSaved(connection: McpConnection, options?: { keepOpen?: boolean }): void {
+    const ids = [...queueSaved.filter((id) => id !== connection.id), connection.id];
+    // The dialog goes on with the next server of a catalog entry: it stays open meanwhile, and the
+    // note names every server the queue saved.
+    if (options?.keepOpen) {
+      queueSaved = ids;
+    } else {
+      queueSaved = [];
+      setAdding(false);
+      props.onCatalogEntryChange?.(null);
+    }
+    setSavedBatch(queuedBatch(ids));
     const known = props.connections.find((candidate) => candidate.id === connection.id);
     // A test result that already arrived is newer than the "testing" record the save returned.
     if (known && known.state !== "testing" && connection.state === "testing") return;
@@ -857,6 +896,13 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
             their origin, which keeps the sign-in (Bastion stores only a link), or add a server
             directly by its address or command.
           </p>
+          <Show when={!directOpen() && !chatOpen()}>
+            <div class="connections-add-top">
+              <button type="button" class="mac-permission-action" onClick={openAdd}>
+                Add a connection
+              </button>
+            </div>
+          </Show>
         </header>
 
         <Show
@@ -867,6 +913,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
               onFlowChange={props.onDirectFlowChange}
               onClose={closeAdd}
               onSaved={directSaved}
+              initialEntryId={props.catalogEntry ?? null}
             />
           }
         >
@@ -1131,7 +1178,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                     Close
                   </button>
                   <button type="button" class="initial-setup-secondary" onClick={openAdd}>
-                    Add by address or command
+                    Add a connection
                   </button>
                   <button
                     type="button"
@@ -1458,13 +1505,34 @@ function DirectRow(props: DirectRowProps) {
   );
 }
 
-function SavedNote(props: { saved: { single: boolean; connections: McpConnection[] } | null }) {
+interface SavedBatch {
+  ids: string[];
+  single: boolean;
+  listed?: boolean;
+}
+
+/** The note for the add dialog's saves: one connection, or each one a catalog queue saved. */
+function queuedBatch(ids: string[]): SavedBatch {
+  return ids.length > 1 ? { ids, single: false, listed: true } : { ids, single: true };
+}
+
+/** "A", "A and B", "A, B and C". */
+function listNames(names: string[]): string {
+  if (names.length < 2) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+function SavedNote(props: {
+  saved: { single: boolean; listed?: boolean; connections: McpConnection[] } | null;
+}) {
   return (
     <Show when={props.saved}>
       {(saved) => (
         <Show
           when={saved().single ? saved().connections[0] : null}
-          fallback={<BatchNote connections={saved().connections} />}
+          fallback={
+            <BatchNote connections={saved().connections} listed={saved().listed === true} />
+          }
         >
           {(connection) => <SingleNote connection={connection()} />}
         </Show>
@@ -1509,13 +1577,16 @@ function SingleNote(props: { connection: McpConnection }) {
   );
 }
 
-function BatchNote(props: { connections: McpConnection[] }) {
+function BatchNote(props: { connections: McpConnection[]; listed?: boolean }) {
   const count = (state: ConnectionState) =>
     props.connections.filter((connection) => connection.state === state).length;
   return (
     <p class="connections-note" role="status">
-      {props.connections.length} saved: {count("available")} available, {count("needs-origin-auth")}{" "}
-      need sign-in, {count("unavailable")} unavailable
+      <Show when={props.listed} fallback={<>{props.connections.length} saved: </>}>
+        Saved {listNames(props.connections.map((connection) => connection.name))}.{" "}
+      </Show>
+      {count("available")} available, {count("needs-origin-auth")} need sign-in,{" "}
+      {count("unavailable")} unavailable
       <Show when={count("testing")}>{(testing) => <>, {testing()} testing…</>}</Show>.
       <Show when={count("available")}>
         {" "}

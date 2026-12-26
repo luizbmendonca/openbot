@@ -81,6 +81,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_DYNAMIC_CALL;
   delete process.env.OPENBOT_FAKE_SETUP_TOOL;
   delete process.env.OPENBOT_FAKE_SETUP_PROPOSAL;
+  delete process.env.OPENBOT_FAKE_SETUP_PROPOSE_TOOL;
   delete process.env.OPENBOT_FAKE_DRAFT_QUESTIONS;
   delete process.env.OPENBOT_FAKE_DRAFT_PROMPT;
   delete process.env.OPENBOT_FAKE_RESEARCH;
@@ -1790,6 +1791,40 @@ describe.sequential("AgentService connection setup assistant", () => {
     const stored = await readFile(join(root, "user-data", "connections.json"), "utf8");
     expect(stored).not.toContain("sk-TEST");
     expect(stored).not.toContain("access_token");
+  });
+
+  it("opens the add dialog on a catalog entry the assistant proposes", async () => {
+    process.env.OPENBOT_FAKE_MCP_SERVERS = docsWithSecrets();
+    process.env.OPENBOT_FAKE_SETUP_PROPOSE_TOOL = "propose_catalog_service";
+    process.env.OPENBOT_FAKE_SETUP_PROPOSAL = JSON.stringify({ entryId: "notion" });
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      directConnections: {
+        vault: {
+          kind: () => "os",
+          encrypt: (plain) => Buffer.from(plain).toString("base64"),
+          decrypt: (cipher) => Buffer.from(cipher, "base64").toString(),
+        },
+        allowBasicSecret: false,
+      },
+    });
+    const opened: string[] = [];
+    service.on("event", (event) => {
+      if (event.type === "catalog-open") opened.push(event.entryId);
+    });
+    await service.initialize();
+    await service.startConnectionSetup();
+    await service.sendConnectionSetupMessage("Connect Notion");
+    await waitFor(async () =>
+      (await protocolMessages()).some((message) => message.id === "setup-propose-setup-turn-1"),
+    );
+    const response = (await protocolMessages()).find(
+      (message) => message.id === "setup-propose-setup-turn-1",
+    );
+    expect(response?.result).toMatchObject({ success: true });
+    expect(JSON.stringify(response?.result)).toContain("opened the add dialog on Notion");
+    expect(opened).toEqual(["notion"]);
+    expect(service.listConnections()).toEqual([]);
   });
 
   it("explains a missing server, proposes nothing and saves nothing", async () => {
@@ -5968,7 +6003,7 @@ process.stdin.on("data", (chunk) => {
         const setup = setupTurns.get(turnId);
         const mode = process.env.OPENBOT_FAKE_SETUP_TOOL || "propose";
         if (setup && step === "list" && mode !== "list") {
-          write({ id: "setup-propose-" + turnId, method: "item/tool/call", params: { threadId: setup.threadId, turnId, callId: "propose-" + turnId, namespace: "bastion_setup", tool: "propose_connection", arguments: JSON.parse(process.env.OPENBOT_FAKE_SETUP_PROPOSAL || "{}") } });
+          write({ id: "setup-propose-" + turnId, method: "item/tool/call", params: { threadId: setup.threadId, turnId, callId: "propose-" + turnId, namespace: "bastion_setup", tool: process.env.OPENBOT_FAKE_SETUP_PROPOSE_TOOL || "propose_connection", arguments: JSON.parse(process.env.OPENBOT_FAKE_SETUP_PROPOSAL || "{}") } });
         } else if (setup && mode !== "propose-hold") {
           finishSetupTurn(setup.threadId, turnId, "Review the preview card. You pasted Bearer sk-TEST-4444444444444444444444.");
         }

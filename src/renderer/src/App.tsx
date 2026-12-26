@@ -156,6 +156,8 @@ export function App() {
   // The connection preview the screen or the assistant opened; it works with the chat closed.
   const [connectionPreview, setConnectionPreview] = createSignal<ConnectionPreview | null>(null);
   const [directFlow, setDirectFlow] = createSignal<DirectAddSnapshot | null>(null);
+  // The catalog entry the setup assistant asked to open in the add dialog (catalog-open).
+  const [catalogEntry, setCatalogEntry] = createSignal<string | null>(null);
   const [routinesOpen, setRoutinesOpen] = createSignal(false);
   const [routineBoard, setRoutineBoard] = createSignal<RoutineBoard | null>(null);
   // The missed runs whose notice was dismissed: kept here, since the notice unmounts while the
@@ -474,6 +476,10 @@ export function App() {
         return;
       case "direct-add":
         setDirectFlow(event.flow);
+        return;
+      case "catalog-open":
+        setCatalogEntry(event.entryId);
+        setConnectionsOpen(true);
         return;
       case "routines-changed":
         applyRoutineBoard(event.board);
@@ -1336,7 +1342,12 @@ export function App() {
               onSetupChange={setConnectionSetup}
               directFlow={directFlow()}
               onDirectFlowChange={setDirectFlow}
-              onClose={() => setConnectionsOpen(false)}
+              catalogEntry={catalogEntry()}
+              onCatalogEntryChange={setCatalogEntry}
+              onClose={() => {
+                setCatalogEntry(null);
+                setConnectionsOpen(false);
+              }}
             />
           </Show>
           <Show when={routinesOpen()}>

@@ -5,13 +5,20 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
+import {
+  BASTION_CLIENT_METADATA_URL,
+  BASTION_HOSTED_CALLBACK_URL,
+  directRedirectUrl,
+} from "../../../shared/connections";
 
 /**
  * How the fake server behaves: open (no sign-in), key (a header must carry the key), headers
  * (every header of requiredHeaders must carry its value), sse (the older SSE transport only), html
  * (a web page, not MCP), 500 (fails), oauth (sign-in with registration), no-registration (sign-in
- * metadata without a registration endpoint) and oauth-preregistered (sign-in only with the
- * clients created beforehand at the service, no registration endpoint).
+ * metadata without a registration endpoint), oauth-preregistered (sign-in only with the
+ * clients created beforehand at the service, no registration endpoint) and oauth-cimd (no
+ * registration; accepts Bastion's Client ID Metadata Document URL as client_id, with the hosted
+ * callback as its only redirect URL, like Home Assistant).
  */
 export type FakeMcpMode =
   | "open"
@@ -22,7 +29,8 @@ export type FakeMcpMode =
   | "500"
   | "oauth"
   | "no-registration"
-  | "oauth-preregistered";
+  | "oauth-preregistered"
+  | "oauth-cimd";
 
 /** A client created beforehand at the fake service (oauth-preregistered). */
 export interface FakeOAuthClient {
@@ -131,6 +139,11 @@ export interface FakeMcpOptions {
   /** The MCP endpoint's path (default /mcp), e.g. one that carries a secret segment. */
   path?: string;
   /**
+   * More MCP endpoints under path (e.g. /mcp/drive), served the same way with the same sign-in:
+   * several servers of one service behind one authorization server.
+   */
+  extraPaths?: string[];
+  /**
    * Serves Protected Resource Metadata only at this path (named in WWW-Authenticate), not at the
    * well-known ones: a sign-in must follow the challenge to find it.
    */
@@ -174,6 +187,11 @@ export interface FakeMcpOptions {
   interactive?: boolean;
   /** Adds a read_document tool that reads these synthetic documents (by name). */
   documents?: Record<string, string>;
+  /**
+   * Sign-in modes: initialize and tools/list answer without a sign-in, and only tools/call asks
+   * for one (401 naming the resource metadata), like Google's MCP servers.
+   */
+  openListing?: boolean;
 }
 
 /** A real MCP server (SDK McpServer) on 127.0.0.1:0 for tests of direct connections. */
@@ -206,7 +224,18 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
       revoked: false,
       expireAccessTokens: () => fake.oauth.accessTokens.clear(),
       pkce: true,
-      clients: (options.clients ?? []).map((client) => ({ ...client })),
+      clients: [
+        ...(options.clients ?? []).map((client) => ({ ...client })),
+        // Bastion's public client: its document's URL, no secret, only the hosted callback.
+        ...(options.mode === "oauth-cimd"
+          ? [
+              {
+                client_id: BASTION_CLIENT_METADATA_URL,
+                redirect_uris: [BASTION_HOSTED_CALLBACK_URL],
+              },
+            ]
+          : []),
+      ],
       ...(options.allowedScopes ? { allowedScopes: [...options.allowedScopes] } : {}),
       tokenAuth: [],
       metadataOverrides: { ...options.metadataOverrides },
@@ -215,7 +244,8 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     close: async () => undefined,
   };
   const client = (id: string) => fake.oauth.clients.find((entry) => entry.client_id === id);
-  const oauthMode = () => fake.mode === "oauth" || fake.mode === "oauth-preregistered";
+  const oauthMode = () =>
+    fake.mode === "oauth" || fake.mode === "oauth-preregistered" || fake.mode === "oauth-cimd";
   const codes = new Map<
     string,
     {
@@ -535,7 +565,24 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     }
     const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1] ?? "";
     const signedIn = bearer === fake.key || (oauthMode() && fake.oauth.accessTokens.has(bearer));
-    if ((oauthMode() || fake.mode === "no-registration") && !signedIn) {
+    let body: unknown;
+    let bodyRead = false;
+    let listingOnly = false;
+    if (options.openListing && !signedIn && request.method === "POST") {
+      body = await readJson(request);
+      bodyRead = true;
+      const messages = Array.isArray(body) ? body : [body];
+      listingOnly = messages.every((message) => {
+        const method = (message as { method?: unknown } | null)?.method;
+        return (
+          typeof method === "string" &&
+          (method === "initialize" ||
+            method === "tools/list" ||
+            method.startsWith("notifications/"))
+        );
+      });
+    }
+    if ((oauthMode() || fake.mode === "no-registration") && !signedIn && !listingOnly) {
       const scope = options.challengeScope ? `, scope="${options.challengeScope}"` : "";
       response.setHeader(
         "www-authenticate",
@@ -584,7 +631,8 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
       }
       return send(response, 404, "text/plain", "not found");
     }
-    if (url.pathname.replace(/\/$/, "") !== (options.path ?? "/mcp"))
+    const endpoint = url.pathname.replace(/\/$/, "");
+    if (endpoint !== (options.path ?? "/mcp") && !(options.extraPaths ?? []).includes(endpoint))
       return send(response, 404, "text/plain", "not found");
     // Stateless Streamable HTTP: a server and transport per request.
     const server = mcp();
@@ -600,7 +648,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
     await transport.handleRequest(
       request,
       response,
-      request.method === "POST" ? await readJson(request) : undefined,
+      bodyRead ? body : request.method === "POST" ? await readJson(request) : undefined,
     );
   };
 
@@ -643,6 +691,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
         fake.mode === "oauth-preregistered"
           ? ["client_secret_basic", "client_secret_post", "none"]
           : ["none"],
+      ...(fake.mode === "oauth-cimd" ? { client_id_metadata_document_supported: true } : {}),
       ...(fake.oauth.pkce ? { code_challenge_methods_supported: ["S256"] } : {}),
       ...fake.oauth.metadataOverrides,
     };
@@ -775,5 +824,31 @@ export function approvingBrowser(opened: string[] = []): (url: string) => Promis
     if (!location) return;
     const back = await fetch(location);
     await back.text();
+  };
+}
+
+/**
+ * A browser that approves like approvingBrowser and plays Bastion's hosted callback page: an
+ * answer sent to BASTION_HOSTED_CALLBACK_URL is forwarded, query and all, to the loopback callback
+ * on redirectPort (the real page forwards to port 27180).
+ */
+export function hostedPageBrowser(
+  redirectPort: number,
+  opened: string[] = [],
+): (url: string) => Promise<void> {
+  return async (url) => {
+    opened.push(url);
+    const page = await fetch(url, { redirect: "manual" });
+    await page.body?.cancel().catch(() => undefined);
+    const location = page.headers.get("location");
+    if (!location) return;
+    const back = new URL(location);
+    const hosted = new URL(BASTION_HOSTED_CALLBACK_URL);
+    const target =
+      back.origin === hosted.origin && back.pathname === hosted.pathname
+        ? `${directRedirectUrl(redirectPort)}${back.search}`
+        : back.href;
+    const answer = await fetch(target);
+    await answer.text();
   };
 }
