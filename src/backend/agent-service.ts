@@ -45,6 +45,7 @@ import type {
 import {
   INSTRUCTIONS_UPDATED_ITEM_TYPE,
   isAgentModel,
+  isCodexModelId,
   isReasoningEffort,
   isThread,
 } from "../shared/ipc";
@@ -331,25 +332,15 @@ const STOPPED_BEFORE_START_REASON = "Stopped before this delivery started.";
 const APP_RESTARTED_REASON =
   "Bastion restarted before this delivery reached a confirmed terminal state.";
 
+/**
+ * Offered only while a provider cannot list its models. A Codex that lists them is followed as it
+ * is: its models, its order and its names.
+ */
 const FALLBACK_MODELS: AgentModelOption[] = [
   {
     id: "gpt-5.6-luna",
     name: "Luna",
     description: "Fast and efficient for everyday agent work.",
-    defaultReasoningEffort: "medium",
-    supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
-  },
-  {
-    id: "gpt-5.6-terra",
-    name: "Terra",
-    description: "Balanced speed and capability for involved tasks.",
-    defaultReasoningEffort: "medium",
-    supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
-  },
-  {
-    id: "gpt-5.6-sol",
-    name: "Sol",
-    description: "Most capable for complex, long-running work.",
     defaultReasoningEffort: "medium",
     supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
   },
@@ -417,7 +408,19 @@ interface ModelListResponse {
     hidden?: boolean;
     billingMultiplier?: number | null;
     description?: string;
+    /** Codex: the model that replaces this one, for a model being retired. */
+    upgrade?: string | null;
+    upgradeInfo?: { retirementAt?: number | null } | null;
+    /** Codex: when the model stops working, in Unix seconds. */
+    retirementAt?: number | null;
   }>;
+}
+
+/** A Codex model the catalog no longer offers, and the one that replaces it. */
+interface RetiredModel {
+  upgrade: AgentModelId;
+  /** Unix milliseconds; null when the catalog hides it without a date. */
+  retiresAt: number | null;
 }
 
 type ProviderCliInfo = CodexCliInfo | ClaudeCliInfo | CopilotCliInfo | AcpCliInfo;
@@ -582,6 +585,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** Why each provider that is not connected failed to start; cleared when it connects. */
   readonly #startFailures = new Map<AgentProvider, string>();
   readonly #discoveredModels = new Map<AgentProvider, AgentModelOption[]>();
+  /** Codex models past or near retirement, read with the Codex catalog. */
+  #retiredCodexModels = new Map<string, RetiredModel>();
   #preferredProvider: AgentProvider;
   #initialized = false;
   #stopping = false;
@@ -682,9 +687,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       bridge: this.#connections.bridge,
       connections: this.#connections,
       cwd: store.sharedRoot,
-      model: () =>
-        this.#models.find((model) => providerOfModel(model.id) === "codex")?.id ??
-        DEFAULT_CODEX_MODEL,
+      model: () => this.#defaultModelFor("codex")?.id ?? DEFAULT_CODEX_MODEL,
       onChanged: (session) => this.#emit({ type: "connection-setup", session }),
       // The assistant opens the add dialog on a catalog entry's details.
       onCatalogOpen: (entryId) => this.#emit({ type: "catalog-open", entryId }),
@@ -3314,32 +3317,40 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (!client) return;
     const discovered: AgentModelOption[] = [];
     try {
+      // Codex lists retired models only among the hidden ones, with the model that replaces them.
       const response = await client.request<ModelListResponse>(
         "model/list",
-        { limit: 100, includeHidden: false },
+        { limit: 100, includeHidden: provider === "codex" },
         5_000,
       );
-      const serverModels = new Map(
-        response.data
-          .filter((item) => !item.hidden && typeof item.model === "string")
-          .map((item) => [item.model as string, item]),
-      );
-      for (const fallback of FALLBACK_MODELS) {
-        if (providerOfModel(fallback.id) !== provider || !serverModels.has(fallback.id)) {
-          continue;
+      if (provider === "codex") {
+        discovered.push(...dynamicModels(provider, response));
+        this.#retiredCodexModels = retiredCodexModels(response, discovered);
+      } else {
+        const serverModels = new Map(
+          response.data
+            .filter((item) => !item.hidden && typeof item.model === "string")
+            .map((item) => [item.model as string, item]),
+        );
+        for (const fallback of FALLBACK_MODELS) {
+          if (providerOfModel(fallback.id) !== provider || !serverModels.has(fallback.id)) {
+            continue;
+          }
+          const server = serverModels.get(fallback.id);
+          const efforts = (server?.supportedReasoningEfforts ?? [])
+            .map((item) => item.reasoningEffort)
+            .filter(isReasoningEffort);
+          discovered.push({
+            ...fallback,
+            name: cleanModelName(server?.displayName, fallback.name),
+            defaultReasoningEffort: isReasoningEffort(server?.defaultReasoningEffort)
+              ? server.defaultReasoningEffort
+              : fallback.defaultReasoningEffort,
+            supportedReasoningEfforts: efforts.length
+              ? efforts
+              : fallback.supportedReasoningEfforts,
+          });
         }
-        const server = serverModels.get(fallback.id);
-        const efforts = (server?.supportedReasoningEfforts ?? [])
-          .map((item) => item.reasoningEffort)
-          .filter(isReasoningEffort);
-        discovered.push({
-          ...fallback,
-          name: cleanModelName(server?.displayName, fallback.name),
-          defaultReasoningEffort: isReasoningEffort(server?.defaultReasoningEffort)
-            ? server.defaultReasoningEffort
-            : fallback.defaultReasoningEffort,
-          supportedReasoningEfforts: efforts.length ? efforts : fallback.supportedReasoningEfforts,
-        });
       }
       if (isLazyProvider(provider)) {
         discovered.push(
@@ -3355,14 +3366,64 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const discoveredById = new Map(
       [...this.#discoveredModels.values()].flat().map((model) => [model.id, model]),
     );
+    const codex = this.#discoveredModels.get("codex");
     this.#models = [
-      ...FALLBACK_MODELS.map((fallback) => discoveredById.get(fallback.id) ?? fallback),
+      // A Codex catalog replaces the fallback list; one that lists nothing usable does not.
+      ...(codex?.length ? codex : FALLBACK_MODELS.filter((model) => isCodexModelId(model.id))),
+      ...FALLBACK_MODELS.filter((fallback) => !isCodexModelId(fallback.id)).map(
+        (fallback) => discoveredById.get(fallback.id) ?? fallback,
+      ),
       ...[...discoveredById.values()].filter(
         (model) =>
           isLazyProvider(providerOfModel(model.id)) &&
           !FALLBACK_MODELS.some((fallback) => fallback.id === model.id),
       ),
     ];
+    if (provider === "codex") await this.#moveOffRetiredCodexModels();
+  }
+
+  /**
+   * Agents on a Codex model past its retirement move to the model Codex names to replace it, with
+   * a reasoning effort that model supports. An agent mid-reply moves at the next catalog read.
+   */
+  async #moveOffRetiredCodexModels(now = Date.now()): Promise<void> {
+    const replacement = (model: AgentModelId | null | undefined): AgentModelId | null => {
+      if (!model) return null;
+      const retired = this.#retiredCodexModels.get(model);
+      if (!retired || (retired.retiresAt !== null && retired.retiresAt > now)) return null;
+      return retired.upgrade;
+    };
+    for (const bot of this.#store.list()) {
+      const model = replacement(bot.model);
+      const fallbackModel = replacement(bot.fallbackModel);
+      if (!model && !fallbackModel) continue;
+      if (model && this.#snapshots.get(bot.id)?.activeTurnId) continue;
+      const option = model ? this.#models.find((candidate) => candidate.id === model) : null;
+      const reasoningEffort =
+        option && !option.supportedReasoningEfforts.includes(bot.reasoningEffort)
+          ? option.defaultReasoningEffort
+          : undefined;
+      try {
+        await this.updateBot({
+          botId: bot.id,
+          ...(model ? { model } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          // A fallback that would equal the agent's new model is dropped, as the store requires.
+          ...(fallbackModel
+            ? { fallbackModel: fallbackModel !== (model ?? bot.model) ? fallbackModel : null }
+            : model && bot.fallbackModel === model
+              ? { fallbackModel: null }
+              : {}),
+        });
+        console.info(
+          `[bastion] Agent ${bot.id} moved off a retired Codex model: ${
+            model ? `${bot.model} -> ${model}` : `fallback ${bot.fallbackModel} -> ${fallbackModel}`
+          }`,
+        );
+      } catch (error) {
+        this.#emitError("model_retirement_failed", error, bot.id);
+      }
+    }
   }
 
   /** Model new agents of a provider start with, when that provider has one. */
@@ -4625,6 +4686,28 @@ function accountName(account: AccountReadResult["account"] | undefined): string 
 }
 
 /** Catalog entries for a provider whose models are discovered at runtime (Copilot, Gemini, Grok). */
+/**
+ * Hidden Codex models with a replacement the catalog offers. `retirementAt` has been seen at the
+ * top level and under `upgradeInfo`; both are read.
+ */
+function retiredCodexModels(
+  response: ModelListResponse,
+  offered: AgentModelOption[],
+): Map<string, RetiredModel> {
+  const retired = new Map<string, RetiredModel>();
+  for (const item of response.data) {
+    const upgrade = item.upgrade;
+    if (!item.hidden || !item.model || !upgrade || !isCodexModelId(upgrade)) continue;
+    if (!offered.some((model) => model.id === upgrade)) continue;
+    const seconds = item.retirementAt ?? item.upgradeInfo?.retirementAt ?? null;
+    retired.set(item.model, {
+      upgrade,
+      retiresAt: typeof seconds === "number" && Number.isFinite(seconds) ? seconds * 1000 : null,
+    });
+  }
+  return retired;
+}
+
 function dynamicModels(provider: AgentProvider, response: ModelListResponse): AgentModelOption[] {
   const models: AgentModelOption[] = [];
   for (const item of response.data) {
