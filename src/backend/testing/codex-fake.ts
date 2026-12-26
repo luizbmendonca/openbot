@@ -82,11 +82,13 @@ import { join } from "node:path";
  * without a script, every one from before it was started. OPENBOT_FAKE_REFUSED_TURNS is how many of
  * the first ordinary turns it refuses to start, and OPENBOT_FAKE_TURN_OFFSET the number after which
  * the ids of turns go on, so that a second process does not repeat those of the first (with a
- * script they already go on from the turns that were kept).
+ * script they already go on from the turns that were kept). OPENBOT_FAKE_FIRST_RESUME_DELAY is how
+ * many milliseconds late it answers the first thread/resume of a process that it does not refuse.
  *
  * A turn whose text ends with "Compact while you work" compacts its context as it runs.
  * OPENBOT_FAKE_COMPACTION_ERROR="1" makes it refuse thread/compact/start, and
  * OPENBOT_FAKE_COMPACTION_HANGS="1" start that compaction and never end it.
+ * OPENBOT_FAKE_COMPACTION_GATE is the path of a file: that compaction ends once the file exists.
  *
  * OPENBOT_FAKE_SETUP_PROPOSE_TOOL is the tool a setup conversation proposes with, propose_connection
  * when absent.
@@ -430,7 +432,10 @@ process.stdin.on("data", (chunk) => {
           write({ id: message.id, error: { code: -32600, message: "failed to load configuration: url is not supported for stdio\\nin \`mcp_servers." + name + "\`" } });
         } else {
           startMcpServers(message.params.threadId, message.params.config);
-          write({ id: message.id, result: { thread: { id: message.params.threadId, turns: [] } } });
+          const resumed = () => write({ id: message.id, result: { thread: { id: message.params.threadId, turns: [] } } });
+          const late = Number(process.env.OPENBOT_FAKE_FIRST_RESUME_DELAY || 0);
+          delete process.env.OPENBOT_FAKE_FIRST_RESUME_DELAY;
+          if (late) setTimeout(resumed, late); else resumed();
           const { turnId, total, last } = usages.get(message.params.threadId) || {};
           if (last) write({ method: "thread/tokenUsage/updated", params: { threadId: message.params.threadId, turnId, tokenUsage: { total, last, modelContextWindow: 100000 } } });
         }
@@ -631,8 +636,14 @@ process.stdin.on("data", (chunk) => {
           tellUsage(message.params.threadId, turnId, { totalTokens: usage.context, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 });
         }
         if (process.env.OPENBOT_FAKE_COMPACTION_HANGS !== "1") {
-          write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
-          write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status: "completed" } } });
+          const { threadId } = message.params;
+          const gate = process.env.OPENBOT_FAKE_COMPACTION_GATE;
+          const end = () => {
+            if (gate && !fs.existsSync(gate)) return void setTimeout(end, 5);
+            write({ method: "item/completed", params: { threadId, turnId, item } });
+            write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+          };
+          end();
         }
       }
       if (message.method === "turn/steer") {

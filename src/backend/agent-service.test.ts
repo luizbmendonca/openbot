@@ -94,9 +94,11 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_THREAD_READ_DELAY;
   delete process.env.OPENBOT_FAKE_AUTO_COMPLETE;
   delete process.env.OPENBOT_FAKE_COMPACTION_HANGS;
+  delete process.env.OPENBOT_FAKE_COMPACTION_GATE;
   delete process.env.OPENBOT_FAKE_TURN_STATUS;
   delete process.env.OPENBOT_FAKE_INJECT_ERROR;
   delete process.env.OPENBOT_FAKE_INJECT_DELAY;
+  delete process.env.OPENBOT_FAKE_FIRST_RESUME_DELAY;
   delete process.env.OPENBOT_FAKE_TURN_OFFSET;
   delete process.env.OPENBOT_FAKE_EXTERNAL_TURN_MS;
   delete process.env.OPENBOT_FAKE_CONTEXT_USAGE;
@@ -1519,6 +1521,10 @@ describe.sequential("AgentService a thread's agent", () => {
   const injected = async () =>
     (await sent()).filter((message) => message.method === "thread/inject_items");
 
+  const compactions = async () =>
+    (await protocolMessages()).filter((message) => message.method === "thread/compact/start")
+      .length;
+
   async function notes(agents: AgentService, botId: string): Promise<string[]> {
     return (await agents.readConversation(botId)).messages
       .filter((message) => message.itemType === "agentChanged")
@@ -1667,17 +1673,142 @@ describe.sequential("AgentService a thread's agent", () => {
   });
 
   it("sends the instructions again after the context was compacted", async () => {
+    const { agents } = await withAgents();
+    const thread = await agents.createThread();
+    await ask(agents, thread.id, "One");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await ask(agents, thread.id, "Two");
+    // Asked for: the same usage told after each turn would compact only once.
+    expect(await agents.compactNow(thread.id)).toBe(true);
+    await ask(agents, thread.id, "Three");
+    // Codex puts back only what the session was opened with: Lia's are lost.
+    const all = await sent();
+    expect(all.map((message) => message.method)).toEqual([
+      "turn/start",
+      "thread/inject_items",
+      "turn/start",
+      "thread/inject_items",
+      "turn/start",
+    ]);
+    expect(all[1]?.text).toContain("Lia answers in bullets.");
+    expect(all[3]).toEqual(all[1]);
+  });
+
+  it("sends nothing after a compaction between turns when the session was opened with these instructions", async () => {
     process.env.OPENBOT_FAKE_CONTEXT_USAGE = "82000";
     const { agents } = await withAgents();
     const thread = await agents.createThread({ agentId: "lia" });
     await ask(agents, thread.id, "Large task");
     await ask(agents, thread.id, "After compaction");
+    expect(await compactions()).toBeGreaterThan(0);
+    expect((await sent()).map((message) => message.method)).toEqual(["turn/start", "turn/start"]);
+  });
+
+  it("counts the instructions of the resume by a new Codex as those it was opened with", async () => {
+    const { agents } = await withAgents();
+    const thread = await agents.createThread();
+    await ask(agents, thread.id, "One");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    process.env.OPENBOT_FAKE_CONTEXT_USAGE = "82000";
+    const again = await reopen(agents);
+    await ask(again.agents, thread.id, "Two");
+    await ask(again.agents, thread.id, "Three");
+    expect(await compactions()).toBeGreaterThan(0);
     expect((await sent()).map((message) => message.method)).toEqual([
       "turn/start",
       "thread/inject_items",
       "turn/start",
+      "turn/start",
     ]);
-    expect((await injected())[0]?.text).toContain("Lia answers in bullets.");
+  });
+
+  it("sends them again after a compaction when an earlier resume by the same Codex was never answered", async () => {
+    const { agents } = await withAgents();
+    const thread = await agents.createThread();
+    await ask(agents, thread.id, "One");
+    await agents.stop();
+    process.env.OPENBOT_FAKE_TURN_OFFSET = "100";
+    process.env.OPENBOT_FAKE_CONTEXT_USAGE = "82000";
+    process.env.OPENBOT_FAKE_FIRST_RESUME_DELAY = "2500";
+    const next = stores();
+    const later = memoryOffService(next.store, next.mailbox, fakeBrowser(), undefined, 1500);
+    service = later;
+    await later.initialize();
+    await later.sendMessage({ botId: thread.id, text: "Two" });
+    await waitFor(() => later.listQueue(thread.id).deliveries[1]?.status === "failed");
+    expect(later.listQueue(thread.id).deliveries[1]?.error).toContain("timed out: thread/resume");
+    await later.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await ask(later, thread.id, "Three");
+    await ask(later, thread.id, "Four");
+    const processes = (await protocolMessages()).filter((item) => item.method === "initialize");
+    const resumes = (await protocolMessages()).filter((item) => item.method === "thread/resume");
+    // The second process took both resumes, and holds the instructions of the first.
+    expect(processes).toHaveLength(2);
+    expect(resumes.map((item) => JSON.stringify(item.params).includes("Lia answers"))).toEqual([
+      false,
+      true,
+    ]);
+    expect(await injected()).toHaveLength(2);
+  });
+
+  it.each(["resume", "injection"])(
+    "sends them again after a compaction and a restart when an edit failed in its %s and was undone",
+    async (failing) => {
+      const { agents } = await withAgents();
+      const thread = await agents.createThread({ agentId: "lia" });
+      // Named, so that its first message does not change its instructions.
+      await agents.updateBot({ botId: thread.id, name: "Prices" });
+      await ask(agents, thread.id, "One");
+      expect(await agents.compactNow(thread.id)).toBe(true);
+      await agents.updateBot({ botId: "lia", description: "Lia answers in one line." });
+      await agents.stop();
+      process.env.OPENBOT_FAKE_TURN_OFFSET = "100";
+      if (failing === "resume") process.env.OPENBOT_FAKE_FIRST_RESUME_DELAY = "2500";
+      else {
+        process.env.OPENBOT_FAKE_INJECT_ERROR = "inject refused";
+        process.env.OPENBOT_FAKE_INJECT_ERROR_AT = "1";
+      }
+      const next = stores();
+      const later = memoryOffService(next.store, next.mailbox, fakeBrowser(), undefined, 1500);
+      service = later;
+      await later.initialize();
+      await later.sendMessage({ botId: thread.id, text: "Two" });
+      await waitFor(() => later.listQueue(thread.id).deliveries[1]?.status === "failed");
+      expect(later.listQueue(thread.id).deliveries[1]?.error).toContain(
+        failing === "resume" ? "timed out: thread/resume" : "inject refused",
+      );
+      await later.updateBot({ botId: "lia", description: "Lia answers in bullets." });
+      await ask(later, thread.id, "Three");
+      // Codex 0.144.1 gives this turn the edit, which its process resumed the session with.
+      expect((await sent()).slice(-2)).toEqual([
+        expect.objectContaining({
+          method: "thread/inject_items",
+          text: expect.stringContaining("Lia answers in bullets."),
+        }),
+        expect.objectContaining({ method: "turn/start", text: "Three" }),
+      ]);
+    },
+  );
+
+  it("sends them again after a compaction when the save of the session's start failed", async () => {
+    process.env.OPENBOT_FAKE_CONTEXT_USAGE = "82000";
+    const { agents, store } = await withAgents();
+    const thread = await agents.createThread();
+    const save = store.setThreadId.bind(store);
+    // What a full disk does: the session is the agent's in memory, and the save is refused.
+    vi.spyOn(store, "setThreadId").mockImplementationOnce(async (...args) => {
+      await save(...args);
+      throw new Error("ENOSPC");
+    });
+    await agents.sendMessage({ botId: thread.id, text: "One" });
+    await waitFor(() => agents.listQueue(thread.id).deliveries[0]?.status === "failed");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await ask(agents, thread.id, "Two");
+    await ask(agents, thread.id, "Three");
+    const starts = (await protocolMessages()).filter((item) => item.method === "thread/start");
+    expect(starts).toHaveLength(1);
+    expect(JSON.stringify(starts)).not.toContain("Lia answers");
+    expect(await injected()).toHaveLength(2);
   });
 
   describe("when Codex compacts during a turn", () => {
@@ -2067,6 +2198,62 @@ describe.sequential("AgentService a thread's agent", () => {
     expect(text).toContain("Rui (Claude): Reply three");
     expect(text).not.toContain("Now following");
     expect(text).not.toContain("Stopped following");
+  });
+
+  it("sends changed instructions to Claude when a Codex compaction ends while the switch is saved", async () => {
+    const gate = join(root, "compaction-gate");
+    process.env.OPENBOT_FAKE_COMPACTION_GATE = gate;
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    const agents = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: { claude: claude.runtime },
+    });
+    service = agents;
+    await agents.initialize();
+    await store.getOrCreate("lia", "Lia");
+    const thread = await agents.createThread();
+    await agents.updateBot({ botId: thread.id, model: "claude-opus-5" });
+    const answer = async (text: string) => {
+      const count = claude.turns.length;
+      await agents.sendMessage({ botId: thread.id, text });
+      await waitFor(() => claude.turns.length === count + 1);
+      const { threadId } = claude;
+      const turn = { id: claude.turns.at(-1), status: "completed" };
+      claude.client?.emit("notification", { method: "turn/started", params: { threadId, turn } });
+      claude.client?.emit("notification", { method: "turn/completed", params: { threadId, turn } });
+      await waitFor(() => agents.listQueue(thread.id).deliveries.at(-1)?.status === "completed");
+    };
+    await answer("One");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await agents.updateBot({ botId: thread.id, model: "gpt-5.6-luna" });
+    await ask(agents, thread.id, "Two");
+    const compacted = agents.compactNow(thread.id);
+    await waitFor(async () => (await compactions()) === 1);
+
+    // A slow disk: the agent is on Claude in memory, and the service still waits for the save.
+    const update = store.updateBot.bind(store);
+    let save = () => {};
+    const held = new Promise<void>((done) => {
+      save = done;
+    });
+    vi.spyOn(store, "updateBot").mockImplementationOnce(async (input) => {
+      const saved = await update(input);
+      await held;
+      return saved;
+    });
+    const switched = agents.updateBot({ botId: thread.id, model: "claude-opus-5" });
+    await waitFor(() => store.find(thread.id)?.model === "claude-opus-5");
+    await writeFile(gate, "");
+    // Settles once the service was told that Codex compacted and that this turn ended.
+    expect(await compacted).toBe(true);
+    save();
+    await switched;
+
+    await answer("Three");
+    expect(claudePrompts(claude).at(-1)?.join("\n")).toMatch(
+      /<bastion_instructions>.*You are Lia,/s,
+    );
   });
 
   it("sends changed instructions again after a command, which may not show them to Claude", async () => {

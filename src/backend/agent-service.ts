@@ -926,11 +926,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /**
    * Codex sessions open in a client. `opened`: the instructions the session was started or first
    * resumed with there, which Codex puts back when it compacts (a later resume does not change
-   * them). `turn`: those its latest turn was sent with.
+   * them); null when a resume there was never answered, as Codex may have done it all the same.
+   * `turn`: those its latest turn was sent with.
    */
   readonly #codexSessions = new Map<
     string,
-    { client: AgentClient; opened: string; turn: string | null }
+    { client: AgentClient; opened: string | null; turn: string | null }
   >();
   /**
    * Per Claude session: the digest of the instructions its latest message carried. The session
@@ -4188,6 +4189,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#droppedSessions.delete(dropped);
     if (replacedThreadId) this.#memory.sessionReplaced(bot.id, threadId, replacedThreadId);
     else this.#memory.sessionStarted(bot.id, threadId);
+    const instructions = params.developerInstructions;
+    // Before the save: if that fails, the agent has this session all the same.
+    if (client.provider === "codex") {
+      this.#codexSessions.set(threadId, { client, opened: instructions, turn: instructions });
+    }
     await this.#store.setThreadId(bot.id, threadId, {
       unused: true,
       memoryTools: this.#memorySearch,
@@ -4196,10 +4202,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // Moved or deleted while that was being saved: what follows would be recorded on the session it
     // has now.
     this.#requireNotOvertaken({ ...bot, threadId }, client);
-    const instructions = params.developerInstructions;
-    if (client.provider === "codex") {
-      this.#codexSessions.set(threadId, { client, opened: instructions, turn: instructions });
-    }
     if (client.provider === "codex" || client.provider === "claude") {
       await this.#store.setSessionInstructions(bot.id, instructionsDigest(instructions));
     }
@@ -4502,18 +4504,23 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   /**
    * Codex compacted a session: it dropped the injected instructions and put back the ones the
-   * session was opened with. Between turns, the next turn sends them again. During a turn, that
-   * turn's own go back in right away, as it goes on answering; if that fails the turn goes on, the
-   * error is reported and the next turn sends them.
+   * session was opened with. Between turns, those are recorded as what the session holds, so the
+   * next turn sends the current ones only when they are others. During a turn, that turn's own go
+   * back in right away, as it goes on answering; if that fails the turn goes on, the error is
+   * reported and the next turn sends them. When it is not known what the session was opened with,
+   * or its Codex is another one now, the next turn sends them.
    */
   #restoreCompactedInstructions(botId: string, threadId: string, duringTurn: boolean): void {
+    // The agent has just moved to another provider: the record is only of the current session.
+    if (this.#store.find(botId)?.threadId !== threadId) return;
     const save = (digest: string | null) =>
       this.#store
         .setSessionInstructions(botId, digest)
         .catch((error) => this.#emitError("agent_state_save_failed", error, botId));
-    const session = this.#codexSessions.get(threadId);
-    const instructions = duringTurn ? session?.turn : null;
-    if (!session || !instructions || this.#clients.get("codex") !== session.client) {
+    const kept = this.#codexSessions.get(threadId);
+    const session = kept && this.#clients.get("codex") === kept.client ? kept : null;
+    const instructions = duringTurn ? session?.turn : session?.opened;
+    if (!session || !instructions) {
       void save(null);
       return;
     }
@@ -4564,6 +4571,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     let params: object = memoryServers
       ? { ...withoutServers, config: { mcp_servers: memoryServers } }
       : withoutServers;
+    if (client.provider === "codex" && this.#codexSessions.get(threadId)?.client !== client) {
+      // After a compaction, this Codex may give the next turn these instead of the recorded ones,
+      // also when this resume or the injection after it fails: the record no longer holds.
+      const present = this.#store.find(bot.id);
+      const digest = instructionsDigest(withoutServers.developerInstructions);
+      if (present?.threadId === threadId && present.sessionInstructions !== digest) {
+        void this.#store
+          .setSessionInstructions(bot.id, null)
+          .catch((error) => this.#emitError("agent_state_save_failed", error, bot.id));
+      }
+    }
     const resume = async (): Promise<unknown> => {
       try {
         return await client.request("thread/resume", params);
@@ -4606,6 +4624,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         return unarchive();
       });
     } catch (error) {
+      if (
+        client.provider === "codex" &&
+        !(error instanceof AppServerError) &&
+        this.#codexSessions.get(threadId)?.client !== client
+      ) {
+        this.#codexSessions.set(threadId, { client, opened: null, turn: null });
+      }
       throw isGoneOnResume(client.provider, error, threadId) ? new SessionGoneError(error) : error;
     }
     if (client.provider === "codex" && this.#codexSessions.get(threadId)?.client !== client) {
