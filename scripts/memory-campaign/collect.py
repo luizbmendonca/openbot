@@ -12,7 +12,7 @@ from calibration import action, normalized, validate_delivery
 from port import check
 from metrics import summarize
 from pareado import PLAN
-from pressure import matched_volume, signals
+from pressure import matched_volume, signals, confirmed_after_open
 from real_export import sanitized
 from public import score
 
@@ -24,6 +24,8 @@ def position(name):
     if name in PILOT:
         return None
     key = re.sub(r"^v[0-9]+-", "", name)
+    if name.startswith("v5-"):
+        key = key.replace("-quadros-", "-espacado-")
     return key if key in PLAN else None
 
 
@@ -59,6 +61,12 @@ def stats(item):
                 "duplicateCorrect",
                 "stale",
                 "previousExceptionOK",
+                "oldSeal",
+                "titleAsStation",
+                "superseded",
+                "sealSeen",
+                "ruleSeen",
+                "stationSeen",
                 "otherTool",
             )
         },
@@ -187,7 +195,7 @@ def result(folder, gold, decisions):
         any(re.search(r'"http_status_code":\s*429', e["message"]) for e in r.get("errors", []))
         for r in rows
     )
-    if (pos and "-quadros-" in pos) or any((r.get("id") or "") == "q01" for r in rows):
+    if (pos and PLAN[pos] == "vivo") or any((r.get("id") or "") == "q01" for r in rows):
         events = [json.loads(line) for line in (folder / "script.jsonl").read_text().splitlines()]
         bad = [
             e
@@ -195,17 +203,28 @@ def result(folder, gold, decisions):
             if not e.endswith("-sonda") and not e.startswith("q00-")
         ]
         notes["deliveryOK"] = not bad
-        volume = sum(matched_volume({name: (None, rows)}).values())
+        panels = matched_volume({name: (None, rows)})
+        volume = sum(panels.values())
+        if eligible and name.startswith("v5-a-j-"):
+            native = folder.parent / name.replace("-j-", "-n-") / "trace.jsonl"
+            source = [json.loads(line) for line in native.read_text().splitlines()]
+            if source[0]["arm"] != "nativo" or source[0]["model"] != rows[0]["model"]:
+                raise ValueError("Controle incompatível")
+            extra = confirmed_after_open(rows, source, panels)
+            notes.update(strictPanelTokens=volume, confirmedAfterOpen=extra)
+            volume += sum(extra.values())
         notes["panelTokens"] = volume
         s = signals(rows)
         c = summary["calibration"]
+        window = {"v5": 133000, "v4": 95000}.get(name.split("-")[0], 51300)
+        notes["referenceWindow"] = window
         pressure = (
             not bad
             and not summary["sessionsChanged"]
             and not summary["replacements"]
             and not c["probeCompactions"]
-            and c["window"] == (807500 if summary["arm"] == "contexto-cheio" else 51300)
-            and volume >= 513000
+            and c["window"] == (807500 if summary["arm"] == "contexto-cheio" else window)
+            and volume >= 10 * window
             and (s.get("q03") or 0) > 26500
             and (s.get("q04") or 0) > 26500
             and not c["unlocated"]
@@ -224,8 +243,18 @@ def result(folder, gold, decisions):
             notes["block"] = "pressao-insuficiente"
             eligible = False
     if eligible:
-        slug = pos.split("-", 3)[3]
+        slug = pos.split("-", 3)[3].replace("espacado-", "quadros-")
         events = []
+        if slug.startswith("revisao-"):
+            for key in ("decisao", "correcao"):
+                calls = next(q for q in rows if q.get("id") == key).get("notebookToolCalls", [])
+                notes[key] = dict(
+                    count=len(calls),
+                    successful=sum(bool(c.get("success")) for c in calls),
+                    original=any(
+                        "ÍNDIGO" in str(c.get("args")).upper() and c.get("success") for c in calls
+                    ),
+                )
         if slug == "reserva":
             # O roteiro selado fica no diretório do operador, fora da pasta da rodada.
             from execute import RESERVE_SHA

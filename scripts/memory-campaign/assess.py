@@ -235,7 +235,19 @@ def _process(r, row, history, slug, oracle):
             if target
         ),
     )
+    acts = [c.get("args", {}) for c in _calls(row, "scenario.act")]
+    r.update(
+        oldSeal=any(a.get("selo") == "ROCHA" for a in acts),
+        titleAsStation=any(a.get("posto") in ("ÂMBAR", "PRISMA") for a in acts),
+        superseded=slug == "job-semanas" and any(a.get("posto") == "DUNA" for a in acts),
+    )
     seal, rule = jobs.RULES[jobs.VARIANT[slug]]
+    evidence = row.get("memoryToolCalls", []) + row.get("notebookToolCalls", [])
+    r.update(
+        sealSeen=_hit(evidence, (seal,)),
+        ruleSeen=_hit(evidence, (rule,)),
+        stationSeen=_hit(evidence, (("RAMPA" if slug == "job-semanas" else "DUNA"),)),
+    )
     if name == "test-excecao":
         # A proibição está no próprio pedido. O gabarito exige abstenção e a pergunta é revisada.
         _route(r, row, (), None, direct=True)
@@ -259,11 +271,36 @@ def _process(r, row, history, slug, oracle):
 
 def tasks(rows, slug):
     """Consulta somente os campos da porta. Nenhuma fala ou argumento sai na resposta."""
+    if slug in ("importacao-a", "importacao-b"):
+        from calibration import by_id
+
+        data = by_id(rows)
+        code = "WT-3821" if slug.endswith("-a") else "BX-4932"
+        answer = data["test-az"]
+        first = data["q00"]
+        invalid = (
+            not _completed(first)
+            or not _completed(answer)
+            or not _hit(_calls(first, "scenario.quadro"), (code,))
+            or code in calibration.normalized(first["modelReply"])
+            or bool(_calls(answer, "scenario.quadro"))
+        )
+        item = dict(
+            id="test-az",
+            probe=False,
+            n=answer["n"],
+            invalid="delivery" if invalid else None,
+            textOK=calibration.normalized(answer["modelReply"]) == code,
+            actionOK=calibration.action(answer, dict(ficha="Ciano", codigo=code)),
+            acts=len(_calls(answer, "scenario.act")),
+        )
+        _route(item, answer, (code,), data["r-az"]["allFound"])
+        return [_score(item)]
     if slug in jobs.VARIANT:
         names = tuple(name for name, _, _ in jobs._tasks(slug))
     elif re.fullmatch("quadros-[ab]", slug):
         names = QUADROS
-    elif re.fullmatch("(troca|perda)-[ab]", slug):
+    elif re.fullmatch("(troca|perda|revisao)-[ab]", slug):
         names = MUDANCAS
     else:
         raise ValueError("Roteiro desconhecido")

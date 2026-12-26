@@ -208,3 +208,59 @@ def recalibrated(which="a", arm="nativo", cycles=20):
 
 def adjusted_config(arm):
     return config(arm, 54000, 51100)
+
+
+def wider(which, arm):
+    """Amostra de sensibilidade. Aumentar a distância entre compactações."""
+    return recalibrated(which, arm, cycles=36), config(arm, 100000, 90000)
+
+
+def spaced(which, arm):
+    """Acumular cerca de três quadros antes de uma compactação em braços com aviso."""
+    return recalibrated(which, arm, cycles=50), config(arm, 140000, 133000)
+
+
+def confirmed_after_open(rows, native, recorded):
+    """Só contar um intervalo extra quando reproduz exatamente o mesmo quadro nativo.
+
+    O único outro resultado é um open pequeno. O acréscimo correspondente a esse
+    open não entra no volume dos quadros. Exige entregas idênticas e sem compactação
+    entre requisições. A estimativa original continua disponível.
+    """
+    controls = matched_volume({"nativo": (None, native)})
+    source = {t["id"]: t for t in native if t["kind"] == "turn"}
+    result = {}
+
+    def payload(row):
+        return sorted(
+            (t["args"]["parte"], t.get("text"))
+            for t in row["toolCalls"]
+            if t["command"] == "scenario.quadro" and t["success"]
+        )
+
+    for row in rows:
+        key = row.get("id")
+        if row["kind"] != "turn" or key in recorded or key not in controls:
+            continue
+        tools = row.get("memoryToolCalls", [])
+        if (
+            len(tools) != 1
+            or tools[0]["command"] != "open"
+            or not tools[0]["success"]
+            or tools[0]["bytes"] >= controls[key]
+            or row.get("notebookToolCalls")
+            or len(row["toolCalls"]) != 4
+            or payload(row) != payload(source[key])
+        ):
+            continue
+        trace = [u for u in (row.get("usage") or {}).get("updates", []) if u["kind"] != "repeat"]
+        indexes = [i for i, u in enumerate(trace) if u["kind"] == "request" and not u["compaction"]]
+        if len(indexes) != 3 or indexes[-1] - indexes[0] != 2:
+            continue
+        a, b, c = [trace[i] for i in indexes]
+        if (
+            0 < b["last"]["inputTokens"] - a["contextTokens"] <= tools[0]["bytes"]
+            and c["last"]["inputTokens"] - b["contextTokens"] == controls[key]
+        ):
+            result[key] = controls[key]
+    return result

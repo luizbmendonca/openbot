@@ -7,9 +7,9 @@ from pathlib import Path
 import hashlib
 import json
 
-from live import changes
+from live import changes, revision, import_case
 from port import run, short, inspect_short, settings, HAIKU, LUNA
-from pressure import adjusted_config, recalibrated
+from pressure import adjusted_config, recalibrated, wider, spaced
 from public import FORMAT, verified_script
 from rehearsal import jobs_for
 
@@ -20,6 +20,10 @@ def input_for(slug, arm, model, public_dir=None, private_script=None):
     cfg = settings()
     if slug in ("quadros-a", "quadros-b"):
         return recalibrated(slug[-1], arm), adjusted_config(arm)
+    if slug in ("importacao-a", "importacao-b"):
+        return list(import_case(slug[-1])), cfg
+    if slug in ("revisao-a", "revisao-b"):
+        return revision(slug[-1], arm), cfg
     if slug.startswith(("perda-", "troca-")) and slug[-1] in "ab":
         if model == HAIKU and slug.startswith("troca-"):
             raise ValueError("Troca começa no Codex")
@@ -59,6 +63,10 @@ def play(
     servers=None,
 ):
     script, cfg = input_for(slug, arm, model, public_dir, private_script)
+    if name.startswith("v4-") and slug.startswith("quadros-"):
+        script, cfg = wider(slug[-1], arm)
+    if name.startswith("v5-") and slug.startswith("quadros-"):
+        script, cfg = spaced(slug[-1], arm)
     upkeep = arm.startswith("completo")
     if not fake and model != HAIKU and upkeep and servers is None:
         raise ValueError("Conferir inventário de servidores da conta")

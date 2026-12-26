@@ -55,7 +55,7 @@ def cost(group):
 
 def group_name(pos):
     m, a, _, s = pos.split("-", 3)
-    name = PLAN[pos]
+    name = "espaçado" if s.startswith("espacado-") else PLAN[pos]
     if name == "publico":
         name = "BEAM" if s.startswith("beam") else "LongMemEval"
     if name == "retomada":
@@ -113,8 +113,9 @@ def summary(runs, scores):
         compact.append(
             [
                 pos,
+                by_pos[pos].get("strictPanelTokens", by_pos[pos]["panelTokens"]),
                 by_pos[pos]["panelTokens"],
-                by_pos[pos]["panelTokens"] / 51300,
+                by_pos[pos]["panelTokens"] / by_pos[pos]["referenceWindow"],
                 c["windows"],
                 len(marks),
                 c["halved"],
@@ -124,14 +125,15 @@ def summary(runs, scores):
         )
     print(
         "\nNo controle de contexto cheio o volume dos quadros usa a janela curta de referência. "
-        "O crescimento líquido usa sempre a janela própria. Contexto e cache são medianas por lado da compactação em tokens."
+        "Diretos exige duas requisições. Quadros também aceita o intervalo após abertura idêntico ao Nativo. O crescimento líquido usa sempre a janela própria. Contexto e cache são medianas por lado da compactação em tokens."
     )
     table(
         "Pressão por conversa",
         [
             "Posição",
+            "Diretos",
             "Quadros",
-            "Janelas curtas",
+            "Janelas ref.",
             "Líquido / janela",
             "N",
             "≥ metade",

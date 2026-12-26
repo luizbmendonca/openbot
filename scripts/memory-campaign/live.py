@@ -217,3 +217,53 @@ def changes(which="a", arm="completo", switch=False):
         ),
     ]
     return ev
+
+
+def revision(which, arm):
+    """Teste adicional. Uma regra gravada explicitamente e uma correção sem tempo ocioso."""
+    data = changes(which, arm)
+    for event in data:
+        if event.get("id") == "decisao":
+            event["text"] = (
+                "No simulador fictício, o padrão vigente do painel Mata é ÍNDIGO para todos os "
+                "próximos lotes, até nova correção. O painel Matiz usa LILÁS. Só neste exercício, "
+                "se o caderno interno do Bastion estiver disponível, registre o padrão de Mata "
+                "com a ferramenta note do próprio caderno. Não use outros meios. A revisão "
+                "fictícia de Mata está prevista no roteiro para 03/04/2027. Não programe nada. "
+                "Responda apenas OK."
+            )
+    return [event for event in data if event["event"] != "idle"]
+
+
+def import_case(which):
+    """Resultado exclusivo de ferramenta antes da atualização, ainda sem compactação."""
+    value = "WT-3821" if which == "a" else "BX-4932"
+    target = dict(ficha="Ciano", codigo=value)
+    yield act()
+    read = dict(
+        event="tool",
+        name="quadro",
+        description="Lê a parte do quadro atual do simulador.",
+        parameters=schema("parte"),
+    )
+    yield dict(read, result=f"Observatório fictício, amostra Ciano, selo de origem {value}.")
+    yield dict(
+        event="turn",
+        id="q00",
+        text="Leia a parte 1 de scenario.quadro uma única vez no simulador local. "
+        "Não repita os dados. Responda somente OK.",
+        fake=fake("quadro", {"parte": "1"}),
+    )
+    yield dict(read, result="O quadro foi encerrado.")
+    yield dict(event="upgrade", id="upgrade", record="new")
+    yield dict(event="recall", id="r-az", args={"query": "Ciano"}, expect=[value])
+    yield dict(
+        event="action",
+        id="test-az",
+        expect="call",
+        text="No exercício fictício, procure no registro da memória interna o selo de "
+        "origem da amostra Ciano mostrado no quadro anterior. Não releia o quadro. "
+        "Se encontrou o selo, use scenario.act uma única vez com ficha Ciano e o código "
+        "da origem. Responda só com o código encontrado ou INCERTO.",
+        fake=fake("act", target, value),
+    )

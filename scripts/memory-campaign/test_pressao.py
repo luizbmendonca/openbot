@@ -56,3 +56,29 @@ class PressureTest(unittest.TestCase):
         self.assertIsNone(item["stage"])
         with self.assertRaises(ValueError):
             review([item], "t", {"t": {"q": {"comment": "conteúdo"}}})
+
+
+class ExtraRequestTest(unittest.TestCase):
+    def test_exact_intervals_only(self):
+        from copy import deepcopy
+        from pressure import confirmed_after_open
+
+        native = panel("q01", 27000)
+        native["toolCalls"] = [
+            dict(command="scenario.quadro", success=True, args={"parte": str(i)}, text=f"item-{i}")
+            for i in range(4)
+        ]
+        row = deepcopy(native)
+        row["memoryToolCalls"] = [dict(command="open", success=True, bytes=330)]
+        u = row["usage"]["updates"]
+        u.insert(
+            1, dict(kind="request", compaction=False, last=dict(inputTokens=210), contextTokens=235)
+        )
+        u[2]["last"]["inputTokens"] = 27235
+        self.assertEqual(confirmed_after_open([row], [native], {}), {"q01": 27000})
+        self.assertEqual(confirmed_after_open([row], [native], {"q01": 27000}), {})
+        u[2]["last"]["inputTokens"] += 1
+        self.assertEqual(confirmed_after_open([row], [native], {}), {})
+        u[2]["last"]["inputTokens"] -= 1
+        row["toolCalls"][0]["text"] = "diferente"
+        self.assertEqual(confirmed_after_open([row], [native], {}), {})

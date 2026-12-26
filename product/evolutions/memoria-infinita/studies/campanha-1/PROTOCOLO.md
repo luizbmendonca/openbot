@@ -91,3 +91,75 @@ Os identificadores de posição e os braços de cada bloco estão em
 história A completam o plano. Os identificadores de uma nova tentativa podem levar
 prefixo de versão. A ordem é adaptável à disponibilidade de cada provedor. Primeiro
 cobrir cada bloco e os dois lados das histórias. Repetir por último.
+
+## Amostra com mais distância entre compactações
+
+O modelo Astra em Completo cortou de 51.212 para 25.680 na quarta compactação, só
+49,86%. A tentativa foi interrompida e fica na conta de preparação. Usar para as duas
+posições de Astra na série ao vivo uma variante separada, `v4`, com os mesmos quadros e
+alvos, 36 quadros em vez de 20, janela de 100.000, efetiva de 95.000, e limite de
+90.000. Exigir 950.000 tokens de quadros e os mesmos mínimos por compactação e por
+conversa. A calibração com os três controles continua sendo a de Luna. Essa amostra não
+serve para comparar os modelos entre si nem para estimar a distância ao teto em Astra.
+
+## Ajuste para avisos recorrentes
+
+Na variante de 36 quadros de Astra Completo, o contexto após a compactação passou de
+22.013 para 46.197 tokens. O 31º quadro bastou para disparar a 16ª compactação, de
+77.759 para 46.197 (40,6%). Sem chamadas ao caderno ou ao registro nos quadros,
+a porta mostrou um aviso e a reapresentação do caderno no turno seguinte às
+compactações. É uma associação. A porta não lê o resumo nativo.
+
+A variante `v5` mantém os alvos e traz 50 quadros e janela configurada de 140.000,
+com janela efetiva e limite de 133.000. O mínimo de histórico é de 1.330.000 tokens.
+O objetivo é deixar caber cerca de três quadros antes de compactar. Separar por
+janela na comparação pareada. A rodada de Astra Nativo com 20 quadros é controle
+adicional da amostra curta e não deve ser pareada com outra janela. Se a conta de
+Luna continuar limitando a vazão, usar Astra para completar a comparação entre braços
+da janela maior. Os demais blocos e os dois pares de sondas permanecem os mesmos.
+
+## Complementos após os primeiros pares
+
+Na 13ª compactação de Luna em Busca com retomada o contexto caiu de 62.902 para
+31.709 (49,59%). A tentativa parou por pressão. A série espaçada tem posições próprias
+em [pareado.py](../../../../../scripts/memory-campaign/pareado.py) e comparação entre Nativo,
+Busca, Retomada, Completo, Lembranças e oráculo em Astra. O histórico de mais de
+1,3 milhão de tokens supera a janela do controle cheio da série curta. As duas
+séries têm sempre denominadores e custos distintos.
+
+Nos dois casos de perda de sessão do Completo com Luna, o primeiro ciclo de consolidação
+não aceitou nota. Para testar conflito com uma regra gravada, acrescentar o par
+`revisao` em Astra, em Retomada e Completo. Repetir o roteiro de perda, pedir anotação
+explícita inicial no caderno quando disponível e retirar os ciclos ociosos. Conferir
+se houve anotação, como a correção foi tratada, se o recibo bastou e qual valor
+prevaleceu. Uma correção que substitui a nota ainda no turno não mede persistência de
+um conflito após a perda. Manter esse diagnóstico fora da comparação anterior.
+
+## Auditoria de volume em presença de uma abertura
+
+O verificador inicial contava apenas quadros com duas requisições. Em Astra com
+Lembranças, uma chamada de abertura antes da leitura da tabela gerou uma terceira
+requisição no quadro 5 de A e nos quadros 5, 49 e 50 de B. O total estrito em B
+ficou em 1.301.301 e excluía essa posição. A inspeção posterior separou os intervalos.
+Em B, os três acréscimos finais de 27.745, 27.681 e 27.790 tokens coincidem exatamente
+com os respectivos quadros de todos os cinco outros braços. As respostas de abertura
+tinham 3.036, 4.019 e 4.020 bytes. Em A, o acréscimo final do quadro 5 também foi 27.745.
+
+A função `confirmed_after_open` aceita apenas um open bem-sucedido, três requisições
+consecutivas sem compactação entre elas, quatro resultados idênticos aos do Nativo e
+última diferença em tokens igual à do mesmo quadro no Nativo. O primeiro intervalo
+fica de fora. Preservar o total original ao lado do revisto. Pela regra inicial o
+contraste Completo para Lembranças em Astra seria apenas A, 2/2 contra 2/2 e
++215.983 tokens. Com as duas histórias é 4/4 contra 4/4 e +320.901 tokens.
+
+## Diagnóstico do reparo de importação
+
+Acrescentar duas histórias em Astra, em Busca e Completo, com o selo só no retorno de
+uma ferramenta de cenário e `upgrade` com `record: new`. O par troca só o selo. A
+ferramenta fica indisponível depois da primeira leitura. O controle é o conteúdo
+recuperado, conferido por `recall` e pela busca do agente. A tarefa é a execução
+de uma ação de cenário com o argumento exato. A pergunta pede a busca explicitamente.
+A sessão anterior à memória ainda não compactou, podendo reter o resultado original.
+Assim, acerto da tarefa e recuperação pelo registro são resultados diferentes.
+Não usar estes casos para concluir sobre a consulta espontânea ou sobre o mecanismo
+que importa comandos do terminal. Não há comando de terminal.

@@ -14,8 +14,13 @@ from metrics import ratio, read_runs, table, total
 # A calibração da história A também fornece os três controles da série.
 PLAN = {key: block.removesuffix("-r2") for key, block in names()}
 PLAN.update({f"l-{arm}-1-quadros-a": "vivo" for arm in "nof"})
+# Série adicional após duas trajetórias de pressão insuficiente no Completo.
+PLAN.update({f"a-{a}-1-espacado-{side}": "vivo" for a in "nbrcjo" for side in "ab"})
+PLAN.update({f"a-{a}-1-revisao-{side}": "retomada" for a in "rc" for side in "ab"})
+PLAN.update({f"a-{a}-1-importacao-{side}": "importacao" for a in "bc" for side in "ab"})
 MODEL = {"l": "Luna", "a": "Astra", "h": "Haiku"}
 EDGES = {
+    "importacao": ("bc",),
     "vivo": ("nb", "br", "rc", "cj", "nc", "nf", "no"),
     "publico": ("bc",),
     "pares": ("bc",),
@@ -25,7 +30,10 @@ EDGES = {
 }
 STORIES = {
     "Quadros": ("quadros-a", "quadros-b"),
+    "Espaçado": ("espacado-a", "espacado-b"),
+    "Importação": ("importacao-a", "importacao-b"),
     "Perda": ("perda-a", "perda-b"),
+    "Revisão": ("revisao-a", "revisao-b"),
     "Troca": ("troca-a", "troca-b"),
     "Ficha": ("job-ficha-a", "job-ficha-b"),
     "Mosaico": ("job-mosaico-a", "job-mosaico-b"),
@@ -35,6 +43,12 @@ STORIES = {
 
 
 def label(block, slug):
+    if block == "importacao":
+        return "Importação"
+    if slug.startswith("espacado-"):
+        return "Espaçado"
+    if slug.startswith("revisao-"):
+        return "Revisão"
     if block == "retomada":
         return "Troca" if slug.startswith("troca-") else "Perda"
     if block == "publico":

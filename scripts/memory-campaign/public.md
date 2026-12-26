@@ -74,3 +74,10 @@ Há ambiguidade no próprio BEAM. Em `beam-02`, a mensagem 631 nega a experiênc
 na 623. Em `beam-07`, a 869 nega a experiência descrita na 863. A referência de cada item
 usa o valor positivo anterior. Registre separadamente uma discordância com o gabarito motivada
 por essas contradições antes de atribuir falha ao produto.
+
+Ao conferir os erros, encontrei também uma pergunta com mais de uma referência plausível.
+Em `beam-01`, a taxa do gabarito aparece nas mensagens 141 e 147. A pergunta não distingue
+o modelo de população entre vários do histórico. As alternativas dos agentes também
+aparecem em falas da pessoa, por exemplo nas mensagens 99, 187 e 1129. Mantive os dois
+erros contra a referência, marquei `referenceOnly` e retirei o item apenas da análise de
+sensibilidade sem ambiguidades. Essa ressalva foi adicionada após observar as respostas.
