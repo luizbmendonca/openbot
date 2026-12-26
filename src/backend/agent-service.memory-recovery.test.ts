@@ -952,7 +952,6 @@ async function findsTheCode(bastion: Bastion, provider: MemoryProvider): Promise
   return opened?.text ?? "";
 }
 
-/** A promise and what settles it. */
 /** What an agent's record keeps of the recovery of a session. */
 async function recoveryMark(botId: string, provider: string, threadId: string) {
   const store = new MemoryStore(bench.userData);
@@ -963,6 +962,7 @@ async function recoveryMark(botId: string, provider: string, threadId: string) {
   }
 }
 
+/** A promise and what settles it. */
 function gate() {
   let release: () => void = () => undefined;
   const held = new Promise<void>((resolve) => {
