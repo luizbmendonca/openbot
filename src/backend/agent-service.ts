@@ -3512,6 +3512,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (changedInstructions) {
         text = `${changedInstructions.text}${text}`;
         this.#sentClaudeInstructions.set(threadId, changedInstructions.digest);
+        // Until the turn completes nobody knows which ones the session holds, not even a return to
+        // the earlier ones.
+        await this.#store.setSessionInstructions(bot.id, null);
+        if (!stillStarting()) return;
       } else this.#sentClaudeInstructions.delete(threadId);
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       for (const attachment of managedAttachments) {

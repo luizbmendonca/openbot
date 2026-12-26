@@ -1952,9 +1952,13 @@ describe.sequential("AgentService a thread's agent", () => {
     );
     // A turn that failed may never have reached Claude: the next one carries the change again.
     await answer("Lost", "", undefined, "failed");
+    // Also when the choice went back meanwhile to the agent the session had before.
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await answer("Back", "", undefined, "interrupted");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "rui" });
     await answer("Three", "Reply three");
     const resumes = claude.requests.filter((request) => request.method === "thread/resume");
-    expect(resumes).toHaveLength(1);
+    expect(resumes).toHaveLength(3);
     expect(JSON.stringify(resumes[0]?.params)).toContain("You are Rui,");
     expect(claude.requests.some((item) => item.method === "thread/inject_items")).toBe(false);
     // Claude Code keeps a session's first system prompt: a change goes with the next message, once.
@@ -1965,10 +1969,11 @@ describe.sequential("AgentService a thread's agent", () => {
     expect(prompts[0]).toBe("One");
     expect(prompts[1]).toBe("Two");
     expect(prompts[2]).toMatch(/^<bastion_instructions>.*You are Rui,.*\n\nLost$/s);
-    expect(prompts[3]).toMatch(/^<bastion_instructions>\nThese instructions replace all earlier/);
-    expect(prompts[3]).toContain("You are Rui,");
-    expect(prompts[3]).toMatch(/<\/bastion_instructions>\n\nThree$/);
-    expect(prompts[4]).toBe("Four");
+    expect(prompts[3]).toMatch(/^<bastion_instructions>.*You are Lia,.*\n\nBack$/s);
+    expect(prompts[4]).toMatch(/^<bastion_instructions>\nThese instructions replace all earlier/);
+    expect(prompts[4]).toContain("You are Rui,");
+    expect(prompts[4]).toMatch(/<\/bastion_instructions>\n\nThree$/);
+    expect(prompts[5]).toBe("Four");
     // The conversation shows only what the person wrote.
     const third = agents.listQueue(thread.id).deliveries.find((item) => item.text === "Three");
     claude.readTurns = [
@@ -1980,7 +1985,7 @@ describe.sequential("AgentService a thread's agent", () => {
             id: third?.id,
             type: "userMessage",
             clientId: third?.id,
-            content: [{ type: "text", text: prompts[3] }],
+            content: [{ type: "text", text: prompts[4] }],
           },
         ],
       },
