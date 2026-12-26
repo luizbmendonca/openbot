@@ -106,6 +106,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_RESEARCH_LATE_SUBMIT;
   delete process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING;
   delete process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS;
+  delete process.env.OPENBOT_FAKE_CODEX_CONFIG;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -4136,6 +4137,58 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     );
     expect(claude.clients).toHaveLength(2);
     expect(copilot.sdks).toHaveLength(2);
+  });
+
+  it("connects to Codex without plugin/list, which can hold the first message", async () => {
+    const { store, mailbox } = stores();
+    service = memoryOffService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      () => ({ screenRecording: true, accessibility: true }),
+      1_000,
+    );
+    await service.initialize();
+    expect(service.getStatus().capabilities).toMatchObject({ chat: "ready", computerUse: "ready" });
+
+    await service.sendMessage({ botId: "chief", text: "First task" });
+    // The fake logs only the requests it handles, not those held behind plugin/list.
+    await waitFor(async () =>
+      (await protocolMessages()).some((message) => message.method === "turn/start"),
+    );
+    expect((await protocolMessages()).map((message) => message.method)).not.toContain(
+      "plugin/list",
+    );
+  });
+
+  it.each([
+    ["ready", "comes from another marketplace", { plugins: { "computer-use@other": {} } }],
+    ["unavailable", "is absent", { plugins: { "documents@openai-bundled": { enabled: true } } }],
+    [
+      "unavailable",
+      "is disabled",
+      { plugins: { "computer-use@openai-bundled": { enabled: false } } },
+    ],
+    [
+      "unavailable",
+      "is enabled but Codex loads no plugins",
+      {
+        plugins: { "computer-use@openai-bundled": { enabled: true } },
+        features: { plugins: false },
+      },
+    ],
+  ])("reports computer use as %s when its plugin %s", async (expected, _case, config) => {
+    process.env.OPENBOT_FAKE_CODEX_CONFIG = JSON.stringify(config);
+    const { store, mailbox } = stores();
+    service = memoryOffService(store, mailbox, fakeBrowser(), () => ({
+      screenRecording: true,
+      accessibility: true,
+    }));
+    await service.initialize();
+    expect(service.getStatus().capabilities).toMatchObject({
+      chat: "ready",
+      computerUse: expected,
+    });
   });
 
   it("drops computer use when Codex exits while another provider stays ready", async () => {

@@ -52,6 +52,10 @@ import { join } from "node:path";
  * thread was started with them off, else `connected`. OPENBOT_FAKE_THREAD_MCP_SERVERS is that list
  * instead, as it is, or "hang": then it never answers.
  *
+ * OPENBOT_FAKE_CODEX_CONFIG is what config/read returns besides those servers, as JSON; when absent,
+ * the computer-use plugin, enabled. It never answers plugin/list, and it neither logs nor handles
+ * anything sent after one.
+ *
  * It takes turn/steer as a real one does: only for the turn that is running, whose messages the text
  * joins, live and in a later thread/read. OPENBOT_FAKE_STEER="refused" makes it refuse every one.
  *
@@ -98,6 +102,7 @@ const log = process.env.OPENBOT_FAKE_CODEX_LOG;
 let buffer = "";
 let threadCounter = 0;
 let turnCounter = 0;
+let heldByPluginList = false;
 const turns = new Map();
 let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
 const startedThreads = new Set();
@@ -332,7 +337,7 @@ process.stdin.on("data", (chunk) => {
   while (newline >= 0) {
     const line = buffer.slice(0, newline);
     buffer = buffer.slice(newline + 1);
-    if (line) {
+    if (line && !heldByPluginList) {
       const message = JSON.parse(line);
       fs.appendFileSync(log, JSON.stringify(message) + "\\n");
       if (message.method === "initialize") write({ id: message.id, result: {} });
@@ -344,7 +349,8 @@ process.stdin.on("data", (chunk) => {
         { model: "gpt-5.6-sol", displayName: "GPT-5.6 Sol", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh" }] },
         { model: "gpt-6.3-astra", displayName: "GPT-6.3-Astra", hidden: false, isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh" }, { reasoningEffort: "max" }, { reasoningEffort: "ultra" }, { reasoningEffort: "persistent" }] }
       ] } });
-      if (message.method === "plugin/list") write({ id: message.id, result: { marketplaces: [{ plugins: [{ id: "computer-use@openai-bundled", name: "computer-use", installed: true, enabled: true }] }] } });
+      // The worst case measured on a real account: later requests wait behind a slow plugin/list.
+      if (message.method === "plugin/list") heldByPluginList = true;
       if (message.method === "thread/start" && !isFrom(145) && typeof message.params.config?.["agents.enabled"] === "boolean") {
         write({ id: message.id, error: { code: -32600, message: "failed to load configuration: invalid type: boolean \`" + message.params.config["agents.enabled"] + "\`, expected struct AgentRoleToml\\nin \`agents\`\\n" } });
       } else if (message.method === "thread/start") {
@@ -366,7 +372,8 @@ process.stdin.on("data", (chunk) => {
         write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
       }
       if (message.method === "config/read") {
-        write({ id: message.id, result: { config: { mcp_servers: Object.fromEntries(configuredServers().map((server) => [server.name, { command: "synthetic" }])) } } });
+        const config = JSON.parse(process.env.OPENBOT_FAKE_CODEX_CONFIG || '{"plugins":{"computer-use@openai-bundled":{"enabled":true}}}');
+        write({ id: message.id, result: { config: { mcp_servers: Object.fromEntries(configuredServers().map((server) => [server.name, { command: "synthetic" }])), ...config } } });
       }
       if (message.method === "mcpServerStatus/list" && message.params.threadId) {
         if (process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS !== "hang") write({ id: message.id, result: { data: threadServers(message.params.threadId), nextCursor: null } });
