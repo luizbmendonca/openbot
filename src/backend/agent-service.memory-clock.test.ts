@@ -1,5 +1,7 @@
 // @vitest-environment node
 
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ConversationSnapshot, INSTRUCTIONS_UPDATED_ITEM_TYPE } from "../shared/ipc";
 import { MEMORY_STANDING_INSTRUCTIONS } from "./memory/agent-memory";
@@ -343,6 +345,100 @@ describe.sequential("AgentService clock line and standing paragraph", () => {
       ...["/compact", "Good afternoon", "Good evening"].flatMap((text) => [text, "Ok."]),
     ]);
   });
+
+  /** Memory as an app has it, on the system's clock: the one that dates what is said. */
+  const everything = { clock: Date.now, timeZone: ZONE };
+  const CEILING = "remember that the ceiling is 35";
+  const NOTE = {
+    namespace: "bastion_notebook",
+    tool: "note",
+    arguments: { text: "The ceiling is 35", quote: CEILING },
+  };
+
+  it("sends changed instructions as an item of their own, and the transcript after the blocks (Claude)", async () => {
+    const claude = await bench.provider("claude");
+    const codex = await bench.provider("codex");
+    const bastion = await bench.start(claude, {
+      ...codex.options,
+      ...claude.options,
+      ...everything,
+    });
+    const instructed = async () => (await claude.sessions()).at(-1)?.instructions ?? "";
+    await bastion.agent("chief");
+    await bastion.turn("chief", CEILING, { calls: [NOTE], answer: "Noted." });
+    await bastion.agents.updateBot({ botId: "chief", description: "Looks after the numbers." });
+    await bastion.turn("chief", "Good afternoon");
+    expect(await instructed()).toContain("Looks after the numbers.");
+    expect((await turnItems(claude)).at(-1)).toEqual([
+      instructionsBlock(await instructed()),
+      expect.stringMatching(
+        /^\[Bastion clock\] [^\n]*\n\n\[Bastion notebook changes\] (?:(?!<transcript>)[\s\S])*\n\[end of Bastion notebook changes\]\n\nGood afternoon$/,
+      ),
+    ]);
+
+    await bastion.agents.updateBot({ botId: "chief", model: codex.model });
+    await bastion.turn("chief", "Said on Codex", {}, codex);
+    await bastion.agents.updateBot({ botId: "chief", description: "Looks after the letters." });
+    await bastion.agents.updateBot({ botId: "chief", model: claude.model });
+    await bastion.turn("chief", "Back on Claude", {}, claude);
+    expect(await instructed()).toContain("Looks after the letters.");
+    expect((await turnItems(claude)).at(-1)).toEqual([
+      instructionsBlock(await instructed()),
+      // Another session was told of the notebook last, so this one gets it whole.
+      expect.stringMatching(
+        /^\[Bastion clock\] [^\n]*\n\n\[Bastion resume notice\] [\s\S]*\n\[end of Bastion resume notice\]\n\n\[Bastion notebook\] (?:(?!<transcript>)[\s\S])*\n\[end of Bastion notebook\]\n\n\[Bastion\] [^\n]*\n<transcript>\n[\s\S]*Said on Codex\n[\s\S]*\n<\/transcript>\n\nBack on Claude$/,
+      ),
+    ]);
+    expect(bastion.errors()).toEqual([]);
+  });
+
+  it.each([
+    ["after a clock line and blocks", {}],
+    // As every Claude session from before memory: no clock line follows the instructions.
+    ["with nothing else before the message", { memory: { mode: "off" as const } }],
+  ])(
+    "reads back only what the person said after changed instructions, %s (Claude)",
+    async (_, mode) => {
+      const provider = await bench.provider("claude");
+      const first = await bench.start(provider, { ...everything, ...mode });
+      await first.agent("chief");
+      const calls = "memory" in mode ? [] : [NOTE];
+      await first.turn("chief", CEILING, { calls, answer: "Noted." });
+      await first.agents.updateBot({ botId: "chief", description: "Looks after the numbers." });
+      await first.turn("chief", "Good afternoon", { answer: "Hello." });
+      const [block, message] = (await turnItems(provider)).at(-1) ?? [];
+      expect(block).toBe(instructionsBlock((await provider.sessions()).at(-1)?.instructions ?? ""));
+      if ("memory" in mode) expect(message).toBe("Good afternoon");
+      else expect(message).toMatch(/^\[Bastion clock\] [\s\S]*\[end of Bastion notebook changes\]/);
+      await first.agents.stop();
+
+      // With all that Bastion kept of the conversation gone, what is left is the session.
+      await rm(join(bench.userData, "memory"), { recursive: true, force: true });
+      await rm(join(bench.userData, "mailbox.json"));
+      await rm(join(bench.userData, "conversation-log.json"), { force: true });
+      const bastion = await bench.start(provider, everything);
+      const words = [CEILING, "Noted.", "Good afternoon", "Hello."];
+      const said = async () =>
+        (await bastion.agents.memoryEvents("chief"))
+          .filter(({ kind }) => kind === "message" || kind === "answer")
+          .map(({ text }) => text);
+      const { messages } = await bastion.agents.readConversation("chief");
+      // Claude dates nothing it gives back, and the queue that did is gone: only the order is lost.
+      const inAnyOrder = (all: string[]) => [...all].sort();
+      const shown = messages.filter(({ itemType }) => itemType !== INSTRUCTIONS_UPDATED_ITEM_TYPE);
+      expect(inAnyOrder(shown.map(({ text }) => text))).toEqual(inAnyOrder(words));
+      await waitFor(async () => (await said()).length >= words.length);
+      expect(inAnyOrder(await said())).toEqual(inAnyOrder(words));
+      await bastion.agents.stop();
+
+      const log = await conversationLogText(bench.userData);
+      for (const text of words) expect(log).toContain(text);
+      const record = JSON.stringify(await bench.record("chief"));
+      for (const kept of [JSON.stringify(messages), everShown(bastion), record, log]) {
+        expect(kept).not.toMatch(/bastion_instructions|Looks after the numbers|Bastion clock/);
+      }
+    },
+  );
 
   it("tells an agent that asks for the time the same time as the line (Claude)", async () => {
     const provider = await bench.provider("codex");

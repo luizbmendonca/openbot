@@ -12,13 +12,20 @@ import {
 import { LoopbackMcpBridge } from "./acp-mcp-bridge";
 import type { AgentServiceOptions, ExtraTools } from "./agent-service";
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
-import { MEMORY_UNAVAILABLE_CODE } from "./memory/agent-memory";
+import {
+  MEMORY_STANDING_INSTRUCTIONS,
+  MEMORY_UNAVAILABLE_CODE,
+  NOTEBOOK_STANDING_INSTRUCTIONS,
+  RESUME_NOTICE_STANDING_INSTRUCTIONS,
+} from "./memory/agent-memory";
+import { instructionsBlock } from "./memory/turn-head";
 import { fakeClaudeRuntime, protocolMessages, waitFor } from "./testing/agent-service-fakes";
 import { type Bastion, lookupLines, MemoryBench } from "./testing/memory-bench";
 import {
   lateMemoryNamespace,
   type MemoryProvider,
   type ScriptedCall,
+  turnItems,
 } from "./testing/memory-providers";
 import { screenAtRest } from "./testing/screen";
 
@@ -30,6 +37,12 @@ import { screenAtRest } from "./testing/screen";
 
 const TOOLS = ["search", "open", "timeline"];
 const OFF = { memory: { mode: "off" as const } };
+/** What the instructions of an agent say of its memory. */
+const PARAGRAPHS = [
+  MEMORY_STANDING_INSTRUCTIONS,
+  RESUME_NOTICE_STANDING_INSTRUCTIONS,
+  NOTEBOOK_STANDING_INSTRUCTIONS,
+];
 
 let bench: MemoryBench;
 let codex: MemoryProvider;
@@ -158,6 +171,51 @@ describe.sequential("a Codex session that was started without the memory tools",
       "app_restarted",
     ]);
   });
+
+  // A session from before Bastion kept what each one was told has no record of its instructions.
+  it.each(["known", "not known"])(
+    "gets the standing paragraphs once, with its tools, in the same resume (its instructions %s)",
+    async (known) => {
+      const threadId = await olderSession();
+      const path = process.env.OPENBOT_FAKE_CODEX_LOG as string;
+      const { length: earlier } = await protocolMessages(path);
+      const bastion = await bench.start(codex, {}, async ({ store }) => {
+        await store.initialize();
+        expect(store.find("chief")?.sessionInstructions).toMatch(/^[0-9a-f]{64}$/);
+        if (known === "not known") await store.setSessionInstructions("chief", null);
+      });
+      await bastion.turn("chief", "Good afternoon");
+      await bastion.turn("chief", "Good evening");
+
+      const sent = (await protocolMessages(path))
+        .slice(earlier)
+        .filter(({ method }) =>
+          /^(?:thread\/(?:start|resume|inject_items)|turn\/start)$/.test(String(method)),
+        );
+      expect(sent.map(({ method }) => method)).toEqual([
+        ...["thread/resume", "thread/inject_items", "turn/start"],
+        "turn/start",
+      ]);
+      const [resume, inject] = sent.map(({ params }) => params as Record<string, unknown>);
+      expect(resume).toMatchObject({
+        threadId,
+        config: {
+          mcp_servers: {
+            bastion_memory: { url: expect.any(String) },
+            bastion_notebook: { url: expect.any(String) },
+          },
+        },
+      });
+      // Codex ignores the instructions of a resume: they reach the model only as this item.
+      const items = inject?.items as Array<{ role: string; content: Array<{ text: string }> }>;
+      expect(items).toHaveLength(1);
+      expect(items[0]?.role).toBe("developer");
+      const told = items[0]?.content.map(({ text }) => text).join("") ?? "";
+      for (const paragraph of PARAGRAPHS) expect(told.split(paragraph)).toHaveLength(2);
+      expect(bastion.store.find("chief")?.threadId).toBe(threadId);
+      expect(warnings(bastion)).toEqual([]);
+    },
+  );
 
   it("gives the bridge's address in the resume request only, a new one in each run", async () => {
     await olderSession();
@@ -423,6 +481,26 @@ describe.sequential("a session of another provider that was started without the 
       expect(warnings(bastion)).toEqual([]);
     },
   );
+
+  it("gets the standing paragraphs once, before the first message (Claude)", async () => {
+    const claude = await bench.provider("claude");
+    const before = await bench.start(claude, OFF);
+    await before.agent("chief");
+    await before.turn("chief", "The code is WOMBAT");
+    await before.agents.stop();
+    const bastion = await bench.start(claude);
+    await bastion.turn("chief", "Good afternoon");
+    await bastion.turn("chief", "Good evening");
+
+    const instructions = (await claude.sessions()).at(-1)?.instructions ?? "";
+    for (const paragraph of PARAGRAPHS) expect(instructions.split(paragraph)).toHaveLength(2);
+    const [, first, second] = await turnItems(claude);
+    expect(first).toEqual([
+      instructionsBlock(instructions),
+      expect.stringMatching(/^\[Bastion clock\] [\s\S]*Good afternoon$/),
+    ]);
+    expect(second).toEqual([expect.stringMatching(/^\[Bastion clock\] [\s\S]*Good evening$/)]);
+  });
 });
 
 describe.sequential("a Codex session that was started with the memory tools", () => {

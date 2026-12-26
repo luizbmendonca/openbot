@@ -24,7 +24,8 @@ import {
   TURN_HEAD_TIMEOUT_MS,
 } from "./memory/agent-memory";
 import { MemoryStore } from "./memory/registro";
-import { waitFor } from "./testing/agent-service-fakes";
+import { REPLACED_INSTRUCTIONS_HEADER } from "./memory/turn-head";
+import { protocolMessages, waitFor } from "./testing/agent-service-fakes";
 import { type Bastion, MemoryBench } from "./testing/memory-bench";
 import {
   conversationLogText,
@@ -640,6 +641,33 @@ When the person asks you to remember something, or changes or cancels something 
       expect(await provider.midTurnTexts()).toHaveLength(3);
       await bastion.turn("chief", "Another turn", { calls: compacts(provider, "c-6") });
       expect(await provider.midTurnTexts()).toHaveLength(4);
+    });
+
+    it("puts changed instructions back before it steers", async () => {
+      const provider = await bench.provider("codex");
+      const bastion = await start(provider);
+      await bastion.agent("chief");
+      await bastion.turn("chief", "Good morning");
+      const path = process.env.OPENBOT_FAKE_CODEX_LOG as string;
+      const { length: earlier } = await protocolMessages(path);
+      await bastion.agents.updateBot({ botId: "chief", description: "Looks after the numbers." });
+      await bastion.turn("chief", JOB, { calls: compacts(provider) });
+
+      const sent = (await protocolMessages(path))
+        .slice(earlier)
+        .filter(({ method }) =>
+          ["thread/inject_items", "turn/start", "turn/steer"].includes(String(method)),
+        );
+      expect(sent.map(({ method }) => method)).toEqual([
+        ...["thread/inject_items", "turn/start"],
+        // The compaction dropped them: the agent has them again before it reads anything else.
+        ...["thread/inject_items", "turn/steer"],
+      ]);
+      const [before, , after] = sent.map(({ params }) => params);
+      expect(after).toEqual(before);
+      expect(JSON.stringify(after)).toContain(REPLACED_INSTRUCTIONS_HEADER);
+      expect(JSON.stringify(after)).toContain("Looks after the numbers.");
+      expect(bastion.errors()).toEqual([]);
     });
 
     it.each(["refused", "unknown"])("says nothing when Codex refuses it (%s)", async (how) => {

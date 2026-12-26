@@ -4,8 +4,16 @@ import { access, mkdir, readdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryStore, MemoryUnavailableError, registroPath } from "./memory";
+import {
+  AgentMemory,
+  MEMORY_STANDING_INSTRUCTIONS,
+  NOTEBOOK_STANDING_INSTRUCTIONS,
+  RESUME_NOTICE_STANDING_INSTRUCTIONS,
+} from "./memory/agent-memory";
+import { NOTEBOOK_TOOL_NAMES } from "./memory/notebook-tools";
 import { waitFor } from "./testing/agent-service-fakes";
-import { MemoryBench } from "./testing/memory-bench";
+import { type Bastion, MemoryBench } from "./testing/memory-bench";
+import type { ScriptedCall } from "./testing/memory-providers";
 
 /**
  * The memory record of a standalone thread from its creation to its deletion, and what creating,
@@ -91,6 +99,118 @@ describe.sequential("a standalone thread's record", () => {
     await bastion.agents.deleteThread(thread);
     expect(bastion.agents.listBots().map(({ id }) => id)).not.toContain(thread);
     expect(await exists(folderOf(thread))).toBe(false);
+  });
+});
+
+describe.sequential("the memory of a thread that follows an agent", () => {
+  const notebook = (tool: string, args: object = {}): ScriptedCall => ({
+    namespace: "bastion_notebook",
+    tool,
+    arguments: args,
+  });
+  const notesOf = async (botId: string) => {
+    const reader = new MemoryStore(bench.userData);
+    try {
+      return (await (await reader.registro(botId)).notes()).map(({ text }) => text);
+    } finally {
+      await reader.close();
+    }
+  };
+  async function agent(bastion: Bastion, botId: string, name: string, description: string) {
+    await bastion.agent(botId, name);
+    await bastion.agents.updateBot({ botId, description });
+  }
+  /** A thread that follows Lia, on the bench's provider. */
+  async function following(bastion: Bastion): Promise<string> {
+    const { id } = await bastion.agents.createThread({ agentId: "lia" });
+    await bastion.agents.updateBot({ botId: id, model: bastion.provider.model });
+    return id;
+  }
+
+  it("stays the thread's own while it follows an agent, changes it and loses it", async () => {
+    const codex = await bench.provider("codex");
+    const bastion = await bench.start(codex);
+    await agent(bastion, "lia", "Lia", "Lia cites sources.");
+    await agent(bastion, "rui", "Rui", "Rui cites clauses.");
+    const hers = "remember that the word is WOMBAT";
+    await bastion.turn("lia", hers, {
+      calls: [notebook("note", { text: "The word is WOMBAT", quote: hers })],
+    });
+
+    const thread = await following(bastion);
+    const own = "remember that the deadline is Friday";
+    await bastion.turn(thread, own, {
+      calls: [
+        { tool: "search", arguments: { query: "WOMBAT" } },
+        notebook("note", { text: "The deadline is Friday", quote: own }),
+      ],
+    });
+    // Its session is Lia's in what it is told to be, and its own in what it remembers.
+    const session = (await codex.sessions()).at(-1);
+    expect(session).toMatchObject({
+      how: "started",
+      memoryTools: ["search", "open", "timeline"],
+      notebookTools: [...NOTEBOOK_TOOL_NAMES],
+    });
+    for (const part of [
+      "Lia cites sources.",
+      MEMORY_STANDING_INSTRUCTIONS,
+      RESUME_NOTICE_STANDING_INSTRUCTIONS,
+      NOTEBOOK_STANDING_INSTRUCTIONS,
+    ]) {
+      expect(session?.instructions).toContain(part);
+    }
+    const [, found, noted] = await codex.answers();
+    expect(found?.text).toMatch(/^Nothing found in memory for "WOMBAT"/);
+    expect(noted).toMatchObject({ success: true });
+
+    /** What the thread's notebook gives its agent now. */
+    const listed = async (text: string) => {
+      await bastion.turn(thread, text, { calls: [notebook("list")] });
+      const answer = (await codex.answers()).at(-1);
+      expect(answer?.success).toBe(true);
+      expect(answer?.text).toContain("The deadline is Friday");
+      expect(answer?.text).not.toContain("WOMBAT");
+    };
+    await bastion.agents.setThreadAgent({ botId: thread, agentId: "rui" });
+    await listed("With Rui");
+    await bastion.agents.setThreadAgent({ botId: thread, agentId: null });
+    await listed("With nobody");
+    await bastion.agents.setThreadAgent({ botId: thread, agentId: "lia" });
+    await listed("With Lia again");
+
+    // Nothing of the thread is Lia's.
+    expect(await notesOf("lia")).toEqual(["The word is WOMBAT"]);
+    expect(await texts("lia")).toContain(hers);
+    expect(JSON.stringify(await bench.record("lia"))).not.toMatch(/Friday|With (?:Rui|Lia|nobody)/);
+
+    await bastion.agents.deleteBot("lia");
+    expect(bastion.store.find(thread)?.agentId ?? null).toBeNull();
+    await listed("Without Lia");
+    await bastion.agents.stop();
+    expect(await notesOf(thread)).toEqual(["The deadline is Friday"]);
+    expect(await texts(thread)).toEqual(expect.arrayContaining([own, "With Rui", "Without Lia"]));
+    expect(JSON.stringify(await bench.record(thread))).not.toMatch(
+      /cites sources|cites clauses|Now following|Switched from|Stopped following|was deleted/,
+    );
+    expect(bastion.errors()).toEqual([]);
+  });
+
+  it("does not take the followed agent's name for a word of the work", async () => {
+    const heads = vi.spyOn(AgentMemory.prototype, "turnHead");
+    const bastion = await bench.start(await bench.provider("codex"));
+    await agent(bastion, "lia", "Lia", "Lia cites sources.");
+    const thread = await following(bastion);
+    await bastion.turn(thread, "Lia, export the contracts");
+    await bastion.agents.setThreadAgent({ botId: thread, agentId: null });
+    await bastion.turn(thread, "Export them again");
+    // The name of a thread by itself is a title: the words of its first message, which do count.
+    expect(
+      heads.mock.calls.map(([botId, request]) => [botId === thread, request.agentName]),
+    ).toEqual([
+      [true, "Lia"],
+      [true, undefined],
+    ]);
   });
 });
 

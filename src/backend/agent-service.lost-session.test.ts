@@ -691,6 +691,34 @@ describe.sequential("a session that its provider refuses to resume", () => {
     expect(threadOf(bastion)).not.toBe(lost);
     expectTranscript((await provider.turnTexts()).at(-1), NEXT);
   });
+
+  it("is found missing when its instructions are refused after a compaction", async () => {
+    const provider = await bench.provider("codex");
+    const bastion = await bench.start(provider);
+    await bastion.agent("chief");
+    await bastion.turn("chief", FIRST, { answer: ANSWER });
+    // Not the instructions the session was opened with: a compaction drops them, so they are due
+    // again with the next message.
+    await bastion.agents.updateBot({ botId: "chief", description: "Looks after the codes." });
+    await bastion.turn("chief", "Thank you");
+    const lost = threadOf(bastion);
+    expect(await bastion.agents.compactNow("chief")).toBe(true);
+    const asked: string[] = [];
+    answerCodex((method, { threadId }) => {
+      if (threadId !== lost) return undefined;
+      asked.push(method);
+      return refused(`thread not found: ${lost}`);
+    });
+    await failedMessage(bastion, "Refused");
+    expect(asked).toContain("thread/inject_items");
+    expect(asked).not.toContain("thread/resume");
+    expect(asked).not.toContain("turn/start");
+    expect(threadOf(bastion)).toBe(lost);
+
+    await bastion.turn("chief", NEXT);
+    expect(threadOf(bastion)).not.toBe(lost);
+    expectTranscript((await provider.turnTexts()).at(-1), NEXT);
+  });
 });
 
 describe.sequential("a Claude session that is gone, which shows only as a failed turn", () => {

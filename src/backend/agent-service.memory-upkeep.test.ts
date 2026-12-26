@@ -355,6 +355,33 @@ it("on Codex, runs without the account's apps and Codex's own memory, by every n
   ).toEqual([]);
 });
 
+describe("a Codex that lists other models only", () => {
+  it("asks Codex for Luna also when its list does not have it", async () => {
+    const other = "gpt-5.6-sol";
+    process.env.OPENBOT_FAKE_MODEL_LIST = JSON.stringify([
+      {
+        model: other,
+        displayName: "GPT-5.6 Sol",
+        isDefault: true,
+        defaultReasoningEffort: "high",
+        supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }],
+      },
+    ]);
+    const provider: MemoryProvider = { ...(await bench.provider("codex")), model: other };
+    const bastion = await told(provider);
+    expect(bastion.store.find("chief")?.model).toBe(other);
+    expect(bastion.agents.listModels().map(({ id }) => id)).not.toContain("gpt-5.6-luna");
+    later(5);
+    await lookUntil(provider, 1);
+    const requests = await provider.workRequests();
+    expect(requests.map(({ model, effort }) => ({ model, effort }))).toEqual([
+      { model: "gpt-5.6-luna", effort: "low" },
+    ]);
+    await waitFor(async () => (await notesOf()).length === 1);
+    expect(bastion.errors()).toEqual([]);
+  });
+});
+
 describe("the sealed request on Codex", () => {
   const plain = { name: "plain", authStatus: "unsupported", tools: { read: { name: "read" } } };
   const requestsFolder = () => join(bench.userData, UPKEEP_REQUESTS_FOLDER);
