@@ -1,8 +1,8 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "ready_for_deploy"
-updated_at: "2026-12-26T14:26:00Z"
+status: "in_development"
+updated_at: "2026-12-26T19:35:00Z"
 ---
 
 # Product Progression — Memória infinita
@@ -17,14 +17,19 @@ updated_at: "2026-12-26T14:26:00Z"
 > consolidador no Codex, marcar no aviso de retomada o pedido cuja nota já não vale e recuperar os
 > resultados de ferramenta anteriores à atualização. Os três estão construídos, testados e validados por
 > agentes independentes no mesmo ramo (código até o commit `22a6247a7`; os últimos consertos são os que os validadores ditaram, sem nova
-> leitura independente), e a linha está de novo
+> leitura independente), e com isso a linha voltou, na época, a
 > `ready_for_deploy`. Em 26/12/2026 o owner respondeu, e os três ficam; ele ainda pode mudar cada um. No
 > mesmo dia os reparos A e C rodaram com a conta real dele, e o ramo recebeu mais consertos (código até o
 > `abfd027f8`): ver [Depois dos reparos](#depois-dos-reparos-26122026). As três fases seguem `delivered`. No plano
 > aprovado, o que vem depois das três fases é a campanha 1 do teste, com o Codex, que não é fase deste
 > mapa: o pedido, escrito em [studies/plano-de-teste.md](studies/plano-de-teste.md), foi enviado ao
-> Codex em 26/12/2026, fixado no commit `abfd027f8`, que tem os reparos, e a campanha está em
-> andamento. O merge segue sem autorização do owner. A fase seguinte no mapa é
+> Codex em 26/12/2026, fixado no commit `abfd027f8`, que tem os reparos, e a campanha terminou no
+> mesmo dia. Na mesma tarde o ramo recebeu a `main` (código até o `c450e8605`). O resultado da
+> campanha, o que o owner decidiu sobre ele e o que a junção mudou estão em
+> [A junção da `main` e o fim da campanha 1](#a-junção-da-main-e-o-fim-da-campanha-1-26122026). No
+> mesmo dia o owner escolheu fazer os ajustes que a campanha apontou e medir de novo: a linha voltou
+> a `in_development` para essa fatia de ajustes das fases 01 a 03, que ainda não tem resultado aqui.
+> O merge segue sem autorização do owner. A fase seguinte no mapa é
 > [A pessoa vê, corrige e apaga](progression/a-pessoa-ve-corrige-e-apaga.md): segue `planned`, como
 > a 05 e a 06, e nenhuma começa sem o owner pedir. Os resultados das três fases e dos reparos, com o que
 > fica em aberto e o que cabe ao owner decidir, estão abaixo. As outras evoluções têm lifecycle e alvo
@@ -559,7 +564,10 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
   conferiu se Parar ou reiniciar o Bastion desfaz. O validador da decisão de não abrir sessões tinha
   visto algo próximo com as imitações do Gemini e do Grok, e ninguém conferiu se é o mesmo defeito:
   trocando de provedor no mesmo passo em que um turno começa, o id do turno antigo pode ficar como
-  turno em andamento da conversa nova. Nada disso foi consertado aqui.
+  turno em andamento da conversa nova. Nada disso foi consertado nesta fatia. O primeiro defeito, o
+  da entrega presa, foi consertado depois pela PR #79, que chegou a este ramo em 26/12/2026: ver
+  [A junção da `main`](#a-junção-da-main). Se ela também resolve o caso do Gemini e do Grok,
+  ninguém conferiu.
 
 ## Depois dos reparos (26/12/2026)
 
@@ -710,9 +718,10 @@ existia deixa de receber até a primeira compactação dela.
     acontece com os outros três, e o que a pessoa vê nesse caso não foi conferido. `ultra` e
     `persistent` não são oferecidos. A tela com a entrada nova não foi olhada. O mesmo catálogo traz
     o GPT-5.6 Sol e o GPT-5.6 Terra como retirados pelo provedor em 23/12/2026, e o Bastion ainda os
-    oferece neste ramo: ninguém conferiu se respondem. Isso virou um item à parte, a PR #80, que
-    entrou na `main` em 26/12/2026 e faz a lista do Codex seguir o provedor. Este ramo ainda não
-    tem essa mudança.
+    oferecia neste ramo naquele momento: ninguém conferiu se respondem. Isso virou um item à parte,
+    a PR #80, que entrou na `main` em 26/12/2026 e faz a lista do Codex seguir o provedor. Este ramo
+    a recebeu na junção da `main`, no mesmo dia, e a entrada fixa saiu: ver
+    [A junção da `main`](#a-junção-da-main).
 - Como o conserto da recuperação e o modelo novo foram conferidos:
   - Um construtor e um validador independente, que não escreveu nada do que validou. Ele não achou
     nada que impeça a entrega e deixou cinco notas. Duas foram aplicadas como ele ditou: um
@@ -752,8 +761,7 @@ existia deixa de receber até a primeira compactação dela.
   - O owner pediu que a conversa do Codex seja acompanhada na tela dele durante a campanha, para as
     perguntas não ficarem paradas. Uma pergunta sobre como rodar o teste é respondida ali pelo
     desenvolvimento, que assina a resposta, e o que é escolha do owner vai a ele.
-  - O que o Codex entregar não está neste registro. Até aqui só se sabe, por ele, que a primeira
-    rodada curta com a conta real terminou sem ferramenta de fora.
+  - O que o Codex entregou está em [O fim da campanha 1](#o-fim-da-campanha-1).
 - Instruções permanentes numa sessão que já existe. A fase 01 já tinha visto que o Codex só entrega
   instruções permanentes alteradas depois da compactação seguinte
   ([TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md), "O que o Bastion controla"). Em 26/12/2026 o
@@ -775,8 +783,8 @@ existia deixa de receber até a primeira compactação dela.
     que há um registro, que é para buscar antes de dizer que não lembra, dizer de quando e de onde
     vem a informação e não chutar, e que a linha do relógio não é da pessoa. O segundo diz o que é
     o aviso de retomada. O terceiro apresenta o caderno, com as regras dele. Uma conversa aberta
-    com a memória ligada os tem desde o início. Uma conversa que já existia, no Codex ou nesse
-    Claude Code, fica sem eles da atualização até a primeira compactação dela.
+    com a memória ligada os tem desde o início. No `abfd027f8`, uma conversa que já existia, no
+    Codex ou nesse Claude Code, fica sem eles da atualização até a primeira compactação dela.
   - O que ela tem nesse intervalo, desde o primeiro turno. As ferramentas, e a descrição da busca
     já manda buscar antes de dizer que não lembra e não chutar. O bloco do caderno, que vai inteiro
     na primeira mensagem, com as regras dele na última linha; nas seguintes vai só o que mudou. O
@@ -792,15 +800,15 @@ existia deixa de receber até a primeira compactação dela.
     memória. Se a falta dos parágrafos muda o que o agente faz, ninguém mediu.
   - Na campanha. Só um roteiro com `upgrade` passa por esse intervalo, até a primeira compactação
     depois do `upgrade`.
-  - O que falta. Levar esses parágrafos às conversas que já existiam, antes da primeira compactação
-    delas. A PR #83, de outra frente, faz isso para qualquer instrução permanente que mudou, uma
-    vez, junto da mensagem seguinte: no Codex por um item posto na sessão, que ela repõe depois de
-    uma compactação, e no Claude no começo do texto da mensagem (lido no código dela, no commit
-    `225dcee11`). Ela entrou na `main` em 26/12/2026, às 11:16 de Brasília, e este ramo ainda não a
-    tem. Os três parágrafos fazem parte das instruções permanentes, então devem ir juntos depois
-    que a `main` for juntada a este ramo. É dedução: nada disso rodou com a memória. A campanha roda
-    no `abfd027f8`, sem a #83, e lá o intervalo é o descrito acima. Na junção fica por conferir que
-    os parágrafos chegam e que esse texto não entra no registro da memória nem na recuperação.
+  - O que faltava. Levar esses parágrafos às conversas que já existiam, antes da primeira
+    compactação delas. A PR #83, de outra frente, faz isso para qualquer instrução permanente que
+    mudou, uma vez, junto da mensagem seguinte: no Codex por um item posto na sessão, que ela repõe
+    depois de uma compactação, e no Claude no começo do texto da mensagem (lido no código dela, no
+    commit `225dcee11`). Ela entrou na `main` em 26/12/2026, às 11:16 de Brasília. A campanha rodou
+    no `abfd027f8`, sem a #83, e lá o intervalo é o descrito acima. O ramo recebeu a #83 na junção
+    da `main`, na tarde do mesmo dia: os parágrafos chegam com a primeira mensagem, e esse texto não
+    entra no registro da memória nem na recuperação, conferido com os provedores de teste. Ver
+    [A junção da `main`](#a-junção-da-main).
 - Fica em aberto, com o owner:
   - O compromisso em dois lugares. Com `apps` ligado, o lembrete ficou no caderno do Bastion e numa
     automação da conta do provedor. Se a pessoa cancelar em um, o outro pode continuar valendo. Isso
@@ -811,12 +819,307 @@ existia deixa de receber até a primeira compactação dela.
   - Qual é o modelo padrão do Codex e o do consolidador, agora que a lista segue o provedor na
     `main` (PR #80). É de um item à parte.
   - As três notas do validador que ficaram.
-- Falta fazer neste ramo, sem depender do owner: juntar a `main`. Desde as PRs #79 e #80, de
-  26/12/2026, há conflito, e a CI da PR só volta a rodar sozinha depois disso. Com a #82 eram nove
-  arquivos; com a #83, que entrou depois no mesmo dia e leva instruções alteradas às sessões que já
-  existem, são 16. A #79 conserta o defeito do agente movido durante um turno,
-  descrito em "Fora da fatia" nos reparos; a #80 troca a lista fixa de modelos do Codex; a #82 traz
-  as mesmas mudanças do início lento. A campanha 1 roda no `abfd027f8`, antes dessa junção.
+- Faltava fazer neste ramo, sem depender do owner: juntar a `main`. Desde as PRs #79 e #80, de
+  26/12/2026, havia conflito, e a CI da PR só voltaria a rodar sozinha depois disso. Com a #82 eram
+  nove arquivos; com a #83, que entrou depois no mesmo dia e leva instruções alteradas às sessões
+  que já existem, eram 16. A #79 conserta o defeito do agente movido durante um turno, descrito em
+  "Fora da fatia" nos reparos; a #80 troca a lista fixa de modelos do Codex; a #82 traz as mesmas
+  mudanças do início lento. A campanha 1 rodou no `abfd027f8`, antes dessa junção, que foi feita na
+  tarde do mesmo dia: ver [A junção da `main`](#a-junção-da-main).
+
+## A junção da `main` e o fim da campanha 1 (26/12/2026)
+
+Não é uma fase nova. Na tarde de 26/12/2026 duas coisas fecharam pontos do registro acima. O ramo
+recebeu a `main`, o que estava em "Faltava fazer neste ramo". E o Codex terminou a campanha 1, que
+rodou no `abfd027f8`, o código de antes da junção. O último commit que muda o código do produto
+passou a ser o `c450e8605`. A junção não mudou o estado: as três fases seguem `delivered`, e a
+linha seguiu `ready_for_deploy` até o owner escolher, no mesmo dia, fazer os ajustes que a campanha
+apontou, o que a levou de volta a `in_development`: ver "O que o owner decidiu", no fim desta
+seção. O merge da PR #75 segue sem autorização do owner.
+
+### A junção da `main`
+
+- O que entrou. As treze PRs que chegaram à `main` em 26/12/2026, em três junções, porque a `main`
+  andou duas vezes durante o trabalho: `7c43fc0af` (dez PRs, até a #83), `f07348d71` (#84 e #85) e
+  `2d5d21db1` (#86). As que se encontram com a memória:
+  - #79: trocar o agente de provedor enquanto uma mensagem começa ou roda passa a ser recusado. É o
+    conserto do defeito do agente movido durante um turno, que os reparos deixaram em "Fora da
+    fatia".
+  - #80: a lista de modelos do Codex segue o provedor.
+  - #82: o início lento do Codex, com as mesmas mudanças que este ramo tinha trazido por
+    cherry-pick.
+  - #83: instruções permanentes alteradas chegam a uma sessão que já existe, e uma thread pode
+    seguir um agente.
+  - #84 e #86: o que o Claude Code escreve na sessão depois de um Stop e numa compactação deixa de
+    aparecer como mensagem.
+  - #85: no Claude, as instruções alteradas vão num item próprio, para que um comando enviado logo
+    depois ainda rode.
+  - #77: o chat em grupo, cujas vozes usam o provedor do agente.
+- O que foi decidido onde os dois lados se encontravam. São decisões do desenvolvimento, e o owner
+  pode mudar qualquer uma:
+  - Sessão do Codex perdida que já tinha turnos: começa uma sessão nova com a transcrição e, com a
+    memória ligada, o aviso de retomada.
+  - Troca de provedor enquanto uma mensagem começa: vale a recusa da `main`. No código que a
+    campanha mediu, uma troca pedida nessa hora passava.
+  - Instruções alteradas numa sessão aberta: vale o caminho da `main`. No Codex, um item posto na
+    sessão antes da mensagem seguinte, uma vez. No Claude, um item de texto próprio, antes do item
+    da mensagem, que leva a linha do relógio, os blocos da memória, a transcrição de uma troca de
+    provedor e a mensagem. Um comando vai sozinho no item dele, sem a linha do relógio, e as
+    instruções vão de novo com a mensagem seguinte.
+  - Ao ler uma sessão de volta, o Bastion tira esse bloco do começo do texto, só no formato exato em
+    que o escreve, antes de tirar a linha do relógio e os blocos da memória. Assim o texto das
+    instruções não entra no registro, na importação do histórico nem na recuperação como fala da
+    pessoa.
+  - Injeção recusada porque o Codex já não tem a sessão: o Bastion esquece a sessão, aquela
+    mensagem falha, e a seguinte retoma ou troca a sessão. Só vale para a recusa que quer dizer
+    sessão ausente.
+  - O consolidador no Codex pede sempre o `gpt-5.6-luna`, em esforço `low`, esteja ele ou não na
+    lista do provedor. Numa conta que não o tem, o consolidador não faz notas. É o comportamento de
+    antes da #80, mantido.
+  - A lista de modelos do Codex é a da `main`. A entrada fixa do `gpt-6.3-astra`, que este ramo
+    tinha posto (`9c3840a22`), saiu. O owner tinha escolhido incluir o modelo, e ele segue
+    oferecido quando a lista do próprio Codex o traz; numa conta que não o lista, deixa de
+    aparecer.
+  - Uma thread que segue um agente tem memória própria, e não a do agente. O aviso de um trabalho
+    pedido de novo não toma o nome do agente seguido por palavra do trabalho. As vozes de um grupo,
+    os passos de um workflow e os filhos de uma pesquisa não têm memória.
+  - A importação do histórico reconhecia uma resposta gravada duas vezes pela linha que o Claude
+    Code escreve ao abrir o segundo turno. A `main` passou a tirar essas linhas ao carregar o
+    registro da conversa. A importação agora reconhece a repetição também sem a linha: num turno que
+    nada no registro abre, as primeiras respostas contam como repetição enquanto uma resposta
+    mantida, gravada antes delas, as contém, e só até a primeira que nenhuma outra contém.
+- O que a junção respondeu sobre as conversas que já existiam. Era o "O que faltava" de "Instruções
+  permanentes numa sessão que já existe", em [Depois dos reparos](#depois-dos-reparos-26122026):
+  - Os três parágrafos da memória chegam a uma conversa anterior à memória junto da primeira
+    mensagem depois da atualização, uma vez: no Codex pelo item posto na sessão, na mesma retomada
+    que entrega as ferramentas, e no Claude pelo bloco.
+  - Como foi visto. Com os provedores de teste: testes do serviço, e um roteiro com `upgrade` pela
+    porta, do validador, em que o Codex recebeu no segundo turno uma injeção que nomeia as
+    ferramentas da memória e nenhuma no terceiro, e o Claude recebeu as instruções como primeiro
+    item do segundo turno e não do terceiro.
+  - Esse texto não entra no registro da memória nem na recuperação: há testes que mandam um turno
+    com o bloco, apagam a memória, a caixa de mensagens e o registro da conversa, leem a sessão de
+    volta e conferem a tela, os eventos da memória e o registro.
+  - Nada disso rodou com conta real.
+- O que o ramo faz de diferente do `abfd027f8`, o código que a campanha mediu:
+  - Uma conversa anterior à memória, ou ao registro das instruções, recebe as instruções com os
+    três parágrafos uma vez, com a primeira mensagem. No `abfd027f8` elas não chegavam ao modelo
+    antes da primeira compactação dela.
+  - Depois de uma edição do prompt, ou da troca do agente que uma thread segue, o mesmo, uma vez.
+  - No Codex, depois de uma compactação entre turnos, a `main` manda todas as instruções de novo
+    antes da mensagem seguinte, sempre. Este ramo mudou isso: ver o ajuste abaixo.
+  - No Codex, numa compactação no meio de um turno depois de uma mudança, as instruções voltam na
+    hora, e só depois vai o que a memória entrega nesse momento.
+  - No Claude, depois de uma compactação, a mensagem seguinte leva o bloco das instruções, mesmo
+    sem mudança, a não ser que o próprio turno que compactou já o tenha levado e terminado bem. É
+    da `main`, e este ramo não mexeu.
+  - No Gemini e no Grok, uma mudança numa sessão aberta vai com o pedido seguinte.
+  - Trocar de provedor enquanto uma mensagem começa ou roda é recusado.
+  - Os agentes no Codex seguem a lista de modelos do provedor, e um agente num modelo retirado vai
+    para o substituto.
+  - Não muda: uma sessão que começa, segue e reinicia, sem compactação e sem edição, recebe
+    exatamente o que recebia.
+- O ajuste da compactação entre turnos no Codex (`c450e8605`), feito depois da junção:
+  - O que era. Com a #83, depois de uma compactação entre turnos o Bastion mandava todas as
+    instruções do agente de novo com a mensagem seguinte, sempre. O próprio Codex repõe as
+    instruções com que a sessão foi aberta. Numa sessão aberta com as instruções atuais, a cópia era
+    repetição, paga a cada compactação.
+  - O que ficou. A compactação registra que a sessão tem as instruções com que foi aberta, e a
+    mensagem seguinte só manda as atuais quando são outras.
+  - Em que se apoia. Medido com um modelo de mentira no Codex 0.144.1, 0.177.4 e 0.180.0: depois de
+    compactar, o modelo tem as instruções do início da sessão, ou as da retomada feita por um
+    processo novo do Codex; uma retomada pelo mesmo processo não muda nada; um item posto na sessão
+    some. O 0.144.1 só as repõe no turno seguinte, e usa as do processo que estiver rodando então.
+    Com uma conta real, em que a compactação é feita pelo provedor, isso não foi conferido.
+  - Quatro casos raros deixariam um agente sem as instruções atuais, e cada um tem uma proteção e um
+    teste: uma retomada que o Bastion desistiu de esperar e o Codex completou; um início de sessão
+    cuja gravação falhou; uma compactação que termina enquanto a troca para outro provedor está
+    sendo gravada; e, no 0.144.1, uma edição cuja mensagem falha depois de um reinício e é desfeita
+    em seguida. O construtor achou os dois primeiros e o validador os outros dois.
+  - As duas primeiras proteções fecham a mesma falha no caminho do meio do turno, que lê o mesmo
+    registro. No ramo de antes do ajuste, que nesse ponto tinha o código da `main`, dois testes de
+    rascunho mostraram a falha. A frente que cuida desse código na `main` foi avisada.
+  - No Claude nada muda.
+- Como foi conferido:
+  - Na primeira junção, quatro construtores resolveram arquivos separados e um quinto integrou; nas
+    outras duas trabalhou um construtor de cada vez. Os testes novos sobre o encontro dos dois
+    lados foram escritos por outro construtor, depois da segunda junção. Validadores independentes
+    leram o resultado e o atacaram com sondas e mutantes: seis leituras sobre as junções, com as
+    duas primeiras junções validadas juntas, e uma sobre o ajuste da compactação. O validador do
+    ajuste fez ainda uma segunda leitura, depois das correções, que eram as que ele mesmo tinha
+    ditado.
+  - O que as validações e a bateria acharam, consertado antes de cada envio (entre parênteses, o
+    commit do conserto):
+    - As instruções do Codex podiam ficar registradas na sessão de outro provedor, quando o Codex
+      morria enquanto a sessão nova era gravada e o agente era movido nessa hora. O defeito veio
+      com a `main` (`374961c13`).
+    - Esse conserto fazia a memória não saber do início de uma sessão que o agente mantém
+      (`7610ab526`).
+    - O README da porta de teste descrevia o intervalo sem instruções que a junção fechou, e o
+      `PRIVACY.md` não dizia que no Gemini e no Grok as instruções também podem ir no texto da
+      mensagem (`4175484f7`).
+    - Na importação, uma resposta ficava de fora quando as mesmas palavras eram ditas de novo só
+      mais tarde (`ca5e1ee4c`).
+    - Dois dos quatro casos raros do ajuste da compactação, acima.
+    - Três consertos só de teste: um substituto do Claude que já não lia a mensagem, um teste que
+      não provava que só a sessão ausente é esquecida, e a lista de pacotes de um teste de pureza,
+      que a #86 mudou.
+  - A bateria inteira no `c450e8605`, em Node 22: 5.338 testes passam, com 4 pulados e 1 falha
+    conhecida, a mesma do contêiner como root. Lint e tipos conferem.
+  - A CI ficou verde no `2411618e9` e no `c450e8605`, nos três trabalhos (Linux, macOS e Windows).
+    Desde a terceira junção ela roda sozinha de novo; no `7610ab526`, depois das duas primeiras,
+    foi disparada à mão.
+  - Os roteiros no app compilado, sem conta, no contêiner, no `2411618e9`: threads (43
+    conferências), grupos (44), workflows (48) e contexto (7 cenários). Os três da memória pararam
+    na escolha do modelo, porque desde a #80 a tela mostra o nome que o Codex dá, e passaram depois
+    de um ajuste de uma linha em cada (`2bc946e37`): 55, 75 e 131 conferências, duas vezes cada, as
+    mesmas de antes da junção. Nenhum dos três confere se as instruções voltam a uma sessão.
+    Nenhum roteiro rodou de novo no `c450e8605`, depois do ajuste da compactação.
+  - O que não foi feito. Nada do código junto rodou com conta real: a campanha mediu o
+    `abfd027f8`. A tela do app não foi olhada por uma pessoa. No Windows só roda o que a CI roda.
+- Limites conhecidos, nenhum impede a entrega:
+  - No Claude Code 2.1.228, o programa de verdade com um modelo de mentira, um pedido recusado pelo
+    provedor (429) termina como um turno completo cuja resposta é o texto do erro. O texto que o
+    Claude Code escreve quando nada há a responder talvez também possa aparecer como resposta ao
+    vivo: isso não foi confirmado nem descartado. São da `main`. A frente que cuida disso abriu a
+    PR #87, que espera o merge do owner; quando entrar, este ramo junta a `main` de novo.
+  - Uma resposta interrompida que não chegou ao registro antes de uma compactação pode ser gravada
+    duas vezes pela varredura. Não vem da junção, e o conserto é maior. Foi visto com registros
+    montados à mão, não num real.
+  - A regra antiga da importação, a que usa a linha de abertura, não confere a ordem: deixa de fora
+    uma resposta de um turno aberto por uma dessas linhas quando as mesmas palavras só foram ditas
+    depois, em outro lugar. A varredura deixou de trazer essa resposta de volta.
+  - Uma resposta que duas compactações mantiveram é importada duas vezes quando os dois resumos já
+    saíram do registro da conversa.
+  - Se o programa do Codex morre enquanto uma sessão nova é gravada, a mensagem seguinte vai sem
+    retomar a sessão. Com um Codex real ela deve falhar uma vez, e a outra funcionar. Os dois lados
+    já tinham isso. Com o Codex de teste foi visto só que falta a retomada, porque ele aceita a
+    mensagem; a falha é dedução do código.
+  - Na porta de teste, uma sonda não leva o bloco das instruções do Claude que o turno seguinte de
+    verdade levaria depois de uma edição ou de uma compactação. Só afeta o que uma campanha mede
+    nesse momento.
+  - O prompt de uma thread que traga, sozinha numa linha, a marca de fim do bloco das instruções
+    seguida de uma linha em branco: na leitura de volta, o resto desse prompt seria lido como fala
+    da pessoa. Só quem escreve o prompt causa isso. Conhecido e aceito.
+  - Um teste da `main` sobre a troca de provedor falha de vez em quando com a máquina carregada, em
+    Node 24, e pode deixar a CI vermelha: a corrida está no teste, não no produto (60 falhas em 150
+    repetições sob carga no código de antes do ajuste, 63 com ele). Não foi mexido aqui.
+- Fica para outras frentes, já avisadas ou a avisar pelo coordenador:
+  - No Claude, o bloco das instruções repetido depois de cada compactação, embora o Claude Code
+    então pegue sozinho as instruções atuais. É custo a cada compactação, e interessa à campanha 2.
+  - Se um comando do Gemini ou do Grok falha atrás das instruções postas no pedido: precisa de um
+    Gemini ou Grok real.
+  - As vozes de um grupo no Codex sem o ajuste que tira os sub-agentes, e o que o `PRIVACY.md` diz
+    sobre grupos.
+  - O consolidador não sabe que uma voz fala pelo agente, e os dois podem usar o provedor ao mesmo
+    tempo.
+- Falta neste ramo:
+  - O `CHANGELOG.md` ainda não fala da memória. Fica para quando o owner autorizar o merge, porque
+    os ajustes que ele escolheu fazer, abaixo, podem mudar o que entra.
+  - Juntar a `main` de novo quando a PR #87 entrar.
+
+### O fim da campanha 1
+
+- Quando e onde. O Codex publicou o resultado da campanha em 26/12/2026, às 14:39 de Brasília, e
+  conta 3h38 de relógio nas rodadas. Mediu o `abfd027f8`, com a conta real do owner, em perfis
+  temporários. O relatório, os dados e os programas estão no ramo `codex/memoria-campanha-1`
+  (commit `bca0d5ee0`), em `product/evolutions/memoria-infinita/studies/campanha-1/` e em
+  `scripts/memory-campaign/`, e um resumo dele está num comentário da PR #75. Nada disso foi
+  trazido para este ramo, e o Codex não mudou o plano de teste. O que segue é a leitura do
+  desenvolvimento, conferida contra o relatório por um leitor independente e entregue ao owner num
+  documento no mesmo dia.
+- O tamanho. 293 rodadas, 1.782 chamadas a modelos, 198,5 milhões de tokens, dos quais 155,5
+  milhões de entrada em cache, e 122 das 131 posições previstas. Em 25 conversas válidas houve 417
+  compactações, de 12 a 20 por conversa, cada uma tirando pelo menos metade do contexto. Modelos:
+  o GPT-5.6 Luna na maior parte, o GPT-6.3 Astra em três blocos e o Claude Haiku 4.5 nos trabalhos
+  repetidos e nas trocas de provedor.
+- O teste do teste passou. No Luna, sem memória, o agente errou no fim o que tinha acertado no
+  começo, e os controles com o contexto inteiro e com a evidência na mão acertaram. Era o que tinha
+  faltado ao G04.
+- O que mostrou, peça por peça, contra "O que cada peça precisa provar" do
+  [plano de teste](studies/plano-de-teste.md):
+  - Registro. A importação de uma conversa anterior à memória funcionou nas 4 rodadas, no Astra,
+    com uma ferramenta de cenário e a busca pedida na mensagem. Saídas antigas de terminal não
+    foram testadas.
+  - Busca pelo agente. No Luna, depois de 20 compactações por conversa, o agente sem memória errou
+    as 6 tarefas e as 4 sondas, e com a busca acertou todas, por 8% a mais de tokens. Em nenhuma das
+    66 falhas da campanha a consulta de conferência do Codex deixou de achar o trecho; os casos
+    foram escolhidos com trechos conhecidos, e isso não garante que uma consulta espontânea do
+    agente ache o mesmo. No Luna, provou o que o plano pedia.
+  - Aviso de retomada. Nenhuma ação repetida em 12 retomadas, 4 em cada um de três braços,
+    inclusive no que só tem a busca. Nas duas conversas longas do Astra, somadas, o braço com o
+    aviso compactou 30 vezes contra 24 do braço só com busca e gastou 564 mil tokens a mais. Não
+    provou ganho sobre o braço só com busca.
+  - Caderno e consolidador. Na perda de sessão e na correção, os mesmos acertos com mais custo. Nos
+    trabalhos, 5 contra 4 em 16. Nas perguntas públicas, 6 contra 7 em 8 num conjunto e 5 contra 5
+    no outro. Numa história reservada, só o braço com o caderno acertou. Não provou ganho sobre o
+    braço sem caderno.
+  - Lembranças de trabalhos. No Luna, 14 de 16, contra 4 só com a busca e 5 com o caderno, e o
+    custo por tarefa certa caiu de 243 mil para 86 mil tokens entre a busca e as lembranças. No
+    Haiku, 5 de 8 contra 1 sem as lembranças. No Astra, 7 de 8 contra 8 sem elas. No Luna, o par de
+    fichas com exceção não passou inteiro em nenhuma das duas repetições, e num caso, com o Haiku,
+    o agente aplicou a rotina antiga onde o pedido proibia. Cumpriu metade do que o plano pedia:
+    ganhou da busca crua e não acertou todos os pares de exceção.
+- O custo. No Astra, nas duas conversas longas, o agente sem memória já acertou tudo, e a memória
+  só custou: 4% a mais com a busca e 12% com tudo ligado. Medido à parte, em conversas curtas no
+  Astra, o primeiro pedido custou 14,8 mil tokens sem memória, 16,2 mil com a busca e 18,1 mil com
+  o caderno.
+- As 66 falhas. Em 41 a evidência não chegou ao agente (13 delas no braço sem memória, e 30
+  atribuídas por inferência), em 24 o agente usou mal o que tinha, e 1 foi de execução.
+- O que ela não diz:
+  - As amostras são pequenas. O contraste principal do Luna são 4 conversas por braço, e as
+    perguntas públicas são 8 por conjunto. Diferença de um item não diz nada.
+  - O ganho depende do modelo. No Astra não havia dano para recuperar nas conversas longas.
+  - Nove posições ficaram de fora, todas na janela curta e em braços com o aviso, sete delas também
+    com o caderno. O teste exige que cada compactação tire pelo menos metade do contexto. Nas
+    tentativas feitas nesses braços, uma delas tirou entre 49% e 50%; o Codex interrompeu essas
+    tentativas e não rodou as demais posições. Por isso a meta do braço completo, recuperar 80% do
+    dano, não foi medida, nem a de 90% do oráculo. A distância para o contexto cheio no LongMemEval
+    também não foi medida, porque nesse desenho aquele controle não vê o histórico.
+  - Não foram testados o Copilot, o Gemini e o Grok, uma queda no meio de um turno e tarefas reais
+    do dia a dia. Faltou a medição de tokens em 42 chamadas do Claude.
+  - O código medido é anterior à junção. O que a campanha mediu depois de uma compactação não vale
+    tal e qual para o código junto: ver "O que o ramo faz de diferente", acima.
+- Um provável defeito da fase 02, apontado pelas nove posições. Depois de cada compactação o
+  Bastion entrega de novo o caderno inteiro e o aviso, e o aviso conta como ação toda chamada de
+  ferramenta que o Bastion não conhece, inclusive uma leitura. As duas coisas foram conferidas no
+  código, e a segunda é uma escolha de segurança. Numa tentativa interrompida no Astra, fora do
+  placar, o que sobrava no contexto depois de compactar foi de 22 mil para 46 mil tokens em 16
+  compactações. É uma associação: quanto vem de cada parte não foi medido.
+- O que o Codex recomenda. Manter o registro e a busca. Reduzir o aviso a recibos e pendências.
+  Manter as notas que a pessoa pede, deixar o consolidador automático fora do padrão e testá-lo à
+  parte antes de removê-lo. Apresentar a última correção junto da lembrança de um trabalho e
+  conferir a exceção do pedido antes de agir.
+- O que o desenvolvimento recomendou ao owner. Seguir a regra do plano, pela qual a peça que não
+  provou encolhe, com uma exceção: consertar as lembranças de trabalhos em vez de tirá-las. Antes
+  da fase 04:
+  - a busca tenta uma segunda consulta mais curta antes de desistir e confere se achou tudo antes
+    de somar ou concluir;
+  - o aviso fica só com recibos de ações com efeito e pendências, com um teto menor que os 4.800
+    caracteres de hoje, e deixa de ser entregue inteiro a cada compactação (esta última parte é
+    proposta do desenvolvimento, não do Codex);
+  - o consolidador automático sai do padrão e fica no código, desligado, para ser medido sozinho.
+    Dois cuidados: os 14 acertos das lembranças foram medidos com ele ligado, e hoje a mesma chave
+    desliga também os rótulos dos trabalhos, que precisam continuar;
+  - a lembrança de um trabalho abre com a última correção, o alcance dela e o motivo de uma recusa,
+    e o agente compara o pedido com a lembrança antes de agir, pergunta quando há conflito e só diz
+    que fez como antes quando fez;
+  - depois o Codex mede só o que mudou: as nove posições, os pares de exceção e as lembranças sem o
+    consolidador.
+- O que o owner decidiu. Perguntado em 26/12/2026 se os ajustes deviam ser feitos antes da fase 04,
+  ele escolheu no mesmo dia fazê-los e medir de novo, que era o recomendado. As outras saídas postas
+  a ele eram fazê-los mantendo o consolidador ligado, seguir a regra estrita do plano, com registro
+  e busca apenas, e seguir para a fase 04 como está. Com a escolha, a linha volta a
+  `in_development` para uma fatia de ajustes das fases 01 a 03, que seguem `delivered`, e depois
+  dela o Codex mede só o que mudou. Quando isto foi escrito a fatia ainda não tinha produzido nada,
+  e o resultado dela não está neste registro.
+- Segue com o owner:
+  - O que ficou no computador dele: 24 sessões de teste do Claude e possíveis trechos dos roteiros
+    nos bancos do Codex. Apagar ou deixar.
+  - O peso do custo no Astra, que é o padrão do provedor e não o do Bastion: ali a memória custou
+    de 4% a 12% a mais nas duas conversas longas, e o primeiro pedido de uma conversa curta ficou
+    de 10% a 23% mais caro, sem ganho medido nesta amostra.
+- As fases 04 a 06 seguem `planned`, e o merge da PR #75 segue sem autorização do owner.
 
 ## Cobertura da mudança
 
@@ -837,7 +1140,7 @@ existia deixa de receber até a primeira compactação dela.
 | Lembranças de processos montadas por programa, com rótulo pelo consolidador | DECIDED | [03](progression/o-agente-lembra-como-fez.md) |
 | Índice de processos no caderno | DECIDED | [03](progression/o-agente-lembra-como-fez.md) |
 | Tamanhos: caderno e lembrança perto de 1,5 mil tokens, até três lembranças por família | ASSUMED | [02](progression/o-agente-retoma-sozinho.md), [03](progression/o-agente-lembra-como-fez.md) |
-| Ganho das lembranças em trabalho de escritório em português | OPEN | [03](progression/o-agente-lembra-como-fez.md); medido na campanha 1 |
+| Ganho das lembranças em trabalho de escritório em português | OPEN | [03](progression/o-agente-lembra-como-fez.md); a campanha 1 mediu com tarefas de cenário, não com trabalho real ([O fim da campanha 1](#o-fim-da-campanha-1)); segue em aberto, e o que fica é decisão do owner |
 | Seção de memória na aba Context: ver, corrigir, retirar e apagar | DECIDED | [04](progression/a-pessoa-ve-corrige-e-apaga.md) |
 | Apagar em cascata, sem reexposição | DECIDED | [04](progression/a-pessoa-ve-corrige-e-apaga.md) |
 | Custo por turno e tempo de resposta estáveis com histórico longo | DECIDED | [05](progression/um-ano-ao-custo-de-uma-semana.md) |
