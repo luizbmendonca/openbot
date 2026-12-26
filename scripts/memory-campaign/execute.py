@@ -1,0 +1,73 @@
+"""Rodadas do protocolo sem alterar a porta. O modo padrão é simulado.
+
+Usar a conta só depois das verificações e da autorização previstas no plano.
+"""
+
+from pathlib import Path
+import hashlib
+import json
+
+from live import changes
+from port import run, short, inspect_short, settings, HAIKU, LUNA
+from pressure import config, pressure
+from public import FORMAT, verified_script
+from rehearsal import jobs_for
+
+RESERVE_SHA = "35f9fe701c0f64ab9851547a66a05e1f4392f1acfacacb4eff788291e5a30eec"
+
+
+def input_for(slug, arm, model, public_dir=None, private_script=None):
+    cfg = settings()
+    if slug in ("quadros-a", "quadros-b"):
+        return pressure(slug[-1], arm), config(arm)
+    if slug.startswith(("perda-", "troca-")) and slug[-1] in "ab":
+        if model == HAIKU and slug.startswith("troca-"):
+            raise ValueError("Troca começa no Codex")
+        return changes(slug[-1], arm, slug.startswith("troca-")), cfg
+    if slug.startswith("job-"):
+        return jobs_for(arm, slug), cfg
+    if slug.startswith(("beam-", "lme-")):
+        if arm not in ("busca", "busca-retomada", "completo", "completo-lembrancas"):
+            raise ValueError("Histórico semeado invisível nesse braço")
+        directory = Path(public_dir)
+        gold = json.loads((directory / "gold.json").read_text())[slug]
+        cfg["agent"]["instructions"] += FORMAT
+        return verified_script(directory, slug, gold), cfg
+    if slug == "reserva":
+        if model == HAIKU:
+            raise ValueError("A reserva só usa Codex")
+        path = Path(private_script)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != RESERVE_SHA:
+            raise ValueError("Reserva divergente")
+        if any(json.loads(s)["event"] == "switch" for s in path.read_text().splitlines()):
+            raise ValueError("Troca recusada")
+        return path, cfg
+    raise ValueError("Caso desconhecido")
+
+
+def play(
+    code,
+    root,
+    name,
+    slug,
+    arm,
+    model=LUNA,
+    *,
+    public_dir=None,
+    private_script=None,
+    fake=True,
+    servers=None,
+):
+    script, cfg = input_for(slug, arm, model, public_dir, private_script)
+    upkeep = arm.startswith("completo")
+    if not fake and model != HAIKU and upkeep and servers is None:
+        raise ValueError("Conferir inventário de servidores da conta")
+    # Uma rotina curta para o provedor de chegada nas trocas, antes da de partida.
+    if slug.startswith("troca-"):
+        control = run(code, root, "dest-" + name, short(), arm, HAIKU, cfg, fake=fake)
+        print(name, "destino", json.dumps(inspect_short(control)), flush=True)
+    control = run(code, root, "s-" + name, short(upkeep), arm, model, cfg, fake=fake)
+    expected = servers if model != HAIKU and upkeep else None
+    print(name, "curta", json.dumps(inspect_short(control, expected)), flush=True)
+    rows = run(code, root, name, script, arm, model, cfg, fake=fake)
+    return rows

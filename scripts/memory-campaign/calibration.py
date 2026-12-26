@@ -121,7 +121,13 @@ def check(runs, side="a"):
                 result["model"],
                 rows[0]["reasoningEffort"],
                 hashlib.sha256(
-                    serialize([e for e in events if e["event"] != "compact"])
+                    serialize(
+                        [
+                            {k: v for k, v in e.items() if k != "evidence"}
+                            for e in events
+                            if e["event"] != "compact"
+                        ]
+                    )
                 ).hexdigest(),
             )
         )
