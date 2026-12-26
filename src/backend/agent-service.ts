@@ -3484,6 +3484,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    * a reasoning effort that model supports. An agent mid-reply moves at the next catalog read.
    */
   async #moveOffRetiredCodexModels(): Promise<void> {
+    // Nothing retired: Codex start keeps its timing.
+    if (this.#retiredCodexModels.size === 0) return;
     for (const { id } of this.#store.list()) await this.#moveOffRetiredCodexModel(id);
   }
 
