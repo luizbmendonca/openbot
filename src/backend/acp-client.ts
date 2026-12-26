@@ -286,6 +286,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
   readonly #threadOpenings = new Map<string, Promise<ThreadRuntime>>();
   readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
   readonly #ledgers = new Map<string, Ledger>();
+  /** Ends when every ledger write asked for so far has: one at a time, and stopping waits for it. */
+  #ledgerWrites: Promise<void> = Promise.resolve();
   readonly #routes = new WeakMap<ThreadRuntime, Map<string, ToolRoute>>();
   /** Models the agent reported, by its own id. */
   readonly #catalog = new Map<string, { name: string; description: string }>();
@@ -355,6 +357,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     peer?.close();
     if (transport) await transport.close().catch(() => undefined);
     if (this.#ownsBridge) await this.#bridge.close().catch(() => undefined);
+    // The next client reads these files: a half-written one would lose the ids of its turns.
+    await this.#ledgerWrites;
   }
 
   async request<T>(method: string, params: unknown): Promise<T> {
@@ -1441,7 +1445,12 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     }
   }
 
-  async #saveLedger(sessionId: string): Promise<void> {
+  #saveLedger(sessionId: string): Promise<void> {
+    this.#ledgerWrites = this.#ledgerWrites.then(() => this.#writeLedger(sessionId));
+    return this.#ledgerWrites;
+  }
+
+  async #writeLedger(sessionId: string): Promise<void> {
     const path = this.#ledgerPath(sessionId);
     const ledger = this.#ledgers.get(sessionId);
     if (!path || !ledger || !this.#stateDirectory) return;
