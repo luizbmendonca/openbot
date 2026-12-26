@@ -353,7 +353,7 @@ function classifyCommand(raw: RawEntry, context: ClassifyContext): Outcome {
   }
   if (opaqueShell(command, referenced)) {
     return explain(
-      `It hands a script to a shell (${redactText(executableName(command))} …), which Bastion cannot check or run without a shell. Add the command the script runs yourself with "Add by address or command".`,
+      `It hands a script to a shell (${redactText(executableName(command))} …), which Bastion cannot check or run without a shell. Add the command the script runs yourself with "Add a connection".`,
       fields,
     );
   }
@@ -420,7 +420,7 @@ function classifyCommand(raw: RawEntry, context: ClassifyContext): Outcome {
   const text = definitionText(definition);
   if (redactText(text) !== text || (folder.cwd && redactText(folder.cwd) !== folder.cwd)) {
     return explain(
-      `Part of its command looks like a key, so Bastion cannot show it to you exactly for review. Add it yourself with "Add by address or command".`,
+      `Part of its command looks like a key, so Bastion cannot show it to you exactly for review. Add it yourself with "Add a connection".`,
       fields,
     );
   }
@@ -485,7 +485,7 @@ function classifyAddress(raw: RawEntry, context: ClassifyContext): Outcome {
     redactText(url) !== url
   ) {
     return explain(
-      `Its address carries a key. Bastion never copies secrets: copy the full address from ${program} into "Add by address or command" yourself.`,
+      `Its address carries a key. Bastion never copies secrets: copy the full address from ${program} into "Add a connection" yourself.`,
       { ...extra, display: maskedUrl(url) },
     );
   }
