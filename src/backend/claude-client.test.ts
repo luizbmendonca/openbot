@@ -1,6 +1,7 @@
 // @vitest-environment node
 
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -21,12 +22,16 @@ import {
   GROUP_VOICE_DISALLOWED_TOOLS,
   RESEARCH_CHILD_DISALLOWED_TOOLS,
 } from "./claude-client";
+import { snapshotFromThread } from "./conversation-snapshots";
 import { recoveredEvents } from "./memory/recovered-tools";
+import { composeTurnHead, instructionsBlock, turnHeadBlock } from "./memory/turn-head";
+import type { ThreadResponse } from "./protocol";
 import { OPENBOT_RESEARCH_TOOL, RESEARCH_CHILD_DYNAMIC_TOOLS } from "./research-bridge";
 
 let root: string | null = null;
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   if (root) await rm(root, { recursive: true, force: true });
   root = null;
 });
@@ -116,6 +121,27 @@ fi
         }),
       ]),
     );
+    await client.stop();
+  });
+
+  it("sends several texts as separate blocks, so a command keeps the start of its own", async () => {
+    const { client, queries, threadId } = await createMultiQueryHarness();
+    const start = (...texts: string[]) =>
+      client.request("turn/start", {
+        threadId,
+        clientUserMessageId: randomUUID(),
+        input: texts.map((text) => ({ type: "text", text })),
+      });
+    const sent = (queries[0].prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+
+    await start("Instructions", "/compact");
+    expect((await sent.next()).value?.message.content).toEqual([
+      { type: "text", text: "Instructions" },
+      { type: "text", text: "/compact" },
+    ]);
+    queries[0].output.push(resultMessage(threadId, randomUUID(), ""));
+    await start("/compact");
+    expect((await sent.next()).value?.message.content).toBe("/compact");
     await client.stop();
   });
 
@@ -1528,6 +1554,41 @@ describe("ClaudeAgentClient tool profiles", () => {
       "openbot_research",
     ]);
     expect(resumed.disallowedTools).toEqual(["Task", "Agent"]);
+    await client.stop();
+  });
+
+  it("leaves Claude Code's own stop markers out of a conversation read back", async () => {
+    const { client, threadId } = await createMultiQueryHarness();
+    const model = "claude-sonnet-5";
+    const synthetic = "<synthetic>";
+    await writeSession(threadId, [
+      { type: "user", text: "Tell me a story" },
+      { type: "assistant", model, text: "Once upon" },
+      { type: "user", text: "[Request interrupted by user]" },
+      { type: "user", text: "Run the tests" },
+      { type: "assistant", model, text: "Running them." },
+      { type: "user", text: "[Request interrupted by user for tool use]" },
+      { type: "assistant", model: synthetic, text: "No response requested." },
+      { type: "user", text: "Why do I see [Request interrupted by user]?" },
+      { type: "assistant", model: synthetic, text: "API Error: 529 Overloaded" },
+      { type: "user", text: "Say it" },
+      { type: "assistant", model, text: "No response requested." },
+    ]);
+
+    const { thread } = await client.request<ThreadResponse>("thread/read", { threadId });
+
+    const texts = thread.turns?.map((turn) => [
+      turn.status,
+      ...(turn.items ?? []).map((item) =>
+        item.type === "userMessage" ? (item.content as Array<{ text: string }>)[0].text : item.text,
+      ),
+    ]);
+    expect(texts).toEqual([
+      ["completed", "Tell me a story", "Once upon"],
+      ["completed", "Run the tests", "Running them."],
+      ["completed", "Why do I see [Request interrupted by user]?", "API Error: 529 Overloaded"],
+      ["completed", "Say it", "No response requested."],
+    ]);
     await client.stop();
   });
 });
@@ -4346,6 +4407,74 @@ function resumeWithTools(threadId: string, dynamicTools: unknown[]): Record<stri
 
 function serverNames(options: unknown): string[] {
   return Object.keys((options as Options | undefined)?.mcpServers ?? {});
+}
+
+describe("ClaudeAgentClient changed instructions", () => {
+  it("gives back a turn sent with them so that only what the person wrote is left", async () => {
+    const { client, queries, threadId } = await createMultiQueryHarness();
+    const instructions = instructionsBlock("You are Lia.\n\nAnswer in Portuguese.");
+    const notice = turnHeadBlock("resume notice", "x", ["- a"]);
+    const now = Date.parse("2026-12-24T17:23:00Z");
+    const written = ["Good morning\n\nand more", "\n\nAfter a blank line", "/compact"];
+    const sent = (queries[0].prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+    const stored: Parameters<typeof writeSession>[1] = [];
+    for (const text of written) {
+      const message = composeTurnHead(text, now, "America/Sao_Paulo", { notice });
+      await client.request("turn/start", {
+        threadId,
+        clientUserMessageId: randomUUID(),
+        input: [instructions, message].map((item) => ({ type: "text", text: item })),
+      });
+      const { content } = (await sent.next()).value?.message ?? {};
+      // Claude Code keeps the blocks of a message as it was given them.
+      stored.push({ type: "user", text: content as Array<{ type: "text"; text: string }> });
+      queries[0].output.push(resultMessage(threadId, randomUUID(), ""));
+    }
+    await writeSession(threadId, stored);
+
+    const { thread } = await client.request<ThreadResponse>("thread/read", { threadId });
+
+    const { messages } = snapshotFromThread("lia", thread, () => null);
+    expect(messages.map(({ text }) => text)).toEqual(written);
+    await client.stop();
+  });
+});
+
+/** Writes a session file where Claude Code keeps it, under a config folder of this test. */
+async function writeSession(
+  threadId: string,
+  messages: Array<{
+    type: "user" | "assistant";
+    model?: string;
+    text: string | Array<{ type: "text"; text: string }>;
+  }>,
+): Promise<void> {
+  const cwd = await realpath(root as string);
+  const configDir = join(cwd, "claude-config");
+  vi.stubEnv("CLAUDE_CONFIG_DIR", configDir);
+  const project = join(configDir, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+  await mkdir(project, { recursive: true });
+  let parentUuid: string | null = null;
+  const lines = messages.map(({ type, model, text }) => {
+    const uuid = randomUUID();
+    const line = JSON.stringify({
+      parentUuid,
+      isSidechain: false,
+      type,
+      uuid,
+      timestamp: "2026-12-26T14:19:03.119Z",
+      cwd,
+      sessionId: threadId,
+      message: {
+        role: type,
+        ...(model ? { model } : {}),
+        content: typeof text === "string" ? [{ type: "text", text }] : text,
+      },
+    });
+    parentUuid = uuid;
+    return line;
+  });
+  await writeFile(join(project, `${threadId}.jsonl`), `${lines.join("\n")}\n`);
 }
 
 interface RecordedQuery {

@@ -2022,17 +2022,22 @@ describe.sequential("AgentService a thread's agent", () => {
     expect(claude.requests.some((item) => item.method === "thread/inject_items")).toBe(false);
     // Claude Code keeps a session's first system prompt: a change goes with the next message, once.
     await answer("Four", "Reply four");
-    const prompts = claude.requests
-      .filter((request) => request.method === "turn/start")
-      .map((request) => (request.params as { input: Array<{ text: string }> }).input[0]?.text);
-    expect(prompts[0]).toBe("One");
-    expect(prompts[1]).toBe("Two");
-    expect(prompts[2]).toMatch(/^<bastion_instructions>.*You are Rui,.*\n\nLost$/s);
-    expect(prompts[3]).toMatch(/^<bastion_instructions>.*You are Lia,.*\n\nBack$/s);
-    expect(prompts[4]).toMatch(/^<bastion_instructions>\nThese instructions replace all earlier/);
-    expect(prompts[4]).toContain("You are Rui,");
-    expect(prompts[4]).toMatch(/<\/bastion_instructions>\n\nThree$/);
-    expect(prompts[5]).toBe("Four");
+    const prompts = claudePrompts(claude);
+    const block = (name: string) =>
+      expect.stringMatching(
+        new RegExp(
+          `^<bastion_instructions>\nThese instructions replace all earlier.*You are ${name},.*</bastion_instructions>\\s*$`,
+          "s",
+        ),
+      );
+    expect(prompts).toEqual([
+      ["One"],
+      ["Two"],
+      [block("Rui"), "Lost"],
+      [block("Lia"), "Back"],
+      [block("Rui"), "Three"],
+      ["Four"],
+    ]);
     // The conversation shows only what the person wrote.
     const third = agents.listQueue(thread.id).deliveries.find((item) => item.text === "Three");
     claude.readTurns = [
@@ -2044,7 +2049,7 @@ describe.sequential("AgentService a thread's agent", () => {
             id: third?.id,
             type: "userMessage",
             clientId: third?.id,
-            content: [{ type: "text", text: prompts[4] }],
+            content: [{ type: "text", text: prompts[4].join("\n\n") }],
           },
         ],
       },
@@ -2062,6 +2067,43 @@ describe.sequential("AgentService a thread's agent", () => {
     expect(text).toContain("Rui (Claude): Reply three");
     expect(text).not.toContain("Now following");
     expect(text).not.toContain("Stopped following");
+  });
+
+  it("sends changed instructions again after a command, which may not show them to Claude", async () => {
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    const agents = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: { claude: claude.runtime },
+    });
+    service = agents;
+    await agents.initialize();
+    await store.getOrCreate("lia", "Lia");
+    const thread = await agents.createThread({ agentId: "lia" });
+    await agents.updateBot({ botId: thread.id, model: "claude-opus-5" });
+
+    const answer = async (text: string) => {
+      const count = claude.turns.length;
+      await agents.sendMessage({ botId: thread.id, text });
+      await waitFor(() => claude.turns.length === count + 1);
+      const { threadId } = claude;
+      const turn = { id: claude.turns.at(-1), status: "completed" };
+      claude.client?.emit("notification", { method: "turn/started", params: { threadId, turn } });
+      claude.client?.emit("notification", { method: "turn/completed", params: { threadId, turn } });
+      await waitFor(() => agents.listQueue(thread.id).deliveries.at(-1)?.status === "completed");
+    };
+    await answer("One");
+    await agents.setThreadAgent({ botId: thread.id, agentId: null });
+    await answer(" /compact");
+    await answer("Two");
+    await answer("/compact");
+
+    const block = expect.stringMatching(/^<bastion_instructions>\n/);
+    expect(claudePrompts(claude)).toEqual([
+      ["One"],
+      [block, expect.stringMatching(/^\s*\/compact$/)],
+      [block, "Two"],
+      ["/compact"],
+    ]);
   });
 });
 
@@ -6971,6 +7013,15 @@ function fakeCopilot(options?: Parameters<typeof fakeCopilotIn>[1]) {
 
 function stores() {
   return storesIn(root);
+}
+
+/** The texts of each turn the fake Claude runtime was asked to start, as separate items. */
+function claudePrompts(claude: ReturnType<typeof fakeClaudeRuntime>): string[][] {
+  return claude.requests
+    .filter((request) => request.method === "turn/start")
+    .map(({ params }) =>
+      (params as { input: Array<{ text: string }> }).input.map((item) => item.text),
+    );
 }
 
 function protocolMessages() {

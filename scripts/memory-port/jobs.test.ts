@@ -116,10 +116,13 @@ async function play(
     end: records.at(-1) as TraceRecord,
     of: (kind: string) => records.filter((record) => record.kind === kind),
     byId: (id: string) => records.find((record) => record.id === id) as TraceRecord,
-    /** What the agent was sent for a turn, by the order of its turns. */
+    /**
+     * What the agent was sent for a turn, by the order of its turns. The message is the last text:
+     * on Claude, changed instructions are an item of their own before it.
+     */
     turns: () =>
       sent("turn/start")
-        .map(({ input }) => input[0].text as string)
+        .map(({ input }) => input.findLast(({ type }: Line) => type === "text").text as string)
         .filter((sentText) => !sentText.startsWith("Now: ")),
     sent,
   };

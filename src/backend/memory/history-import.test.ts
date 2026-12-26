@@ -799,8 +799,12 @@ describe("unwrapUserText", () => {
   it("loses the changed instructions, with and without a transcript", () => {
     const instructions = instructionsBlock("You are Lia.\n\nAnswer in Portuguese.");
     for (const text of [
-      composed("Oi").replace(transcript, () => `${instructions}${transcript}`),
-      withClockLine(`${instructions}Oi`, START, "America/Sao_Paulo"),
+      // An item of its own, first: the session gives the items back with a blank line between.
+      `${instructions}\n\n${composed("Oi")}`,
+      `${instructions}\n\n${withClockLine("Oi", START, "America/Sao_Paulo")}`,
+      `${instructions}\n\n${transcript}Oi`,
+      `${instructions}\n\nOi`,
+      // Block and message in one text.
       `${instructions}${transcript}Oi`,
       `${instructions}Oi`,
     ]) {

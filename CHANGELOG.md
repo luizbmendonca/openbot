@@ -25,10 +25,13 @@ All notable changes to Bastion will be documented here. The project follows
 ### Fixed
 
 - On Codex and Claude, a change to an agent's prompt now reaches a conversation that already started.
-  Both kept the instructions of the first message, also after a restart.
+  Both kept the instructions of the first message, also after a restart. On Claude, a command such
+  as `/compact` sent right after the change still runs.
 - Changing an agent's provider while it works no longer leaves its queue stuck: Bastion asks you to
   stop the current reply first. A message sent during the change goes to the new provider, and one
   cut off by a provider that stopped ends as interrupted instead of holding the next ones.
+- Stopping a Claude reply no longer leaves "[Request interrupted by user]" or "No response
+  requested." in the conversation as if someone had said it. Those already there are removed.
 
 ## [0.4.0] - 2026-12-19
 

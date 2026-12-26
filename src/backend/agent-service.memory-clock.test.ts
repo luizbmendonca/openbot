@@ -7,7 +7,7 @@ import { systemTimeZone } from "./memory/clock";
 import { instructionsBlock } from "./memory/turn-head";
 import { fakeClaudeRuntime, waitFor } from "./testing/agent-service-fakes";
 import { attachHelpers, type Bastion, MemoryBench, runWorkflowStep } from "./testing/memory-bench";
-import { conversationLogText, MEMORY_PROVIDERS } from "./testing/memory-providers";
+import { conversationLogText, MEMORY_PROVIDERS, turnItems } from "./testing/memory-providers";
 import { screenAtRest } from "./testing/screen";
 
 /**
@@ -213,11 +213,11 @@ describe.sequential("AgentService clock line and standing paragraph", () => {
         ["user", "Good afternoon"],
         ["assistant", "Ok."],
       ]);
-      // Claude takes the paragraph only in a message: its new instructions go once, after the line.
-      const changed = name === "claude" ? instructionsBlock(sessions[1]?.instructions ?? "") : "";
-      expect(await provider.turnTexts()).toEqual([
-        "Good morning",
-        `${LINE}\n\n${changed}Good afternoon`,
+      // Claude takes the paragraph only in a message: its new instructions go once, before it.
+      const changed = name === "claude" ? [instructionsBlock(sessions[1]?.instructions ?? "")] : [];
+      expect(await turnItems(provider)).toEqual([
+        ["Good morning"],
+        [...changed, `${LINE}\n\nGood afternoon`],
       ]);
     });
 
@@ -312,6 +312,36 @@ describe.sequential("AgentService clock line and standing paragraph", () => {
     expect(JSON.stringify(await bastion.agents.readConversation("chief"))).not.toMatch(
       /Bastion clock|<transcript>/,
     );
+  });
+
+  it("sends a command alone in its item after changed instructions, and the instructions again with the next message (Claude)", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await bench.start(provider, fixed);
+    await bastion.agent("chief");
+    await bastion.turn("chief", "Good morning");
+    await bastion.agents.updateBot({ botId: "chief", description: "Looks after the numbers." });
+    await bastion.turn("chief", "/compact");
+    await bastion.turn("chief", "Good afternoon");
+    await bastion.turn("chief", "Good evening");
+
+    const items = await turnItems(provider);
+    const instructions = (await provider.sessions()).at(-1)?.instructions ?? "";
+    expect(instructions).toContain("Looks after the numbers.");
+    const block = instructionsBlock(instructions);
+    expect(items).toEqual([
+      [`${LINE}\n\nGood morning`],
+      // Claude Code runs a command only at the start of its text: it has no clock line either.
+      [block, "/compact"],
+      // It may have run without the model reading the instructions.
+      [block, `${LINE}\n\nGood afternoon`],
+      [`${LINE}\n\nGood evening`],
+    ]);
+    // The person sees none of it, only that the instructions changed.
+    const { messages } = await bastion.agents.readConversation("chief");
+    expect(messages.map((message) => message.text)).toEqual([
+      ...["Good morning", "Ok.", "Instructions updated"],
+      ...["/compact", "Good afternoon", "Good evening"].flatMap((text) => [text, "Ok."]),
+    ]);
   });
 
   it("tells an agent that asks for the time the same time as the line (Claude)", async () => {

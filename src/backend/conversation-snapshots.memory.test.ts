@@ -203,13 +203,16 @@ describe("snapshotFromThread", () => {
   });
 
   it("shows a message whose delivery is gone without the instructions sent before it", () => {
-    const sent = `${instructionsBlock("You are Ana.\n\nAnswer in Portuguese.")}${QUESTION}`;
+    const instructions = instructionsBlock("You are Ana.\n\nAnswer in Portuguese.");
     const notice = turnHeadBlock("resume notice", "x", ["- a"]);
     for (const text of [
-      // With memory off, or before it, nothing comes before the instructions.
-      sent,
-      withClockLine(sent, NOW, ZONE),
-      composeTurnHead(sent, NOW, ZONE, { notice }),
+      // An item of its own, first: the session gives the items back with a blank line between.
+      // With memory off, or before it, the message has no head.
+      `${instructions}\n\n${QUESTION}`,
+      `${instructions}\n\n${withClockLine(QUESTION, NOW, ZONE)}`,
+      `${instructions}\n\n${composeTurnHead(QUESTION, NOW, ZONE, { notice })}`,
+      // Block and message in one text.
+      `${instructions}${QUESTION}`,
     ]) {
       const item = userItem(text, { clientId: "delivery-gone" });
       expect(shownTexts(item, answerItem)).toEqual([QUESTION, "O protocolo é 2026/001.234-5."]);

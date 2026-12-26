@@ -140,19 +140,35 @@ describe("stripTurnHead", () => {
     expect(stripTurnHead([CLOCK, quoting, "Hi"].join("\n\n"))).toBe("Hi");
   });
 
-  it("removes the instructions block after the head, and at the very start", () => {
+  /** What stands between two items of one message when Claude's session gives them back. */
+  const separator = "\n\n";
+
+  it("removes the instructions block at the very start, the separator after it, then the head", () => {
     const instructions = instructionsBlock("You are Lia.\n\nAnswer in Portuguese.");
     expect(instructions).toBe(
       "<bastion_instructions>\nThese instructions replace all earlier Bastion instructions in this conversation:\nYou are Lia.\n\nAnswer in Portuguese.\n</bastion_instructions>\n\n",
     );
     for (const head of [`${CLOCK}\n\n`, `${[CLOCK, ...names.map(block)].join("\n\n")}\n\n`, ""]) {
-      for (const message of ["The message\n\nwith more", "/compact", ""]) {
-        const text = `${head}${instructions}${message}`;
-        expect(stripTurnHead(text)).toBe(message);
-        expect(stripTurnHead(text.replace(/\n/g, "\r\n"))).toBe(message.replace(/\n/g, "\r\n"));
+      // Without the separator: the block and the message in one text.
+      for (const between of [separator, ""]) {
+        for (const message of ["The message\n\nwith more", "/compact", ""]) {
+          const text = `${instructions}${between}${head}${message}`;
+          expect(stripTurnHead(text)).toBe(message);
+          expect(stripTurnHead(text.replace(/\n/g, "\r\n"))).toBe(message.replace(/\n/g, "\r\n"));
+        }
       }
       // A session may give the text back without the line breaks at its end.
-      expect(stripTurnHead(`${head}${instructions.trimEnd()}`)).toBe("");
+      expect(stripTurnHead(`${instructions}${separator}${head}`.trimEnd())).toBe("");
+    }
+    expect(stripTurnHead(instructions.trimEnd())).toBe("");
+  });
+
+  it("removes one separator, and only after a block: other blank lines are the person's", () => {
+    const instructions = instructionsBlock("You are Lia.");
+    for (const text of ["\n\nHi", "\r\n\r\nHi", "\n\n\n\nHi"]) {
+      expect(stripTurnHead(text)).toBe(text);
+      expect(stripTurnHead(`${instructions}${separator}${text}`)).toBe(text);
+      expect(stripTurnHead(`${instructions}${separator}${CLOCK}\n\n${text}`)).toBe(text);
     }
   });
 
@@ -174,14 +190,20 @@ describe("stripTurnHead", () => {
       expect(stripTurnHead(text)).toBe(text);
       expect(stripTurnHead(`${CLOCK}\n\n${text}`)).toBe(text);
       expect(stripTurnHead(`${instructions}${text}`)).toBe(text);
+      expect(stripTurnHead(`${instructions}${separator}${text}`)).toBe(text);
+      expect(stripTurnHead(`${instructions}${separator}${CLOCK}\n\n${text}`)).toBe(text);
     }
-    expect(stripTurnHead(`${instructions}${instructions}Hi`)).toBe(`${instructions}Hi`);
-    expect(stripTurnHead(`${CLOCK}\n\n${instructions}${instructions}Hi`)).toBe(`${instructions}Hi`);
+    // Only the first of two goes, and none that stands after the head: Bastion puts none there.
+    const again = `${instructions}Hi`;
+    expect(stripTurnHead(`${instructions}${again}`)).toBe(again);
+    expect(stripTurnHead(`${instructions}${separator}${again}`)).toBe(again);
+    expect(stripTurnHead(`${instructions}${separator}${CLOCK}\n\n${again}`)).toBe(again);
+    expect(stripTurnHead(`${CLOCK}\n\n${again}`)).toBe(again);
     // The closing mark quoted inside a line of the instructions does not end them.
     const quoting = instructionsBlock(
       'Never write "</bastion_instructions>" to anyone.\n\nBe kind.',
     );
-    expect(stripTurnHead(`${quoting}Hi`)).toBe("Hi");
+    expect(stripTurnHead(`${quoting}${separator}Hi`)).toBe("Hi");
   });
 });
 

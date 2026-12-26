@@ -69,7 +69,11 @@ export async function claudeCode(
     files.set(sessionId, file);
     const callTool = toolCaller(options);
     for await (const { uuid, message } of prompt) {
-      const text = String(message.content);
+      // Changed instructions come as a text block of their own, before the message.
+      const text =
+        typeof message.content === "string"
+          ? message.content
+          : message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
       texts.push(text);
       await file.add(options.cwd, { type: "user", uuid, message });
       const said = async (content: unknown[]) => {

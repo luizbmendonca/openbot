@@ -147,7 +147,10 @@ export interface MemoryProvider {
   /** The provider compacted the context in the middle of a turn; ACP is only seen to use less. */
   compaction(id: string): ScriptedTelling[];
   script(turn: ScriptedTurn): Promise<void>;
-  /** The text of every turn as Bastion composed it, in order. */
+  /**
+   * The text of every turn as Bastion composed it, in order. The text items of one turn are joined
+   * with a line break: see `turnItems`.
+   */
   turnTexts(): Promise<string[]>;
   /**
    * The texts Bastion gave in the middle of a turn, in order: what it steered Codex with, taken or
@@ -396,6 +399,23 @@ async function codex(root: string): Promise<MemoryProvider> {
   };
 }
 
+/** The text items of a turn/start request, each on its own. */
+function inputTexts(params: unknown): string[] {
+  const { input = [] } = params as { input?: Array<{ type: string; text?: string }> };
+  return input.filter((item) => item.type === "text").map((item) => item.text ?? "");
+}
+
+/**
+ * The text items of every turn, in order: `turnTexts` before they are joined. Only Claude gets more
+ * than one: its changed instructions are an item of their own, before the message.
+ */
+export async function turnItems(provider: MemoryProvider): Promise<string[][]> {
+  if (!provider.claude) return (await provider.turnTexts()).map((text) => [text]);
+  return provider.claude.requests
+    .filter((request) => request.method === "turn/start")
+    .map((request) => inputTexts(request.params));
+}
+
 /** Claude: the runtime of ./agent-service-fakes, one thread per session. */
 function claude(root: string): MemoryProvider {
   const fake = fakeClaudeRuntime(root);
@@ -414,7 +434,7 @@ function claude(root: string): MemoryProvider {
   };
   fake.onTurn = async (turnId, params) => {
     const client = fake.client;
-    const { threadId, input, clientUserMessageId } = params as Record<string, unknown>;
+    const { threadId, clientUserMessageId } = params as Record<string, unknown>;
     // What the real CLI was seen to do with a session it does not have: the turn fails with this
     // sentence before any model call. The client goes on, for the other agents.
     const lost = fake.missing.has(String(threadId))
@@ -423,8 +443,11 @@ function claude(root: string): MemoryProvider {
     const step: ScriptedTurn = lost
       ? { when: "", fails: lost }
       : stepFor(scripts, turnText(params));
+    // As the adapter (claude-client.ts, #readThread): the texts of one message come back as one,
+    // with a blank line between.
+    const content = [{ type: "text", text: inputTexts(params).join("\n\n") }];
     const items: unknown[] = [
-      { type: "userMessage", id: `user-${turnId}`, clientId: clientUserMessageId, content: input },
+      { type: "userMessage", id: `user-${turnId}`, clientId: clientUserMessageId, content },
     ];
     const turn = { id: turnId, threadId, status: "inProgress", items };
     fake.readTurns.push(turn);

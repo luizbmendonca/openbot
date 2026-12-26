@@ -238,6 +238,37 @@ describe("ConversationLogStore", () => {
     expect(log.entries("chief").map((item) => item.id)).toEqual(["middle", "new"]);
   });
 
+  it("drops the stop markers of Claude Code logged before, and only those", async () => {
+    const { root } = await store();
+    const interrupted = "[Request interrupted by user]";
+    const noResponse = "No response requested.";
+    const claude = { provider: "claude" as const };
+    const entries = [
+      entry({ ...claude, id: "stop", text: interrupted }),
+      entry({ ...claude, id: "stop-tool", text: "[Request interrupted by user for tool use]" }),
+      entry({ ...claude, id: "resume", author: "assistant", text: noResponse }),
+      entry({ ...claude, id: "quoted", text: `Why do I see ${interrupted}?` }),
+      entry({ ...claude, id: "typed", text: noResponse }),
+      entry({ ...claude, id: "partial", author: "assistant", text: "Half a rep" }),
+      entry({ id: "codex-user", text: interrupted }),
+      entry({ id: "codex-reply", author: "assistant", text: noResponse }),
+    ];
+    await writeFile(
+      join(root, "conversation-log.json"),
+      JSON.stringify({ version: 1, bots: { chief: { entries } } }),
+    );
+    const log = new ConversationLogStore(root);
+    openLogs.push(log);
+    await log.initialize();
+    expect(log.entries("chief").map((item) => item.id)).toEqual([
+      "quoted",
+      "typed",
+      "partial",
+      "codex-user",
+      "codex-reply",
+    ]);
+  });
+
   it("drops unreadable entries and refuses a newer version", async () => {
     const { root } = await store();
     const path = join(root, "conversation-log.json");

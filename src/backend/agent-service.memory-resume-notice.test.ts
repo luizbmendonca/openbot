@@ -21,6 +21,7 @@ import {
   MEMORY_PROVIDERS,
   type MemoryProvider,
   type ScriptedTurn,
+  turnItems,
 } from "./testing/memory-providers";
 
 /**
@@ -118,12 +119,10 @@ const lastSent = async (provider: MemoryProvider) => (await provider.turnTexts()
 /** What Claude's next message carries after a compaction: the session's instructions, whole. */
 const instructionsAgain = async (provider: MemoryProvider) =>
   instructionsBlock((await provider.sessions()).at(-1)?.instructions ?? "");
-/**
- * The notice of the last turn. The instructions that Claude gets again name the notice's marks, so
- * exactly that text is left out before they are counted.
- */
-const lastNotice = async (provider: MemoryProvider) =>
-  noticeOf((await lastSent(provider))?.replace(await instructionsAgain(provider), () => ""));
+/** The text items of the last turn. The message is the last one, whatever stands before it. */
+const lastItems = async (provider: MemoryProvider) => (await turnItems(provider)).at(-1) ?? [];
+/** The notice of the last turn, in the item of its message. */
+const lastNotice = async (provider: MemoryProvider) => noticeOf((await lastItems(provider)).at(-1));
 
 const markersOf = async (botId = "chief") =>
   (await bench.record(botId))
@@ -174,9 +173,11 @@ describe.sequential("the resume notice", () => {
           ? `- ${label} probably compacted your context around 2026-12-24 14:00: what came before may be summarized or gone.\n`
           : `- ${label} compacted your context at 2026-12-24 14:00: what came before is summarized or gone.\n`,
       );
-      // Claude also gets its instructions again after a compaction, behind the notice.
-      const again = name === "claude" ? await instructionsAgain(provider) : "";
-      expect((await lastSent(provider))?.endsWith(`${END}\n\n${again}Good afternoon`)).toBe(true);
+      const items = await lastItems(provider);
+      expect(items.at(-1)?.endsWith(`${END}\n\nGood afternoon`)).toBe(true);
+      // Claude also gets its instructions again after a compaction, as an item before the message.
+      const again = name === "claude" ? [await instructionsAgain(provider)] : [];
+      expect(items.slice(0, -1)).toEqual(again);
       await bastion.turn("chief", "Good evening");
       expect(await lastNotice(provider)).toBeNull();
       expect(await lastSent(provider)).not.toContain("<bastion_instructions>");

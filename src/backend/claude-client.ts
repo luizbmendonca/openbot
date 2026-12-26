@@ -29,6 +29,7 @@ import {
   reportOneShotUsage,
   tokenCount,
 } from "./agent-setup-drafter";
+import { isClaudeSessionMarker } from "./claude-session-markers";
 import type { ClaudeCliInfo } from "./cli";
 import { BASTION_MEMORY_NAMESPACE } from "./memory/memory-tools";
 import {
@@ -836,7 +837,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> implements Sto
     const threadId = runtime.id;
     const clientId = getString(params, "clientUserMessageId");
     const turnId = clientId && isUuid(clientId) ? clientId : randomUUID();
-    const text = readInputText(params);
+    const content = readInputContent(params);
     const activeTurn: ActiveTurn = {
       id: turnId,
       itemId: `${turnId}:assistant`,
@@ -852,7 +853,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> implements Sto
     });
     runtime.input.push({
       type: "user",
-      message: { role: "user", content: text },
+      message: { role: "user", content },
       parent_tool_use_id: null,
       uuid: turnId as UUID,
       session_id: threadId,
@@ -1191,7 +1192,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> implements Sto
       if (message.parent_tool_use_id) continue;
       const text = messageText(message.message);
       if (message.type === "user") {
-        if (!text) continue;
+        if (!text || isClaudeSessionMarker("user", text)) continue;
         current = {
           id: message.uuid,
           status: "completed",
@@ -1206,6 +1207,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> implements Sto
         };
         turns.push(current);
       } else if (message.type === "assistant" && text) {
+        // Only the CLI's own text: a model may answer the same, and API errors are synthetic too.
+        if (isSyntheticMessage(message.message) && isClaudeSessionMarker("assistant", text)) {
+          continue;
+        }
         if (!current) {
           current = { id: message.uuid, status: "completed", items: [] };
           turns.push(current);
@@ -1846,13 +1851,19 @@ function requiredString(value: unknown, key: string): string {
   return result;
 }
 
-function readInputText(params: unknown): string {
+/** Several texts stay separate blocks: Claude Code runs a command only at the start of its block. */
+function readInputContent(params: unknown): string | Array<{ type: "text"; text: string }> {
   if (!isRecord(params) || !Array.isArray(params.input)) return "";
-  return params.input
+  const blocks = params.input
     .filter(isRecord)
     .filter((item) => item.type === "text" && typeof item.text === "string")
-    .map((item) => item.text as string)
-    .join("\n");
+    .map((item) => ({ type: "text" as const, text: item.text as string }));
+  return blocks.length > 1 ? blocks : (blocks[0]?.text ?? "");
+}
+
+/** Whether the CLI wrote this assistant message itself, without asking a model. */
+function isSyntheticMessage(message: unknown): boolean {
+  return isRecord(message) && message.model === "<synthetic>";
 }
 
 function errorMessage(error: unknown): string {

@@ -41,6 +41,7 @@ import {
   type MemoryProvider,
   type ScriptedCall,
   type ScriptedTurn,
+  turnItems,
 } from "./testing/memory-providers";
 import { runningTurn, screenAtRest } from "./testing/screen";
 
@@ -242,14 +243,14 @@ describe.sequential("the notebook", () => {
       await bastion.turn("chief", "Boa tarde");
       expect(blocks(await lastSent(provider))).toEqual(FULL);
       expect(block(await lastSent(provider), "notebook")).toContain(line);
-      // Claude also gets its instructions again after a compaction, behind the blocks.
+      const items = (await turnItems(provider)).at(-1) ?? [];
+      expect(items.at(-1)?.endsWith("[end of Bastion notebook]\n\nBoa tarde")).toBe(true);
+      // Claude also gets its instructions again after a compaction, as an item before the message.
       const again =
         name === "claude"
-          ? instructionsBlock((await provider.sessions()).at(-1)?.instructions ?? "")
-          : "";
-      expect(
-        (await lastSent(provider)).endsWith(`[end of Bastion notebook]\n\n${again}Boa tarde`),
-      ).toBe(true);
+          ? [instructionsBlock((await provider.sessions()).at(-1)?.instructions ?? "")]
+          : [];
+      expect(items.slice(0, -1)).toEqual(again);
       later();
       await bastion.turn("chief", "Boa noite");
       expect(blocks(await lastSent(provider))).toEqual(["clock"]);
@@ -1490,8 +1491,11 @@ describe.sequential("the jobs the agent did before", () => {
       bastion = await restarted(bastion, withTools({ memory }));
       await bastion.turn("chief", "Voltei");
       await bastion.agents.stop();
-      // The instructions that go again after the compaction name this bench's own folder.
-      return (await provider.turnTexts()).map((text) => text.replaceAll(bench.root, "<bench>"));
+      const items = await turnItems(provider);
+      // Only the turn after the compaction has the instructions, as an item before its message.
+      const again = instructionsBlock((await provider.sessions())[0]?.instructions ?? "");
+      expect(items.map((texts) => texts.slice(0, -1))).toEqual([[], [], [again], []]);
+      return items.map((texts) => texts.at(-1) ?? "");
     };
     const off = await heads({ processes: false });
     now = NOW;
