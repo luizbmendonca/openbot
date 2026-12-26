@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { AgentProviderId } from "../shared/ipc";
 import { AGENT_PROVIDER_IDS } from "../shared/providers";
+import { isClaudeSessionMarker } from "./claude-session-markers";
 import { isRecord } from "./protocol";
 
 /** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
@@ -162,7 +163,10 @@ export class ConversationLogStore {
       for (const [botId, value] of Object.entries(parsed.bots)) {
         if (!isRecord(value)) continue;
         // A message this build cannot read is dropped, never fatal.
-        const entries = Array.isArray(value.entries) ? value.entries.filter(isLogEntry) : [];
+        // Older builds logged Claude's stop markers as messages: those go too.
+        const entries = Array.isArray(value.entries)
+          ? value.entries.filter(isLogEntry).filter((entry) => !isLoggedClaudeMarker(entry))
+          : [];
         const excludedIds = Array.isArray(value.excludedIds)
           ? value.excludedIds.filter((id): id is string => typeof id === "string")
           : [];
@@ -229,6 +233,11 @@ function trimToCaps(log: BotLog): void {
 
 export function byCreatedAt(left: { createdAt: string }, right: { createdAt: string }): number {
   return Date.parse(left.createdAt) - Date.parse(right.createdAt);
+}
+
+/** The log has no model name: a real answer with exactly this text goes too, which is accepted. */
+function isLoggedClaudeMarker(entry: ConversationLogEntry): boolean {
+  return entry.provider === "claude" && isClaudeSessionMarker(entry.author, entry.text);
 }
 
 function isLogEntry(value: unknown): value is ConversationLogEntry {
