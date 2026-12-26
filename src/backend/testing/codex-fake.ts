@@ -349,7 +349,7 @@ process.stdin.on("data", (chunk) => {
         { model: "gpt-5.6-sol", displayName: "GPT-5.6 Sol", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh" }] },
         { model: "gpt-6.3-astra", displayName: "GPT-6.3-Astra", hidden: false, isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh" }, { reasoningEffort: "max" }, { reasoningEffort: "ultra" }, { reasoningEffort: "persistent" }] }
       ] } });
-      // The worst case measured on a real account: later requests wait behind a slow plugin/list.
+      // The worst case seen on a real account: later answers wait behind a slow plugin/list.
       if (message.method === "plugin/list") heldByPluginList = true;
       if (message.method === "thread/start" && !isFrom(145) && typeof message.params.config?.["agents.enabled"] === "boolean") {
         write({ id: message.id, error: { code: -32600, message: "failed to load configuration: invalid type: boolean \`" + message.params.config["agents.enabled"] + "\`, expected struct AgentRoleToml\\nin \`agents\`\\n" } });
