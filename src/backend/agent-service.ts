@@ -442,6 +442,13 @@ const FALLBACK_MODELS: AgentModelOption[] = [
     supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
   },
   {
+    id: "gpt-6.3-astra",
+    name: "GPT-6.3 Astra",
+    description: "Most capable model of the newest generation, for the hardest work.",
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+  },
+  {
     id: "claude-fable-5",
     name: "Claude Fable 5",
     description: "Fast Claude model for everyday agent work.",

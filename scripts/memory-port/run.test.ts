@@ -1583,6 +1583,22 @@ describe("what is refused before anything runs", () => {
     expect(existsSync(settings.trace)).toBe(false);
   });
 
+  it("a model Bastion does not know, or one of another provider", async () => {
+    const asked = (provider: string, model: string) =>
+      options([READ_ONLY_TURN], { args: ["--provider", provider, "--model", model] });
+    await expect(asked("codex", "gpt-4")).rejects.toThrow(/does not know this model/);
+    await expect(asked("claude", "gpt-6.3-astra")).rejects.toThrow(/not one of claude's/);
+  });
+
+  it("but not GPT-6.3 Astra on Codex, which runs the turn", async () => {
+    const { exitCode, of, sent } = await play([READ_ONLY_TURN], {
+      args: ["--provider", "codex", "--model", "gpt-6.3-astra"],
+    });
+    expect(exitCode).toBe(EXIT.done);
+    expect(of("turn")).toMatchObject([{ provider: "codex", model: "gpt-6.3-astra" }]);
+    expect(sent("turn/start")).toMatchObject([{ model: "gpt-6.3-astra" }]);
+  });
+
   it("a session kept on the other provider can be compacted after a switch back", async () => {
     const { exitCode, of } = await play([
       READ_ONLY_TURN,

@@ -3003,6 +3003,44 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     expect(service.listModels().map((model) => model.id)).toContain("gpt-5.6-luna");
   });
 
+  it("offers GPT-6.3 Astra as Codex lists it, and runs an agent on it", async () => {
+    const { store, mailbox } = stores();
+    service = memoryOffService(store, mailbox, fakeBrowser());
+    await service.initialize();
+
+    const codex = service.listModels().filter(({ id }) => id.startsWith("gpt-"));
+    expect(codex.map(({ id }) => id)).toEqual([
+      "gpt-5.6-luna",
+      "gpt-5.6-terra",
+      "gpt-5.6-sol",
+      "gpt-6.3-astra",
+    ]);
+    // Codex lists "ultra" and "persistent" too, which Bastion does not know.
+    expect(codex.at(-1)).toEqual({
+      id: "gpt-6.3-astra",
+      name: "GPT-6.3-Astra",
+      description: "Most capable model of the newest generation, for the hardest work.",
+      defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+    });
+    // Codex calls it its default; new agents of Bastion still start on Luna.
+    await expect(service.createBot()).resolves.toMatchObject({ model: "gpt-5.6-luna" });
+
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "gpt-6.3-astra", reasoningEffort: "max" });
+    await service.sendMessage({ botId: "chief", text: "Olá" });
+    await waitFor(async () =>
+      (await protocolMessages()).some(({ method }) => method === "turn/start"),
+    );
+    const sent = await protocolMessages();
+    for (const [name, params] of [
+      ["thread/start", { model: "gpt-6.3-astra" }],
+      ["turn/start", { model: "gpt-6.3-astra", effort: "max" }],
+    ] as const) {
+      expect(sent.find(({ method }) => method === name)?.params).toMatchObject(params);
+    }
+  });
+
   it("starts Copilot at launch when it is preferred and gives new agents a Copilot model", async () => {
     const copilot = fakeCopilot();
     const { store, mailbox } = stores();
