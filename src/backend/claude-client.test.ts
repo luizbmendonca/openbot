@@ -118,6 +118,27 @@ fi
     await client.stop();
   });
 
+  it("sends several texts as separate blocks, so a command keeps the start of its own", async () => {
+    const { client, queries, threadId } = await createMultiQueryHarness();
+    const start = (...texts: string[]) =>
+      client.request("turn/start", {
+        threadId,
+        clientUserMessageId: randomUUID(),
+        input: texts.map((text) => ({ type: "text", text })),
+      });
+    const sent = (queries[0].prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+
+    await start("Instructions", "/compact");
+    expect((await sent.next()).value?.message.content).toEqual([
+      { type: "text", text: "Instructions" },
+      { type: "text", text: "/compact" },
+    ]);
+    queries[0].output.push(resultMessage(threadId, randomUUID(), ""));
+    await start("/compact");
+    expect((await sent.next()).value?.message.content).toBe("/compact");
+    await client.stop();
+  });
+
   it("uses a complete assistant message when Claude omits stream deltas", async () => {
     const { client, notifications, output, threadId } = await createHarness();
     const turnId = "11111111-1111-4111-8111-111111111111";
