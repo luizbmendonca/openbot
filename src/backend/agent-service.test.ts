@@ -1844,6 +1844,68 @@ describe.sequential("AgentService a thread's agent", () => {
     expect(store.find(thread.id)?.agentChanges).toHaveLength(expected.length);
   });
 
+  it("reads an answer back after the note of a change made while its message waited", async () => {
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: { claude: claude.runtime },
+    });
+    service = agents;
+    await agents.initialize();
+    await store.getOrCreate("lia", "Lia");
+    await store.getOrCreate("rui", "Rui");
+    const thread = await agents.createThread({ agentId: "lia" });
+    await agents.updateBot({ botId: thread.id, model: "claude-opus-5" });
+    const notify = (method: string, params: Record<string, unknown>) =>
+      claude.client?.emit("notification", {
+        method,
+        params: { threadId: claude.threadId, ...params },
+      });
+    const finish = async (count: number, text: string) => {
+      const turnId = claude.turns[count - 1];
+      notify("turn/started", { turn: { id: turnId } });
+      notify("item/completed", {
+        turnId,
+        item: { id: `reply-${count}`, type: "agentMessage", text },
+      });
+      notify("turn/completed", { turn: { id: turnId, status: "completed" } });
+      await waitFor(
+        () => agents.listQueue(thread.id).deliveries[count - 1]?.status === "completed",
+      );
+    };
+    await agents.sendMessage({ botId: thread.id, text: "One" });
+    await waitFor(() => claude.turns.length === 1);
+    await agents.sendMessage({ botId: thread.id, text: "Two" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await agents.setThreadAgent({ botId: thread.id, agentId: "rui" });
+    await finish(1, "Reply one");
+    await waitFor(() => claude.turns.length === 2);
+    await finish(2, "Reply two");
+    // Claude names a read turn after its message, and tells no times.
+    claude.readTurns = agents.listQueue(thread.id).deliveries.map((delivery, index) => ({
+      id: delivery.id,
+      status: "completed",
+      items: [
+        {
+          id: delivery.id,
+          type: "userMessage",
+          clientId: delivery.id,
+          content: [{ type: "text", text: delivery.text }],
+        },
+        {
+          id: `reply-${index + 1}`,
+          type: "agentMessage",
+          text: `Reply ${index ? "two" : "one"}`,
+        },
+      ],
+    }));
+    const reads = claude.reads;
+    const texts = (await agents.readConversation(thread.id)).messages.map((item) => item.text);
+    expect(claude.reads).toBe(reads + 1);
+    expect(texts.indexOf("Reply two")).toBeGreaterThan(texts.indexOf("Switched from Lia to Rui"));
+    expect(texts.indexOf("Switched from Lia to Rui")).toBeGreaterThan(texts.indexOf("Two"));
+  });
+
   it("credits each reply to the agent that gave it, across a provider switch", async () => {
     const claude = fakeClaudeRuntime();
     const { store, mailbox } = stores();

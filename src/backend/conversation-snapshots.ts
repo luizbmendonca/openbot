@@ -9,14 +9,17 @@ import type { ThreadItem, ThreadResponse } from "./protocol";
 
 /**
  * The conversation a runtime read back. What a turn said is timed from the message it answers, so
- * both stay together; when that message waited in the queue while the thread's agent changed (one
- * of `agentChangeTimes`), from the turn's own start, so the answer stays after the change's note.
+ * both stay together; when the thread's agent changed (one of `agentChangeTimes`) before the answer
+ * began, from when it did, so the answer stays after the change's note, as it was live. `answeredAt`
+ * tells that time for a turn Bastion heard; otherwise the turn's own start does, if the runtime
+ * tells it.
  */
 export function snapshotFromThread(
   botId: string,
   thread: ThreadResponse["thread"],
   findDelivery: (deliveryId: string) => DeliveryContext | null,
   agentChangeTimes: readonly string[] = [],
+  answeredAt: (turnId: string) => string | undefined = () => undefined,
 ): ConversationSnapshot {
   const messages: ConversationMessage[] = [];
   for (const turn of thread.turns ?? []) {
@@ -33,15 +36,18 @@ export function snapshotFromThread(
         : turn.startedAt
           ? turn.startedAt * 1_000
           : Number.NaN;
-    const waitedThroughChange = agentChangeTimes.some((at) => {
+    // A read may name the turn differently from when it ran (Claude does); its delivery knows both.
+    const heardAt = Date.parse(answeredAt(firstDelivery?.delivery.turnId ?? turn.id) ?? "");
+    const answerTime = Number.isFinite(heardAt) ? heardAt : turnStartedAt;
+    const changedBeforeAnswer = agentChangeTimes.some((at) => {
       const time = Date.parse(at);
-      return deliveryTime < time && time <= turnStartedAt;
+      return deliveryTime < time && time <= answerTime;
     });
     const baseTime =
-      Number.isFinite(deliveryTime) && !waitedThroughChange
+      Number.isFinite(deliveryTime) && !changedBeforeAnswer
         ? deliveryTime
-        : Number.isFinite(turnStartedAt)
-          ? turnStartedAt
+        : Number.isFinite(answerTime)
+          ? answerTime
           : Date.now();
     for (const [itemIndex, item] of items.entries()) {
       const createdAt = new Date(baseTime + itemIndex).toISOString();
