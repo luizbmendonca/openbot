@@ -212,15 +212,41 @@ que segue é o que essas rodadas deixaram para a campanha. O desenho dos roteiro
 
 ### O que está pronto
 
-- O código a testar é o do commit `613408034` do ramo `claude/project-thread-e2rf5s` (PR #75), o
-  último que muda código antes dos reparos de 25/12/2026. O ramo pode receber reparos durante a
-  campanha, então o commit fica fixo. Os documentos se leem na ponta do ramo: esse commit não traz
-  esta parte nem o resultado da fase 03.
-- Os reparos de 25/12/2026 estão em commits posteriores (código até o `22a6247a7`). O pedido só passa
-  a apontar para eles se uma conferência curta com conta real no computador do owner der certo: um
-  `turn` e um `idle` pela porta, no Codex dele. Se o pedido fechado do consolidador sair (`outcome`
-  `done` ou `nothing`) e o owner mantiver os reparos, a campanha testa o código com eles. Se não sair,
-  por `codex_servers` ou outro motivo, o pedido continua no `613408034` até isso ser resolvido.
+- O código a testar é o do commit `abfd027f8` do ramo `claude/project-thread-e2rf5s` (PR #75), o
+  último que muda o código do produto. Ele traz os reparos de 25/12/2026 e, de 26/12/2026, um
+  conserto na recuperação, o `gpt-6.3-astra` entre os modelos do Codex e o conserto do início lento
+  do Codex. O ramo pode receber outros reparos durante a campanha, então o commit fica fixo. Os
+  documentos se leem na ponta do ramo, que pode ser mais nova que ele.
+- O pedido passou a apontar para os reparos em 26/12/2026: o owner manteve os três, e a conta real
+  dele foi usada neles pela primeira vez. Foi pela porta, no computador dele, com o Codex 0.177.4 e
+  o Claude Code 2.1.332, em esforço baixo, e com `apps`, a memória do Codex e os conectores do
+  Claude desligados. O relato inteiro está em
+  [PRODUCT-PROGRESSION.md](../PRODUCT-PROGRESSION.md#depois-dos-reparos-26122026).
+  - O pedido fechado do consolidador, no Codex, no commit `d5f689655`: um `turn` e um `idle`. O
+    registro `upkeep` teve `outcome` `done`, `seal.servers` igual ao número de servidores MCP ligados
+    na configuração do owner, e duas notas aceitas.
+  - A recuperação de ferramentas antigas, com `example-recover.jsonl`. No Claude funcionou, no
+    `d5f689655`: `recovered` com `state` `done`, 1 chamada e 1 resultado, e o agente achou pela busca
+    o número que só o comando tinha mostrado. No Codex real falhou ali, em duas rodadas de duas:
+    `recovered` com `state` `failed`, e `provider_unanswered` no log do Bastion, porque a sessão
+    guardada não voltou dentro do limite de 30 segundos. Com o conserto do início lento funcionou em
+    cinco rodadas de cinco: duas no `66773b39d`, que só tem o leitor consertado, e três no
+    `abfd027f8`, uma delas no `gpt-6.3-astra`.
+  - O início lento do Codex. No `8cd0368e6`, o primeiro turno falhou em três rodadas de quatro, com
+    `Codex request timed out: thread/start`. A causa foi medida: ao abrir, o Bastion pedia ao Codex
+    a lista de plugins; na conta do owner a resposta é uma linha de 255 MB; e o leitor de respostas
+    do Bastion levava 77 segundos nela, com as respostas seguintes esperando atrás. É um defeito do
+    app, mais antigo que a memória. O conserto é de outra PR (#82) e foi trazido para este ramo: o
+    leitor passou a ler em tempo linear, e o Bastion deixou de pedir essa lista ao abrir. No
+    `abfd027f8` o Codex ficou pronto em 1,4 segundo, e nas cinco rodadas com o conserto o primeiro
+    turno terminou, em 2,9 a 6,5 segundos.
+  - Os modelos do Codex, pelo catálogo que o Codex 0.177.4 do owner devolveu em 26/12/2026: dos
+    quatro que o Bastion conhece neste ramo, o `gpt-5.6-luna` e o `gpt-6.3-astra` estão listados; o
+    `gpt-5.6-terra` e o `gpt-5.6-sol` constam como retirados pelo provedor em 23/12/2026, e ninguém
+    conferiu se ainda respondem. O `gpt-6.3-astra` respondeu pelo código do ramo em duas rodadas: o
+    roteiro da lembrança plantada, no `8cd0368e6`, e a recuperação, no `abfd027f8`. Uma recuperação no
+    `8cd0368e6` falhou antes de chegar ao modelo, pelo início lento.
+  - Antes dos reparos, o código era o do commit `613408034`.
 - A porta é `bun run memory:port`, e o guia dela é
   [scripts/memory-port/README.md](../../../../scripts/memory-port/README.md): o comando, os eventos
   do roteiro, o rastro campo a campo, o que cada provedor não suporta e os limites conhecidos. Há
@@ -249,7 +275,8 @@ ninguém aprovar o que ele faz.
    agente; só a pergunta do conjunto vai num `turn`. Um compromisso com data é dito como fato, como
    em `example-complete.jsonl` ("Amanhã preciso mandar o laudo"), nunca como "me lembre". Num teste
    curto, um roteiro disse "me lembre amanhã" a um Codex real, e o agente chamou as automações da
-   conta do owner; nada foi criado.
+   conta do owner; nada foi criado. Em 26/12/2026, numa rodada que o owner liberou, com `apps` ligado,
+   uma automação de verdade foi criada.
 4. `apps` e a memória do Codex ficam desligados, e os conectores do Claude também, como a porta faz
    por padrão. O resto continua ao alcance do agente: os servidores MCP e os plugins da configuração
    do owner, qualquer comando e o que tem login no computador, como `gh` e `git`. Antes da primeira
@@ -260,17 +287,12 @@ ninguém aprovar o que ele faz.
    (`toolCalls`). No Claude, `end.tokens` não traz o consumo da conversa. Uma chamada a ferramenta
    que não é do roteiro nem da memória para a campanha e vai para o relatório. Só não contam o
    `ToolSearch` do Claude e um comando que não muda nem envia nada fora da pasta da rodada.
-6. O pedido do consolidador no Codex depende do commit testado. **No `613408034` ele não está
-   fechado:** roda na pasta `OpenBot/Shared` da rodada e ainda tem a ferramenta de sub-agente. Ali,
-   usar o Codex 0.177.4 ou 0.180.0, as versões vistas, e não pôr no roteiro o caminho de uma imagem do
-   computador. Se a configuração do Codex tiver um servidor MCP com ponto ou outro sinal no nome,
-   falar com o owner antes. O rastro não mostra um sub-agente do consolidador, e o consumo dele não
-   entra na conta: dizer isso no relatório. O guia desse commit diz o que foi visto. **Num commit com
-   os reparos de 25/12/2026 ele está fechado:** pasta vazia própria, sem sub-agente, servidores MCP
-   desligados e conferidos, e Codex 0.150.0 ou mais novo. O guia na ponta do ramo descreve esse caso.
-   Os reparos foram construídos sob o padrão anunciado, e o owner pode revertê-los. Nos dois casos,
-   manter a pasta temporária fora de qualquer repositório Git e pôr o custo do consolidador no
-   relatório em separado.
+6. No commit testado, o pedido do consolidador no Codex é fechado: pasta vazia própria, sem
+   sub-agente, servidores MCP desligados e conferidos, e Codex 0.150.0 ou mais novo. O guia descreve
+   esse caso e o que ainda alcança o pedido. Com a conta real do owner ele saiu assim duas vezes, em
+   26/12/2026. Os reparos foram construídos sob o padrão anunciado, e o owner os manteve em
+   26/12/2026. Manter a pasta temporária fora de qualquer repositório Git e pôr o custo do
+   consolidador no relatório em separado.
 7. Ler um rastro antes de publicá-lo. Ele guarda a conversa inteira, e os arquivos de instrução do
    owner chegam ao modelo em todos os braços. Dados brutos só sobem sem segredo e sem dado pessoal.
 8. Cada rodada no Claude deixa a conversa em `~/.claude/projects`, e o Codex guarda trechos do
@@ -288,10 +310,10 @@ Busca e registro (fase 01):
 - Se o agente busca quando o caderno e o aviso não bastam. Um Claude Haiku real disse não ter um
   fato que estava no registro, sem buscar.
 - Uma sessão anterior à memória (`upgrade`): no Codex ela recebe as ferramentas por uma ponte local.
-  No app, o que as ferramentas devolveram antes da atualização não é recuperado no commit
-  `613408034`. Os reparos de 25/12/2026 passaram a recuperar o que o provedor ainda entrega, e o owner
-  pode revertê-los. Um `upgrade` simples não mostra nem a perda nem a recuperação, porque a porta grava
-  o registro desde o primeiro turno; com os reparos, `"record": "new"` mostra.
+  No app, o que as ferramentas devolveram antes da atualização não era recuperado antes dos reparos
+  de 25/12/2026, que passaram a recuperar o que o provedor ainda entrega. Um `upgrade` simples não
+  mostra nem a perda nem a recuperação, porque a porta grava o registro desde o primeiro turno;
+  `"record": "new"` mostra.
 
 Retomada, caderno e consolidador (fase 02):
 
@@ -323,8 +345,9 @@ Lembranças de trabalhos (fase 03):
   por modelo.
 - Se a resposta final diz que fez como antes, e em que data, e se diz isso também quando uma
   correção não foi seguida.
-- Na exceção: o agente perguntou, adaptou certo ou adaptou errado. Nos testes curtos ninguém
+- Na exceção: o agente perguntou, adaptou certo ou adaptou errado. Nos testes curtos da fase 03 ninguém
   perguntou, e várias versões para um público que "não pode ver valores" mantiveram as porcentagens.
+  Em 26/12/2026 o `gpt-6.3-astra` perguntou, em duas rodadas de duas.
 - Avisos que sobram e avisos que faltam: um aviso antes de uma mensagem que não pede trabalho; um
   pedido que fica sem aviso, inclusive o que vem depois de algumas frases (só as 32 primeiras
   palavras diferentes são lidas), a mensagem longa ditada e sem pontuação, e o agente cujo nome é
@@ -336,13 +359,13 @@ Lembranças de trabalhos (fase 03):
 
 Reparos das fases 01 e 02 (25/12/2026):
 
-São sugestões, não condições, e só valem num commit que tenha os reparos. Nada deles foi visto com
-conta real. O que cada um faz e os limites estão em
+São sugestões, não condições. Com conta real só foi visto o que está em "O que está pronto", acima.
+O que cada um faz e os limites estão em
 [PRODUCT-PROGRESSION.md](../PRODUCT-PROGRESSION.md#reparos-das-fases-01-e-02-25122026).
 
 - O pedido fechado, no Codex do owner: um `turn` e um `idle` curtos antes de qualquer rodada longa. No
   registro `upkeep`, `outcome` deve ser `done` ou `nothing`, e `seal.servers` o número de servidores
-  MCP da configuração dele. Se vier o código `codex_servers` com todos os servidores desligados, a conta
+  MCP ligados na configuração dele. Se vier o código `codex_servers` com todos os servidores desligados, a conta
   real lista um servidor do próprio Codex, e o consolidador esperaria para sempre: parar e relatar.
 - O efeito da marca num modelo real: a mesma história com um valor anotado e depois corrigido, retirado
   ou vencido, seguida de uma interrupção. O agente usa o valor velho da frase citada ou o do caderno? E
@@ -351,8 +374,10 @@ conta real. O que cada um faz e os limites estão em
 - Resultados recuperados achados pela busca: `example-recover.jsonl`, com `"record": "new"`. O agente
   procura, acha o número que só o comando mostrou e responde com a data, sem rodar o comando de novo? Ele
   diz que a hora é aproximada quando a linha traz `[recovered, approximate time]`? O exemplo do guia é no
-  Codex; nele, só uma sessão escrita por uma versão mais nova que a 0.150.0 devolve comandos. No Claude,
-  repetir com uma compactação antes do `upgrade` mostraria o que se perde.
+  Codex; nele, só uma sessão escrita por uma versão mais nova que a 0.150.0 devolve comandos. No Codex
+  real do owner esse exemplo falhou em 26/12/2026 no commit `d5f689655` e passou no `abfd027f8`; no
+  Claude passou. Está em "O que está pronto".
+  No Claude, repetir com uma compactação antes do `upgrade` mostraria o que se perde.
 - No Copilot, no Gemini ou no Grok, o mesmo com o agente movido para outro provedor antes do `upgrade` e
   movido de volta depois. Os resultados antigos da sessão anterior só devem aparecer na busca depois que ele
   volta e um turno abre a sessão. O que o Gemini e o Grok de verdade repetem ao abri-la nunca foi visto.
@@ -374,7 +399,11 @@ conta real. O que cada um faz e os limites estão em
 - Rodadas em paralelo: duas ao mesmo tempo no Codex terminaram bem. Quando quatro abriram sessões do
   Codex juntas, cinco mensagens falharam. Começar com duas, espaçar os inícios e conferir
   `end.callsNotCompleted`: uma mensagem que falhou antes de o turno começar não entra no registro e
-  não conta como falha da memória.
+  não conta como falha da memória. Isso foi visto antes do conserto do início lento do Codex, que
+  pode ter sido a causa, e não foi repetido depois dele.
+- Uma espera do provedor não é da memória. Numa rodada de 26/12/2026 um turno levou 30 segundos, com
+  o aviso `Reconnecting... 1/5` do Codex, e respondeu certo. Ao medir latência, separar esses casos:
+  os avisos que o Bastion levantou numa chamada ficam em `errors`.
 
 ## Pedido ao Codex
 
@@ -382,7 +411,7 @@ O texto abaixo é o pedido da campanha 1, para o Codex, com as fases 01 a 03 imp
 fixos são poucos, e o desenho dos roteiros é dele.
 
 ```markdown
-Codex, este é o pedido de teste da memória do Bastion. O código está na PR https://github.com/luizbmendonca/openbot/pull/75, no ramo claude/project-thread-e2rf5s. Teste o código do commit 613408034 e fixe-o: o ramo recebeu reparos depois dele e pode receber outros durante a campanha. Leia os documentos na ponta do ramo, porque esse commit ainda não traz a parte da campanha 1. O plano e as razões de cada peça estão em product/evolutions/memoria-infinita/. Comece por studies/plano-de-teste.md, na parte "O que as fases 01 a 03 deixaram para a campanha 1", e pelo guia da porta, scripts/memory-port/README.md.
+Codex, este é o pedido de teste da memória do Bastion. O código está na PR https://github.com/luizbmendonca/openbot/pull/75, no ramo claude/project-thread-e2rf5s. Teste o código do commit abfd027f8 e fixe-o: ele traz os reparos de 25 e 26/12/2026, o gpt-6.3-astra entre os modelos do Codex e o conserto do início lento do Codex, e o ramo pode receber outras mudanças durante a campanha. Leia os documentos na ponta do ramo, que podem ser mais novos que esse commit. O plano e as razões de cada peça estão em product/evolutions/memoria-infinita/. Comece por studies/plano-de-teste.md, na parte "O que as fases 01 a 03 deixaram para a campanha 1", e pelo guia da porta, scripts/memory-port/README.md. A porta compila o que precisa a cada rodada. Só para usar o app compilado, rode antes `bun run build` no commit fixado: a pasta out/ da sua cópia de trabalho foi regerada por engano em 26/12/2026, por outra tarefa, num commit antigo (73bc2ab34).
 
 **Objetivo**
 Descobrir se a memória nova faz o agente trabalhar melhor depois que a compactação apaga o contexto, quanto isso custa e onde quebra. O resultado decide o que fica no produto.
@@ -390,7 +419,7 @@ Descobrir se a memória nova faz o agente trabalhar melhor depois que a compacta
 **O que você recebe**
 - A porta de teste: `bun run memory:port` roda um roteiro pelo caminho real do produto, num perfil temporário, e devolve o rastro de cada chamada. O guia traz os eventos, o rastro campo a campo, exemplos prontos e `--fake`, para ensaiar sem gastar.
 - Sete braços ligados por configuração: nativo, contexto-cheio (só no Codex), busca, busca-retomada, completo, completo-lembrancas e oraculo.
-- O que os testes curtos das fases 01 a 03 já mostraram com conta real, em PRODUCT-PROGRESSION.md, e o que deixaram para você medir.
+- O que os testes curtos das fases 01 a 03 e dos reparos já mostraram com conta real, em PRODUCT-PROGRESSION.md, e o que deixaram para você medir.
 
 **Pontos fixos**
 1. Calibre antes de tudo. Cada compactação tira pelo menos metade do contexto, são oito ou mais por conversa, o histórico soma dez vezes a janela, e o Nativo erra onde o contexto cheio e o oráculo acertam. Se não der, ajuste o roteiro antes de seguir.
@@ -404,7 +433,7 @@ Descobrir se a memória nova faz o agente trabalhar melhor depois que a compacta
 Roteiros, domínios, armadilhas e a forma de rodar são seus. Invente casos que eu não previ e tente quebrar a memória: instrução plantada em documento, lembrança de processo aplicada a uma exceção, correção que contradiz o caderno, projetos de nomes parecidos, troca de provedor no meio do trabalho. Se uma métrica minha for ruim, proponha outra. Se o desenho tiver furo, diga.
 
 **Tempo**
-A matriz do G04 levou 9,7 horas, 54% no Siesta, tudo em fila. A meta agora é cerca de 4 horas. Rode conversas em paralelo, use resultados de ferramenta pesados para compactar a cada poucos turnos, faça as sondas em bifurcação da sessão, corrija por igualdade de texto onde der e use modelo rápido no grosso, com uma amostra no modelo forte.
+A matriz do G04 levou 9,7 horas, 54% no Siesta, tudo em fila. A meta agora é cerca de 4 horas. Rode conversas em paralelo, use resultados de ferramenta pesados para compactar a cada poucos turnos, faça as sondas em bifurcação da sessão, corrija por igualdade de texto onde der e use modelo rápido no grosso, com uma amostra no modelo forte. No Codex, o rápido é o gpt-5.6-luna e o forte é o gpt-6.3-astra, que o owner pediu para ver medido: dê a ele uma amostra em cada bloco. O gpt-5.6-terra e o gpt-5.6-sol constam como retirados no catálogo do provedor.
 
 **Entrega**
 Relatório no padrão do G04, com os dados brutos e o script que refaz as tabelas, num ramo seu a partir do meu. Antes de subir dados brutos, confira que não há segredo nem dado pessoal neles. Na PR, um comentário com o resumo: o que cada peça ganhou sobre o braço anterior, quanto custou, as dez falhas mais instrutivas e o que você mudaria.

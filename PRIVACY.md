@@ -63,7 +63,8 @@ In a conversation that began before OpenBot kept a record, the agent used tools 
 OpenBot reads them through what each provider's own software offers for that, and copies the old tool calls
 and their results into the record. It does this in the background while the provider is connected, and asks no
 model anything for it. A session that was read is not read again, and one that gives an error, or that the
-provider no longer has, is tried three times in all. The conversation on screen stays as it was, and the app
+provider no longer has, is tried three times in all. One that the provider did not give within two minutes
+is read again the next time the provider connects. The conversation on screen stays as it was, and the app
 does not tell you how much came back. There is no switch for this copying.
 
 **Which conversations are read, and when.** OpenBot knows the agent's current session and, after a switch, the
@@ -94,7 +95,10 @@ we know, and the list is not complete:
 
 We ran this with the real Codex and a pretend model. For Copilot we ran the real program with a pretend model;
 for Claude we used session files that we made ourselves; for Gemini and Grok, only a stand-in for the program.
-None of it was run with a real account.
+With real accounts we ran only a short script in which one command prints one line. With Codex CLI 0.177.4
+the line came back in all five runs made after we fixed a slow start; before that fix it came back in one run
+of six. With Claude Code 2.1.332 it came back in the one run we made. The rest of this list was not run with a
+real account.
 
 - **An old secret can now be in the record.** If a command printed a password back then, and the provider still
   has it, it is now in the record, the agent can find it, and it is in the backups made from now on. OpenBot
@@ -325,7 +329,9 @@ provider's program on your computer, with your own settings for it.
 Codex still offers the model a few tools of its own. None of them can run a command, and in our tests with
 0.177.4 and 0.180.0 the ones that open a picture or change a file were refused.
 
-We saw this with the real Codex CLI 0.150.0, 0.177.4 and 0.180.0 and a pretend model, not with a real account.
+We saw this with the real Codex CLI 0.150.0, 0.177.4 and 0.180.0 and a pretend model. With a real account we
+saw two such requests, with 0.177.4: each time Codex said of every server it listed that it was off, and the
+request went out.
 
 **With Codex, these stay open. The list is not complete:** your settings, and Codex itself, may do more.
 

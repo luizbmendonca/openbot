@@ -191,9 +191,11 @@ The one sure way is a run without upkeep: any arm but `completo` and `completo-l
 upkeep only: these reach the agent's own turns too, and so does a `.codex` folder where the agent works.
 
 **On a real account, look at the first `upkeep` record on Codex before a long run.** All of the above was seen
-with a pretend account. A real one might list a server of Codex's own that cannot be turned off: every request
-would then wait, with the code `codex_servers`. In a good run `outcome` is `done` or `nothing`, and
-`seal.servers` is the number of MCP servers you have in Codex.
+with a pretend account, and two requests with a real one (Codex CLI 0.177.4), which went out, one with
+`outcome` `done` and one with `nothing`. Another real one might list a server of Codex's own that cannot be
+turned off: every request would then wait, with the code `codex_servers`. In a good run `outcome` is `done` or
+`nothing`, and `seal.servers` is the number of MCP servers that are on in your Codex settings: on that account
+the ones already off were not counted.
 
 **Look before the first run with a real provider.** The trace does not list what your own settings
 bring. To see it:
@@ -506,7 +508,8 @@ again or the agent is back on it.
 What comes back is what the provider kept. **Codex keeps what a command printed only in sessions written by
 0.151.0 or newer**: from an older one come the calls to MCP servers and the changes to files, and the version
 that reads the session changes nothing. 0.177.4 and 0.180.0 cut the middle out of a long output, down to 65,536
-characters. This was seen with real Codex programs and a pretend model, not with a real account.
+characters. This was seen with real Codex programs and a pretend model. With a real account only
+`example-recover.jsonl` was run, with Codex CLI 0.177.4: the line that its command printed came back.
 
 In what a `search` or a `timeline` returns, the line of such an entry begins with `[recovered]`, or with
 `[recovered, approximate time]` when the time is not the tool's own. `open` says that it came from the provider's

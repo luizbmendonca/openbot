@@ -276,7 +276,7 @@ O detalhe de cada número, com as ressalvas de leitura, está em
 - `[EVIDENCED]` (reparos, 25/12/2026) No Codex, o pedido do consolidador agora roda numa pasta vazia
   só dele, sem sub-agente, com todos os servidores MCP declarados desligados, e só sai depois que o
   Codex confirma isso de cada um. Abaixo do Codex 0.150.0 nada sai. Visto com os programas reais
-  0.150.0, 0.177.4 e 0.180.0 e um modelo de mentira; com conta real, não. A base acima chama a geração
+  0.150.0, 0.177.4 e 0.180.0 e um modelo de mentira; com conta real, em dois pedidos de 26/12/2026, no 0.177.4. A base acima chama a geração
   avulsa de "sem ferramentas". Para o consolidador no Codex isso ainda não é exato: sobram algumas
   ferramentas do próprio Codex, que não rodam comando, e as que abrem imagem ou mudam arquivo foram
   recusadas nos testes com o 0.177.4 e o 0.180.0. A criação guiada e a configuração de conexões só perderam o sub-agente (a
@@ -314,6 +314,11 @@ O detalhe de cada número, com as ressalvas de leitura, está em
 - A direção técnica está em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md) e é só recomendação.
 
 ## Decisões, suposições e pontos abertos
+
+Em 26/12/2026 o owner respondeu às sete decisões dos reparos, e uma rodada do lembrete com `apps`
+ligado foi feita. O que ele respondeu e o que se viu estão em
+[PRODUCT-PROGRESSION.md](PRODUCT-PROGRESSION.md#depois-dos-reparos-26122026), e valem sobre o que
+os itens abaixo ainda dizem como pendente.
 
 - `[DECIDED]` Os dez pontos do [mandato](#mandato-da-mudança) e as oito
   [regras](#regras-que-não-mudam).

@@ -2,7 +2,7 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "ready_for_deploy"
-updated_at: "2026-12-25T20:27:00Z"
+updated_at: "2026-12-26T13:30:00Z"
 ---
 
 # Product Progression — Memória infinita
@@ -18,12 +18,12 @@ updated_at: "2026-12-25T20:27:00Z"
 > resultados de ferramenta anteriores à atualização. Os três estão construídos, testados e validados por
 > agentes independentes no mesmo ramo (código até o commit `22a6247a7`; os últimos consertos são os que os validadores ditaram, sem nova
 > leitura independente), e a linha está de novo
-> `ready_for_deploy`. O owner ainda não respondeu: os reparos valem sob o padrão anunciado, e ele pode
-> mudar ou reverter cada um. Nada deles rodou com conta real. As três fases seguem `delivered`. No plano
+> `ready_for_deploy`. Em 26/12/2026 o owner respondeu, e os três ficam; ele ainda pode mudar cada um. No
+> mesmo dia os reparos A e C rodaram com a conta real dele, e o ramo recebeu mais consertos (código até o
+> `abfd027f8`): ver [Depois dos reparos](#depois-dos-reparos-26122026). As três fases seguem `delivered`. No plano
 > aprovado, o que vem depois das três fases é a campanha 1 do teste, com o Codex, que não é fase deste
 > mapa: o pedido está escrito em [studies/plano-de-teste.md](studies/plano-de-teste.md) e ainda não foi
-> enviado. Ele aponta para o commit `613408034`, anterior aos reparos, e passa a apontar para o código
-> com os reparos só se uma conferência curta com conta real no computador do owner der certo. A ordem entre a
+> enviado. Desde 26/12/2026 ele aponta para o commit `abfd027f8`, que tem os reparos. A ordem entre a
 > campanha e o merge segue com o owner. A fase seguinte no mapa é
 > [A pessoa vê, corrige e apaga](progression/a-pessoa-ve-corrige-e-apaga.md): segue `planned`, como
 > a 05 e a 06, e nenhuma começa sem o owner pedir. Os resultados das três fases e dos reparos, com o que
@@ -121,7 +121,9 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
     O texto da ferramenta foi corrigido e validado, mas a correção não foi testada nessa
     configuração: nenhum modelo real a tentou com `apps` ligado, porque repetir o teste pode criar
     algo real na conta. Os lembretes e compromissos que passaram nas contas reais foram com `apps`
-    desligado, como a porta de teste faz hoje e o app não.
+    desligado, como a porta de teste faz hoje e o app não. Em 26/12/2026 o owner liberou uma rodada
+    com `apps` ligado, e o agente lembrou, num modelo diferente do da falha: ver
+    [Depois dos reparos](#depois-dos-reparos-26122026).
   - O aviso de retomada cita os três últimos pedidos da pessoa ao pé da letra, cortados quando
     longos, com a data. Uma frase com um valor depois corrigido pode aparecer ali. A regra 4 diz
     que o valor substituído é filtrado antes de chegar ao modelo; o caderno filtra, o aviso não.
@@ -273,10 +275,14 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
 
 ## Reparos das fases 01 e 02 (25/12/2026)
 
-- O que é: uma fatia de três reparos, no mesmo ramo e na mesma PR em rascunho
-  (o último commit que muda código e testes é o `22a6247a7`). O resultado da fase 02 avisou o owner de que ela seria
-  construída antes do merge, a não ser que ele decidisse outra coisa. Ele ainda não respondeu. Os três
-  estão construídos sob esse padrão anunciado, não decididos, e ele pode reverter cada um.
+- O que é: uma fatia de três reparos, no mesmo ramo e na mesma PR em rascunho (o último commit da
+  fatia que muda código e testes é o `22a6247a7`). O resultado da fase 02 avisou o owner de que ela
+  seria construída antes do merge, a não ser que ele decidisse outra coisa. Os três foram
+  construídos sob esse padrão anunciado, sem resposta dele. Em 26/12/2026 ele respondeu, e os três
+  ficam. No mesmo dia a fatia teve a primeira conferência com a conta real dele, um conserto na
+  recuperação, um modelo novo na lista do Codex e o conserto de um início lento do Codex: ver
+  [Depois dos reparos](#depois-dos-reparos-26122026). Esta seção fica como foi escrita em
+  25/12/2026, salvo onde diz a data.
 - O que cada reparo faz agora:
   - **A. O pedido do consolidador no Codex é fechado.** Cada pedido, de notas ou de rótulos, roda numa
     pasta vazia só dele, apagada quando o pedido termina, e não em `~/OpenBot/Shared`. O modelo não tem
@@ -401,15 +407,17 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
   - O programa do Copilot fixado pelo Bastion, com um modelo de mentira: as chamadas e os resultados do
     próprio Copilot voltaram iguais aos do registro ao vivo, sem nenhum pedido ao modelo. Isso rodou antes de
     a recuperação deixar de abrir sessões.
-- **Não foi visto com conta real: nada desta fatia.** O computador do owner estava fora do ar em todas as vezes que foi conferido durante a fatia, e nada rodou nele. Claude,
-  Gemini e Grok só foram exercitados com imitações, e o Claude também com arquivos de sessão feitos à mão.
+- **Até 25/12/2026, nada desta fatia tinha sido visto com conta real.** O computador do owner
+  estava fora do ar em todas as vezes que foi conferido durante a fatia, e nada rodou nele. O que
+  rodou em 26/12/2026 está em [Depois dos reparos](#depois-dos-reparos-26122026). Até ali, Claude,
+  Gemini e Grok só tinham sido exercitados com imitações, e o Claude também com arquivos de sessão feitos à mão.
   O que o `agy` (o programa do Gemini que o Bastion usa) e o Grok mandam de verdade não foi visto. Uma
   conversa inteira da configuração de conexões também não foi rodada num Codex real, só o começo dela.
   Nenhum modelo real recebeu a marca do reparo B, então não se sabe se ele a respeita; a marca de uma
   nota feita pelo consolidador só foi conferida lendo o código; e o aviso marcado não foi rodado no Grok, nem
   com imitação. Uma conta real pode listar um servidor do
-  próprio Codex que não se desliga, e então o consolidador esperaria para sempre: é a primeira coisa a
-  olhar no Codex do owner. As conversas sem agente (aba Threads) entram na
+  próprio Codex que não se desliga, e então o consolidador esperaria para sempre: era a primeira coisa a
+  olhar no Codex do owner, e em 26/12/2026 isso não aconteceu ali. As conversas sem agente (aba Threads) entram na
   recuperação pelo que se lê no código; nenhum teste de recuperação usa uma. Windows e macOS só pela CI, e no Windows ela roda um arquivo de teste só: da fatia, lá só rodou a comparação de versões do Codex. A pasta própria de cada pedido do consolidador, a conferência dos servidores, a marca do aviso e a recuperação nunca foram exercitadas em Windows.
 - Limites conhecidos do reparo A:
   - Seguem abertos, e a lista não é completa: as configurações do Codex da própria pessoa e o
@@ -450,7 +458,8 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
     0.177.4 e no 0.180.0, não devolveram nem os comandos dos turnos novos. Buscas na web e o que um sub-agente
     fez por dentro também não voltam.
   - Uma sessão que o provedor não tem mais, ou que dá erro, é tentada três vezes, uma por conexão, e depois
-    não é mais pedida.
+    não é mais pedida. Desde 26/12/2026, uma leitura que o provedor não devolve em dois minutos não
+    conta entre as três: a sessão é pedida de novo a cada conexão.
   - Uma sessão perdida e trocada por outra no mesmo provedor não é recuperada. O Bastion esquece a sessão
     que não conseguiu retomar, e a recuperação só conhece a sessão atual do agente e a última dele em cada
     outro provedor.
@@ -477,7 +486,8 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
     repete nada ao abrir não devolve nada.
   - No Copilot, depois de uma queda brusca do programa, o último turno não estava na sessão guardada.
   - Uma leitura do Claude, do Copilot, do Gemini ou do Grok que não termina é abandonada em dois minutos,
-    não cancelada.
+    não cancelada. Desde 26/12/2026 o mesmo vale para o Codex, cujo limite era o de um pedido comum,
+    30 segundos.
   - Relógio errado, dois casos raros que ficam. Se o relógio do computador esteve atrasado, as ferramentas do
     último turno antigo ficam de fora quando esse turno não tem resposta importada. E, no Claude, uma
     ferramenta do próprio Bastion pode entrar duas vezes, quando houve uma compactação e uma mensagem
@@ -485,7 +495,10 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
   - Não há teto de tamanho. Cinco mil resultados de 20 mil caracteres ocuparam entre 125 e 156 MB, mais
     da metade dos 200 MB acima dos quais a cópia automática deixa a memória de fora. No Codex, uma
     resposta muito grande (por extrapolação, acima de uns 430 MB) passaria do limite de 30 segundos e a
-    sessão ficaria sem ser recuperada depois de três tentativas.
+    sessão ficaria sem ser recuperada depois de três tentativas. Desde 26/12/2026 o limite é de dois
+    minutos e o leitor de respostas lê em tempo linear, então essa conta não vale mais, e o tamanho
+    que passaria do limite não foi estimado de novo; uma leitura assim seria pedida a cada conexão,
+    sem nunca terminar.
   - Saídas grandes do Claude e do Copilot voltam como o começo do texto e o caminho de um arquivo, que o
     Bastion não lê. Nada na tela diz quanto voltou.
 - Suposições do desenvolvimento, que o owner pode mudar: Codex 0.150.0 como mínimo do consolidador; um
@@ -494,10 +507,12 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
   mensagem, nunca de comparar palavras; a recuperação lê só o que cada provedor entrega pela interface
   pública dele, nunca os arquivos do Codex, e existe para os quatro tipos de provedor; a linha da busca
   diz que a entrada foi recuperada; no Copilot, no Gemini e no Grok a recuperação não abre sessão nenhuma;
-  uma leitura que não termina é abandonada em dois minutos; um compromisso já cumprido não gera marca no
+  uma leitura que não termina é abandonada em dois minutos e, desde 26/12/2026, não conta como
+  tentativa; um compromisso já cumprido não gera marca no
   aviso; as aberturas de uma mesma sessão correm uma de cada vez no Copilot, no Gemini e no Grok.
-- Fica em aberto, com o owner
-  ([PRODUCT-CHANGE.md](PRODUCT-CHANGE.md#decisões-suposições-e-pontos-abertos)):
+- Ficava em aberto, com o owner, em 25/12/2026
+  ([PRODUCT-CHANGE.md](PRODUCT-CHANGE.md#decisões-suposições-e-pontos-abertos)). O que ele respondeu
+  em 26/12/2026 está em [Depois dos reparos](#depois-dos-reparos-26122026):
   - Se os três reparos ficam como estão.
   - Se a marca basta para a regra 4, ou se a frase antiga deve sair do aviso; e se as lembranças de
     trabalhos, que também podem trazer um valor antigo, devem receber algo parecido.
@@ -527,6 +542,193 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
   reiniciar o Bastion desfaz. O validador da decisão de não abrir sessões tinha visto algo próximo com as
   imitações do Gemini e do Grok, e ninguém conferiu se é o mesmo defeito: trocando de provedor no mesmo passo em que um turno começa, o id do turno antigo
   pode ficar como turno em andamento da conversa nova. Nada disso foi consertado aqui.
+
+## Depois dos reparos (26/12/2026)
+
+Não é uma fase nova. É o que aconteceu com a fatia de reparos no dia seguinte: o owner respondeu, a
+conta real dele foi usada pela primeira vez nos reparos, e disso saíram um conserto na recuperação,
+um modelo novo na lista do Codex e a causa de um início lento do Codex, que é do app e mais antigo
+que a memória. O último commit que muda o código do produto passou a ser o `abfd027f8`.
+
+- O que o owner respondeu. No chat do projeto, o coordenador perguntou se ele aceitava as
+  recomendações para as sete decisões do resultado dos reparos, devolvido a ele em 25/12/2026, e
+  disse três delas na pergunta: os três reparos ficam como estão, o travamento ao trocar de provedor
+  vira um item separado, e resultados antigos de ferramentas, que podem conter até uma senha, entram
+  no registro e nos backups. Ele respondeu de uma vez, a essa pergunta e a outras duas da mesma mensagem,
+  liberando tudo na ordem proposta. As outras quatro recomendações foram
+  aceitas assim, em conjunto, sem serem ditas uma a uma. Ele pode mudar qualquer uma depois. Ficou:
+  - Os três reparos ficam como estão.
+  - A marca do aviso fica, com a frase antiga ainda citada, e a campanha mede se o modelo a respeita.
+  - A recuperação pode copiar texto privado antigo para o registro e os backups, sem interruptor. O
+    teto de tamanho se decide com a fase 04, que traz o apagar de um item.
+  - No Copilot, no Gemini e no Grok, uma conversa anterior só é recuperada quando o agente volta a
+    ela.
+  - O Bastion não lê os arquivos de sessão do próprio Codex, por ora.
+  - O que ainda alcança o pedido fechado do consolidador fica como está.
+  - O defeito antigo do agente movido durante um turno é tratado num item próprio, fora desta
+    evolução.
+- O que a conta real mostrou. Tudo no computador do owner, pela porta de teste, com o Codex CLI
+  0.177.4 e o Claude Code 2.1.332, em esforço baixo, num perfil temporário, e com `apps`, a memória do
+  Codex e os conectores do Claude desligados, salvo onde está dito:
+  - Reparo A, no commit `d5f689655`, com o `gpt-5.6-luna`: um `turn` e um `idle`, uma rodada. O pedido
+    fechado do consolidador saiu (`outcome` `done`, duas notas aceitas), com todos os servidores MCP
+    ligados na configuração do owner desligados e conferidos, e sem nenhuma espera `codex_servers`.
+    Um segundo pedido fechado saiu na rodada do lembrete, abaixo, com `outcome` `nothing`.
+  - Reparo C no Claude, no `d5f689655`, com o `claude-haiku-4-5`, uma rodada: `example-recover.jsonl`
+    devolveu `recovered` com `state` `done`, 1 chamada e 1 resultado, e o agente achou pela busca o
+    número que só o comando tinha mostrado.
+  - Reparo C no Codex, no `d5f689655`, com o `gpt-5.6-luna`: falhou em duas rodadas de duas
+    (`recovered` com `state` `failed`, e `provider_unanswered` no log). Uma cópia do programa que só
+    marcava o tempo dos pedidos e dava 180 segundos à leitura mostrou o `thread/read` respondendo em
+    39,8 e em 38,2 segundos logo depois de o Codex abrir, e com esse tempo a recuperação funcionou
+    (`done`, 1 chamada, 1 resultado). O limite era o de um pedido comum, 30 segundos. Nas duas
+    aberturas, o pedido que esperava só foi atendido uns 70 segundos depois do `plugin/list`.
+    Naquela hora a demora foi posta na conta do Codex; a causa medida depois está em "O início lento
+    do Codex", abaixo.
+  - Reparo C no Codex, no `8cd0368e6`, que deu dois minutos à leitura. Sem cópia alterada, quatro
+    rodadas, três no `gpt-5.6-luna` e uma no `gpt-6.3-astra`: só uma chegou à recuperação, e nela
+    funcionou (`recovered` com `state` `done`, 1 chamada e 1 resultado, o número achado pela busca,
+    e nenhuma linha `provider_timeout` no log). Nas outras três o primeiro turno falhou antes, com
+    `Codex request timed out: thread/start`, e não havia o que recuperar. Em três rodadas por uma
+    cópia que marcava os tempos e dava 180 segundos a cada pedido, a recuperação funcionou nas três.
+  - O início e a recuperação depois do conserto do início lento: cinco rodadas de
+    `example-recover.jsonl`, uma de cada vez. Duas no `66773b39d`, que só tem o leitor consertado, e
+    três no `abfd027f8`, duas no `gpt-5.6-luna` e uma no `gpt-6.3-astra`. Nas cinco: saída 0, o
+    primeiro turno completo em 2,9 a 6,5 segundos, `recovered` com `state` `done`, 1 chamada e 1
+    resultado, o número achado, nenhuma chamada sem terminar e nenhuma linha de tempo esgotado. A
+    rodada inteira levou de 12 a 37 segundos; no `8cd0368e6` levava de 212 a 229. Três rodadas
+    foram sem nada a mais. Nas outras duas, uma por commit, um observador posto só na memória do
+    processo marcou os tempos, sem mudar arquivo versionado nem limite: do começo do processo até o
+    Codex ficar pronto, 2,7 segundos no `66773b39d` e 1,4 no `abfd027f8`; o `plugin/list` em 1,1 a
+    1,2 segundo, o `config/read` em menos de 0,01, o `thread/start` em 0,02 a 0,03 e o `thread/read`
+    em cerca de 0,1.
+  - Um aviso do provedor, fora do conserto: numa das rodadas do `abfd027f8` o último turno levou 30
+    segundos, com o aviso `Reconnecting... 1/5` do Codex, e respondeu certo. A rodada não foi
+    repetida, e a causa não é conhecida.
+  - O lembrete com `apps` ligado, que tinha falhado em 24/12/2026 (resultado da fase 02). O owner
+    liberou uma rodada. O agente anotou o compromisso no caderno, criou uma automação de verdade na
+    conta do owner e, no dia seguinte do roteiro, lembrou sozinho depois de um "Bom dia". Dois
+    limites. A rodada foi no `gpt-6.3-astra`, por uma cópia da porta com o nome do modelo
+    acrescentado, porque o Bastion ainda não o aceitava: ela não diz se quem resolveu foi o texto
+    corrigido da ferramenta ou o modelo, e não é a rodada de um commit. E foi uma só. O
+    `gpt-5.6-luna`, o modelo da falha, não foi tentado de novo assim.
+  - Lembranças de trabalhos no `gpt-6.3-astra`, pela mesma cópia alterada, uma rodada do roteiro que
+    isola a lembrança: o agente abriu a lembrança antes de começar, fez o relatório na ordem certa,
+    disse que seguiu o trabalho anterior, com a data, e na exceção perguntou antes de adaptar. Nos
+    22 turnos relatados na fase 03 nenhum modelo tinha perguntado. Custou 139.031 tokens de entrada
+    e 327 de saída, em 98 segundos. Com o código do ramo, no `8cd0368e6`, sem cópia alterada, a
+    mesma rodada repetiu os quatro resultados, com 139.216 tokens de entrada e 387 de saída, em 174
+    segundos. São duas rodadas de duas nesse modelo.
+- O início lento do Codex:
+  - O que se via. Ao abrir, o Bastion pede ao Codex, um depois do outro, a conta, os modelos e,
+    até este conserto, a lista de plugins (`plugin/list`), só para saber se o plugin de computer
+    use está ligado. No `8cd0368e6`, pela porta, o primeiro turno falhou em três rodadas de quatro,
+    com `Codex request timed out: thread/start`.
+  - A causa, medida no computador do owner. A resposta do `plugin/list` é uma linha só, de
+    255.373.441 bytes, com o catálogo inteiro do provedor: três marketplaces, o maior com 25.109
+    plugins. Ela chega em menos de um segundo, em 3.897 pedaços. O leitor de respostas do Bastion
+    (`src/backend/jsonl.ts`) juntava cada pedaço ao texto e procurava o fim da linha desde o
+    começo: com aqueles pedaços levou 76,6 segundos, e um leitor que só olha o pedaço novo levou
+    0,28. O Codex ficava parado, esperando para escrever. Como todas as respostas vêm pelo mesmo
+    caminho, as seguintes esperavam atrás dessa: o Bastion desistia do `plugin/list` aos 30
+    segundos, mandava o `thread/start`, e a resposta dele também passava dos 30. Isso deve explicar
+    também as leituras de 39,8 e 38,2 segundos do `d5f689655`, que vieram logo depois de um
+    `plugin/list`: é dedução, porque o leitor não foi medido naquelas rodadas.
+  - De quem é. O defeito é do app e mais antigo que esta evolução: a `main` abria o Codex do mesmo
+    jeito. Foi visto pela porta e por programas de medição, não na tela do app. O conserto pertence
+    a outra PR, a #82, que entrou na `main` em 26/12/2026, e foi trazido para este ramo por cherry-pick, para a
+    campanha poder rodar: o leitor em tempo linear (`66773b39d`) e, no lugar do `plugin/list`, uma
+    leitura da configuração do Codex (`config/read`), que diz se o plugin está ligado (`6e9495607`
+    e `abfd027f8`). Neste ramo, as mudanças no Codex de teste foram levadas para
+    `src/backend/testing/codex-fake.ts`, onde ele fica aqui, e os dois testes novos montam o
+    serviço com a memória desligada, como os outros do arquivo.
+  - O que muda para a pessoa. Nessa conta, na única rodada medida no `abfd027f8`, o Codex ficou
+    pronto em 1,4 segundo. O Bastion
+    passa a saber se o plugin de computer use está ligado pela configuração do Codex, e não mais
+    pela lista: vale uma entrada `computer-use@…` que não esteja desligada, com os plugins não
+    desligados por inteiro. Na conta do owner os dois caminhos deram o mesmo resultado.
+  - Como foi conferido aqui. O teste do leitor, os testes do serviço de agentes e da memória que
+    usam o Codex de teste e os da porta: 23 arquivos, 1.179 testes, passam em Node 22, e os tipos
+    conferem. A bateria inteira não rodou no contêiner neste commit. No contêiner, o leitor consertado leu uma linha
+    de 250 MB, em pedaços de 64 KB, em 0,55 segundo; o anterior levava 6,7 segundos em 40 MB. A CI
+    da PR não roda sozinha neste commit, porque desde as PRs #79 e #80 o ramo tem conflito com a
+    `main`; a mesma CI foi disparada à mão no `abfd027f8`. Os três trabalhos passaram. Com a conta real, ver as
+    cinco rodadas acima.
+  - O que fica. O limite de 30 segundos dos outros pedidos ao Codex não foi mexido, e outra
+    resposta lenta pode fazer o mesmo. Uma medição de 26/12/2026, fora do Bastion, tinha mostrado
+    632 tokens a mais na entrada do modelo depois de um `plugin/list`; pela porta a diferença não
+    apareceu: no primeiro pedido ao modelo, 13.534 e 13.534 tokens com `plugin/list`, e 13.529 e
+    13.534 sem ele. Um limite maior por pedido na porta chegou a ser construído e validado, e ficou
+    de fora: com o leitor consertado não é preciso.
+- O conserto da recuperação (`8cd0368e6`):
+  - A leitura de uma sessão guardada no Codex passou a ter os dois minutos que já valiam para os
+    outros provedores, em vez dos 30 segundos de um pedido comum.
+  - Uma leitura que não vem a tempo, em qualquer provedor, termina como `failed` naquela conexão, o
+    log diz `provider_timeout`, e ela **não gasta uma das três tentativas**: a sessão é pedida de
+    novo na conexão seguinte, quantas vezes for. É uma decisão do desenvolvimento, que o owner pode
+    mudar, e troca a anterior, em que o tempo esgotado contava. A razão: no computador do owner, três
+    aberturas do Bastion teriam gastado as três tentativas de cada sessão do Codex, e os resultados
+    antigos nunca seriam recuperados. Um erro do provedor e uma sessão que ele não tem mais seguem
+    contando.
+  - O preço: uma sessão cuja leitura nunca termina é pedida a cada conexão e segura por até dois
+    minutos as outras, que são lidas uma de cada vez. Nada mais espera pela recuperação.
+  - Com o início consertado, a leitura voltou em cerca de 0,1 segundo nas duas rodadas em que foi
+    medida. Os dois minutos e a regra do tempo esgotado ficam, para uma leitura que demore por
+    outra causa.
+- O `gpt-6.3-astra` entre os modelos do Codex (`9c3840a22`):
+  - O owner escolheu em 26/12/2026 incluir o modelo nos agentes do Bastion antes de enviar o teste
+    ao Codex. Não é parte da memória: entrou nesta PR porque a campanha roda sobre ela.
+  - O catálogo que o Codex 0.177.4 do owner devolveu naquele dia o traz como o padrão do provedor,
+    com os níveis de raciocínio de `low` a `max`, mais `ultra` e `persistent`.
+  - O Bastion o oferece como entrada fixa, como os três GPT-5.6. Mostra o nome que o provedor dá e
+    os níveis que o Bastion conhece, de `low` a `max`. Agentes novos seguem começando no
+    `gpt-5.6-luna`, e o consolidador segue escolhendo o `gpt-5.6-luna` no Codex.
+  - Limites. A entrada aparece também numa conta ou num Codex que não lista o modelo, como já
+    acontece com os outros três, e o que a pessoa vê nesse caso não foi conferido. `ultra` e
+    `persistent` não são oferecidos. A tela com a entrada nova não foi olhada. O mesmo catálogo traz
+    o GPT-5.6 Sol e o GPT-5.6 Terra como retirados pelo provedor em 23/12/2026, e o Bastion ainda os
+    oferece neste ramo: ninguém conferiu se respondem. Isso virou um item à parte, a PR #80, que
+    entrou na `main` em 26/12/2026 e faz a lista do Codex seguir o provedor. Este ramo ainda não
+    tem essa mudança.
+- Como o conserto da recuperação e o modelo novo foram conferidos:
+  - Um construtor e um validador independente, que não escreveu nada do que validou. Ele não achou
+    nada que impeça a entrega e deixou cinco notas. Duas foram aplicadas como ele ditou: um
+    comentário fora do lugar num teste e uma frase no `PRIVACY.md`. Três ficam: nenhum teste nota se
+    o relógio do limite da leitura fica ligado depois dela (lendo, o código o desliga em todos os
+    caminhos); nenhum teste nota se um tempo esgotado perde as contagens de uma marca anterior; e o
+    teste da leitura lenta precisa que a imitação do Codex abra em dois segundos reais (passou em 3
+    de 3 com a máquina carregada).
+  - Dez mutantes do validador, numa cópia: os testes pegaram oito, e os dois que passaram são as
+    duas primeiras notas acima. Seis sondas de comportamento dele passaram: uma resposta atrasada, um
+    salto além dos dois limites, o Bastion parando, o Codex morrendo, tempos esgotados e erros
+    misturados, e um catálogo com a forma do real.
+  - A bateria inteira no `8cd0368e6`, em Node 22: 4.895 testes passam, com 4 pulados e 1 falha
+    conhecida, a mesma do contêiner como root. Em Node 24 rodaram só os cinco arquivos de teste
+    mexidos (606 testes), e os dois da memória também com a data vinte anos à frente (315 testes). A
+    CI ficou verde no `8cd0368e6`, nos três trabalhos. Os roteiros no app compilado não rodaram de
+    novo.
+- Mais antigo que esta evolução, visto pelo validador da recuperação: ao abrir, o Bastion faz outros
+  pedidos ao Codex com o limite de 30 segundos. Com um limite curto posto de propósito, um turno que
+  o Codex tinha terminado ficou registrado como interrompido depois de o Bastion reiniciar, porque a
+  leitura que confirma o fim não veio a tempo. Pela leitura do código, uma conversa aberta nessa hora
+  mostra a cópia local com um erro, e uma primeira mensagem cuja retomada demora falha sem ser
+  enviada. Na conta do owner, o que fazia esses pedidos demorarem era o início lento descrito acima,
+  e a primeira mensagem falhando foi vista pela porta. O limite em si não foi mexido.
+- Fica em aberto, com o owner:
+  - O compromisso em dois lugares. Com `apps` ligado, o lembrete ficou no caderno do Bastion e numa
+    automação da conta do provedor. Se a pessoa cancelar em um, o outro pode continuar valendo. Isso
+    não foi testado.
+  - Se o lembrete com `apps` ligado deve ser repetido no `gpt-5.6-luna`, para separar o texto
+    corrigido do modelo. A rodada cria outra automação de verdade na conta.
+  - Se uma leitura que não vem a tempo deve mesmo ficar fora das três tentativas.
+  - Qual é o modelo padrão do Codex e o do consolidador, agora que a lista segue o provedor na
+    `main` (PR #80). É de um item à parte.
+  - As três notas do validador que ficaram.
+- Falta fazer neste ramo, sem depender do owner: juntar a `main`. Desde as PRs #79 e #80, de
+  26/12/2026, há conflito, e a CI da PR só volta a rodar sozinha depois disso. Com a #82, que entrou
+  no mesmo dia, são nove arquivos. A #79 conserta o defeito do agente movido durante um turno,
+  descrito em "Fora da fatia" nos reparos; a #80 troca a lista fixa de modelos do Codex; a #82 traz
+  as mesmas mudanças do início lento. A campanha 1 roda no `abfd027f8`, antes dessa junção.
 
 ## Cobertura da mudança
 

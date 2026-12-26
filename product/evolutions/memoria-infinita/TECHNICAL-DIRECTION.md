@@ -120,8 +120,8 @@ mentira). A fase 02 conta com instruções permanentes para o caderno e precisa 
   lista de ações executadas é o que evita repetir um efeito.
 - **Escolha do desenvolvimento:** o que conta como ação executada (toda chamada de ferramenta com
   efeito, com o resultado resumido), o tamanho do aviso e por onde ele entra em cada provedor.
-- `[EVIDENCED]` **Construído nos reparos de 25/12/2026** (sob o padrão anunciado ao owner, que ainda não
-  respondeu e pode reverter): um pedido citado no aviso leva uma marca
+- `[EVIDENCED]` **Construído nos reparos de 25/12/2026** (sob o padrão anunciado ao owner, que os
+  manteve em 26/12/2026): um pedido citado no aviso leva uma marca
   quando uma nota feita daquela mensagem foi substituída, retirada ou venceu. A marca vem das notas já
   lidas para o caderno, sem consulta nova e sem modelo. A frase citada não muda.
 
@@ -153,8 +153,8 @@ mentira). A fase 02 conta com instruções permanentes para o caderno e precisa 
   registro guarda tudo, o consolidador nunca corre contra a compactação.
 - **Falha e degradação:** sem cota, sem resposta ou com resposta inválida, nada muda no caderno.
   A memória continua funcionando com o registro, a busca e as notas que a pessoa pediu.
-- `[EVIDENCED]` **Construído nos reparos de 25/12/2026** (sob o padrão anunciado ao owner, que ainda não
-  respondeu e pode reverter): no Codex, cada pedido é preparado antes de
+- `[EVIDENCED]` **Construído nos reparos de 25/12/2026** (sob o padrão anunciado ao owner, que os
+  manteve em 26/12/2026): no Codex, cada pedido é preparado antes de
   reservar tokens: pasta vazia nova, sem sub-agente, servidores MCP desligados e conferidos na mesma
   sessão que será usada. Sem essa certeza o pedido espera, sem contar tentativa. A conferência só é
   possível a partir do Codex 0.150.0, que é a versão mínima do consolidador ali.
