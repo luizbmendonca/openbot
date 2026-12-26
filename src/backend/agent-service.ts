@@ -4363,8 +4363,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     client: AgentClient,
   ): Promise<"ready" | "setup-required" | "unavailable"> {
     try {
-      // Not plugin/list: it reads remote catalogs, took over a minute on a real account, and the
-      // requests sent after it waited too. The config may hold secrets: never log it.
+      // Not plugin/list: its answer carries the whole plugin catalog, and every later answer waits
+      // behind it on the same pipe. The config may hold secrets: never log it.
       const result = await client.request<unknown>("config/read", { includeLayers: false });
       const config = isRecord(result) && isRecord(result.config) ? result.config : {};
       if (isRecord(config.features) && config.features.plugins === false) return "unavailable";

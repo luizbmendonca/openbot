@@ -6271,7 +6271,7 @@ process.stdin.on("data", (chunk) => {
         { model: "gpt-5.6-terra", displayName: "GPT-5.6 Terra", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }] },
         { model: "gpt-5.6-sol", displayName: "GPT-5.6 Sol", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh" }] }
       ] } });
-      // The worst case measured on a real account: later requests wait behind a slow plugin/list.
+      // The worst case seen on a real account: later answers wait behind a slow plugin/list.
       if (message.method === "plugin/list") heldByPluginList = true;
       if (message.method === "thread/start") {
         const threadId = "thread-" + (++threadCounter);
