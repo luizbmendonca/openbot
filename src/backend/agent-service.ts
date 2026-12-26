@@ -1665,9 +1665,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#syncMailboxMessages(current);
         return structuredClone(current);
       }
-      const read = snapshotFromThread(botId, response.thread, (deliveryId) =>
-        this.#mailbox.getDelivery(deliveryId),
-      );
+      const read = this.#readSnapshot(botId, response.thread);
       const fromThread = isLazyProvider(providerForBot(bot))
         ? keepStoppedReplies(read, live)
         : read;
@@ -1690,6 +1688,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#syncMailboxMessages(snapshot);
       return structuredClone(snapshot);
     }
+  }
+
+  #readSnapshot(botId: string, thread: ThreadResponse["thread"]): ConversationSnapshot {
+    return snapshotFromThread(
+      botId,
+      thread,
+      (deliveryId) => this.#mailbox.getDelivery(deliveryId),
+      this.#store.find(botId)?.agentChanges?.map((change) => change.at),
+    );
   }
 
   prepareAttachments(paths: string[]): Promise<DraftAttachment[]> {
@@ -3595,9 +3602,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           if (turn?.status === "completed") {
             terminal = "completed";
             reason = "Recovered completed delivery after restart.";
-            const snapshot = snapshotFromThread(bot.id, response.thread, (deliveryId) =>
-              this.#mailbox.getDelivery(deliveryId),
-            );
+            const snapshot = this.#readSnapshot(bot.id, response.thread);
             reply = finalAssistantReply(snapshot.messages, turn.id) ?? null;
             recovered = { bot, snapshot };
           } else if (turn?.status === "failed") {

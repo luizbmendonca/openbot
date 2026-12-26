@@ -5554,7 +5554,7 @@ describe("OpenBot connected desktop shell", () => {
       expect(row.querySelector(".thread-mark")).not.toBeNull();
 
       const trigger = screen.getByRole("button", { name: "Thread agent: No agent" });
-      expect(trigger).toHaveAttribute("title", "Applies from the next message");
+      expect(trigger).toHaveAttribute("title", "No agent. Applies from the next message");
       await fireEvent.click(trigger);
       const picker = screen.getByRole("dialog", { name: "Choose thread agent" });
       expect(
@@ -5574,6 +5574,7 @@ describe("OpenBot connected desktop shell", () => {
       });
       const chosen = await screen.findByRole("button", { name: "Thread agent: Chief" });
       expect(chosen.querySelector(".bot-avatar-shape-cercle")).not.toBeNull();
+      expect(chosen).toHaveAttribute("title", "Chief. Applies from the next message");
       // The thread keeps its title; its row shows the agent's avatar.
       expect(listRows("Thread list")).toEqual(["Trip plan", "Supplier comparison"]);
       expect(row.querySelector(".bot-avatar")).not.toBeNull();
@@ -5761,6 +5762,75 @@ describe("OpenBot connected desktop shell", () => {
       });
       expect(within(context).getByLabelText("Edit Chief's prompt")).toHaveValue("Second draft");
       expect(within(context).getByRole("button", { name: "Save" })).toBeEnabled();
+    });
+
+    it("keeps a newer draft of the same agent when an older save ends", async () => {
+      useThreadAgentBackend(following("chief"));
+      await openThreads();
+      const context = await openContext();
+      let finish: ((bot: BotSummary) => void) | undefined;
+      vi.mocked(window.openbot.agent.updateBot).mockImplementationOnce(
+        () => new Promise((resolve) => (finish = resolve)),
+      );
+      await fireEvent.click(within(context).getByRole("button", { name: "Edit" }));
+      await fireEvent.input(within(context).getByLabelText("Edit Chief's prompt"), {
+        target: { value: "First" },
+      });
+      await fireEvent.click(within(context).getByRole("button", { name: "Save" }));
+      await choose("Sales Outbound");
+      await within(context).findByText("Sales Outbound's prompt");
+      await choose("Chief");
+      await within(context).findByText("Chief's prompt");
+      await fireEvent.click(within(context).getByRole("button", { name: "Edit" }));
+      await fireEvent.input(within(context).getByLabelText("Edit Chief's prompt"), {
+        target: { value: "Second" },
+      });
+      finish?.({ ...BOTS[0], description: "First" });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(within(context).getByLabelText("Edit Chief's prompt")).toHaveValue("Second");
+      expect(within(context).getByRole("button", { name: "Save" })).toBeEnabled();
+    });
+
+    it("shows a failed save of the agent's prompt in the thread, not in the agent's conversation", async () => {
+      useThreadAgentBackend(following("chief"));
+      await openThreads();
+      const context = await openContext();
+      vi.mocked(window.openbot.agent.updateBot).mockRejectedValueOnce(new Error("Disk is full."));
+      await fireEvent.click(within(context).getByRole("button", { name: "Edit" }));
+      await fireEvent.click(within(context).getByRole("button", { name: "Save" }));
+      expect(await within(context).findByRole("alert")).toHaveTextContent("Disk is full.");
+      expect(await screen.findByText("Settings failed")).toBeInTheDocument();
+      await fireEvent.click(railButton("Agents"));
+      await screen.findByRole("heading", { name: "Chief" });
+      expect(screen.queryByText("Settings failed")).not.toBeInTheDocument();
+      expect(screen.queryByText("Disk is full.")).not.toBeInTheDocument();
+    });
+
+    it("remembers the agent of a running turn in a thread left and reopened", async () => {
+      useThreadAgentBackend(following("chief"));
+      vi.mocked(window.openbot.agent.readConversation).mockImplementation(async (botId) => ({
+        botId,
+        threadId: null,
+        activeTurnId: botId === "thread-recent" ? "turn-1" : null,
+        revision: 1,
+        messages: [],
+      }));
+      await openThreads();
+      const working = () => screen.findByRole("status", { name: "Trip plan is working" });
+      expect((await working()).querySelector(".bot-avatar-shape-cercle")).not.toBeNull();
+      await choose("Sales Outbound");
+      await screen.findByRole("button", { name: "Thread agent: Sales Outbound" });
+      // Another thread, then an agent, and back.
+      await fireEvent.click(screen.getByRole("button", { name: /^Supplier comparison/ }));
+      await screen.findByRole("heading", { name: "Supplier comparison" });
+      await fireEvent.click(railButton("Agents"));
+      await screen.findByRole("heading", { name: "Chief" });
+      await fireEvent.click(railButton("Threads"));
+      await fireEvent.click(await screen.findByRole("button", { name: /^Trip plan/ }));
+      await screen.findByRole("heading", { name: "Trip plan" });
+      const indicator = await working();
+      expect(indicator.querySelector(".bot-avatar-shape-cercle")).not.toBeNull();
+      expect(indicator.querySelector(".bot-avatar-shape-nuage")).toBeNull();
     });
 
     it("stays available during a turn, whose indicator keeps the agent it started with", async () => {

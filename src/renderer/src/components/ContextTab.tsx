@@ -24,7 +24,8 @@ export function ContextTab(props: {
   const [draft, setDraft] = createSignal("");
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  let lastSave = 0;
+  /** Which edit is open: a save that ends after a newer edit began leaves that one alone. */
+  let lastEdit = 0;
   let textarea: HTMLTextAreaElement | undefined;
 
   // Another agent's prompt is never edited with this one's draft.
@@ -44,6 +45,8 @@ export function ContextTab(props: {
   });
 
   function startEditing() {
+    lastEdit += 1;
+    setSaving(false);
     setDraft(props.prompt);
     setError(null);
     setEditingId(props.botId);
@@ -53,9 +56,9 @@ export function ContextTab(props: {
   async function save() {
     const target = editingId();
     if (saving() || !target) return;
-    const edit = ++lastSave;
+    const edit = lastEdit;
     // The person may have moved to another prompt meanwhile: that one's draft is left alone.
-    const current = () => edit === lastSave && editingId() === target;
+    const current = () => edit === lastEdit && editingId() === target;
     setSaving(true);
     setError(null);
     try {
@@ -64,7 +67,7 @@ export function ContextTab(props: {
     } catch (cause) {
       if (current()) setError(errorMessage(cause, "Could not save the instructions."));
     } finally {
-      if (edit === lastSave) setSaving(false);
+      if (edit === lastEdit) setSaving(false);
     }
   }
 

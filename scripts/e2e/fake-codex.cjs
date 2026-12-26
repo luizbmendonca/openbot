@@ -14,7 +14,8 @@
 //   interrupted.
 // For the parent, control "parentReply" replaces the plain "Ok." answer and parent "hold" keeps
 // the turn working until it is interrupted. Control "parentDelay" (ms, 100 by default) is how long
-// the parent works before it answers.
+// the parent works before it answers; parent "wait" keeps it working until the control changes, and
+// then it gives the answer it had.
 // - a request that names the agent Lia ("peça à Lia ..."): the parent calls openbot.list_agents,
 //   then openbot.research with route "agent" and Lia's id for the fourth supplier (page D); that
 //   child reads D and submits one finding. A parent whose instructions carry a thread prompt
@@ -38,7 +39,8 @@
 //   and runtimeStatus "disabled", as Codex does, unless control "nativeLeak" names it: that one
 //   keeps its tools whatever the thread's config says.
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
-// OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received.
+// OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received. With
+// OPENBOT_E2E_CODEX_TURNS, a file path, the parent's turns outlive a relaunch, as Codex's do.
 const fs = require("node:fs");
 
 if (process.argv.includes("--version")) {
@@ -49,6 +51,7 @@ if (process.argv.includes("--version")) {
 const origin = process.env.OPENBOT_E2E_ORIGIN || "http://127.0.0.1:1";
 const controlPath = process.env.OPENBOT_E2E_CONTROL;
 const logPath = process.env.OPENBOT_E2E_CODEX_LOG;
+const turnsPath = process.env.OPENBOT_E2E_CODEX_TURNS;
 const PAGE = {
   a: `${origin}/fornecedor-a`,
   b: `${origin}/fornecedor-b`,
@@ -189,7 +192,7 @@ const researchTurns = new Map();
 /** request id -> continuation for the parent's own tool calls */
 const parentCalls = new Map();
 /** turnId -> stored turn, for thread/read */
-const turns = new Map();
+const turns = new Map(storedTurns());
 /**
  * threadId -> the developer instructions the model follows. As in Codex, a resume does not change
  * the ones of a session this process knows; thread/inject_items does.
@@ -198,6 +201,11 @@ const instructions = new Map();
 
 function write(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
+}
+
+function storedTurns() {
+  if (!turnsPath || !fs.existsSync(turnsPath)) return [];
+  return JSON.parse(fs.readFileSync(turnsPath, "utf8"));
 }
 
 function log(message) {
@@ -407,7 +415,8 @@ function completeParentTurn(threadId, turnId, text) {
   const turn = turns.get(turnId);
   if (turn) {
     turn.status = "completed";
-    turn.items = [item];
+    turn.items.push({ ...item, startedAtMs: Date.now(), completedAtMs: Date.now() });
+    if (turnsPath) fs.writeFileSync(turnsPath, JSON.stringify([...turns]));
   }
   write({
     method: "turn/completed",
@@ -503,7 +512,25 @@ function startResearchTurn(message) {
 function startParentTurn(message) {
   const threadId = message.params.threadId;
   const turnId = nextId("turn");
-  turns.set(turnId, { threadId, id: turnId, status: "inProgress", items: [] });
+  // As Codex 0.177.4 stores a turn: its start in seconds, and the person's message with the id
+  // the app sent and its time in milliseconds.
+  const startedAtMs = Date.now();
+  turns.set(turnId, {
+    threadId,
+    id: turnId,
+    status: "inProgress",
+    startedAt: Math.floor(startedAtMs / 1000),
+    items: [
+      {
+        type: "userMessage",
+        id: `user-${turnId}`,
+        clientId: message.params.clientUserMessageId ?? null,
+        content: message.params.input || [],
+        startedAtMs,
+        completedAtMs: startedAtMs,
+      },
+    ],
+  });
   write({
     id: message.id,
     result: { turn: { id: turnId, status: "inProgress", items: [] } },
@@ -544,6 +571,15 @@ function startParentTurn(message) {
     if (now.parent === "hold") {
       // Works until it is interrupted.
       heldParentTurns.add(turnId);
+      return;
+    }
+    if (now.parent === "wait") {
+      const poll = () => {
+        if (turns.get(turnId)?.status !== "inProgress") return;
+        if (control().parent === "wait") setTimeout(poll, 100);
+        else completeParentTurn(threadId, turnId, now.parentReply || "Ok.");
+      };
+      poll();
       return;
     }
     setTimeout(

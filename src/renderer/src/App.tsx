@@ -44,6 +44,7 @@ import { ProvidersPanel } from "./components/ProvidersPanel";
 import { ResultsPanel } from "./components/ResultsPanel";
 import { RoutinesPanel } from "./components/RoutinesPanel";
 import { Sidebar, type SidebarAgentState, type SidebarMode } from "./components/Sidebar";
+import { type TurnAgent, threadAgentOf } from "./components/ThreadAgentPicker";
 import { WorkflowSessionPane } from "./components/WorkflowSessionPane";
 import { WorkflowsPanel } from "./components/WorkflowsPanel";
 import {
@@ -118,6 +119,8 @@ export function App() {
     {},
   );
   const [activeTurns, setActiveTurns] = createSignal<Record<string, string | null>>({});
+  /** The agent each thread's latest turn started with, also for threads not open now. */
+  const [turnAgents, setTurnAgents] = createSignal<Record<string, TurnAgent>>({});
   const [unreadReplies, setUnreadReplies] = createSignal<Record<string, number>>({});
   const [recentReplies, setRecentReplies] = createSignal<Record<string, boolean>>({});
   const [queues, setQueues] = createSignal<Record<string, QueueSnapshot>>({});
@@ -463,6 +466,7 @@ export function App() {
         return;
       case "turn-started":
         clearRecentReply(event.botId);
+        rememberTurnAgent(event.botId, event.turnId);
         setActiveTurns((current) => ({ ...current, [event.botId]: event.turnId }));
         return;
       case "turn-completed":
@@ -610,6 +614,15 @@ export function App() {
     setConversationLoaded((current) => ({ ...current, [event.botId]: true }));
   }
 
+  /** Kept once per turn: a choice made while it runs only applies from the next one. */
+  function rememberTurnAgent(threadId: string, turnId: string) {
+    if (turnAgents()[threadId]?.turnId === turnId) return;
+    const thread = botList().find((bot) => bot.id === threadId);
+    if (thread?.kind !== "thread") return;
+    const agent = threadAgentOf(thread, botList());
+    setTurnAgents((current) => ({ ...current, [threadId]: { turnId, agent } }));
+  }
+
   function applyConversation(snapshot: ConversationSnapshot) {
     const botId = snapshot.botId;
     if (snapshot.revision < (conversationRevisions()[botId] ?? -1)) return;
@@ -634,6 +647,7 @@ export function App() {
       return { ...current, [botId]: next };
     });
     setConversationLoaded((current) => ({ ...current, [botId]: true }));
+    if (snapshot.activeTurnId) rememberTurnAgent(botId, snapshot.activeTurnId);
     setActiveTurns((current) => ({ ...current, [botId]: snapshot.activeTurnId }));
   }
 
@@ -785,11 +799,16 @@ export function App() {
     void window.openbot.browser.close(tabId);
   }
 
-  async function updateBot(botId: string, updates: Omit<UpdateBotInput, "botId">) {
+  /** A failure shows in `reportTo`: the conversation the change was made from. */
+  async function updateBot(
+    botId: string,
+    updates: Omit<UpdateBotInput, "botId">,
+    reportTo: string = botId,
+  ) {
     try {
       applyStoredBot(await window.openbot.agent.updateBot({ botId, ...updates }));
     } catch (error) {
-      appendUiError(botId, error, "Settings failed");
+      appendUiError(reportTo, error, "Settings failed");
       throw error;
     }
   }
@@ -849,6 +868,7 @@ export function App() {
     setConversationLoaded((current) => withoutBot(current, botId));
     setConversationRevisions((current) => withoutBot(current, botId));
     setActiveTurns((current) => withoutBot(current, botId));
+    setTurnAgents((current) => withoutBot(current, botId));
     setUnreadReplies((current) => withoutBot(current, botId));
     setRecentReplies((current) => withoutBot(current, botId));
     setQueues((current) => withoutBot(current, botId));
@@ -1334,6 +1354,7 @@ export function App() {
             leftSidebarCollapsed={leftPanelCollapsed()}
             prompt={activeBot() ? pendingPrompts()[activeBot()?.id ?? ""] : undefined}
             activeTurnId={activeBot() ? activeTurns()[activeBot()?.id ?? ""] : null}
+            turnAgent={turnAgents()[activeBot()?.id ?? ""]}
             agentPickerOpen={agentPickerOpen()}
             creatingAgent={creatingAgent()}
             settingsRequest={settingsRequest()}

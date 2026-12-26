@@ -20,6 +20,12 @@ export function threadAgentOf(
   return agentId ? bots.find((bot) => bot.id === agentId && bot.kind !== "thread") : undefined;
 }
 
+/** The agent a thread's turn started with; `undefined` when it followed none. */
+export interface TurnAgent {
+  turnId: string;
+  agent: BotProfile | undefined;
+}
+
 /**
  * The agents to choose from, with the keyboard focus on the current one (or on the search).
  * Used by the thread's header and by the thread list's "New thread with an agent…".
@@ -193,7 +199,7 @@ export function ThreadAgentPicker(props: {
         aria-label={`Thread agent: ${props.agent?.name ?? "No agent"}`}
         aria-haspopup="dialog"
         aria-expanded={open()}
-        title="Applies from the next message"
+        title={`${props.agent?.name ?? "No agent"}. Applies from the next message`}
         onClick={() => setOpen(!open())}
         onKeyDown={(event) => {
           if (event.key === "Escape" && open()) {

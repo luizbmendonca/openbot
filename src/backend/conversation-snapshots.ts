@@ -7,10 +7,16 @@ import {
 import type { DeliveryContext } from "./mailbox-store";
 import type { ThreadItem, ThreadResponse } from "./protocol";
 
+/**
+ * The conversation a runtime read back. What a turn said is timed from the message it answers, so
+ * both stay together; when that message waited in the queue while the thread's agent changed (one
+ * of `agentChangeTimes`), from the turn's own start, so the answer stays after the change's note.
+ */
 export function snapshotFromThread(
   botId: string,
   thread: ThreadResponse["thread"],
   findDelivery: (deliveryId: string) => DeliveryContext | null,
+  agentChangeTimes: readonly string[] = [],
 ): ConversationSnapshot {
   const messages: ConversationMessage[] = [];
   for (const turn of thread.turns ?? []) {
@@ -20,12 +26,23 @@ export function snapshotFromThread(
     );
     const firstDelivery = firstUserItem?.clientId ? findDelivery(firstUserItem.clientId) : null;
     const deliveryTime = firstDelivery ? Date.parse(firstDelivery.delivery.createdAt) : Number.NaN;
-    const turnStartedAt = turn.startedAt ? turn.startedAt * 1_000 : Number.NaN;
-    const baseTime = Number.isFinite(deliveryTime)
-      ? deliveryTime
-      : Number.isFinite(turnStartedAt)
-        ? turnStartedAt
-        : Date.now();
+    // Codex times a turn in seconds; 0.177.4 also times its items, in milliseconds.
+    const turnStartedAt =
+      typeof firstUserItem?.startedAtMs === "number"
+        ? firstUserItem.startedAtMs
+        : turn.startedAt
+          ? turn.startedAt * 1_000
+          : Number.NaN;
+    const waitedThroughChange = agentChangeTimes.some((at) => {
+      const time = Date.parse(at);
+      return deliveryTime < time && time <= turnStartedAt;
+    });
+    const baseTime =
+      Number.isFinite(deliveryTime) && !waitedThroughChange
+        ? deliveryTime
+        : Number.isFinite(turnStartedAt)
+          ? turnStartedAt
+          : Date.now();
     for (const [itemIndex, item] of items.entries()) {
       const createdAt = new Date(baseTime + itemIndex).toISOString();
       if (item.type === "userMessage" && typeof item.id === "string") {

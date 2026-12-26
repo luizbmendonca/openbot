@@ -57,7 +57,7 @@ import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
 import { effectiveModel, ProviderModelPicker } from "./ProviderModelPicker";
 import { SidebarToggleIcon, ThreadMark } from "./Sidebar";
 import { SubagentsPanel } from "./SubagentsPanel";
-import { ThreadAgentPicker, threadAgentOf } from "./ThreadAgentPicker";
+import { ThreadAgentPicker, type TurnAgent, threadAgentOf } from "./ThreadAgentPicker";
 import { ThreadTitle } from "./ThreadTitle";
 
 interface ConversationProps {
@@ -75,6 +75,8 @@ interface ConversationProps {
   messages: BotMessage[];
   loaded: boolean;
   activeTurnId: string | null | undefined;
+  /** The agent the open thread's latest turn started with. */
+  turnAgent?: TurnAgent;
   agentPickerOpen: boolean;
   creatingAgent: boolean;
   settingsRequest: { botId: string; nonce: number } | null;
@@ -89,7 +91,12 @@ interface ConversationProps {
   onSelectAgent: (botId: string) => void;
   /** Changes the agent a thread follows; `null` leaves it standalone. */
   onSetThreadAgent: (threadId: string, agentId: string | null) => void;
-  onUpdateBot: (botId: string, updates: Omit<UpdateBotInput, "botId">) => Promise<void>;
+  /** `reportTo` is the conversation that shows a failure; the changed one by default. */
+  onUpdateBot: (
+    botId: string,
+    updates: Omit<UpdateBotInput, "botId">,
+    reportTo?: string,
+  ) => Promise<void>;
   /** Live research board; research result messages and the subagents panel render from it. */
   researchBoard?: ResearchBoard | null;
   /** Live child chats of the research runs (the app keeps them current from agent events). */
@@ -699,14 +706,10 @@ export function Conversation(props: ConversationProps) {
    * The agent shown at work: the one the turn started with, as a choice made meanwhile only
    * applies from the next turn.
    */
-  const workingAgent = createMemo<{ turn: string | null; agent: BotProfile | undefined }>(
-    (previous) => {
-      const agent = threadAgent();
-      const turn = props.activeTurnId ? `${props.bot?.id}:${props.activeTurnId}` : null;
-      return turn && turn === previous.turn ? previous : { turn, agent };
-    },
-    { turn: null, agent: undefined },
-  );
+  const workingAgent = () => {
+    const started = props.turnAgent;
+    return started && started.turnId === props.activeTurnId ? started.agent : threadAgent();
+  };
   const queueBarVisible = createMemo(
     () =>
       Boolean(props.queue?.paused) ||
@@ -1606,7 +1609,7 @@ export function Conversation(props: ConversationProps) {
           />
           <AgentActivityIndicator
             bot={props.bot}
-            threadAgent={workingAgent().agent}
+            threadAgent={workingAgent()}
             state={agentActivity()}
           />
           <Show when={props.prompt}>
@@ -2077,7 +2080,9 @@ export function Conversation(props: ConversationProps) {
                       settingUp={Boolean(bot().setup)}
                       thread={bot().kind === "thread"}
                       followedAgent={followedAgent()}
-                      onSave={(botId, description) => props.onUpdateBot(botId, { description })}
+                      onSave={(botId, description) =>
+                        props.onUpdateBot(botId, { description }, bot().id)
+                      }
                     />
                   </div>
                 ),

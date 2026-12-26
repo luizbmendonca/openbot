@@ -15,6 +15,12 @@
 // relaunch with the same profile and find the thread with its title, history and research;
 // delete it and check ~/OpenBot/Threads/<id> is gone.
 //
+// Then phase 02 (agente na thread): start a thread with Lia from "+", ask and check the model got
+// Lia's instructions while Lia's own conversation gained nothing; switch to Rui, and remove him
+// while a message waits in the queue, each with its note in the right place; follow a third agent
+// and delete it, and the thread continues; see Lia's prompt in Context with its warning; relaunch
+// and find the choice, the notes and their order.
+//
 // Needs Playwright. On a headless Linux host the script re-runs itself under `xvfb-run`. As
 // root, Electron runs as `nobody`. Screenshots go to OPENBOT_E2E_SCREENSHOTS, else
 // /tmp/threads-e2e-shots.
@@ -118,13 +124,24 @@ interface BotView {
   name: string;
   kind?: string;
   acceptsResearch?: boolean;
+  agentId?: string;
+  updatedAt?: string | null;
   workspacePath: string;
   description: string;
+}
+interface MessageView {
+  id: string;
+  author: string;
+  text: string;
+  itemType?: string;
 }
 interface OpenbotWindow {
   openbot: {
     research: { board(): Promise<BoardView> };
-    agent: { listBots(): Promise<BotView[]> };
+    agent: {
+      listBots(): Promise<BotView[]>;
+      readConversation(botId: string): Promise<{ messages: MessageView[] }>;
+    };
   };
 }
 
@@ -261,8 +278,12 @@ mkdirSync(screenshotDir, { recursive: true });
 const screenshots: string[] = [];
 
 /** What the fake child does next: the full script or "hold"; a closed gate holds its submit. */
-function setControl(child: "script" | "hold", gate: "open" | "closed"): void {
-  writeFileSync(controlPath, JSON.stringify({ child, gate }));
+function setControl(
+  child: "script" | "hold",
+  gate: "open" | "closed",
+  parent: { parentReply?: string; parent?: "wait" } = {},
+): void {
+  writeFileSync(controlPath, JSON.stringify({ child, gate, ...parent }));
   if (isRoot) chownSync(controlPath, NOBODY, NOBODY);
 }
 
@@ -294,8 +315,12 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
     OPENBOT_E2E_ORIGIN: origin,
     OPENBOT_E2E_CONTROL: controlPath,
     OPENBOT_E2E_CODEX_LOG: codexLog,
+    OPENBOT_E2E_CODEX_TURNS: join(home, "codex-turns.json"),
   });
   const args = [projectRoot, `--user-data-dir=${userData}`];
+  // OPENBOT_E2E_SCALE=2 takes the screenshots at twice the pixels.
+  const scale = process.env.OPENBOT_E2E_SCALE;
+  if (scale) args.push(`--force-device-scale-factor=${scale}`);
   if (isRoot || process.platform === "linux") args.push("--no-sandbox");
   const app = await electron.launch({
     executablePath: electronExecutable(),
@@ -321,6 +346,15 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
     throw new Error(`The app did not open: ${String(error)}\nOn screen: ${text.slice(0, 600)}`);
   }
   return { app, page };
+}
+
+async function quit(app: ElectronApplication): Promise<void> {
+  const appProcess = app.process();
+  await Promise.race([
+    app.close().catch(() => undefined),
+    new Promise((resolve) => setTimeout(resolve, 10_000)),
+  ]);
+  if (appProcess.exitCode === null && appProcess.signalCode === null) appProcess.kill("SIGKILL");
 }
 
 async function shot(page: Page, name: string): Promise<void> {
@@ -461,11 +495,139 @@ function titleFromText(text: string): string {
   return chars.length > 60 ? `${chars.slice(0, 59).join("").trimEnd()}…` : line;
 }
 
+/** Creates an agent with the prompt the app suggests; the picker for new agents must be open. */
+async function createAgent(page: Page, name: string, purpose: string): Promise<void> {
+  await page.getByRole("option", { name: "Create new agent" }).click();
+  const creation = page.getByRole("article", { name: "Create agent" });
+  await creation.getByRole("button", { name: /^Onboarding model/ }).click();
+  await page
+    .getByRole("dialog", { name: "Choose agent model" })
+    .getByRole("option", { name: /^Luna/ })
+    .click();
+  await creation.getByLabel("New agent name").fill(name);
+  await creation.getByLabel("What it's for").fill(purpose);
+  await creation.getByRole("button", { name: "Continue" }).click();
+  await creation.getByRole("button", { name: "Write it myself" }).click();
+  await creation.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("article", { name: "Create agent" }).waitFor({ state: "detached" });
+}
+
+async function agentNamed(page: Page, name: string): Promise<BotView> {
+  return waitUntil(`the agent ${name}`, async () =>
+    (await listBots(page)).find((bot) => bot.kind !== "thread" && bot.name === name),
+  );
+}
+
+async function conversation(page: Page, botId: string): Promise<MessageView[]> {
+  const read = await page.evaluate(
+    (id) => (window as unknown as OpenbotWindow).openbot.agent.readConversation(id),
+    botId,
+  );
+  return read.messages;
+}
+
+async function agentNotes(page: Page, botId: string): Promise<string[]> {
+  return (await conversation(page, botId))
+    .filter((message) => message.itemType === "agentChanged")
+    .map((message) => message.text);
+}
+
+/** Chooses the agent the open thread follows, in its header. */
+async function chooseThreadAgent(page: Page, name: string): Promise<void> {
+  await page.getByRole("button", { name: /^Thread agent:/ }).click();
+  await page
+    .getByRole("dialog", { name: "Choose thread agent" })
+    .getByRole("option", { name, exact: true })
+    .click();
+  await page.getByRole("button", { name: `Thread agent: ${name}`, exact: true }).waitFor();
+}
+
+/** Opens a thread of the Threads list by its title. */
+async function openThread(page: Page, title: string): Promise<void> {
+  await rowsOf(await openSection(page, "Threads"))
+    .filter({ hasText: title })
+    .first()
+    .click();
+  await page.getByRole("button", { name: "Rename thread" }).waitFor();
+}
+
+/** The open conversation's messages, without the sidebar's previews. */
+function chat(page: Page): Locator {
+  return page.locator(".conversation-scroll").first();
+}
+
+/** Sends a message the fake answers with `reply`, and waits for that answer. */
+async function ask(page: Page, text: string, reply: string): Promise<void> {
+  setControl("script", "open", { parentReply: reply });
+  await sendMessage(page, text);
+  await chat(page).getByText(reply, { exact: true }).waitFor({ timeout: 20_000 });
+}
+
+/** The texts appear once each in the open conversation, from top to bottom in this order. */
+async function shownInOrder(page: Page, texts: string[]): Promise<boolean> {
+  const shown = await chat(page).innerText();
+  const places = texts.map((text) => shown.indexOf(text));
+  return (
+    texts.every((text, index) => places[index] >= 0 && shown.lastIndexOf(text) === places[index]) &&
+    places.every((place, index) => index === 0 || place > places[index - 1])
+  );
+}
+
+/** The developer instructions the model holds when the turn with this message starts. */
+function instructionsAt(text: string, workspacePath: string): string {
+  const messages = codexMessages();
+  const turn = messages.findIndex(
+    (message) => message.method === "turn/start" && JSON.stringify(message.params).includes(text),
+  );
+  if (turn < 0) throw new Error(`No turn carried "${text}"`);
+  const session = messages[turn].params?.threadId;
+  const before = messages.slice(0, turn);
+  const injected = before.findLast(
+    (message) => message.method === "thread/inject_items" && message.params?.threadId === session,
+  );
+  if (injected) return injectedText(injected.params);
+  const start = before.findLast(
+    (message) => message.method === "thread/start" && message.params?.cwd === workspacePath,
+  );
+  return String(start?.params?.developerInstructions ?? "");
+}
+
+function injectedText(params: Record<string, unknown> | undefined): string {
+  const items = (params?.items ?? []) as Array<{ content?: Array<{ text?: string }> }>;
+  return items.flatMap((item) => (item.content ?? []).map((part) => part.text ?? "")).join("\n");
+}
+
 const FIRST = `Compare estes três fornecedores: ${PAGE_A} ${PAGE_B} ${PAGE_C}`;
 const ASK_LIA = "peça à Lia para pesquisar o quarto fornecedor";
 const THREAD_PROMPT = "responda sempre em tópicos";
 const AFTER_PROMPT = "Resuma a comparação para mim";
 const RENAMED = "Fornecedores CX-40";
+// Phase 02. No message names Lia: the fake would start a research for "Lia".
+const ASKS = {
+  lia: "Qual fornecedor de caixas tem o melhor prazo?",
+  rui: "E o contrato, tem algum risco?",
+  busy: "Liste as cláusulas de multa",
+  waiting: "Resuma tudo em uma frase",
+  test: "Confira os totais do pedido",
+  after: "Continue sem agente, por favor",
+  back: "Volte aos fornecedores: qual escolher?",
+};
+const REPLIES = {
+  lia: "O fornecedor Beta entrega em 5 dias úteis, o menor prazo dos três.",
+  rui: "Há um risco: a cláusula 7 renova o contrato sem aviso prévio.",
+  busy: "As multas estão nas cláusulas 7 e 9, ambas de 10% do valor mensal.",
+  waiting: "Em resumo: Beta tem o melhor prazo e o contrato pede ajuste na cláusula 7.",
+  test: "Os totais conferem com os três orçamentos.",
+  after: "Sigo daqui: os totais e as cláusulas já foram conferidos.",
+  back: "Escolha o Beta: melhor prazo e preço de R$ 3,90 por caixa.",
+};
+const NOTES = [
+  "Switched from Lia to Rui",
+  "Stopped following Rui",
+  "Now following Teste",
+  "Teste was deleted. This thread continues without an agent.",
+  "Now following Lia",
+];
 const knownRuns = new Set<string>();
 let app: ElectronApplication | null = null;
 
@@ -475,19 +637,7 @@ try {
   let page = launched.page;
 
   // --- 1: the agent Lia, which accepts research. ---
-  await page.getByRole("option", { name: "Create new agent" }).click();
-  const creation = page.getByRole("article", { name: "Create agent" });
-  await creation.getByRole("button", { name: /^Onboarding model/ }).click();
-  await page
-    .getByRole("dialog", { name: "Choose agent model" })
-    .getByRole("option", { name: /^Luna/ })
-    .click();
-  await creation.getByLabel("New agent name").fill("Lia");
-  await creation.getByLabel("What it's for").fill("Pesquisa de fornecedores");
-  await creation.getByRole("button", { name: "Continue" }).click();
-  await creation.getByRole("button", { name: "Write it myself" }).click();
-  await creation.getByRole("button", { name: "Save" }).click();
-  await page.getByRole("article", { name: "Create agent" }).waitFor({ state: "detached" });
+  await createAgent(page, "Lia", "Pesquisa de fornecedores");
   const lia = await waitUntil("the agent Lia", async () => {
     const bots = await listBots(page);
     return bots.length === 1 && bots[0].name === "Lia" ? bots[0] : undefined;
@@ -511,7 +661,7 @@ try {
   );
   // The Threads "+" offers New thread and New group (Chat em grupo).
   await page.getByRole("button", { name: "New thread or group" }).click();
-  await page.getByRole("menuitem", { name: "New thread" }).click();
+  await page.getByRole("menuitem", { name: "New thread", exact: true }).click();
   const thread = await waitUntil("the new thread", async () =>
     (await listBots(page)).find((bot) => bot.kind === "thread"),
   );
@@ -656,14 +806,7 @@ try {
     workspace === join(home, "OpenBot", "Threads", thread.id) && existsSync(workspace),
     `the thread's workspace is ~/OpenBot/Threads/<id> (${workspace})`,
   );
-  const firstProcess = app.process();
-  await Promise.race([
-    app.close().catch(() => undefined),
-    new Promise((resolve) => setTimeout(resolve, 10_000)),
-  ]);
-  if (firstProcess.exitCode === null && firstProcess.signalCode === null) {
-    firstProcess.kill("SIGKILL");
-  }
+  await quit(app);
   app = null;
   launched = await launch();
   app = launched.app;
@@ -735,6 +878,169 @@ try {
     "Lia is untouched by the delete",
   );
   await shot(page, "09-thread-apagada.png");
+
+  // --- 9: phase 02, a thread that follows an agent. Two more agents to choose from. ---
+  for (const [name, purpose] of [
+    ["Rui", "Revisão de contratos"],
+    ["Teste", "Agente de teste"],
+  ]) {
+    await openSection(page, "Agents");
+    await page.getByRole("button", { name: "New agent", exact: true }).click();
+    await createAgent(page, name, purpose);
+  }
+  const rui = await agentNamed(page, "Rui");
+  const liaBefore = JSON.stringify([
+    (await listBots(page)).find((bot) => bot.id === lia.id),
+    await conversation(page, lia.id),
+  ]);
+
+  await openSection(page, "Threads");
+  await page.getByRole("button", { name: "New thread or group" }).click();
+  await page.getByRole("menuitem", { name: "New thread with an agent…" }).click();
+  await page
+    .getByRole("dialog", { name: "New thread with an agent" })
+    .getByRole("option", { name: "Lia", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Thread agent: Lia", exact: true }).waitFor();
+  const followed = await waitUntil("the thread with Lia", async () =>
+    (await listBots(page)).find((bot) => bot.kind === "thread" && bot.agentId === lia.id),
+  );
+  await shot(page, "10-nova-thread-com-agente.png");
+
+  // --- 10: ask; the instructions are Lia's and her own conversation gains nothing. ---
+  await ask(page, ASKS.lia, REPLIES.lia);
+  const withLia = instructionsAt(ASKS.lia, followed.workspacePath);
+  check(
+    withLia.includes("You are Lia,") && withLia.includes("Pesquisa de fornecedores"),
+    "the thread's instructions are Lia's",
+  );
+  check((await agentNotes(page, followed.id)).length === 0, "starting with an agent adds no note");
+
+  // --- 11: switch to Rui; the same session gets his instructions, and the thread a note. ---
+  await page.getByRole("button", { name: "Thread agent: Lia", exact: true }).click();
+  await page.getByRole("dialog", { name: "Choose thread agent" }).waitFor();
+  await shot(page, "11-seletor-aberto.png");
+  await page.keyboard.press("Escape");
+  await chooseThreadAgent(page, "Rui");
+  await page.getByText(NOTES[0], { exact: true }).waitFor();
+  await ask(page, ASKS.rui, REPLIES.rui);
+  check(
+    instructionsAt(ASKS.rui, followed.workspacePath).includes(`You are ${rui.name},`),
+    "after the switch the same session gets Rui's instructions",
+  );
+  const untilRui = [ASKS.lia, REPLIES.lia, NOTES[0], ASKS.rui, REPLIES.rui];
+  check(await shownInOrder(page, untilRui), "the switch note sits between the two answers");
+
+  // --- 12: remove Rui while he works and another message waits in the queue. ---
+  setControl("script", "open", { parentReply: REPLIES.busy, parent: "wait" });
+  await sendMessage(page, ASKS.busy);
+  await page.getByRole("status", { name: /is working$/ }).waitFor();
+  // The button stops the turn now: Enter puts the message in the queue.
+  await page.getByRole("textbox", { name: /^Message / }).click();
+  await page.keyboard.type(ASKS.waiting);
+  await page.keyboard.press("Enter");
+  await waitUntil("the waiting message", async () =>
+    (await conversation(page, followed.id)).some((message) => message.text === ASKS.waiting),
+  );
+  await chooseThreadAgent(page, "No agent");
+  check(
+    !codexMessages().some(
+      (message) =>
+        message.method === "turn/start" && JSON.stringify(message.params).includes(ASKS.waiting),
+    ),
+    "the second message waits in the queue while Rui works",
+  );
+  setControl("script", "open", { parentReply: REPLIES.waiting });
+  await chat(page).getByText(REPLIES.waiting, { exact: true }).waitFor({ timeout: 20_000 });
+  check(
+    instructionsAt(ASKS.busy, followed.workspacePath).includes("You are Rui,") &&
+      instructionsAt(ASKS.waiting, followed.workspacePath).includes("standalone conversation"),
+    "the turn at work keeps Rui; the message in the queue goes without an agent",
+  );
+  // Read back from Codex, as when a conversation is opened again.
+  await openSection(page, "Agents");
+  await openThread(page, titleFromText(ASKS.lia));
+  const untilWaiting = [...untilRui, ASKS.busy, REPLIES.busy, NOTES[1], REPLIES.waiting];
+  await waitUntil("the conversation read back in order", () => shownInOrder(page, untilWaiting));
+  check(true, "read back, each answer stays on its side of the notes, also the queued one's");
+  await shot(page, "12-notas-apos-trocas.png");
+
+  // --- 13: follow a test agent and delete it: the thread continues without one. ---
+  await chooseThreadAgent(page, "Teste");
+  await ask(page, ASKS.test, REPLIES.test);
+  await rowsOf(await openSection(page, "Agents"))
+    .filter({ hasText: "Teste" })
+    .first()
+    .click({ button: "right" });
+  await page
+    .getByRole("menu", { name: "Agent actions" })
+    .getByRole("menuitem", { name: "Delete agent" })
+    .click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("alertdialog").waitFor({ state: "detached" });
+  await openThread(page, titleFromText(ASKS.lia));
+  await page.getByRole("button", { name: "Thread agent: No agent", exact: true }).waitFor();
+  await page.getByText(NOTES[3], { exact: true }).waitFor();
+  await ask(page, ASKS.after, REPLIES.after);
+  check(
+    instructionsAt(ASKS.after, followed.workspacePath).includes("standalone conversation"),
+    "with its agent deleted the thread continues without one",
+  );
+  await shot(page, "13-agente-apagado.png");
+
+  // --- 14: follow Lia again: Context shows her prompt and warns that it is hers. ---
+  await chooseThreadAgent(page, "Lia");
+  await page.getByText(NOTES[4], { exact: true }).waitFor();
+  await openSubagents(page);
+  await subagentsPanel(page).getByRole("tab", { name: "Context" }).click();
+  await subagentsPanel(page).getByText("Lia's prompt", { exact: true }).waitFor();
+  check(
+    (await subagentsPanel(page).getByRole("note").innerText()).includes(
+      "This thread follows Lia. Editing here changes Lia everywhere.",
+    ),
+    "Context shows Lia's prompt and warns that an edit changes Lia everywhere",
+  );
+  await shot(page, "14-context-com-aviso.png");
+  await closeSubagents(page);
+  const notes = await agentNotes(page, followed.id);
+  check(notes.join("|") === NOTES.join("|"), `one note per change (${notes.join(" | ")})`);
+  const liaAfter = JSON.stringify([
+    (await listBots(page)).find((bot) => bot.id === lia.id),
+    await conversation(page, lia.id),
+  ]);
+  check(liaAfter === liaBefore, "Lia and her own conversation gained nothing");
+
+  // --- 15: relaunch: the choice, the notes and the order stay, nothing repeated. ---
+  await quit(app);
+  app = null;
+  launched = await launch();
+  app = launched.app;
+  page = launched.page;
+  await openThread(page, titleFromText(ASKS.lia));
+  await page.getByRole("button", { name: "Thread agent: Lia", exact: true }).waitFor();
+  check(true, "after the relaunch the thread still follows Lia");
+  await waitUntil("the whole conversation in order", () =>
+    shownInOrder(page, [
+      ...untilWaiting,
+      NOTES[2],
+      ASKS.test,
+      REPLIES.test,
+      NOTES[3],
+      ASKS.after,
+      REPLIES.after,
+      NOTES[4],
+    ]),
+  );
+  check(
+    (await agentNotes(page, followed.id)).join("|") === NOTES.join("|"),
+    "after the relaunch the notes are the same, in order, none repeated",
+  );
+  await ask(page, ASKS.back, REPLIES.back);
+  check(
+    instructionsAt(ASKS.back, followed.workspacePath).includes("You are Lia,"),
+    "after the relaunch the next message goes with Lia's instructions",
+  );
+  await shot(page, "15-agente-apos-reinicio.png");
 } catch (error) {
   failures.push(error instanceof Error ? (error.stack ?? error.message) : String(error));
 } finally {
