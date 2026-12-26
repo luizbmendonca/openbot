@@ -3508,16 +3508,22 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const transcriptBot = this.#store.find(bot.id) ?? bot;
       const transcript = this.#transcriptFor(transcriptBot, waitingIds);
       if (transcript.text) text = `${transcript.text}${text}`;
+      const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       const changedInstructions = this.#changedClaudeInstructions(bot.id, client, threadId);
+      this.#sentClaudeInstructions.delete(threadId);
       if (changedInstructions) {
-        text = `${changedInstructions.text}${text}`;
-        this.#sentClaudeInstructions.set(threadId, changedInstructions.digest);
+        // An item of their own: Claude Code runs a command only at the start of its text.
+        input.unshift({ type: "text", text: changedInstructions.text });
+        // It may run one, such as /compact, without the model reading the instructions: they are
+        // not recorded as sent, so the next message carries them again.
+        if (!delivery.text.trimStart().startsWith("/")) {
+          this.#sentClaudeInstructions.set(threadId, changedInstructions.digest);
+        }
         // Until the turn completes nobody knows which ones the session holds, not even a return to
         // the earlier ones.
         await this.#store.setSessionInstructions(bot.id, null);
         if (!stillStarting()) return;
-      } else this.#sentClaudeInstructions.delete(threadId);
-      const input: Array<Record<string, unknown>> = [{ type: "text", text }];
+      }
       for (const attachment of managedAttachments) {
         input.push(
           attachment.kind === "image"
