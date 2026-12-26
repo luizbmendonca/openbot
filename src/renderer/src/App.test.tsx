@@ -3987,7 +3987,7 @@ describe("OpenBot connected desktop shell", () => {
       },
     });
     expect(
-      await screen.findByText("LUNA AFTER SWITCH OK", { selector: ".message-copy" }),
+      await screen.findByText("LUNA AFTER SWITCH OK", { selector: ".message-markdown p" }),
     ).toBeInTheDocument();
     expect(screen.getByText(note.text).closest(".message-entry")).toHaveClass(
       "message-entry-notice",
