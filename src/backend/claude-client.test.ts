@@ -13,7 +13,11 @@ import type {
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { ClaudeAgentClient, RESEARCH_CHILD_DISALLOWED_TOOLS } from "./claude-client";
+import {
+  ClaudeAgentClient,
+  GROUP_VOICE_DISALLOWED_TOOLS,
+  RESEARCH_CHILD_DISALLOWED_TOOLS,
+} from "./claude-client";
 import { OPENBOT_RESEARCH_TOOL, RESEARCH_CHILD_DYNAMIC_TOOLS } from "./research-bridge";
 
 let root: string | null = null;
@@ -741,6 +745,72 @@ describe("ClaudeAgentClient tool profiles", () => {
     await expect(canUseTool("Bash", { command: "ls" }, context)).resolves.toMatchObject({
       behavior: "allow",
     });
+    await client.stop();
+  });
+
+  it("gives a group voice web and connection reading only: default permissions, no settings, shell, writes or file reads", async () => {
+    const harness = await createProfileHarness();
+    const { client, options } = harness;
+    await client.request("thread/start", {
+      cwd: harness.root,
+      model: "claude-sonnet-5",
+      developerInstructions: "Group voice.",
+      ephemeral: true,
+      toolProfile: "group-voice",
+    });
+
+    const started = options[0];
+    // Its own bastion_group server carries request_action (a proposal, never an effect).
+    expect(Object.keys(started.mcpServers as object)).toEqual([
+      "openbot_browser",
+      "bastion_connections",
+      "bastion_group",
+    ]);
+    expect(started.settingSources).toEqual([]);
+    expect(started.permissionMode).toBe("default");
+    expect(started.allowDangerouslySkipPermissions).toBeUndefined();
+    expect(started.disallowedTools).toEqual([...GROUP_VOICE_DISALLOWED_TOOLS]);
+    // No shell, writes, sub-agents, and no reading the person's files: Read, Glob and Grep too.
+    for (const tool of [
+      "Bash",
+      "Write",
+      "Edit",
+      "NotebookEdit",
+      "Task",
+      "Agent",
+      "Read",
+      "Glob",
+      "Grep",
+    ]) {
+      expect(started.disallowedTools).toContain(tool);
+    }
+    const canUseTool = started.canUseTool as NonNullable<Options["canUseTool"]>;
+    const context = { signal: new AbortController().signal } as never;
+    for (const refused of [
+      "Bash",
+      "Write",
+      "AskUserQuestion",
+      "mcp__openbot__send_message",
+      "mcp__openbot_browser__act",
+      "mcp__other_server__delete",
+      "Read",
+      "Glob",
+      "Grep",
+      // Only request_action of the group's server, by its exact name.
+      "mcp__bastion_group__confirm_action",
+      "mcp__bastion_group__",
+    ]) {
+      await expect(canUseTool(refused, {}, context)).resolves.toMatchObject({ behavior: "deny" });
+    }
+    for (const allowed of [
+      "WebSearch",
+      "WebFetch",
+      "mcp__openbot_browser__snapshot",
+      "mcp__bastion_connections__call_connection_tool",
+      "mcp__bastion_group__request_action",
+    ]) {
+      await expect(canUseTool(allowed, {}, context)).resolves.toMatchObject({ behavior: "allow" });
+    }
     await client.stop();
   });
 

@@ -21,12 +21,17 @@ import electronUpdater from "electron-updater";
 import { AgentService } from "../backend/agent-service";
 import { BotStore, workspaceRootFor } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
+import { CATALOG_ANSWER_REFUSED } from "../backend/connections/connections-service";
 import {
   type ManualRequestLike,
   manualRedirectFetch,
 } from "../backend/connections/manual-redirect-fetch";
+import { redactText } from "../backend/connections/redact";
 import { fanOut } from "../backend/fan-out";
 import { GmailSmtp, gmailEndpoints, ImapSentMailbox } from "../backend/gmail-transport";
+import { createGroupActionPort, GROUP_DYNAMIC_TOOLS } from "../backend/group-actions";
+import { GroupService } from "../backend/group-service";
+import { GroupStore } from "../backend/group-store";
 import { MailboxStore } from "../backend/mailbox-store";
 import { PublicationService } from "../backend/publication-service";
 import { PublicationStore } from "../backend/publication-store";
@@ -74,6 +79,8 @@ import { notificationForAgentEvent } from "./agent-notifications";
 import { parseConfirmSetup, parseDraftSetup, parseSaveSetupStep } from "./agent-setup-input";
 import { isReleasePageUrl, readAppOrigin, releasePageUrl } from "./app-origin";
 import { conversationReplies } from "./conversation-replies";
+import { registerGroupHandlers } from "./group-ipc";
+import { createGroupAgentPorts } from "./group-ports";
 import {
   exportDiagnostics,
   exportProfileBackup,
@@ -146,6 +153,7 @@ let researchConversations: ResearchConversations | null = null;
 let workflowService: WorkflowService | null = null;
 let workflowSessions: WorkflowStepConversations | null = null;
 let publicationService: PublicationService | null = null;
+let groupService: GroupService | null = null;
 let updateService: UpdateService | null = null;
 /** Read once at boot from app-update.yml; null in development builds. */
 let appOrigin: AppOrigin | null = null;
@@ -382,6 +390,14 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.connectionsDirectStart, (target: unknown) =>
     service.startDirectConnection(requireString(target, "target")),
   );
+  // Only catalog ids and a non-secret answer (an https address, a folder) cross from the renderer.
+  handleTrusted(
+    IPC_CHANNELS.connectionsDirectStartCatalog,
+    (entryId: unknown, serverId: unknown, answer: unknown) => {
+      const parsed = parseCatalogStart(entryId, serverId, answer);
+      return service.startCatalogConnection(parsed.entryId, parsed.serverId, parsed.answer);
+    },
+  );
   handleTrusted(IPC_CHANNELS.connectionsDirectSubmitSecret, (flowId: unknown, input: unknown) =>
     service.submitDirectSecret(requireString(flowId, "flowId"), parseDirectSecretInput(input)),
   );
@@ -394,8 +410,8 @@ function registerIpcHandlers(
       parseDirectConfigureInput(input),
     ),
   );
-  handleTrusted(IPC_CHANNELS.connectionsDirectConfirm, (flowId: unknown) =>
-    service.confirmDirectConnection(requireString(flowId, "flowId")),
+  handleTrusted(IPC_CHANNELS.connectionsDirectConfirm, (flowId: unknown, acceptRisk: unknown) =>
+    service.confirmDirectConnection(requireString(flowId, "flowId"), acceptRisk === true),
   );
   handleTrusted(IPC_CHANNELS.connectionsDirectCancel, (flowId: unknown) =>
     service.cancelDirectConnection(requireString(flowId, "flowId")),
@@ -751,6 +767,13 @@ if (!hasSingleInstanceLock) {
       workflowService = new WorkflowService(workflowStore, {
         routineExists: (routineId) =>
           routineStore.state.routines.some((routine) => routine.id === routineId),
+        routineOf: (routineId) =>
+          routineStore.state.routines.find((routine) => routine.id === routineId) ?? null,
+        // Only the person's "Run again" on a round fires a routine from a workflow.
+        routines: {
+          board: () => routines.board(),
+          fire: (routineId, requestId) => routines.fire(routineId, requestId),
+        },
         botExists,
         steps: service.attachWorkflowSteps(stepSessions),
         forgetSessions: (sessionIds) => stepSessions.forget(sessionIds),
@@ -783,6 +806,60 @@ if (!hasSingleInstanceLock) {
         ownersChanged: () => workflows.ownersChanged().then(() => observer.ownersChanged()),
       });
       const workflowOwnersChanged = () => workflowStart.ownersChanged();
+      // Group chat: its own store and owner, never a bot. Inviting and previewing only read.
+      const groupStore = new GroupStore(app.getPath("userData"));
+      await groupStore
+        .load()
+        .then(() => {
+          if (groupStore.quarantinedPath) {
+            console.error(`Groups file was unreadable; moved to ${groupStore.quarantinedPath}.`);
+          }
+        })
+        .catch((error) => console.error("Unable to read groups:", error));
+      // Each voice is its own ephemeral, read-only thread; the agents' conversations get nothing.
+      // A voice may only propose actions (bastion_group.request_action); each runs in Bastion,
+      // and only once the person confirms its card in the window.
+      let groupsRef: GroupService | null = null;
+      const groups = new GroupService(groupStore, createGroupAgentPorts(service, mailbox), {
+        voices: service.attachGroupVoices({
+          descriptor: GROUP_DYNAMIC_TOOLS,
+          handle: (callId, params) =>
+            groupsRef
+              ? groupsRef.handleGroupTool(callId, params)
+              : Promise.resolve({
+                  success: false,
+                  contentItems: [{ type: "inputText", text: "Groups are starting." }],
+                }),
+        }),
+        actions: createGroupActionPort({
+          publication,
+          connections: service.confirmedConnections(),
+          workflows,
+          routines,
+        }),
+      });
+      groupsRef = groups;
+      groupService = groups;
+      // Running actions cut by a restart are reconciled; proposals stay proposed, never run alone.
+      void groups
+        .syncActions({ restarted: true })
+        .catch((error) => console.error("Unable to reconcile group actions:", error));
+      publication.onChanged(() => {
+        void groups
+          .syncActions()
+          .catch((error) => console.error("Unable to follow group email sends:", error));
+      });
+      const groupActionClock = setInterval(() => {
+        void groups
+          .expireActions()
+          .catch((error) => console.error("Unable to expire group actions:", error));
+      }, 60_000);
+      groupActionClock.unref?.();
+      void groups.expireActions().catch(() => undefined);
+      groups.onChanged((change) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        mainWindow.webContents.send(IPC_CHANNELS.groupsChanged, change);
+      });
       routines.onChanged(workflowOwnersChanged);
       const { autoUpdater } = electronUpdater;
       appOrigin = await readAppOrigin({
@@ -836,6 +913,7 @@ if (!hasSingleInstanceLock) {
         session: (sessionId) => stepSessions.read(sessionId),
       });
       registerEmailHandlers(publication);
+      registerGroupHandlers({ handle: handleTrusted, service: groups });
       configureApplicationMenu(service, updateService);
       // Every store opened: record which build last wrote this profile.
       await writeProfileManifest(userData, app.getVersion()).catch((error) =>
@@ -1017,6 +1095,8 @@ async function prepareForShutdown(): Promise<void> {
   await (workflowService?.stop() ?? Promise.resolve());
   await (workflowSessions?.flush() ?? Promise.resolve());
   await (publicationService?.stop() ?? Promise.resolve());
+  // No group voice publishes after this; a call in flight comes back paused on the next start.
+  await (groupService?.stop() ?? Promise.resolve());
   await (agentService?.stop() ?? Promise.resolve());
 }
 
@@ -1406,6 +1486,36 @@ function parseDirectConfigureInput(value: unknown): DirectConfigureInput {
     ...(authorizationServer !== undefined ? { authorizationServer } : {}),
     ...(scopes !== undefined ? { scopes } : {}),
   };
+}
+
+const CATALOG_ID = /^[a-z0-9-]{1,64}$/;
+
+/**
+ * A catalog start: entry and server ids, and the answer the server asks for (an https address or
+ * a folder). The answer is never a secret: one that looks like a credential is refused.
+ */
+function parseCatalogStart(
+  entryId: unknown,
+  serverId: unknown,
+  answer: unknown,
+): { entryId: string; serverId: string; answer?: string } {
+  if (typeof entryId !== "string" || !CATALOG_ID.test(entryId)) {
+    throw new Error("Invalid catalog entry.");
+  }
+  if (typeof serverId !== "string" || !CATALOG_ID.test(serverId)) {
+    throw new Error("Invalid catalog server.");
+  }
+  if (answer === undefined || answer === null || answer === "") return { entryId, serverId };
+  if (
+    typeof answer !== "string" ||
+    answer.length > 1_000 ||
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are refused.
+    /[\u0000-\u001f\u007f]/.test(answer)
+  ) {
+    throw new Error("Invalid answer.");
+  }
+  if (redactText(answer) !== answer) throw new Error(CATALOG_ANSWER_REFUSED);
+  return { entryId, serverId, answer };
 }
 
 /** The secure field's input for a direct connection; values are never logged or echoed. */

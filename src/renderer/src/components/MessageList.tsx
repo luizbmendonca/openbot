@@ -32,6 +32,10 @@ export interface MessageListProps {
   /** Email sends of this agent's replies, by reply message id. */
   emailSends?: Record<string, EmailSend>;
   onSendByEmail?: (messageId: string) => void;
+  /** A group's messages: who said it (name, origin, quoted message), shown above the bubble. */
+  speaker?: (message: BotMessage) => JSX.Element | null;
+  /** A group's messages: what follows the bubble (the action cards it proposed). */
+  footer?: (message: BotMessage) => JSX.Element | null;
 }
 
 export function MessageList(props: MessageListProps) {
@@ -134,6 +138,7 @@ export function MessageList(props: MessageListProps) {
                       "message-entry-bot": message.author === "bot",
                     }}
                   >
+                    <Show when={props.speaker}>{(render) => render()(message)}</Show>
                     <div class="message-shell">
                       <div
                         class={message.author === "you" ? "user-bubble" : "bot-bubble"}
@@ -213,6 +218,7 @@ export function MessageList(props: MessageListProps) {
                         </Show>
                       )}
                     </Show>
+                    <Show when={props.footer}>{(render) => render()(message)}</Show>
                   </article>
                 }
               >
@@ -839,7 +845,8 @@ function linkedMessageParts(body: string): RichMessagePart[] {
   return parts.length > 0 ? parts : [{ text: body }];
 }
 
-function safeBrowserUrl(value: string): string | null {
+/** An http(s) URL safe to open in the browser, or null. */
+export function safeBrowserUrl(value: string): string | null {
   try {
     const url = new URL(value);
     return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : null;

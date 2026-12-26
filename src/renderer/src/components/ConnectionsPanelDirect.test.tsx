@@ -260,7 +260,10 @@ describe("ConnectionsPanel direct connections", () => {
   it("opens Add even when Codex is not ready", async () => {
     renderPanel(CODEX_MISSING, []);
     expect(screen.getByRole("button", { name: "Configure" })).toBeDisabled();
-    await fireEvent.click(screen.getByRole("button", { name: "Add by address or command" }));
+    // The button under the intro opens the same dialog as the footer's.
+    await fireEvent.click(
+      screen.getAllByRole("button", { name: "Add a connection" })[0] as HTMLElement,
+    );
 
     const dialog = screen.getByRole("region", { name: "Add a server" });
     await fireEvent.input(within(dialog).getByRole("textbox", { name: "Address or command" }), {
@@ -273,6 +276,14 @@ describe("ConnectionsPanel direct connections", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(api().cancelDirect).toHaveBeenCalledWith("flow_synthetic");
     expect(screen.queryByRole("region", { name: "Add a server" })).toBeNull();
+  });
+
+  it("opens the same dialog from the footer's Add a connection", async () => {
+    renderPanel(CODEX_MISSING, []);
+    const adds = screen.getAllByRole("button", { name: "Add a connection" });
+    await fireEvent.click(adds[adds.length - 1] as HTMLElement);
+    expect(screen.getByRole("region", { name: "Add a server" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add a connection" })).toBeNull();
   });
 
   it("follows direct-add events and closes when the flow ends", async () => {

@@ -5,6 +5,7 @@ import { BROWSER_STATE_VERSION } from "../backend/browser-state";
 import { CONNECTION_STATE_VERSION } from "../backend/connections/connection-store";
 import { ORIGINS_FILE, ORIGINS_STATE_VERSION } from "../backend/connections/origins/known-origins";
 import { CONVERSATION_LOG_STATE_VERSION } from "../backend/conversation-log-store";
+import { GROUP_STATE_VERSION, GROUPS_FILE } from "../backend/group-store";
 import { MAILBOX_STATE_VERSION } from "../backend/mailbox-store";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
 import { RESEARCH_STATE_VERSION } from "../backend/research-store";
@@ -55,6 +56,7 @@ export const PROFILE_STORES: readonly ProfileStore[] = [
     label: "Email sending",
     supportedVersion: PUBLICATION_STATE_VERSION,
   },
+  { file: GROUPS_FILE, label: "Groups", supportedVersion: GROUP_STATE_VERSION },
   { file: SETUP_FILE, label: "Setup", supportedVersion: SETUP_STATE_VERSION },
   { file: BROWSER_STATE_FILE, label: "Browser tabs", supportedVersion: BROWSER_STATE_VERSION },
 ];

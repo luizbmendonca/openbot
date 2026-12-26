@@ -9,6 +9,7 @@ import { BROWSER_STATE_VERSION } from "../backend/browser-state";
 import { CONNECTION_STATE_VERSION } from "../backend/connections/connection-store";
 import { ORIGINS_STATE_VERSION } from "../backend/connections/origins/known-origins";
 import { CONVERSATION_LOG_STATE_VERSION } from "../backend/conversation-log-store";
+import { GROUP_STATE_VERSION } from "../backend/group-store";
 import { MAILBOX_STATE_VERSION } from "../backend/mailbox-store";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
 import { RESEARCH_STATE_VERSION } from "../backend/research-store";
@@ -65,6 +66,7 @@ describe("PROFILE_STORES", () => {
       "connections.json": CONNECTION_STATE_VERSION,
       "connection-origins.json": ORIGINS_STATE_VERSION,
       "publication.json": PUBLICATION_STATE_VERSION,
+      "groups.json": GROUP_STATE_VERSION,
       "openbot-setup-v2.json": SETUP_STATE_VERSION,
       "openbot-browser-state-v1.json": BROWSER_STATE_VERSION,
     });

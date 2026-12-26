@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
+import type { GroupsChange } from "../shared/groups";
 import {
   type AgentEvent,
   type AttachmentImportEvent,
@@ -134,12 +135,15 @@ const openbotApi: OpenBotDesktopApi = {
     reviewOrigin: (connectionId) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsReviewOrigin, connectionId),
     startDirect: (target) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectStart, target),
+    startDirectCatalog: (entryId, serverId, answer) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectStartCatalog, entryId, serverId, answer),
     submitDirectSecret: (flowId, input) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectSubmitSecret, flowId, input),
     loginDirect: (flowId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectLogin, flowId),
     configureDirect: (flowId, input) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectConfigure, flowId, input),
-    confirmDirect: (flowId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectConfirm, flowId),
+    confirmDirect: (flowId, acceptRisk) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectConfirm, flowId, acceptRisk),
     cancelDirect: (flowId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectCancel, flowId),
     reconnect: (connectionId) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsReconnect, connectionId),
@@ -206,6 +210,9 @@ const openbotApi: OpenBotDesktopApi = {
     remove: (id) => ipcRenderer.invoke(IPC_CHANNELS.workflowsRemove, id),
     retryStep: (runId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsRetryStep, runId),
     stopStep: (runId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsStopStep, runId),
+    closeRound: (runId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsCloseRound, runId),
+    rerunSource: (runId, routineId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.workflowsRerunSource, runId, routineId),
     session: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsSession, sessionId),
   },
   email: {
@@ -220,6 +227,35 @@ const openbotApi: OpenBotDesktopApi = {
     retry: (sendId) => ipcRenderer.invoke(IPC_CHANNELS.emailRetry, sendId),
     reconcile: (sendId) => ipcRenderer.invoke(IPC_CHANNELS.emailReconcile, sendId),
     declareNotSent: (sendId) => ipcRenderer.invoke(IPC_CHANNELS.emailDeclareNotSent, sendId),
+  },
+  groups: {
+    list: () => ipcRenderer.invoke(IPC_CHANNELS.groupsList),
+    get: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.groupsGet, groupId),
+    create: (title) => ipcRenderer.invoke(IPC_CHANNELS.groupsCreate, title ?? null),
+    rename: (groupId, title) => ipcRenderer.invoke(IPC_CHANNELS.groupsRename, groupId, title),
+    remove: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.groupsRemove, groupId),
+    invite: (input) => ipcRenderer.invoke(IPC_CHANNELS.groupsInvite, input),
+    setExcerpt: (groupId, participationId, selection) =>
+      ipcRenderer.invoke(IPC_CHANNELS.groupsSetExcerpt, groupId, participationId, selection),
+    setParticipantModel: (groupId, participationId, model) =>
+      ipcRenderer.invoke(IPC_CHANNELS.groupsSetParticipantModel, groupId, participationId, model),
+    removeParticipant: (groupId, participationId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.groupsRemoveParticipant, groupId, participationId),
+    preview: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.groupsPreview, groupId),
+    status: () => ipcRenderer.invoke(IPC_CHANNELS.groupsStatus),
+    start: (input) => ipcRenderer.invoke(IPC_CHANNELS.groupsStart, input),
+    say: (input) => ipcRenderer.invoke(IPC_CHANNELS.groupsSay, input),
+    pause: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.groupsPause, groupId),
+    resume: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.groupsResume, groupId),
+    skip: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.groupsSkip, groupId),
+    retry: (groupId, callId) => ipcRenderer.invoke(IPC_CHANNELS.groupsRetry, groupId, callId),
+    decideAction: (input) => ipcRenderer.invoke(IPC_CHANNELS.groupsDecideAction, input),
+    checkActions: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.groupsCheckActions, groupId),
+    onChanged: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, change: GroupsChange) => listener(change);
+      ipcRenderer.on(IPC_CHANNELS.groupsChanged, handler);
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.groupsChanged, handler);
+    },
   },
 };
 

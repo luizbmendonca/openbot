@@ -5,6 +5,19 @@ All notable changes to Bastion will be documented here. The project follows
 
 ## [Unreleased]
 
+### Added
+
+- A workflow can wait for several routines that run once a day: one round per day opens at the
+  first scheduled time, shows "1 of 2" and what is missing, and calls the step once, with every
+  reply, when the last one arrives. Past its deadline a round shows as incomplete; close it without
+  the step, or **Run again** a routine that failed. Results lists incomplete rounds and keeps the
+  last complete result. Days missed while Bastion was closed show as a gap; nothing is caught up.
+
+### Changed
+
+- `workflows.json` is now version 2 (a workflow may have several inputs). It is read from version 1
+  and written as version 2 at the first change; an older Bastion refuses to open it.
+
 ### Fixed
 
 - Changing an agent's provider while it works no longer leaves its queue stuck: Bastion asks you to

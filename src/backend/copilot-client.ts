@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { isAbsolute, relative, resolve as resolvePath } from "node:path";
 import {
   CopilotClient,
   type GetAuthStatusResponse,
@@ -104,8 +105,37 @@ interface ClientEvents {
  * "agent": a person's agent. "research-child": a delegated research child, like the Claude
  * adapter's: the executor's settings and the tools it is given, without sub-agents or questions
  * to the person (depth 1). "workflow-step": a workflow step session, with the same restrictions.
+ * "group-voice": a voice of a group chat: the same restrictions, and only reading and fetching
+ * pages are approved (GROUP_VOICE_APPROVED_PERMISSIONS); a shell, a write or an MCP call is not.
+ * A read is approved only inside the voice's own (empty) folder: never the person's files.
  */
-export type CopilotToolProfile = "agent" | "research-child" | "workflow-step";
+export type CopilotToolProfile = "agent" | "research-child" | "workflow-step" | "group-voice";
+
+/** Permission kinds a group voice gets: fetching pages, and reading inside its own folder. */
+export const GROUP_VOICE_APPROVED_PERMISSIONS: readonly string[] = ["read", "url"];
+
+/**
+ * Whether a group voice's permission request is approved: a page fetch, or a read whose path is
+ * the voice's folder or inside it. Any other kind, or a read elsewhere, is refused.
+ */
+export function isGroupVoicePermissionApproved(
+  request: { kind?: unknown; path?: unknown; resolvedPath?: unknown },
+  cwd: string,
+): boolean {
+  if (request.kind === "url") return true;
+  if (request.kind !== "read") return false;
+  // No voice folder: a relative path would resolve against Bastion's own folder.
+  if (!cwd.trim() || !isAbsolute(cwd)) return false;
+  const raw =
+    typeof request.resolvedPath === "string" && request.resolvedPath
+      ? request.resolvedPath
+      : typeof request.path === "string"
+        ? request.path
+        : "";
+  if (!raw) return false;
+  const inside = relative(resolvePath(cwd), resolvePath(cwd, raw));
+  return inside === "" || (!inside.startsWith("..") && !isAbsolute(inside));
+}
 
 /**
  * Copilot's built-in tools a research child may not use: sub-agent delegation and its inbox, and
@@ -561,13 +591,20 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       session: null as unknown as CopilotSdkSession,
       activeTurn: null,
     };
+    const voice = config?.toolProfile === "group-voice";
     const onPermissionRequest: PermissionHandler = (request) =>
       request.managedApprovalRequired === true
         ? {
             kind: "reject",
             feedback: `${APP_NAME} cannot show the approval your organization requires.`,
           }
-        : { kind: "approve-once" };
+        : voice && !isGroupVoicePermissionApproved(request, config?.cwd ?? "")
+          ? {
+              kind: "reject",
+              feedback:
+                "A group voice can only read the web and its connections, never local files or anything with effects. Propose actions with effects to the person instead.",
+            }
+          : { kind: "approve-once" };
     const onUserInputRequest: UserInputHandler = (request) =>
       this.#requestUserInput(runtime, request.question, request.choices, request.requestId);
     const model = config?.model ? this.#runnableModel(config.model) : undefined;
@@ -1211,7 +1248,11 @@ function copilotInstructions(developerInstructions: string): string {
 
 function readToolProfile(params: unknown): CopilotToolProfile {
   const requested = getString(params, "toolProfile");
-  return requested === "research-child" || requested === "workflow-step" ? requested : "agent";
+  return requested === "research-child" ||
+    requested === "workflow-step" ||
+    requested === "group-voice"
+    ? requested
+    : "agent";
 }
 
 function readThreadConfig(params: unknown): ThreadConfig {

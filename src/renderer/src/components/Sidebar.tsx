@@ -10,6 +10,7 @@ import {
 } from "solid-js";
 import { Portal } from "solid-js/web";
 import { APP_NAME } from "../../../shared/branding";
+import type { GroupState, GroupSummary } from "../../../shared/groups";
 import type {
   AccountUsage,
   AccountUsageLimit,
@@ -22,6 +23,7 @@ import { AGENT_PROVIDERS, isBetaProvider } from "../../../shared/providers";
 import type { BotProfile } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
 import { BastionMark } from "./BastionMark";
+import { markdownPlainText } from "./MessageMarkdown";
 
 /** Which list the sidebar shows: the agents, or the standalone threads. */
 export type SidebarMode = "agents" | "threads";
@@ -51,7 +53,21 @@ interface SidebarProps {
   /** Picks a backup to restore; the app restarts once the person confirms. */
   onRestoreData?: () => Promise<void>;
   onCollapse: () => void;
+  /** Groups, shown with the threads (most recent first). Never in the agent list. */
+  groups?: GroupSummary[];
+  activeGroupId?: string | null;
+  onSelectGroup?: (groupId: string) => void;
+  /** With it, the threads list's "+" offers New thread and New group. */
+  onCreateGroup?: () => void;
+  /** "Add to group…" on an agent row. */
+  onAddToGroup?: (botId: string) => void;
+  /** Shown in the threads list when the groups file could not be read. */
+  groupsNotice?: string | null;
 }
+
+type SidebarEntry =
+  | { kind: "bot"; id: string; bot: BotProfile }
+  | { kind: "group"; id: string; group: GroupSummary };
 
 export type SidebarAgentState =
   | { kind: "working" }
@@ -150,6 +166,58 @@ export function ThreadMark(props: { class?: string }) {
         <path d="M3.5 5.2a1.7 1.7 0 0 1 1.7-1.7h9.6a1.7 1.7 0 0 1 1.7 1.7v6.6a1.7 1.7 0 0 1-1.7 1.7H9l-3.6 3v-3h-.2a1.7 1.7 0 0 1-1.7-1.7V5.2Z" />
       </svg>
     </span>
+  );
+}
+
+export function GroupMark(props: { class?: string }) {
+  return (
+    <span class={`thread-mark group-mark ${props.class ?? ""}`} aria-hidden="true">
+      <svg aria-hidden="true" viewBox="0 0 20 20">
+        <circle cx="7" cy="7.5" r="2.6" />
+        <circle cx="13.4" cy="7.5" r="2.6" />
+        <path d="M2.6 15.6c.5-2.4 2.3-3.9 4.4-3.9s3.9 1.5 4.4 3.9M9.6 12.3c.9-.4 1.8-.6 2.9-.6 2.1 0 3.9 1.5 4.4 3.9" />
+      </svg>
+    </span>
+  );
+}
+
+/** A group's state; an idle group that already had rounds is "Idle", not "Not started". */
+export function groupStateLabel(state: GroupState, roundCount: number): string {
+  if (state === "running") return "Running";
+  if (state === "paused") return "Paused";
+  if (state === "waiting") return "Waiting for you";
+  return roundCount > 0 ? "Idle" : "Not started";
+}
+
+/** A group's row in the Threads list: its own mark, title, preview and state. */
+function GroupRow(props: { group: GroupSummary; active: boolean; onSelect: () => void }) {
+  return (
+    <button
+      type="button"
+      class="bot-row group-row"
+      classList={{ "bot-row-active": props.active }}
+      aria-pressed={props.active}
+      data-group-id={props.group.id}
+      onClick={props.onSelect}
+    >
+      <span class="bot-row-avatar">
+        <GroupMark />
+      </span>
+      <span class="bot-row-copy">
+        <span class="bot-row-heading">
+          <strong>{props.group.title}</strong>
+          <span class="group-row-state">
+            {groupStateLabel(props.group.state, props.group.roundCount ?? 0)}
+          </span>
+        </span>
+        <span class="bot-row-preview">
+          {props.group.previewByPerson
+            ? props.group.preview
+            : markdownPlainText(props.group.preview)}
+        </span>
+      </span>
+      <span class="sr-only">Group</span>
+    </button>
   );
 }
 
@@ -271,6 +339,7 @@ export function Sidebar(props: SidebarProps) {
   const [accountMenuOpen, setAccountMenuOpen] = createSignal(false);
   const [usageLoading, setUsageLoading] = createSignal(false);
   const [accountError, setAccountError] = createSignal<string | null>(null);
+  const [newMenuOpen, setNewMenuOpen] = createSignal(false);
   let firstMenuItem: HTMLButtonElement | undefined;
   let botList: HTMLElement | undefined;
   const threads = () => props.mode === "threads";
@@ -281,6 +350,7 @@ export function Sidebar(props: SidebarProps) {
       () => {
         setQuery("");
         setContextMenu(null);
+        setNewMenuOpen(false);
       },
       { defer: true },
     ),
@@ -292,6 +362,35 @@ export function Sidebar(props: SidebarProps) {
           `${bot.name} ${bot.role} ${bot.preview}`.toLowerCase().includes(normalizedQuery),
         )
       : props.bots;
+  });
+  // One entry per bot or group object, so the rows keep their elements across updates.
+  const entryCache = new WeakMap<object, SidebarEntry>();
+  function entryFor(item: BotProfile | GroupSummary, kind: SidebarEntry["kind"]): SidebarEntry {
+    let entry = entryCache.get(item);
+    if (!entry) {
+      entry =
+        kind === "bot"
+          ? { kind: "bot", id: item.id, bot: item as BotProfile }
+          : { kind: "group", id: item.id, group: item as GroupSummary };
+      entryCache.set(item, entry);
+    }
+    return entry;
+  }
+  /** The rows shown: the list's bots, and in Threads the groups too, by last activity. */
+  const entries = createMemo<SidebarEntry[]>(() => {
+    const bots = filteredBots().map((bot) => entryFor(bot, "bot"));
+    if (!threads() || !props.groups?.length) return bots;
+    const normalizedQuery = query().trim().toLowerCase();
+    const groups = props.groups
+      .filter(
+        (group) =>
+          !normalizedQuery ||
+          `${group.title} ${group.preview}`.toLowerCase().includes(normalizedQuery),
+      )
+      .map((group) => entryFor(group, "group"));
+    const time = (entry: SidebarEntry) =>
+      (entry.kind === "group" ? entry.group.updatedAt : entry.bot.updatedAt) ?? "";
+    return [...bots, ...groups].sort((left, right) => time(right).localeCompare(time(left)));
   });
   const accountEmail = createMemo(() => {
     const auth = props.agentStatus.auth;
@@ -404,6 +503,7 @@ export function Sidebar(props: SidebarProps) {
   onMount(() => {
     const closeMenu = () => {
       setContextMenu(null);
+      setNewMenuOpen(false);
       setAccountMenuOpen(false);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -518,12 +618,53 @@ export function Sidebar(props: SidebarProps) {
         <button
           type="button"
           class="sidebar-icon-button sidebar-new-button no-drag"
-          onClick={props.onCreateBot}
-          aria-label={threads() ? "New thread" : "New agent"}
-          title={threads() ? "New thread" : undefined}
+          onClick={() => {
+            if (threads() && props.onCreateGroup) setNewMenuOpen((open) => !open);
+            else props.onCreateBot();
+          }}
+          onPointerDown={(event) => {
+            if (threads() && props.onCreateGroup) event.stopPropagation();
+          }}
+          aria-label={
+            threads() ? (props.onCreateGroup ? "New thread or group" : "New thread") : "New agent"
+          }
+          aria-haspopup={threads() && props.onCreateGroup ? "menu" : undefined}
+          aria-expanded={threads() && props.onCreateGroup ? newMenuOpen() : undefined}
+          title={
+            threads() ? (props.onCreateGroup ? "New thread or group" : "New thread") : undefined
+          }
         >
           <PlusIcon />
         </button>
+        <Show when={newMenuOpen()}>
+          <div
+            class="bot-context-menu sidebar-new-menu no-drag"
+            role="menu"
+            aria-label="New"
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setNewMenuOpen(false);
+                props.onCreateBot();
+              }}
+            >
+              <span>New thread</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setNewMenuOpen(false);
+                props.onCreateGroup?.();
+              }}
+            >
+              <span>New group</span>
+            </button>
+          </div>
+        </Show>
       </div>
 
       <div class="sidebar-search-wrap">
@@ -555,57 +696,84 @@ export function Sidebar(props: SidebarProps) {
             {props.createError}
           </p>
         </Show>
+        <Show when={threads() && props.groupsNotice}>
+          <p class="sidebar-list-error" role="status">
+            {props.groupsNotice}
+          </p>
+        </Show>
         <Show
-          when={filteredBots().length > 0}
+          when={entries().length > 0}
           fallback={
             <p class="empty-search">
-              {props.bots.length ? "No matches" : threads() ? "No threads yet" : "No agents yet"}
+              {props.bots.length || (threads() && props.groups?.length)
+                ? "No matches"
+                : threads()
+                  ? "No threads yet"
+                  : "No agents yet"}
             </p>
           }
         >
-          <For each={filteredBots()}>
-            {(bot) => (
-              <button
-                type="button"
-                class="bot-row"
-                classList={{
-                  "bot-row-active": props.activeBotId === bot.id,
-                  "bot-row-menu-open": contextMenu()?.botId === bot.id,
-                }}
-                aria-pressed={props.activeBotId === bot.id}
-                onClick={() => props.onSelectBot(bot.id)}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  openContextMenu(bot.id, event.clientX, event.clientY);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) {
-                    return;
-                  }
-                  event.preventDefault();
-                  const bounds = event.currentTarget.getBoundingClientRect();
-                  openContextMenu(bot.id, bounds.left + 28, bounds.top + 32);
-                }}
+          <For each={entries()}>
+            {(entry) => (
+              <Show
+                when={entry.kind === "bot" ? entry.bot : undefined}
+                keyed
+                fallback={
+                  <Show when={entry.kind === "group" ? entry.group : undefined} keyed>
+                    {(group) => (
+                      <GroupRow
+                        group={group}
+                        active={props.activeGroupId === group.id}
+                        onSelect={() => props.onSelectGroup?.(group.id)}
+                      />
+                    )}
+                  </Show>
+                }
               >
-                <span class="bot-row-avatar">
-                  <Show when={threads()} fallback={<AgentAvatar bot={bot} />}>
-                    <ThreadMark />
-                  </Show>
-                  <Show when={props.agentStates[bot.id]}>
-                    {(state) => <SidebarAgentIndicator state={state()} />}
-                  </Show>
-                </span>
-                <span class="bot-row-copy">
-                  <span class="bot-row-heading">
-                    <strong>{bot.name}</strong>
-                    <span>{bot.time}</span>
-                  </span>
-                  <span class="bot-row-preview">{bot.preview}</span>
-                </span>
-                <Show when={props.agentStates[bot.id]}>
-                  {(state) => <span class="sr-only">{sidebarAgentStateLabel(state())}</span>}
-                </Show>
-              </button>
+                {(bot) => (
+                  <button
+                    type="button"
+                    class="bot-row"
+                    classList={{
+                      "bot-row-active": props.activeBotId === bot.id,
+                      "bot-row-menu-open": contextMenu()?.botId === bot.id,
+                    }}
+                    aria-pressed={props.activeBotId === bot.id}
+                    onClick={() => props.onSelectBot(bot.id)}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      openContextMenu(bot.id, event.clientX, event.clientY);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) {
+                        return;
+                      }
+                      event.preventDefault();
+                      const bounds = event.currentTarget.getBoundingClientRect();
+                      openContextMenu(bot.id, bounds.left + 28, bounds.top + 32);
+                    }}
+                  >
+                    <span class="bot-row-avatar">
+                      <Show when={threads()} fallback={<AgentAvatar bot={bot} />}>
+                        <ThreadMark />
+                      </Show>
+                      <Show when={props.agentStates[bot.id]}>
+                        {(state) => <SidebarAgentIndicator state={state()} />}
+                      </Show>
+                    </span>
+                    <span class="bot-row-copy">
+                      <span class="bot-row-heading">
+                        <strong>{bot.name}</strong>
+                        <span>{bot.time}</span>
+                      </span>
+                      <span class="bot-row-preview">{bot.preview}</span>
+                    </span>
+                    <Show when={props.agentStates[bot.id]}>
+                      {(state) => <span class="sr-only">{sidebarAgentStateLabel(state())}</span>}
+                    </Show>
+                  </button>
+                )}
+              </Show>
             )}
           </For>
         </Show>
@@ -769,6 +937,20 @@ export function Sidebar(props: SidebarProps) {
                 <EditIcon />
                 <span>{threads() ? "Rename thread" : "Edit agent"}</span>
               </button>
+              <Show when={!threads() && props.onAddToGroup}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const botId = menu().botId;
+                    setContextMenu(null);
+                    props.onAddToGroup?.(botId);
+                  }}
+                >
+                  <GroupMark class="bot-context-icon" />
+                  <span>Add to group…</span>
+                </button>
+              </Show>
               <div class="bot-context-separator" />
               <button
                 type="button"

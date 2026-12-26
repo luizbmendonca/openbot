@@ -1,11 +1,13 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import type { EmailSend } from "../../../shared/email";
+import { roundProgressLabel, roundState, roundTitle } from "../../../shared/workflow-rounds";
 import {
   retryStepBlock,
   runState,
-  WORKFLOW_RUN_STATE_LABELS,
+  runStateLabel,
   type WorkflowBoard,
   type WorkflowRun,
+  type WorkflowRunInput,
 } from "../../../shared/workflows";
 import { errorMessage } from "../errors";
 import { EmailSendStatus } from "./EmailSendStatus";
@@ -18,8 +20,8 @@ interface ResultsPanelProps {
   emailSends?: Readonly<Record<string, EmailSend>>;
   /** The agent's name, or null when it was deleted. */
   agentName: (botId: string) => string | null;
-  /** Opens the routine agent's conversation at the reply a run started from. */
-  onOpenSourceReply?: (run: WorkflowRun) => void;
+  /** Opens the routine agent's conversation at the reply of one of a run's inputs. */
+  onOpenSourceReply?: (run: WorkflowRun, input: WorkflowRunInput) => void;
   /** Opens a step session beside its agent. */
   onOpenStepSession?: (run: WorkflowRun, sessionId: string) => void;
   /** Opens the run in Workflows. */
@@ -27,11 +29,25 @@ interface ResultsPanelProps {
   onClose: () => void;
 }
 
-/** The runs that have a result, newest result first. */
-export function resultsOf(board: WorkflowBoard | null): WorkflowRun[] {
+/** True for a round that ended, or is past its deadline, without every reply. */
+export function isIncompleteRound(run: WorkflowRun, now: number = Date.now()): boolean {
+  const state = roundState(run, now);
+  return state === "incomplete" || state === "archived" || state === "closed";
+}
+
+/** When a listed run counts: its result, else when its round ended or passed its deadline. */
+function listedAt(run: WorkflowRun): string {
+  return run.result?.at ?? run.round?.closedAt ?? run.round?.deadlineAt ?? run.createdAt;
+}
+
+/**
+ * The runs that have a result, and the rounds left incomplete, newest first. An incomplete round
+ * never hides the last complete result: both are listed.
+ */
+export function resultsOf(board: WorkflowBoard | null, now: number = Date.now()): WorkflowRun[] {
   return (board?.runs ?? [])
-    .filter((run) => run.result !== null)
-    .sort((left, right) => (right.result?.at ?? "").localeCompare(left.result?.at ?? ""));
+    .filter((run) => run.result !== null || isIncompleteRound(run, now))
+    .sort((left, right) => listedAt(right).localeCompare(listedAt(left)));
 }
 
 /**
@@ -89,7 +105,8 @@ export function ResultsPanel(props: ResultsPanelProps) {
           <h1 id="results-title">Results</h1>
           <p class="initial-setup-intro">
             What each workflow run produced, newest first. Every result links to the routine reply
-            it started from and to the session of the agent that wrote it.
+            it started from and to the session of the agent that wrote it. A round that missed a
+            reply is listed as incomplete; the last complete result stays below it.
           </p>
         </header>
 
@@ -127,17 +144,28 @@ export function ResultsPanel(props: ResultsPanelProps) {
                     <div>
                       <h3>{run.workflowName}</h3>
                       <small class="results-meta">
-                        {formatRunTime(run.result?.at)} · version {run.version.number} · by{" "}
+                        {run.round ? `${roundTitle(run.round)} · ` : ""}
+                        {formatRunTime(listedAt(run))} · version {run.version.number} · by{" "}
                         {props.agentName(run.step.botId) ?? "a deleted agent"}
                         {removed(run) ? " · workflow removed" : ""}
                       </small>
                     </div>
                     <span class={`connection-state workflow-run-state-${stateOf(run)}`}>
-                      {WORKFLOW_RUN_STATE_LABELS[stateOf(run)]}
+                      {runStateLabel(run, stateOf(run))}
                     </span>
                   </div>
-                  <p>{run.result?.text}</p>
-                  <Show when={run.emailKey}>
+                  <Show
+                    when={run.result}
+                    fallback={
+                      <p class="connection-reason" data-testid="result-incomplete">
+                        {roundProgressLabel(run)}. No step ran and no e-mail was sent for this
+                        round.
+                      </p>
+                    }
+                  >
+                    {(result) => <p>{result().text}</p>}
+                  </Show>
+                  <Show when={run.result && run.emailKey}>
                     {(key) => (
                       <div class="results-email" data-testid="result-email">
                         <Show
@@ -150,25 +178,34 @@ export function ResultsPanel(props: ResultsPanelProps) {
                     )}
                   </Show>
                   <div class="routine-row-actions">
-                    <button
-                      type="button"
-                      class="mac-permission-action"
-                      disabled={
-                        !props.onOpenSourceReply ||
-                        !run.input.replyMessageId ||
-                        props.agentName(run.input.botId) === null
-                      }
-                      title={
-                        props.agentName(run.input.botId) === null
-                          ? "The routine's agent was deleted."
-                          : !run.input.replyMessageId
-                            ? "This run has no reply from the routine's agent."
-                            : undefined
-                      }
-                      onClick={() => props.onOpenSourceReply?.(run)}
-                    >
-                      Open source reply
-                    </button>
+                    <For each={run.inputs}>
+                      {(input) => (
+                        <button
+                          type="button"
+                          class="mac-permission-action"
+                          aria-label={
+                            run.inputs.length > 1
+                              ? `Open the reply of the routine “${input.routineName}”`
+                              : undefined
+                          }
+                          disabled={
+                            !props.onOpenSourceReply ||
+                            !input.replyMessageId ||
+                            props.agentName(input.botId) === null
+                          }
+                          title={
+                            props.agentName(input.botId) === null
+                              ? "The routine's agent was deleted."
+                              : !input.replyMessageId
+                                ? "This run has no reply from the routine's agent."
+                                : undefined
+                          }
+                          onClick={() => props.onOpenSourceReply?.(run, input)}
+                        >
+                          Open source reply
+                        </button>
+                      )}
+                    </For>
                     <button
                       type="button"
                       class="mac-permission-action"

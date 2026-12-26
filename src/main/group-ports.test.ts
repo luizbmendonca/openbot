@@ -1,0 +1,243 @@
+// @vitest-environment node
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentService } from "../backend/agent-service";
+import { BotStore } from "../backend/bot-store";
+import type { BrowserHost } from "../backend/browser-host";
+import { GroupService } from "../backend/group-service";
+import { GroupStore } from "../backend/group-store";
+import { MailboxStore } from "../backend/mailbox-store";
+import { createGroupAgentPorts } from "./group-ports";
+
+/**
+ * The production ports and voice bridge on a real AgentService, driven by the scripted Codex of
+ * the e2e scripts: inviting, excerpts and the preview only read; a round runs only on the
+ * voices' own threads; the agent's conversation and files never change.
+ */
+
+const FAKE_CODEX = resolve(__dirname, "../../scripts/e2e/fake-codex.cjs");
+const ENV = [
+  "OPENBOT_CODEX_PATH",
+  "OPENBOT_CLAUDE_PATH",
+  "OPENBOT_COPILOT_PATH",
+  "OPENBOT_AGY_PATH",
+  "OPENBOT_GROK_PATH",
+  "OPENBOT_E2E_CODEX_LOG",
+  "OPENBOT_E2E_CONTROL",
+] as const;
+const saved = new Map<string, string | undefined>();
+
+let root: string;
+let logPath: string;
+let controlPath: string;
+let service: AgentService | null = null;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "openbot-group-ports-"));
+  logPath = join(root, "codex.jsonl");
+  controlPath = join(root, "control.json");
+  for (const name of ENV) saved.set(name, process.env[name]);
+  process.env.OPENBOT_CODEX_PATH = FAKE_CODEX;
+  process.env.OPENBOT_CLAUDE_PATH = join(root, "missing-claude");
+  process.env.OPENBOT_COPILOT_PATH = join(root, "missing-copilot");
+  process.env.OPENBOT_AGY_PATH = join(root, "missing-agy");
+  process.env.OPENBOT_GROK_PATH = join(root, "missing-grok");
+  process.env.OPENBOT_E2E_CODEX_LOG = logPath;
+  process.env.OPENBOT_E2E_CONTROL = controlPath;
+  await writeFile(controlPath, "{}");
+});
+
+afterEach(async () => {
+  await service?.stop();
+  service = null;
+  for (const name of ENV) {
+    const value = saved.get(name);
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  await rm(root, { recursive: true, force: true });
+});
+
+function fakeBrowser(): BrowserHost {
+  return {
+    onChanged: () => () => undefined,
+    onControlChanged: () => () => undefined,
+    clearControls: () => undefined,
+    getControlState: () => ({ sessions: [] }),
+    endControl: () => undefined,
+    handleDynamicTool: async () => ({ success: true, contentItems: [] }),
+  } as unknown as BrowserHost;
+}
+
+async function protocol(): Promise<Array<{ method?: string; params?: Record<string, unknown> }>> {
+  try {
+    return (await readFile(logPath, "utf8"))
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+  } catch {
+    return [];
+  }
+}
+
+async function waitFor(check: () => boolean | Promise<boolean>): Promise<void> {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("Timed out waiting for the scripted Codex.");
+}
+
+async function readOptional(path: string): Promise<string | null> {
+  return readFile(path, "utf8").catch(() => null);
+}
+
+/** An agent "chief" with one finished exchange, its stores flushed. */
+async function agentWithConversation() {
+  const userData = join(root, "user-data");
+  const store = new BotStore(userData, join(root, "home"));
+  const mailbox = new MailboxStore(userData, store.sharedRoot);
+  service = new AgentService(store, mailbox, fakeBrowser());
+  await service.initialize();
+  const agents = service;
+  await agents.sendMessage({ botId: "chief", text: "Plan a pilot for 40 customers." });
+  await waitFor(async () => {
+    const snapshot = await agents.readConversation("chief");
+    return (
+      snapshot.activeTurnId === null &&
+      snapshot.messages.some((item) => item.author === "assistant" && item.status === "completed")
+    );
+  });
+  await waitFor(() => {
+    const thread = store.list().find((bot) => bot.id === "chief")?.threadId;
+    return Boolean(thread);
+  });
+  // Let the delivery settle and every store write land.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await Promise.all([store.flush(), mailbox.flush()]);
+  const threadId = store.list().find((bot) => bot.id === "chief")?.threadId as string;
+  const files = async () => ({
+    bots: await readOptional(join(userData, "bots.json")),
+    log: await readOptional(join(userData, "conversation-log.json")),
+  });
+  return { agents, store, mailbox, threadId, files };
+}
+
+describe("group ports on a real AgentService", () => {
+  it("invites, changes the excerpt and previews with reads only; no turn starts", async () => {
+    const { agents, store, mailbox, files } = await agentWithConversation();
+    const before = await files();
+    const conversationBefore = await agents.readConversation("chief");
+    await writeFile(logPath, "");
+    const groups = new GroupService(
+      await loaded(join(root, "groups")),
+      createGroupAgentPorts(agents, mailbox),
+    );
+    const { group, participationId } = await groups.invite({
+      target: { newGroupTitle: "Pilot" },
+      kind: "agent-conversation",
+      botId: "chief",
+    });
+    expect(group.excerpts[0]?.entries.map((entry) => entry.author)).toEqual(["question", "reply"]);
+    await groups.setExcerpt(group.id, participationId, { exchanges: 1, includeQuestion: false });
+    await groups.invite({ target: { groupId: group.id }, kind: "agent", botId: "chief" });
+    groups.preview(group.id);
+    const methods = (await protocol()).map((message) => message.method).filter(Boolean);
+    expect(methods.every((method) => method === "thread/read" || method === "thread/resume")).toBe(
+      true,
+    );
+    expect(methods).not.toContain("turn/start");
+    await Promise.all([store.flush(), mailbox.flush()]);
+    expect(await files()).toEqual(before);
+    expect(shape(await agents.readConversation("chief"))).toEqual(shape(conversationBefore));
+  });
+
+  it("runs voices on their own threads only, and pausing never interrupts the agent", async () => {
+    const { agents, store, mailbox, threadId, files } = await agentWithConversation();
+    const before = await files();
+    const conversationBefore = await agents.readConversation("chief");
+    const interrupt = vi.spyOn(agents, "interrupt");
+    const events: string[] = [];
+    agents.on("event", (event) => {
+      if ("botId" in event && event.botId === "chief") events.push(event.type);
+    });
+    await writeFile(logPath, "");
+    const groups = new GroupService(
+      await loaded(join(root, "groups")),
+      createGroupAgentPorts(agents, mailbox),
+      { voices: agents.attachGroupVoices() },
+    );
+    const { group } = await groups.invite({
+      target: { newGroupTitle: "Pilot" },
+      kind: "agent-conversation",
+      botId: "chief",
+    });
+    await groups.start({ groupId: group.id, startKey: "k1" });
+    await groups.settle();
+    const done = groups.get(group.id);
+    const said = done.utterances.filter((item) => item.state === "published");
+    expect(said).toHaveLength(1);
+    expect(said[0]?.text).toContain("here, on:");
+    expect(done.rounds[0]).toMatchObject({ state: "completed" });
+    expect(done.rounds[0]?.usage).toMatchObject({ utterances: 1, inputTokens: 1200 });
+
+    // Pause while a voice is speaking: only the voice's turn is interrupted.
+    await writeFile(controlPath, JSON.stringify({ voice: "hold" }));
+    await groups.say({ groupId: group.id, text: "And with 5 customers?", clientId: "c1" });
+    // The second voice turn is running (held) on the scripted Codex; then the person pauses.
+    await waitFor(
+      async () =>
+        (await protocol()).filter(
+          (message) => message.method === "turn/start" && message.params?.threadId !== threadId,
+        ).length >= 2,
+    );
+    await groups.pause(group.id);
+    await groups.settle();
+    await waitFor(async () =>
+      (await protocol()).some((message) => message.method === "turn/interrupt"),
+    );
+    expect(groups.get(group.id).state).toBe("paused");
+
+    const log = await protocol();
+    const turnStarts = log.filter((message) => message.method === "turn/start");
+    const interrupts = log.filter((message) => message.method === "turn/interrupt");
+    expect(turnStarts.length).toBeGreaterThanOrEqual(2);
+    expect(turnStarts.every((message) => message.params?.threadId !== threadId)).toBe(true);
+    expect(interrupts.every((message) => message.params?.threadId !== threadId)).toBe(true);
+    const voiceStarts = log.filter((message) => message.method === "thread/start");
+    expect(
+      voiceStarts.every(
+        (message) =>
+          message.params?.ephemeral === true &&
+          message.params?.sandbox === "read-only" &&
+          message.params?.approvalPolicy === "never" &&
+          !((message.params?.dynamicTools ?? []) as Array<{ name: string }>).some(
+            (tool) => tool.name === "openbot",
+          ),
+      ),
+    ).toBe(true);
+    expect(interrupt).not.toHaveBeenCalled();
+    // Nothing of the group reached the agent: no event, no message, no file change.
+    expect(events).toEqual([]);
+    expect(shape(await agents.readConversation("chief"))).toEqual(shape(conversationBefore));
+    await Promise.all([store.flush(), mailbox.flush()]);
+    expect(await files()).toEqual(before);
+  });
+});
+
+/** What the person sees of a conversation; the scripted Codex stamps read times anew. */
+function shape(snapshot: {
+  messages: Array<{ id: string; author: string; text: string; status?: string }>;
+}) {
+  return snapshot.messages.map(({ id, author, text, status }) => ({ id, author, text, status }));
+}
+
+async function loaded(path: string): Promise<GroupStore> {
+  const store = new GroupStore(path);
+  await store.load();
+  return store;
+}

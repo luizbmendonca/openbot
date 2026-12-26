@@ -6,12 +6,15 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DIRECT_REDIRECT_URL } from "../../shared/connections";
 import type { ConnectionSetupSnapshot, DirectAddSnapshot, McpConnection } from "../../shared/ipc";
+import type { CatalogEntry } from "../../shared/service-catalog";
 import type { AgentClient } from "../agent-client";
 import { CodexOriginBridge } from "./codex-origin";
 import { ConnectionStore } from "./connection-store";
 import { ConnectionsService } from "./connections-service";
 import { DirectClientPool } from "./direct-client";
+import { ownAppExplanation } from "./direct-flow";
 import { DirectSecretStore } from "./direct-secrets";
 import {
   BASTION_SETUP_DYNAMIC_TOOLS,
@@ -57,7 +60,8 @@ describe("ConnectionSetupSession proposals", () => {
 
     const preview = snapshots.at(-1)?.preview;
     expect(preview?.items[0]?.tools).toEqual([
-      { name: "get_page", description: "Read a page" },
+      // Annotated read-only: a group voice may call it (GroupVoiceBridge).
+      { name: "get_page", description: "Read a page", readOnly: true },
       { name: "search", description: "Search pages" },
       { name: "update_page", description: "Change a page", writes: true },
       { name: "delete_page", description: "Delete a page", writes: true },
@@ -180,7 +184,7 @@ describe("ConnectionSetupSession proposals", () => {
 });
 
 describe("ConnectionSetupSession direct proposals", () => {
-  async function directSession() {
+  async function directSession(catalog?: CatalogEntry[]) {
     const flows: Array<DirectAddSnapshot | null> = [];
     const vault = {
       kind: () => "os" as const,
@@ -196,6 +200,7 @@ describe("ConnectionSetupSession direct proposals", () => {
       pool,
       secrets,
       onFlowChanged: (flow) => flows.push(flow),
+      ...(catalog ? { catalog } : {}),
     });
     await service.initialize();
     const created = await createSession({ connections: service });
@@ -292,6 +297,55 @@ describe("ConnectionSetupSession direct proposals", () => {
     }
   });
 
+  it("connects a proposed address the catalog knows as the catalog says (own app)", async () => {
+    const server = await startFakeMcpServer({ mode: "oauth-preregistered", openListing: true });
+    try {
+      const catalog: CatalogEntry[] = [
+        {
+          id: "goo",
+          name: "Synthetic Goo",
+          aliases: [],
+          groups: ["work"],
+          maintainer: "service",
+          status: "available",
+          requirements: ["own-app"],
+          servers: [
+            {
+              id: "mail",
+              name: "Synthetic Mail",
+              target: server.url,
+              form: "login-own-client",
+              authorizationServer: server.origin,
+              scopes: "mail.readonly",
+              defaultSelected: true,
+            },
+          ],
+          sources: [{ url: "https://example.test/docs", checkedOn: "2026-12-19" }],
+        },
+      ];
+      const { session, service } = await directSession(catalog);
+      const result = await session.handleTool(
+        setupCall("propose_direct_connection", { target: server.url }),
+      );
+      expect(result.success).toBe(true);
+      const staged = service.direct.snapshot();
+      expect(staged).toMatchObject({
+        stage: "confirm-address",
+        catalog: { entryId: "goo", serverId: "mail" },
+      });
+      await service.direct.confirm(staged?.flowId ?? "");
+      // Listed without credentials, it still goes to the own-app sign-in, never to confirm-open.
+      expect(service.direct.snapshot()).toMatchObject({
+        stage: "choose-method",
+        explanation: ownAppExplanation("Synthetic Goo"),
+        config: { form: "login", authorizationServer: server.origin, scopes: "mail.readonly" },
+      });
+      await service.stopDirect();
+    } finally {
+      await server.close();
+    }
+  });
+
   it("takes a command that only names its variables", async () => {
     const { session, service } = await directSession();
     const result = await session.handleTool(
@@ -308,6 +362,237 @@ describe("ConnectionSetupSession direct proposals", () => {
   });
 });
 
+/** A connections service whose direct flow is only a snapshot and a start (for the catalog). */
+function fakeDirect(
+  current: Partial<DirectAddSnapshot> | null,
+  started?: Partial<DirectAddSnapshot>,
+): ConnectionsService {
+  return {
+    direct: {
+      snapshot: () => current,
+      start: vi.fn(async () => ({ error: null, redirectUrl: null, config: null, ...started })),
+      cancel: vi.fn(async () => undefined),
+    },
+  } as unknown as ConnectionsService;
+}
+
+describe("ConnectionSetupSession catalog", () => {
+  it("offers list_catalog and propose_catalog_service with ids only, and the catalog rules", () => {
+    const tools = BASTION_SETUP_DYNAMIC_TOOLS.tools;
+    const list = tools.find((item) => item.name === "list_catalog");
+    expect(list?.inputSchema).toMatchObject({ additionalProperties: false });
+    expect(Object.keys(list?.inputSchema.properties ?? {})).toEqual(["query"]);
+    expect("required" in (list?.inputSchema ?? {})).toBe(false);
+    const open = tools.find((item) => item.name === "propose_catalog_service");
+    expect(open?.inputSchema).toMatchObject({
+      required: ["entryId"],
+      additionalProperties: false,
+    });
+    expect(Object.keys(open?.inputSchema.properties ?? {})).toEqual(["entryId"]);
+
+    expect(SETUP_INSTRUCTIONS).toMatch(/list_catalog/);
+    expect(SETUP_INSTRUCTIONS).toMatch(/propose_catalog_service with its id/);
+    expect(SETUP_INSTRUCTIONS).toMatch(/what to ask the admin.*Never suggest a way around/);
+    expect(SETUP_INSTRUCTIONS).toMatch(/Figma.*approved origin such as Codex/);
+    expect(SETUP_INSTRUCTIONS).toMatch(/Microsoft 365\) cannot connect from Bastion yet/);
+    expect(SETUP_INSTRUCTIONS).toMatch(/official developer documentation.*cite the link/);
+    expect(SETUP_INSTRUCTIONS).toContain(DIRECT_REDIRECT_URL);
+    expect(SETUP_INSTRUCTIONS).toMatch(/Never invent scopes/);
+    expect(SETUP_INSTRUCTIONS).toMatch(/client secret, tokens and keys go only in the dialog/);
+    expect(SETUP_INSTRUCTIONS.trim().endsWith("Reply in the language the user writes in.")).toBe(
+      true,
+    );
+  });
+
+  it("lists compact entries with what each asks, without any address or link", async () => {
+    const { session } = await createSession();
+    const result = await session.handleTool(setupCall("list_catalog", {}));
+    expect(result.success).toBe(true);
+    const text = resultText(result);
+    expect(text).not.toMatch(/https?:\/\//);
+    const listed = JSON.parse(text);
+    const google = listed.entries.find((entry: { id: string }) => entry.id === "google");
+    expect(google).toMatchObject({
+      name: "Google",
+      groups: ["work", "personal"],
+      status: "available",
+      requirements: expect.arrayContaining(["own-app"]),
+    });
+    expect(google.servers).toContainEqual({ id: "gmail", name: "Gmail", defaultSelected: true });
+    expect(Object.keys(google)).not.toContain("sources");
+    const figma = listed.entries.find((entry: { id: string }) => entry.id === "figma");
+    expect(figma).toMatchObject({ status: "closed", servers: [] });
+    expect(figma.closedReason).toMatch(/approved/);
+    expect(figma.originPath).toMatch(/Codex/);
+    const slack = listed.entries.find((entry: { id: string }) => entry.id === "slack");
+    expect(slack.requirements).toContain("admin");
+    expect(slack.adminAsk).toEqual(expect.any(String));
+  });
+
+  it("searches by name or alias, and says when nothing matches", async () => {
+    const { session } = await createSession();
+    const found = JSON.parse(
+      resultText(await session.handleTool(setupCall("list_catalog", { query: "outlook" }))),
+    );
+    expect(found.entries.map((entry: { id: string }) => entry.id)).toEqual(["microsoft-365"]);
+    expect(found.entries[0].status).toBe("checking");
+    const none = JSON.parse(
+      resultText(await session.handleTool(setupCall("list_catalog", { query: "zzz-none" }))),
+    );
+    expect(none.entries).toEqual([]);
+    expect(none.note).toMatch(/No catalog entry matches.*address or command/);
+  });
+
+  it("opens the add dialog on an entry and tells what the user does there", async () => {
+    const opened: string[] = [];
+    const { session } = await createSession({
+      connections: fakeDirect(null),
+      onCatalogOpen: (entryId) => opened.push(entryId),
+    });
+    const google = await session.handleTool(
+      setupCall("propose_catalog_service", { entryId: "google" }),
+    );
+    expect(google.success).toBe(true);
+    expect(opened).toEqual(["google"]);
+    const text = resultText(google);
+    expect(text).toMatch(/opened the add dialog on Google/);
+    expect(text).toMatch(/redirect URL/);
+    expect(text).toMatch(/Client ID and the client secret go only in the dialog's secure fields/);
+    expect(text).toMatch(/Gmail, Google Drive, Google Calendar/);
+    expect(text).toMatch(/never ask for a Client ID secret, token or key in chat/);
+
+    const slack = await session.handleTool(
+      setupCall("propose_catalog_service", { entryId: "slack" }),
+    );
+    expect(slack.success).toBe(true);
+    expect(opened).toEqual(["google", "slack"]);
+    expect(resultText(slack)).toMatch(/Tell the user what to ask their admin:/);
+  });
+
+  it("explains closed and checking entries instead of opening them", async () => {
+    const opened: string[] = [];
+    const { session } = await createSession({
+      connections: fakeDirect(null),
+      onCatalogOpen: (entryId) => opened.push(entryId),
+    });
+    const figma = await session.handleTool(
+      setupCall("propose_catalog_service", { entryId: "figma" }),
+    );
+    expect(figma.success).toBe(false);
+    expect(resultText(figma)).toMatch(/Nothing was opened: Figma cannot connect/);
+    expect(resultText(figma)).toMatch(/approved/);
+    expect(resultText(figma)).toMatch(/What the user can do: Connect Figma in Codex/);
+    const microsoft = await session.handleTool(
+      setupCall("propose_catalog_service", { entryId: "microsoft-365" }),
+    );
+    expect(microsoft.success).toBe(false);
+    expect(resultText(microsoft)).toMatch(/is being checked/);
+    expect(opened).toEqual([]);
+  });
+
+  it("refuses an unknown id with the known ids, without repeating a secret", async () => {
+    const opened: string[] = [];
+    const { session } = await createSession({
+      connections: fakeDirect(null),
+      onCatalogOpen: (entryId) => opened.push(entryId),
+    });
+    const unknown = await session.handleTool(
+      setupCall("propose_catalog_service", { entryId: "gmail" }),
+    );
+    expect(unknown.success).toBe(false);
+    expect(resultText(unknown)).toMatch(/no entry "gmail".*google, slack/);
+    expect(resultText(unknown)).toMatch(/list_catalog/);
+    const secret = await session.handleTool(
+      setupCall("propose_catalog_service", { entryId: "ghp_SYNTHSYNTHSYNTH0000000000" }),
+    );
+    expect(secret.success).toBe(false);
+    expect(resultText(secret)).not.toContain("SYNTH");
+    expect(opened).toEqual([]);
+  });
+
+  it("does not open over a flow in progress, nor without the dialog event", async () => {
+    const opened: string[] = [];
+    const busy = await createSession({
+      connections: fakeDirect({ stage: "choose-method" }),
+      onCatalogOpen: (entryId) => opened.push(entryId),
+    });
+    const refused = await busy.session.handleTool(
+      setupCall("propose_catalog_service", { entryId: "notion" }),
+    );
+    expect(refused.success).toBe(false);
+    expect(resultText(refused)).toMatch(/already adding a server/);
+    expect(opened).toEqual([]);
+
+    // A flow that ended without saving gives way: it is cancelled and the entry opens.
+    for (const stage of ["explained", "failed"] as const) {
+      const ended = fakeDirect({ stage, flowId: `flow-${stage}` });
+      const done = await createSession({
+        connections: ended,
+        onCatalogOpen: (entryId) => opened.push(entryId),
+      });
+      const result = await done.session.handleTool(
+        setupCall("propose_catalog_service", { entryId: "notion" }),
+      );
+      expect(result.success).toBe(true);
+      expect(ended.direct.cancel).toHaveBeenCalledWith(`flow-${stage}`);
+    }
+    expect(opened).toEqual(["notion", "notion"]);
+
+    const unwired = await createSession({ connections: fakeDirect(null) });
+    const missing = await unwired.session.handleTool(
+      setupCall("propose_catalog_service", { entryId: "notion" }),
+    );
+    expect(missing.success).toBe(false);
+    expect(resultText(missing)).toMatch(/not available in this build/);
+  });
+
+  it("guides an off-catalog server that needs the user's own app to its official docs", async () => {
+    const { session } = await createSession({
+      connections: fakeDirect(null, {
+        stage: "choose-method",
+        redirectUrl: DIRECT_REDIRECT_URL,
+        config: {
+          form: "login",
+          headers: [],
+          clientId: null,
+          hasClientSecret: false,
+          authorizationServer: "https://auth.example.com",
+          scopes: null,
+        },
+      }),
+    });
+    const result = await session.handleTool(
+      setupCall("propose_direct_connection", { target: "https://mcp.example.com/mcp" }),
+    );
+    expect(result.success).toBe(true);
+    const text = resultText(result);
+    expect(text).toMatch(/needs the user's own app/);
+    expect(text).toMatch(/official developer documentation.*cite the link/);
+    expect(text).toContain(`The redirect URL to register is exactly ${DIRECT_REDIRECT_URL}.`);
+    expect(text).toMatch(/never invented ones/);
+    expect(text).toMatch(/client secret only in its secure field, never in chat/);
+
+    const headers = await createSession({
+      connections: fakeDirect(null, {
+        stage: "choose-method",
+        redirectUrl: DIRECT_REDIRECT_URL,
+        config: {
+          form: "headers",
+          headers: [],
+          clientId: null,
+          hasClientSecret: false,
+          authorizationServer: null,
+          scopes: null,
+        },
+      }),
+    });
+    const plain = await headers.session.handleTool(
+      setupCall("propose_direct_connection", { target: "https://mcp.example.com/mcp" }),
+    );
+    expect(resultText(plain)).not.toMatch(/official developer documentation/);
+  });
+});
+
 async function createSession(
   overrides: {
     connections?: ConnectionsService;
@@ -320,6 +605,7 @@ async function createSession(
     start?: boolean;
     /** Answers mcpServer/tool/call; may throw to fail the request. */
     respond?: (tool: string, args: unknown) => unknown;
+    onCatalogOpen?: (entryId: string) => void;
   } = {},
 ) {
   const calls: Array<{ server: string; tool: string; arguments: unknown }> = [];
@@ -371,6 +657,7 @@ async function createSession(
     cwd: root,
     model: () => "gpt-synthetic",
     onChanged: (snapshot) => snapshots.push(snapshot),
+    ...(overrides.onCatalogOpen ? { onCatalogOpen: overrides.onCatalogOpen } : {}),
   });
   if (overrides.start !== false) await session.start();
   return { session, snapshots, calls, threadStarts };
@@ -976,6 +1263,7 @@ describe("ConnectionSetupSession tool schemas", () => {
     expect(listed.servers[0].tools[0]).toEqual({
       name: "get_file",
       description: "Read a file",
+      readOnly: true,
       inputSchema: {
         type: "object",
         properties: { fileId: { type: "string" }, api_key: "••••" },

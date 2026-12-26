@@ -1,4 +1,5 @@
 import type { EmailBoard, EmailDesktopApi } from "./email";
+import type { GroupsDesktopApi } from "./groups";
 import { isCopilotModelId, providerOfModel } from "./providers";
 import type { ResearchBoard, ResearchRun } from "./research";
 import type { Occurrence, Routine, RoutineBoard, RoutineDraft } from "./routines";
@@ -65,6 +66,7 @@ export const IPC_CHANNELS = {
   connectionsReviewOrigin: "connections:review-origin",
   connectionsDiscoverOrigins: "connections:discover-origins",
   connectionsDirectStart: "connections:direct-start",
+  connectionsDirectStartCatalog: "connections:direct-start-catalog",
   connectionsDirectSubmitSecret: "connections:direct-submit-secret",
   connectionsDirectLogin: "connections:direct-login",
   connectionsDirectConfigure: "connections:direct-configure",
@@ -103,7 +105,30 @@ export const IPC_CHANNELS = {
   workflowsRemove: "workflows:remove",
   workflowsRetryStep: "workflows:retry-step",
   workflowsStopStep: "workflows:stop-step",
+  workflowsCloseRound: "workflows:close-round",
+  workflowsRerunSource: "workflows:rerun-source",
   workflowsSession: "workflows:session",
+  groupsList: "groups:list",
+  groupsGet: "groups:get",
+  groupsCreate: "groups:create",
+  groupsRename: "groups:rename",
+  groupsRemove: "groups:remove",
+  groupsInvite: "groups:invite",
+  groupsSetExcerpt: "groups:set-excerpt",
+  groupsSetParticipantModel: "groups:set-participant-model",
+  groupsRemoveParticipant: "groups:remove-participant",
+  groupsPreview: "groups:preview",
+  groupsStatus: "groups:status",
+  groupsStart: "groups:start",
+  groupsSay: "groups:say",
+  groupsPause: "groups:pause",
+  groupsResume: "groups:resume",
+  groupsSkip: "groups:skip",
+  groupsRetry: "groups:retry",
+  groupsDecideAction: "groups:decide-action",
+  groupsCheckActions: "groups:check-actions",
+  /** Main to renderer: a group was created, changed or deleted. */
+  groupsChanged: "groups:changed",
   emailBoard: "email:board",
   emailConnect: "email:connect",
   emailDisconnect: "email:disconnect",
@@ -827,6 +852,8 @@ export type AgentEvent =
   | { type: "connection-preview"; preview: ConnectionPreview | null }
   /** The direct add flow changed; null once it closed (saved or cancelled). */
   | { type: "direct-add"; flow: DirectAddSnapshot | null }
+  /** The setup assistant asks to open the add dialog on a catalog entry's details. */
+  | { type: "catalog-open"; entryId: string }
   | { type: "error"; botId?: string; code: string; message: string }
   | { type: "routines-changed"; board: RoutineBoard }
   | { type: "research-changed"; board: ResearchBoard }
@@ -890,6 +917,8 @@ export interface ConnectionTool {
   description: string;
   /** Set when the server's MCP annotations say the tool writes or deletes data. */
   writes?: boolean;
+  /** Set when the server's MCP annotations say the tool only reads (readOnlyHint true). */
+  readOnly?: boolean;
   /** The tool's input schema, masked and size-capped. */
   inputSchema?: Record<string, unknown>;
 }
@@ -1369,6 +1398,15 @@ export interface ConnectionsDesktopApi {
   discoverOrigins: () => Promise<OriginDiscovery>;
   /** Starts adding a server by address (or command); replaces any flow in progress. */
   startDirect: (target: string) => Promise<DirectAddSnapshot>;
+  /**
+   * Starts the same add flow for a server of the catalog of known services, by ids only. answer is
+   * what the server asks of the person (their instance's https address, a folder), never a secret.
+   */
+  startDirectCatalog: (
+    entryId: string,
+    serverId: string,
+    answer?: string,
+  ) => Promise<DirectAddSnapshot>;
   /** Sends a key from the secure field; it goes to the vault on save and never comes back. */
   submitDirectSecret: (flowId: string, input: DirectSecretInput) => Promise<DirectAddSnapshot>;
   /** Signs in through the browser; the tokens go to the vault on save and never come back. */
@@ -1378,8 +1416,11 @@ export interface ConnectionsDesktopApi {
    * client); header values and the client secret go to the vault on save and never come back.
    */
   configureDirect: (flowId: string, input: DirectConfigureInput) => Promise<DirectAddSnapshot>;
-  /** Confirms the current step: an open server, or the preview (which saves and tests it). */
-  confirmDirect: (flowId: string) => Promise<DirectConfirmResult>;
+  /**
+   * Confirms the current step: an open server, or the preview (which saves and tests it).
+   * acceptRisk: the person ticked the risk of a catalog server; its preview is not saved without.
+   */
+  confirmDirect: (flowId: string, acceptRisk?: boolean) => Promise<DirectConfirmResult>;
   /** Cancels the flow; nothing it gathered is saved. */
   cancelDirect: (flowId: string) => Promise<void>;
   /** Starts the same add flow for an existing direct connection, to replace its access. */
@@ -1442,6 +1483,14 @@ export interface DirectAddSnapshot {
   editOf: string | null;
   /** Which step the error belongs to; null when there is no error or it is general. */
   errorStep: DirectErrorStep | null;
+  /** The catalog server this flow connects, when it started from the catalog. */
+  catalog?: DirectCatalogRef | null;
+}
+
+/** A server of the catalog of known services, by ids (see shared/service-catalog). */
+export interface DirectCatalogRef {
+  entryId: string;
+  serverId: string;
 }
 
 /** The step a direct add error belongs to, so the dialog can name it. */
@@ -1580,4 +1629,5 @@ export interface OpenBotDesktopApi {
   research: ResearchDesktopApi;
   workflows: WorkflowDesktopApi;
   email: EmailDesktopApi;
+  groups: GroupsDesktopApi;
 }

@@ -27,13 +27,15 @@ import { DEFAULT_AVATAR_SHAPE, normalizeAvatarShape } from "../../shared/ipc";
 import { AGENT_PROVIDER_IDS, providerOfModel } from "../../shared/providers";
 import type { ResearchBoard } from "../../shared/research";
 import type { RoutineBoard } from "../../shared/routines";
-import type { WorkflowBoard, WorkflowRun } from "../../shared/workflows";
+import type { WorkflowBoard, WorkflowRun, WorkflowRunInput } from "../../shared/workflows";
+import { AddToGroupDialog } from "./components/AddToGroupDialog";
 import type { AgentWritingMode } from "./components/AgentSetupFlow";
 import { ConnectionsPanel } from "./components/ConnectionsPanel";
 import { Conversation } from "./components/Conversation";
 import { EmailConnectorPanel } from "./components/EmailConnectorPanel";
 import { EmailSendDialog } from "./components/EmailSendDialog";
 import { EmailSendStatus } from "./components/EmailSendStatus";
+import { GroupPane } from "./components/GroupPane";
 import { InitialSetup } from "./components/InitialSetup";
 import { MissedRunsNotice } from "./components/MissedRunsNotice";
 import { NavRail, type NavSection } from "./components/NavRail";
@@ -52,6 +54,7 @@ import {
   formatTime,
   toBotMessages,
 } from "./data";
+import { createGroupsState } from "./groups";
 import { createResearchConversationStore } from "./research-conversations";
 import { revealMessage } from "./reveal-message";
 import { createWorkflowSessionStore } from "./workflow-sessions";
@@ -156,6 +159,8 @@ export function App() {
   // The connection preview the screen or the assistant opened; it works with the chat closed.
   const [connectionPreview, setConnectionPreview] = createSignal<ConnectionPreview | null>(null);
   const [directFlow, setDirectFlow] = createSignal<DirectAddSnapshot | null>(null);
+  // The catalog entry the setup assistant asked to open in the add dialog (catalog-open).
+  const [catalogEntry, setCatalogEntry] = createSignal<string | null>(null);
   const [routinesOpen, setRoutinesOpen] = createSignal(false);
   const [routineBoard, setRoutineBoard] = createSignal<RoutineBoard | null>(null);
   // The missed runs whose notice was dismissed: kept here, since the notice unmounts while the
@@ -202,6 +207,10 @@ export function App() {
   const [emailDialog, setEmailDialog] = createSignal<{ botId: string; messageId: string } | null>(
     null,
   );
+  /** Groups: their own list and pane, shown with the threads; never bots. */
+  const groups = createGroupsState();
+  /** The open group, while the Threads list is shown. */
+  const shownGroupId = () => (sidebarMode() === "threads" ? groups.activeGroupId() : null);
   const pendingConversationSnapshots = new Map<string, ConversationSnapshot>();
   const recentReplyTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const conversationLoads = new Map<string, ConversationLoad>();
@@ -475,6 +484,10 @@ export function App() {
       case "direct-add":
         setDirectFlow(event.flow);
         return;
+      case "catalog-open":
+        setCatalogEntry(event.entryId);
+        setConnectionsOpen(true);
+        return;
       case "routines-changed":
         applyRoutineBoard(event.board);
         return;
@@ -657,6 +670,7 @@ export function App() {
       setConversationLoaded((current) => ({ ...current, [thread.id]: true }));
       setAgentPickerOpen(false);
       setSidebarMode("threads");
+      groups.close();
       setActiveBotId(thread.id);
     } catch (error) {
       // Shown in the open thread; with none open, in the thread list, never in an agent's chat.
@@ -675,8 +689,17 @@ export function App() {
       clearReplyIndicators(botId);
       // The sidebar lists what is open: a thread opens in Threads, an agent in Agents.
       if (target) setSidebarMode(target.kind === "thread" ? "threads" : "agents");
+      groups.close();
       setActiveBotId(botId);
     });
+  }
+
+  function selectGroup(groupId: string) {
+    batch(() => {
+      setAgentPickerOpen(false);
+      setSidebarMode("threads");
+    });
+    void groups.open(groupId);
   }
 
   function closeWorkflows() {
@@ -686,12 +709,12 @@ export function App() {
     setResultsOpen(false);
   }
 
-  /** A run's "Open source reply": the routine agent's conversation, at that reply when shown. */
-  function openWorkflowSourceReply(run: WorkflowRun) {
-    if (!botList().some((bot) => bot.id === run.input.botId)) return;
+  /** A run input's "Open source reply": the routine agent's conversation, at that reply. */
+  function openWorkflowSourceReply(_run: WorkflowRun, input: WorkflowRunInput) {
+    if (!botList().some((bot) => bot.id === input.botId)) return;
     closeWorkflows();
-    selectBot(run.input.botId);
-    if (run.input.replyMessageId) revealMessage(run.input.replyMessageId);
+    selectBot(input.botId);
+    if (input.replyMessageId) revealMessage(input.replyMessageId);
   }
 
   /** A run's "Open step session": the step agent's Subagents tab, on that session. */
@@ -1146,6 +1169,7 @@ export function App() {
   /** Shown with its list: the conversation last open there, else the list's first one. */
   function showListConversation(mode: SidebarMode) {
     const list = mode === "threads" ? threads() : agents();
+    if (mode === "threads" && groups.activeGroupId()) return;
     if (list.some((bot) => bot.id === activeBot()?.id)) return;
     const remembered = mode === "threads" ? lastThreadId : lastAgentId;
     const next = list.find((bot) => bot.id === remembered) ?? list[0];
@@ -1222,7 +1246,21 @@ export function App() {
             <Sidebar
               bots={sidebarMode() === "threads" ? threads() : agents()}
               mode={sidebarMode()}
-              activeBotId={activeBot()?.id ?? ""}
+              activeBotId={shownGroupId() ? "" : (activeBot()?.id ?? "")}
+              groups={groups.groups()}
+              activeGroupId={shownGroupId()}
+              onSelectGroup={selectGroup}
+              onCreateGroup={() => {
+                setThreadCreateError(null);
+                setSidebarMode("threads");
+                void groups
+                  .create()
+                  .catch((error) =>
+                    setThreadCreateError(error instanceof Error ? error.message : String(error)),
+                  );
+              }}
+              onAddToGroup={(botId) => groups.setAddRequest({ botId, kind: "agent" })}
+              groupsNotice={groups.notice()}
               appInfo={appInfo()}
               agentStatus={agentStatus()}
               accountUsage={accountUsage()}
@@ -1260,6 +1298,11 @@ export function App() {
             />
           </Show>
           <Conversation
+            hidden={Boolean(shownGroupId())}
+            onAddToGroup={() => {
+              const botId = activeBot()?.id;
+              if (botId) groups.setAddRequest({ botId, kind: "agent-conversation" });
+            }}
             agentStatus={agentStatus()}
             bot={activeBot()}
             bots={botList()}
@@ -1318,6 +1361,43 @@ export function App() {
               if (botId) setEmailDialog({ botId, messageId });
             }}
           />
+          <Show when={shownGroupId()} keyed>
+            {(groupId) => (
+              <GroupPane
+                groupId={groupId}
+                group={groups.activeGroup()}
+                error={groups.error()}
+                agents={agents()}
+                modelOptions={modelOptions()}
+                reviewParticipationId={groups.reviewParticipationId()}
+                leftSidebarCollapsed={leftPanelCollapsed()}
+                onToggleLeftSidebar={() => setSidebarCollapsed(false)}
+                onReview={groups.setReviewParticipationId}
+                onGroupChanged={groups.applyGroup}
+                onRename={(title) => groups.rename(groupId, title)}
+                onDelete={() => groups.remove(groupId)}
+                onInvite={(kind, botId) => groups.invite({ groupId }, kind, botId)}
+                onOpenLink={(url) => void window.openbot.openUrl(url).catch(() => undefined)}
+              />
+            )}
+          </Show>
+          <Show when={groups.addRequest()}>
+            {(request) => (
+              <AddToGroupDialog
+                agentName={agents().find((bot) => bot.id === request().botId)?.name ?? "Agent"}
+                kind={request().kind}
+                groups={groups.groups()}
+                onConfirm={async (target, kind) => {
+                  await groups.invite(target, kind, request().botId);
+                  batch(() => {
+                    setAgentPickerOpen(false);
+                    setSidebarMode("threads");
+                  });
+                }}
+                onClose={() => groups.setAddRequest(null)}
+              />
+            )}
+          </Show>
           <Show when={!routinesOpen()}>
             <MissedRunsNotice
               board={routineBoard()}
@@ -1336,7 +1416,12 @@ export function App() {
               onSetupChange={setConnectionSetup}
               directFlow={directFlow()}
               onDirectFlowChange={setDirectFlow}
-              onClose={() => setConnectionsOpen(false)}
+              catalogEntry={catalogEntry()}
+              onCatalogEntryChange={setCatalogEntry}
+              onClose={() => {
+                setCatalogEntry(null);
+                setConnectionsOpen(false);
+              }}
             />
           </Show>
           <Show when={routinesOpen()}>
@@ -1365,6 +1450,7 @@ export function App() {
                 ...(bot.setup ? { settingUp: true } : {}),
               }))}
               routines={routineBoard()?.routines ?? null}
+              routineBoard={routineBoard()}
               board={workflowBoard()}
               onBoardChange={setWorkflowBoard}
               emailAccount={emailBoard()?.connector?.account ?? null}

@@ -235,3 +235,33 @@ export function decodeEntities(value: string): string {
     return NAMED_ENTITIES[entity.toLowerCase()] ?? match;
   });
 }
+
+/** A reply's words without Markdown marks, on one line: for previews and quotes. */
+export function markdownPlainText(body: string): string {
+  return tokensText(markdownTokens(body)).replace(/\s+/g, " ").trim();
+}
+
+const BLOCK_TYPES = new Set(["paragraph", "heading", "blockquote"]);
+
+function tokensText(tokens: Token[] | undefined): string {
+  return (tokens ?? [])
+    .map((token) => {
+      if (token.type === "list") {
+        return (token as Tokens.List).items.map((item) => tokensText(item.tokens)).join(" ");
+      }
+      if (token.type === "table") {
+        const table = token as Tokens.Table;
+        return [...table.header, ...table.rows.flat()]
+          .map((cell) => tokensText(cell.tokens))
+          .join(" ");
+      }
+      if (token.type === "space" || token.type === "hr" || token.type === "def") return " ";
+      if (token.type === "checkbox") return "";
+      if ("tokens" in token && Array.isArray(token.tokens)) {
+        const text = tokensText(token.tokens);
+        return BLOCK_TYPES.has(token.type) ? ` ${text} ` : text;
+      }
+      return "text" in token && typeof token.text === "string" ? decodeEntities(token.text) : "";
+    })
+    .join("");
+}
