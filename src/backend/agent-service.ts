@@ -4266,17 +4266,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     client: AgentClient,
   ): Promise<"ready" | "setup-required" | "unavailable"> {
     try {
-      const result = await client.request<unknown>("plugin/list", { cwds: [] });
-      for (const marketplace of getArray(result, "marketplaces")) {
-        for (const plugin of getArray(marketplace, "plugins")) {
-          if (!isRecord(plugin)) continue;
-          if (
-            (plugin.id === "computer-use@openai-bundled" || plugin.name === "computer-use") &&
-            plugin.installed === true &&
-            plugin.enabled === true
-          ) {
-            return this.#computerUsePermissionState();
-          }
+      // Not plugin/list: it reads remote catalogs, took over a minute on a real account, and the
+      // requests sent after it waited too. The config may hold secrets: never log it.
+      const result = await client.request<unknown>("config/read", { includeLayers: false });
+      const config = isRecord(result) && isRecord(result.config) ? result.config : {};
+      if (isRecord(config.features) && config.features.plugins === false) return "unavailable";
+      for (const [id, plugin] of Object.entries(isRecord(config.plugins) ? config.plugins : {})) {
+        // Codex enables a plugin whose entry does not say otherwise.
+        if (id.startsWith("computer-use@") && isRecord(plugin) && plugin.enabled !== false) {
+          return this.#computerUsePermissionState();
         }
       }
       return "unavailable";
