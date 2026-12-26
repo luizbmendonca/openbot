@@ -2,7 +2,7 @@
  * Owner scenario of phase 01 of the `contexto-do-agente` evolution (guided creation and the
  * agent's prompt), exercised in the real built Electron app with a fake Codex app-server. The
  * fake drafts the questions and the prompt, keeps each thread's standing instructions (sent on
- * thread/start and thread/resume) and answers a contract review that reflects them: it points
+ * thread/start and thread/inject_items) and answers a contract review that reflects them: it points
  * out the penalty clause ("multa") only when the instructions ask for it. Nothing leaves the
  * machine.
  *
@@ -179,12 +179,19 @@ process.stdin.on("data", (chunk) => {
       }
       case "thread/resume":
         if (typeof params.developerInstructions === "string") {
-          state.instructions[params.threadId] = params.developerInstructions;
+          // As in Codex, a resume does not change what the model already follows.
           log({ method: "thread/resume", threadId: params.threadId, multa: /multa/i.test(params.developerInstructions) });
-          save();
         }
         write({ id: message.id, result: { thread: { id: params.threadId, turns: [] } } });
         break;
+      case "thread/inject_items": {
+        const text = (params.items || []).flatMap((item) => (item.content || []).map((part) => part.text || "")).join("\\n");
+        state.instructions[params.threadId] = text;
+        log({ method: "thread/inject_items", threadId: params.threadId, multa: /multa/i.test(text) });
+        save();
+        write({ id: message.id, result: {} });
+        break;
+      }
       case "thread/unarchive":
         write({ id: message.id, result: { thread: { id: params.threadId, turns: [] } } });
         break;
@@ -561,8 +568,8 @@ async function main(): Promise<void> {
     const agentStart = codexLog.find((entry) => entry.method === "thread/start" && !entry.drafting);
     assert(agentStart?.model === "gpt-5.6-terra", "the agent runs on the chosen model");
     assert(
-      codexLog.some((entry) => entry.method === "thread/resume" && entry.multa === true),
-      "the edited prompt reached Codex on resume",
+      codexLog.some((entry) => entry.method === "thread/inject_items" && entry.multa === true),
+      "the edited prompt reached the Codex session",
     );
     for (const line of results) log(line);
     log(

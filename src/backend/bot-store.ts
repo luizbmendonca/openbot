@@ -8,6 +8,7 @@ import {
   templatePrompt,
 } from "../shared/agent-setup";
 import {
+  AGENT_CHANGES_MAX,
   AGENT_INSTRUCTION_UPDATES_MAX,
   AGENT_INSTRUCTIONS_MAX_LENGTH,
   AGENT_SETUP_STAGES,
@@ -22,6 +23,7 @@ import {
   CONVERSATION_BREAKS_MAX,
   type ConfirmAgentSetupInput,
   type ConversationBreak,
+  type CreateThreadInput,
   DEFAULT_AVATAR_SHAPE,
   isAgentModel,
   isAvatarColor,
@@ -29,6 +31,8 @@ import {
   isThread,
   normalizeAvatarShape,
   type SaveAgentSetupStepInput,
+  type ThreadAgentChange,
+  type ThreadAgentRef,
   type UpdateBotInput,
 } from "../shared/ipc";
 import { AGENT_PROVIDER_IDS, providerOfModel } from "../shared/providers";
@@ -136,9 +140,11 @@ export class BotStore {
 
   /**
    * Opens a standalone thread: no guided setup, no role, never accepts research. It is titled
-   * "New thread" until its first message names it; its workspace is ~/OpenBot/Threads/<id>.
+   * "New thread" until its first message names it; its workspace is ~/OpenBot/Threads/<id>. With
+   * `agentId` it follows that agent from the start, which is no change and adds no note.
    */
-  async createThread(): Promise<BotSummary> {
+  async createThread(input: CreateThreadInput = {}): Promise<BotSummary> {
+    const agent = input.agentId === undefined ? null : this.#requireThreadAgent(input.agentId);
     const id = `thread-${randomUUID()}`;
     const record: StoredBot = {
       ...this.#createRecord(id, NEW_THREAD_TITLE, ""),
@@ -146,11 +152,48 @@ export class BotStore {
       updatedAt: new Date().toISOString(),
       kind: "thread",
       titlePending: true,
+      ...(agent ? { agentId: agent.id } : {}),
     };
     this.#state.bots.unshift(record);
     await mkdir(record.workspacePath, { recursive: true, mode: 0o700 });
     await this.#persist();
     return { ...record };
+  }
+
+  /**
+   * Chooses the agent a thread follows, or none. `change` is given when the thread already has a
+   * conversation: it records the change, whose note shows at `at`. The same choice changes nothing.
+   */
+  async setThreadAgent(
+    threadId: string,
+    agentId: string | null,
+    change?: { at: string },
+  ): Promise<BotSummary> {
+    const thread = this.#requireBot(threadId);
+    if (!isThread(thread)) throw new Error("Only a thread can follow an agent.");
+    const next = agentId === null ? null : this.#requireThreadAgent(agentId);
+    if ((thread.agentId ?? null) === agentId) return { ...thread };
+    const previous = this.#state.bots.find((bot) => bot.id === thread.agentId);
+    if (change) {
+      addAgentChange(thread, { at: change.at, from: agentRef(previous), to: agentRef(next) });
+    }
+    if (next) thread.agentId = next.id;
+    else delete thread.agentId;
+    thread.updatedAt = new Date().toISOString();
+    await this.#persist();
+    return { ...thread };
+  }
+
+  /**
+   * Records which instructions the current Codex session holds in its history, by digest; null
+   * when it may hold none (its history was compacted).
+   */
+  async setSessionInstructions(id: string, digest: string | null): Promise<void> {
+    const bot = this.#requireBot(id);
+    if ((bot.sessionInstructions ?? null) === digest) return;
+    if (digest === null) delete bot.sessionInstructions;
+    else bot.sessionInstructions = digest;
+    await this.#persist();
   }
 
   async updateBot(input: UpdateBotInput): Promise<BotSummary> {
@@ -176,11 +219,16 @@ export class BotStore {
         bot.description = description;
         bot.instructionsUpdatedAt = now;
         // Writing the prompt while creating the agent (guided setup, or before its first
-        // conversation) is not a later change, so it adds no "Instructions updated" line.
-        if (bot.setup === undefined && bot.threadId !== null) {
-          bot.instructionUpdates = [...(bot.instructionUpdates ?? []), now].slice(
-            -AGENT_INSTRUCTION_UPDATES_MAX,
-          );
+        // conversation) is not a later change, so it adds no "Instructions updated" line. Neither
+        // does a thread's own prompt while it follows an agent: that prompt is not in use.
+        if (bot.setup === undefined && bot.threadId !== null && bot.agentId === undefined) {
+          addInstructionUpdate(bot, now);
+        }
+        // The threads that follow this agent follow its new prompt too.
+        for (const thread of this.#state.bots) {
+          if (thread.agentId === bot.id && thread.threadId !== null) {
+            addInstructionUpdate(thread, now);
+          }
         }
       }
     }
@@ -201,6 +249,7 @@ export class BotStore {
         if (bot.threadId) threads[from] = bot.threadId;
         bot.threadId = threads[to] ?? null;
         bot.providerThreads = threads;
+        delete bot.sessionInstructions;
         // What each provider has seen moves only when a transcript reaches it: a provider left
         // before its first message after a switch still gets that transcript when it returns.
       }
@@ -337,11 +386,21 @@ export class BotStore {
     return { ...bot };
   }
 
-  async deleteBot(id: string): Promise<BotSummary> {
+  /**
+   * Removes an agent or a thread. In the same write, the threads that followed the agent stop
+   * following it, with a note, and keep everything else. Returns the ids of those threads.
+   */
+  async deleteBot(id: string): Promise<string[]> {
     const bot = this.#requireBot(id);
     this.#state.bots = this.#state.bots.filter((candidate) => candidate.id !== id);
+    const followers = this.#state.bots.filter((candidate) => candidate.agentId === id);
+    const at = new Date().toISOString();
+    for (const thread of followers) {
+      addAgentChange(thread, { at, from: agentRef(bot), to: null, deleted: true });
+      delete thread.agentId;
+    }
     await this.#persist();
-    return { ...bot };
+    return followers.map((thread) => thread.id);
   }
 
   async getOrCreate(id: string, name?: string, role?: string): Promise<BotSummary> {
@@ -378,6 +437,7 @@ export class BotStore {
     const bot = this.#requireBot(id);
     const provider = providerOfModel(bot.model);
     bot.threadId = null;
+    delete bot.sessionInstructions;
     if (bot.providerThreads) {
       const threads = { ...bot.providerThreads };
       delete threads[provider];
@@ -476,6 +536,11 @@ export class BotStore {
       if (new Set(bots.map((bot) => bot.id)).size !== bots.length) {
         throw new Error("Agent state contains duplicate bot ids; refusing to overwrite it.");
       }
+      // A thread whose agent is gone, or cannot be followed, is a standalone thread.
+      const agents = new Set(bots.filter(canBeFollowed).map((bot) => bot.id));
+      for (const bot of bots) {
+        if (bot.agentId !== undefined && !agents.has(bot.agentId)) delete bot.agentId;
+      }
       return { version: 1, examplesInitialized: parsed.examplesInitialized, bots };
     } catch (error) {
       if (isRecord(error) && error.code === "ENOENT") {
@@ -529,6 +594,39 @@ export class BotStore {
     if (!bot) throw new Error(`Unknown bot: ${id}`);
     return bot;
   }
+
+  /** The agent a thread may follow: an existing agent whose creation has ended. */
+  #requireThreadAgent(id: string): StoredBot {
+    const agent = this.#state.bots.find((candidate) => candidate.id === id);
+    if (!agent || isThread(agent)) throw new Error(`Unknown agent: ${id}`);
+    if (!canBeFollowed(agent)) throw new Error("Finish creating this agent first.");
+    return agent;
+  }
+}
+
+function canBeFollowed(bot: StoredBot): boolean {
+  return !isThread(bot) && bot.setup === undefined;
+}
+
+function agentRef(bot: StoredBot | null | undefined): ThreadAgentRef | null {
+  return bot ? { id: bot.id, name: bot.name } : null;
+}
+
+/** Each note is named by its time, so a change is always later than the thread's last one. */
+function addAgentChange(thread: StoredBot, change: ThreadAgentChange): void {
+  const changes = thread.agentChanges ?? [];
+  const last = changes.at(-1);
+  const at =
+    last && Date.parse(change.at) <= Date.parse(last.at)
+      ? new Date(Date.parse(last.at) + 1).toISOString()
+      : change.at;
+  thread.agentChanges = [...changes, { ...change, at }].slice(-AGENT_CHANGES_MAX);
+}
+
+function addInstructionUpdate(bot: StoredBot, at: string): void {
+  bot.instructionUpdates = [...(bot.instructionUpdates ?? []), at].slice(
+    -AGENT_INSTRUCTION_UPDATES_MAX,
+  );
 }
 
 function requiredText(value: string, label: string, maxLength: number): string {
@@ -639,7 +737,35 @@ function migrateStoredBot(bot: StoredBot): StoredBot {
   if (bot.setup !== undefined && !isSetupDraft(bot.setup)) delete migrated.setup;
   // Only a thread can wait for its title, and only with `true`.
   if (bot.titlePending !== true || !isThread(bot)) delete migrated.titlePending;
+  // Only a thread follows an agent; readState then drops an agent that does not exist.
+  const storedAgentId: unknown = bot.agentId;
+  if (typeof storedAgentId !== "string" || !isThread(bot)) delete migrated.agentId;
+  const storedChanges: unknown = bot.agentChanges;
+  const changes =
+    isThread(bot) && Array.isArray(storedChanges) ? storedChanges.filter(isThreadAgentChange) : [];
+  if (changes.length) migrated.agentChanges = changes.slice(-AGENT_CHANGES_MAX);
+  else delete migrated.agentChanges;
+  if (typeof bot.sessionInstructions !== "string") delete migrated.sessionInstructions;
   return migrated;
+}
+
+function isThreadAgentChange(value: unknown): value is ThreadAgentChange {
+  return (
+    isRecord(value) &&
+    typeof value.at === "string" &&
+    !Number.isNaN(Date.parse(value.at)) &&
+    isThreadAgentRef(value.from) &&
+    isThreadAgentRef(value.to) &&
+    (value.from !== null || value.to !== null) &&
+    (value.deleted === undefined || value.deleted === true)
+  );
+}
+
+function isThreadAgentRef(value: unknown): value is ThreadAgentRef | null {
+  return (
+    value === null ||
+    (isRecord(value) && typeof value.id === "string" && typeof value.name === "string")
+  );
 }
 
 function isConversationBreak(value: unknown): value is ConversationBreak {

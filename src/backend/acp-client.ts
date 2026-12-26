@@ -749,6 +749,13 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
         // A resumed session does not replay; only turns seen in this run are known.
         runtime.transcript = previous?.transcript ?? [];
       }
+      if (config && this.#nativeSystemPrompt()) {
+        // The session was opened with these instructions: its next prompt does not repeat them.
+        const ledger = this.#ledgers.get(threadId) ?? { cwd, instructions: null, turns: [] };
+        ledger.instructions = digest(this.#instructions(runtime, config));
+        this.#ledgers.set(threadId, ledger);
+        await this.#saveLedger(threadId);
+      }
       if (config) this.#warnUnreachable(runtime, config);
       this.#readModels(runtime, response);
       if (config?.model) await this.#applyModel(runtime, config.model);
@@ -931,11 +938,11 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     this.#ledgers.set(threadId, ledger);
     const config = runtime.config;
     const instructions = config?.developerInstructions ? this.#instructions(runtime, config) : "";
-    // Without a native system prompt, the instructions travel with the first prompt the session
-    // gets after they changed (or after Bastion first opened it), until a turn completes with them.
+    // The instructions travel with the first prompt the session gets after they changed (or after
+    // Bastion first opened it), until a turn completes with them. A native system prompt is only
+    // read when the session opens, so a change on an open session travels with the prompt too.
     const instructionsDigest = digest(instructions);
-    const sendInstructions =
-      !this.#nativeSystemPrompt() && instructions && ledger.instructions !== instructionsDigest;
+    const sendInstructions = instructions && ledger.instructions !== instructionsDigest;
     const text = sendInstructions ? wrapInstructions(instructions, userText) : userText;
     const links = readInputLinks(params);
     const prompt: ContentBlock[] = [{ type: "text", text }, ...links];

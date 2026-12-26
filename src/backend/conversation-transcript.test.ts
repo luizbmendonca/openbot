@@ -66,6 +66,22 @@ describe("buildTranscript", () => {
     }
   });
 
+  it("names who answered by time, or by the name kept with the turn", () => {
+    const text = (id: string, createdAt: string, authorName?: string) =>
+      entry({ id, createdAt, author: "assistant", ...(authorName ? { authorName } : {}) });
+    const transcript = buildTranscript(
+      [
+        text("one", "2026-12-14T15:00:00.000Z"),
+        text("two", "2026-12-14T17:00:00.000Z"),
+        text("three", "2026-12-14T17:01:00.000Z", "Lia"),
+      ],
+      { ...options, agentName: (at) => (at < "2026-12-14T16:00:00.000Z" ? "Lia" : "Rui") },
+    );
+    expect(transcript.text).toContain("Lia (Codex): Text of one");
+    expect(transcript.text).toContain("Rui (Codex): Text of two");
+    expect(transcript.text).toContain("Lia (Codex): Text of three");
+  });
+
   it("makes no transcript when only the provider's own messages are new", () => {
     expect(buildTranscript([entry({ id: "own", provider: "claude" })], options)).toEqual({
       text: null,

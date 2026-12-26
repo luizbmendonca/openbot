@@ -190,7 +190,10 @@ const researchTurns = new Map();
 const parentCalls = new Map();
 /** turnId -> stored turn, for thread/read */
 const turns = new Map();
-/** threadId -> the developer instructions of its last thread/start or thread/resume */
+/**
+ * threadId -> the developer instructions the model follows. As in Codex, a resume does not change
+ * the ones of a session this process knows; thread/inject_items does.
+ */
 const instructions = new Map();
 
 function write(message) {
@@ -713,13 +716,21 @@ function handle(message) {
     }
     case "thread/resume":
     case "thread/unarchive":
-      if (typeof params.developerInstructions === "string") {
+      if (typeof params.developerInstructions === "string" && !instructions.has(params.threadId)) {
         instructions.set(params.threadId, params.developerInstructions);
       }
       return write({
         id,
         result: { thread: { id: params.threadId, turns: [] } },
       });
+    case "thread/inject_items": {
+      const text = (params.items || [])
+        .filter((item) => item.role === "developer")
+        .flatMap((item) => (item.content || []).map((part) => part.text || ""))
+        .join("\n");
+      if (text) instructions.set(params.threadId, text);
+      return write({ id, result: {} });
+    }
     case "thread/read":
       return write({
         id,
