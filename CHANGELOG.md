@@ -32,6 +32,9 @@ All notable changes to Bastion will be documented here. The project follows
   cut off by a provider that stopped ends as interrupted instead of holding the next ones.
 - Stopping a Claude reply no longer leaves "[Request interrupted by user]" or "No response
   requested." in the conversation as if someone had said it. Those already there are removed.
+- Compacting a Claude conversation, with `/compact` or on its own, no longer shows Claude Code's
+  summary and "Compacted" output as messages, nor repeats earlier replies. Those already there are
+  removed.
 
 ## [0.4.0] - 2026-12-19
 

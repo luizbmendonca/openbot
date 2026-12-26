@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ConversationMessage } from "../shared/ipc";
+import type { ConversationLogEntry } from "./conversation-log-store";
 import {
   CONVERSATION_BREAK_ID_PREFIX,
   conversationBreakTime,
   snapshotFromThread,
   sortConversationMessages,
+  withoutCompactionRecords,
 } from "./conversation-snapshots";
 import type { DeliveryContext } from "./mailbox-store";
 
@@ -75,6 +77,41 @@ describe("snapshotFromThread", () => {
     expect(read({ sent: 1_000, started: 5_400 })).toEqual(["delivery", "reply", "change"]);
     expect(read({ sent: 6_000, started: 6_100 })).toEqual(["change", "delivery", "reply"]);
     expect(read({ sent: 1_000 })).toEqual(["delivery", "reply", "change"]);
+  });
+});
+
+describe("withoutCompactionRecords", () => {
+  it("changes no turn of a message Bastion delivered, whatever its text", () => {
+    const turn = (text: string) => ({
+      id: "turn",
+      items: [
+        { type: "userMessage", id: "sent", clientId: "sent", content: [{ type: "text", text }] },
+        { type: "agentMessage", id: "reply", text: "Done." },
+      ],
+    });
+    const thread = {
+      id: "native",
+      turns: [
+        turn(
+          "This session is being continued from a previous conversation that ran out of context.",
+        ),
+        turn("<local-command-stdout>Compacted </local-command-stdout>"),
+      ],
+    };
+    const logged: ConversationLogEntry = {
+      id: "earlier:assistant",
+      turnId: "earlier",
+      author: "assistant",
+      text: "Done.",
+      createdAt: AT,
+      loggedAt: AT,
+      provider: "claude",
+    };
+    const delivered = () => ({}) as DeliveryContext;
+    expect(withoutCompactionRecords(thread, delivered, [logged])).toEqual(thread);
+    expect(
+      withoutCompactionRecords(thread, () => null, [logged]).turns?.map((item) => item.items),
+    ).toEqual([[], [thread.turns[1]?.items[1]]]);
   });
 });
 
