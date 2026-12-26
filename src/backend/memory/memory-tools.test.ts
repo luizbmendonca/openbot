@@ -698,9 +698,16 @@ describe("purity", () => {
     expect(snapshots.files).toContain("src/backend/memory/clock.ts");
     expect(snapshots.files).not.toContain("src/backend/memory/registro.ts");
     expect(snapshots.files).not.toContain("src/backend/memory/index.ts");
-    // The snapshots wait out a millisecond with node:timers; what they must never reach is storage.
+    // The snapshots wait out a millisecond with node:timers. The other three come with the
+    // conversation log's store, which the reading of a compacted Claude session uses. What the
+    // snapshots must never reach is the memory's storage.
     expect(snapshots.packages).not.toContain("node:sqlite");
-    expect(snapshots.packages).toEqual(["node:timers/promises"]);
+    expect(snapshots.packages).toEqual([
+      "node:crypto",
+      "node:fs/promises",
+      "node:path",
+      "node:timers/promises",
+    ]);
   });
 });
 
