@@ -578,6 +578,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     string,
     { client: AgentClient; opened: string; turn: string | null }
   >();
+  /**
+   * Per Claude session: the digest of the instructions its latest message carried. The session
+   * holds them once that turn completes; after one that failed or stopped they are sent again.
+   */
+  readonly #sentClaudeInstructions = new Map<string, string>();
   /** Instructions being put back into a session compacted during a turn. */
   readonly #instructionRestores = new Map<string, Promise<void>>();
   /**
@@ -1505,6 +1510,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#threadToBot.delete(threadId);
       this.#loadedThreads.delete(threadId);
       this.#codexSessions.delete(threadId);
+      this.#sentClaudeInstructions.delete(threadId);
       this.#restoredThreads.delete(threadId);
       await this.#forgetProviderThread(threadId);
     }
@@ -3503,7 +3509,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const transcript = this.#transcriptFor(transcriptBot, waitingIds);
       if (transcript.text) text = `${transcript.text}${text}`;
       const changedInstructions = this.#changedClaudeInstructions(bot.id, client, threadId);
-      if (changedInstructions) text = `${changedInstructions.text}${text}`;
+      if (changedInstructions) {
+        text = `${changedInstructions.text}${text}`;
+        this.#sentClaudeInstructions.set(threadId, changedInstructions.digest);
+      } else this.#sentClaudeInstructions.delete(threadId);
       const input: Array<Record<string, unknown>> = [{ type: "text", text }];
       for (const attachment of managedAttachments) {
         input.push(
@@ -3547,9 +3556,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       );
       await this.#mailbox.markRunning(delivery.id, response.turn.id);
       await this.#store.markSessionUsed(threadId);
-      if (changedInstructions && this.#store.find(bot.id)?.threadId === threadId) {
-        await this.#store.setSessionInstructions(bot.id, changedInstructions.digest);
-      }
       await this.#store.clearFreshSession(bot.id, providerForBot(bot));
       // The switch note says how many messages the transcript really left out, now that it went.
       const omittedChanged =
@@ -4266,6 +4272,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           });
         }
         this.#rememberFinishedTurn(turnId);
+        const sentInstructions = this.#sentClaudeInstructions.get(threadId);
+        this.#sentClaudeInstructions.delete(threadId);
+        if (
+          sentInstructions &&
+          status === "completed" &&
+          this.#store.find(botId)?.threadId === threadId
+        ) {
+          void this.#store
+            .setSessionInstructions(botId, sentInstructions)
+            .catch((error) => this.#emitError("agent_state_save_failed", error, botId));
+        }
         if (this.#contextBudgets.get(threadId)?.compactionTurnId === turnId) {
           this.#turnErrors.delete(turnId);
           this.#finishContextCompaction(botId, threadId, status);

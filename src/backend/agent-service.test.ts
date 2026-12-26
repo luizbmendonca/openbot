@@ -1925,7 +1925,12 @@ describe.sequential("AgentService a thread's agent", () => {
     const thread = await agents.createThread({ agentId: "lia" });
     await agents.updateBot({ botId: thread.id, model: "claude-opus-5" });
 
-    const answer = async (text: string, reply: string, during?: () => Promise<unknown>) => {
+    const answer = async (
+      text: string,
+      reply: string,
+      during?: () => Promise<unknown>,
+      status = "completed",
+    ) => {
       const count = claude.turns.length;
       await agents.sendMessage({ botId: thread.id, text });
       await waitFor(() => claude.turns.length === count + 1);
@@ -1937,14 +1942,16 @@ describe.sequential("AgentService a thread's agent", () => {
       await during?.();
       const item = { id: `${turnId}-reply`, type: "agentMessage", text: reply };
       notify("item/completed", { turnId, item });
-      notify("turn/completed", { turn: { id: turnId, status: "completed" } });
-      await waitFor(() => agents.listQueue(thread.id).deliveries.at(-1)?.status === "completed");
+      notify("turn/completed", { turn: { id: turnId, status } });
+      await waitFor(() => agents.listQueue(thread.id).deliveries.at(-1)?.status === status);
     };
     await answer("One", "Reply one");
     // The choice changes while Lia still answers: that reply stays hers.
     await answer("Two", "Reply two", () =>
       agents.setThreadAgent({ botId: thread.id, agentId: "rui" }),
     );
+    // A turn that failed may never have reached Claude: the next one carries the change again.
+    await answer("Lost", "", undefined, "failed");
     await answer("Three", "Reply three");
     const resumes = claude.requests.filter((request) => request.method === "thread/resume");
     expect(resumes).toHaveLength(1);
@@ -1957,11 +1964,27 @@ describe.sequential("AgentService a thread's agent", () => {
       .map((request) => (request.params as { input: Array<{ text: string }> }).input[0]?.text);
     expect(prompts[0]).toBe("One");
     expect(prompts[1]).toBe("Two");
-    expect(prompts[2]).toMatch(/^<bastion_instructions>\nThese instructions replace all earlier/);
-    expect(prompts[2]).toContain("You are Rui,");
-    expect(prompts[2]).toMatch(/<\/bastion_instructions>\n\nThree$/);
-    expect(prompts[3]).toBe("Four");
+    expect(prompts[2]).toMatch(/^<bastion_instructions>.*You are Rui,.*\n\nLost$/s);
+    expect(prompts[3]).toMatch(/^<bastion_instructions>\nThese instructions replace all earlier/);
+    expect(prompts[3]).toContain("You are Rui,");
+    expect(prompts[3]).toMatch(/<\/bastion_instructions>\n\nThree$/);
+    expect(prompts[4]).toBe("Four");
     // The conversation shows only what the person wrote.
+    const third = agents.listQueue(thread.id).deliveries.find((item) => item.text === "Three");
+    claude.readTurns = [
+      {
+        id: third?.id,
+        status: "completed",
+        items: [
+          {
+            id: third?.id,
+            type: "userMessage",
+            clientId: third?.id,
+            content: [{ type: "text", text: prompts[3] }],
+          },
+        ],
+      },
+    ];
     const shown = (await agents.readConversation(thread.id)).messages.map((item) => item.text);
     expect(shown).toContain("Three");
     expect(shown.join()).not.toContain("bastion_instructions");
