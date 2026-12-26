@@ -17,7 +17,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { APP_NAME } from "../shared/branding";
 import type { AgentProvider } from "./agent-client";
-import { isClaudeSessionMarker } from "./claude-session-markers";
+import { isClaudeSessionMarker, TEXT_SEPARATOR } from "./claude-session-markers";
 import type { ClaudeCliInfo } from "./cli";
 import {
   type AppServerNotification,
@@ -128,9 +128,6 @@ interface ActiveTurn {
   /** Set when a new text block started after earlier text; its first delta gets a separator. */
   pendingSeparator?: boolean;
 }
-
-/** Between text blocks and assistant messages of one turn, so they never run together. */
-const TEXT_SEPARATOR = "\n\n";
 
 interface ThreadRuntime {
   id: string;

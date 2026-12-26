@@ -119,6 +119,7 @@ import {
   normalizeCompletionStatus,
   snapshotFromThread,
   sortConversationMessages,
+  withoutCompactionRecords,
 } from "./conversation-snapshots";
 import {
   buildTranscript,
@@ -1794,11 +1795,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #readSnapshot(botId: string, thread: ThreadResponse["thread"]): ConversationSnapshot {
+    const bot = this.#store.find(botId);
+    const findDelivery = (deliveryId: string) => this.#mailbox.getDelivery(deliveryId);
     return snapshotFromThread(
       botId,
-      thread,
-      (deliveryId) => this.#mailbox.getDelivery(deliveryId),
-      this.#store.find(botId)?.agentChanges?.map((change) => change.at),
+      bot && providerForBot(bot) === "claude"
+        ? withoutCompactionRecords(thread, findDelivery, this.#conversationLog.entries(botId))
+        : thread,
+      findDelivery,
+      bot?.agentChanges?.map((change) => change.at),
     );
   }
 
