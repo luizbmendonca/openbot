@@ -4182,6 +4182,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       memoryTools: this.#memorySearch,
       notebookTools: this.#notebook,
     });
+    // Moved or deleted while that was being saved: what follows would be recorded on the session it
+    // has now.
+    this.#requireNotOvertaken({ ...bot, threadId }, client);
     const instructions = params.developerInstructions;
     if (client.provider === "codex") {
       this.#codexSessions.set(threadId, { client, opened: instructions, turn: instructions });

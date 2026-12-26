@@ -114,7 +114,12 @@ async function claudeOverAdapter(): Promise<
                   return;
                 }
                 for await (const sent of prompt as AsyncIterable<SDKUserMessage>) {
-                  const text = String(sent.message.content);
+                  const { content } = sent.message;
+                  // Changed instructions come as a text block of their own, before the message.
+                  const text =
+                    typeof content === "string"
+                      ? content
+                      : content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
                   const step = scripts.findLast((script) => text.includes(script.when));
                   for (const [words, released] of hold) if (text.includes(words)) await released;
                   for (const call of step?.calls ?? []) {
@@ -175,6 +180,7 @@ describe.sequential("AgentService and a compaction by the provider", () => {
       await bastion.agents.stop();
 
       const record = await bench.record("chief");
+      expect(record.map((event) => event.text)).toContain("Three.");
       const found = compactions(record);
       expect(found).toHaveLength(1);
       const [marker] = found;

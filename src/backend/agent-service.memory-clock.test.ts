@@ -322,6 +322,10 @@ describe.sequential("AgentService clock line and standing paragraph", () => {
     await bastion.agent("chief");
     await bastion.turn("chief", "Good morning");
     await bastion.agents.updateBot({ botId: "chief", description: "Looks after the numbers." });
+    // The screen puts both in order by the millisecond, and no person edits and sends within one:
+    // when the message is dated in the edit's own, the line of the edit can stand after it.
+    const edited = Date.parse(bastion.store.find("chief")?.instructionsUpdatedAt ?? "");
+    await waitFor(() => Date.now() > edited);
     await bastion.turn("chief", "/compact");
     await bastion.turn("chief", "Good afternoon");
     await bastion.turn("chief", "Good evening");

@@ -5,10 +5,11 @@ import { isGoneOnResume, isMissingSession, isSessionGoneOnRead } from "./agent-s
 import { AppServerError, CodexAppServerClient } from "./app-server-client";
 import { BotStore } from "./bot-store";
 import { MailboxStore } from "./mailbox-store";
+import { instructionsBlock } from "./memory/turn-head";
 import { waitFor } from "./testing/agent-service-fakes";
 import { FakeCopilotSdk } from "./testing/copilot-sdk-fake";
 import { type Bastion, MemoryBench } from "./testing/memory-bench";
-import type { MemoryProvider } from "./testing/memory-providers";
+import { type MemoryProvider, turnItems } from "./testing/memory-providers";
 import { screenAtRest } from "./testing/screen";
 
 /**
@@ -718,6 +719,62 @@ describe.sequential("a session that its provider refuses to resume", () => {
     await bastion.turn("chief", NEXT);
     expect(threadOf(bastion)).not.toBe(lost);
     expectTranscript((await provider.turnTexts()).at(-1), NEXT);
+  });
+});
+
+describe.sequential("a session whose agent moved before it was saved", () => {
+  it("records no instructions on the session an agent went back to while its new one was being saved", async () => {
+    const codex = await bench.provider("codex");
+    const claude = await bench.provider("claude");
+    const bastion = await bench.start(claude, codex.options);
+    await bastion.agent("chief");
+    await bastion.turn("chief", FIRST, { answer: ANSWER });
+    const onClaude = threadOf(bastion);
+    await bastion.agents.updateBot({ botId: "chief", model: codex.model });
+    await bastion.agents.updateBot({ botId: "chief", description: "Looks after the codes." });
+
+    let reached = false;
+    let open = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const save = BotStore.prototype.setThreadId;
+    vi.spyOn(BotStore.prototype, "setThreadId").mockImplementationOnce(async function (
+      this: BotStore,
+      ...args
+    ) {
+      await save.apply(this, args);
+      reached = true;
+      await gate;
+    });
+    const clients = new Set<CodexAppServerClient>();
+    const ask = CodexAppServerClient.prototype.request;
+    vi.spyOn(CodexAppServerClient.prototype, "request").mockImplementation(function (
+      this: CodexAppServerClient,
+      ...args
+    ) {
+      clients.add(this);
+      return ask.apply(this, args) as never;
+    });
+    const sent = await bastion.agents.sendMessage({ botId: "chief", text: "On Codex" });
+    await waitFor(() => reached);
+    // Codex dies meanwhile, which ends the message: the agent can move.
+    for (const client of clients) client.emit("exit", new Error("Codex died."));
+    await bastion.agents.updateBot({ botId: "chief", model: claude.model });
+    expect(threadOf(bastion)).toBe(onClaude);
+    expect(statusOf(bastion, sent.deliveries[0]?.id)).toBe("interrupted");
+    open();
+    // Only promises stand between the end of that save and what followed it: by the next round of
+    // the event loop it has happened, or never will.
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // That session still has the instructions from before the edit, so it gets the new ones.
+    await bastion.turn("chief", NEXT);
+    const items = (await turnItems(claude)).at(-1);
+    expect(items?.[0]).toBe(
+      instructionsBlock((await claude.sessions()).at(-1)?.instructions ?? ""),
+    );
+    expect(items?.[0]).toContain("Looks after the codes.");
   });
 });
 
