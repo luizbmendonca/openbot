@@ -31,16 +31,8 @@ function note(at: string): ConversationMessage {
 
 describe("snapshotFromThread", () => {
   const at = (ms: number) => new Date(Date.parse(AT) + ms).toISOString();
-  /** As Codex 0.177.4 returns a turn: seconds on the turn, milliseconds on its items. */
-  const read = (options: {
-    sent: number;
-    started: number;
-    itemTimes?: boolean;
-    heard?: number;
-  }) => {
-    const startedAtMs = Date.parse(AT) + options.started;
-    const timed = options.heard === undefined;
-    const times = !timed || options.itemTimes === false ? {} : { startedAtMs };
+  /** A turn as a runtime that tells no times returns it. */
+  const read = (options: { sent: number; started?: number }) => {
     const snapshot = snapshotFromThread(
       "thread",
       {
@@ -49,16 +41,14 @@ describe("snapshotFromThread", () => {
           {
             id: "turn",
             status: "completed",
-            ...(timed ? { startedAt: Math.floor(startedAtMs / 1_000) } : {}),
             items: [
               {
                 type: "userMessage",
                 id: "item",
                 clientId: "delivery",
                 content: [{ type: "text", text: "Hi" }],
-                ...times,
               },
-              { type: "agentMessage", id: "reply", text: "Hello", ...times },
+              { type: "agentMessage", id: "reply", text: "Hello" },
             ],
           },
         ],
@@ -66,9 +56,9 @@ describe("snapshotFromThread", () => {
       () =>
         ({
           delivery: { id: "delivery", createdAt: at(options.sent), sender: { kind: "user" } },
+          startedAt: options.started === undefined ? undefined : at(options.started),
         }) as unknown as DeliveryContext,
       [at(5_500)],
-      () => (options.heard === undefined ? undefined : at(options.heard)),
     );
     snapshot.messages.push(
       message("change", at(5_500), { author: "system", itemType: "agentChanged" }),
@@ -77,24 +67,14 @@ describe("snapshotFromThread", () => {
     return snapshot.messages.map((item) => item.id);
   };
 
-  it("places the answer by when it was heard when the runtime tells no times", () => {
-    const heard = (ms: number) => read({ sent: 1_000, started: 0, heard: ms });
-    expect(heard(5_501)).toEqual(["delivery", "change", "reply"]);
-    expect(heard(5_400)).toEqual(["delivery", "reply", "change"]);
-  });
-
   it("keeps the answer to a message that waited through an agent change after its note", () => {
-    expect(read({ sent: 1_000, started: 5_900 })).toEqual(["delivery", "change", "reply"]);
-    expect(read({ sent: 1_000, started: 7_200, itemTimes: false })).toEqual([
-      "delivery",
-      "change",
-      "reply",
-    ]);
+    expect(read({ sent: 1_000, started: 5_501 })).toEqual(["delivery", "change", "reply"]);
   });
 
   it("keeps the answer of a turn that began before the change with its message", () => {
-    expect(read({ sent: 1_000, started: 1_200 })).toEqual(["delivery", "reply", "change"]);
+    expect(read({ sent: 1_000, started: 5_400 })).toEqual(["delivery", "reply", "change"]);
     expect(read({ sent: 6_000, started: 6_100 })).toEqual(["change", "delivery", "reply"]);
+    expect(read({ sent: 1_000 })).toEqual(["delivery", "reply", "change"]);
   });
 });
 

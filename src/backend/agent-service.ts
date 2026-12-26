@@ -1788,20 +1788,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #readSnapshot(botId: string, thread: ThreadResponse["thread"]): ConversationSnapshot {
-    const changes = this.#store.find(botId)?.agentChanges?.map((change) => change.at) ?? [];
-    const answers = new Map<string, string>();
-    if (changes.length) {
-      for (const entry of this.#conversationLog.entries(botId)) {
-        if (entry.author !== "assistant" || !entry.turnId || answers.has(entry.turnId)) continue;
-        answers.set(entry.turnId, entry.createdAt);
-      }
-    }
     return snapshotFromThread(
       botId,
       thread,
       (deliveryId) => this.#mailbox.getDelivery(deliveryId),
-      changes,
-      (turnId) => answers.get(turnId),
+      this.#store.find(botId)?.agentChanges?.map((change) => change.at),
     );
   }
 
@@ -3410,6 +3401,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const bot = this.#store.find(recipient.id) ?? recipient;
       const client = this.#requireReadyClient(providerForBot(bot));
       if (isThread(bot)) {
+        this.#mailbox.noteTurnStart(delivery.id);
         this.#turnAgents.set(bot.id, {
           turnId: null,
           agentName: this.#agentOf(bot)?.name ?? null,
