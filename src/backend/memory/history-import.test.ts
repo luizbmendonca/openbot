@@ -802,6 +802,13 @@ describe("lines Claude writes in its session", () => {
         expect(imported(log)).toEqual(["Kept one.", "Look.\n\nKept two.", "New.", "Kept one."]);
       });
 
+      it("keeps an answer whose words were said again only later", () => {
+        const later = entry({ ...claude, id: "t9:assistant", turnId: "t9", text: "New." });
+        const log = [...old, ...inTurn("New.", "More."), later];
+        const said = ["Kept one.", "Look.\n\nKept two.", "New.", "More.", "New."];
+        expect(imported(log)).toEqual(said);
+      });
+
       it("tells the start of each such turn by itself", () => {
         const next = entry({ ...claude, id: "r9", turnId: "m2", text: "Kept one." });
         const log = [...old, ...inTurn("New."), next];
@@ -865,6 +872,22 @@ describe("lines Claude writes in its session", () => {
       expect(sweep([], [])).toEqual([live.text]);
       // What the session itself gives is compared with the record alone.
       expect(sweep([again.id], [])).toEqual([live.text, again.text]);
+    });
+
+    it("judges each turn by its own rule when only one of them lost its line", () => {
+      const line = { ...claude, id: "n1", turnId: "n1", author: "user" as const };
+      const log = [
+        live,
+        entry({ ...line, text: "<task-notification>x" }),
+        // The line tells a repeat anywhere in its turn; without it, only the start of the turn does.
+        entry({ ...claude, id: "r3", turnId: "n1", text: "After the line." }),
+        entry({ ...claude, id: "r4", turnId: "n1", text: "Part two." }),
+        again,
+        entry({ ...claude, id: "r5", turnId: "m1", text: "After the stop." }),
+        entry({ ...claude, id: "r6", turnId: "m1", text: "Part one." }),
+      ];
+      const said = [live.text, "After the line.", "After the stop.", "Part one."];
+      expect(imported(log)).toEqual(said);
     });
 
     it("keeps every copy when only such turns hold the answer", () => {

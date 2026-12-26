@@ -868,9 +868,9 @@ function repeatedByTheLog(
  * The same for a turn whose line is gone. Nothing in the log or in the mailbox opens it, and its
  * answers have the ids the session gave them: one heard live is `<turn>:assistant` and answers
  * something that was sent. With no line to go by, a text counts as repeated only when it is one of
- * the whole messages of an answer that is itself kept, and only at the start of the turn: the
- * copies come first, so from the first answer that no other holds on, all of them are new, also
- * one that says old words again (as in `withoutCompactionRecords`).
+ * the whole messages of a kept answer logged before it, and only at the start of the turn: the
+ * copies come first, so from the first answer that no such answer holds on, all of them are new,
+ * also one that says old words again (as in `withoutCompactionRecords`).
  */
 function repeatedWithoutLine(
   log: readonly ConversationLogEntry[],
@@ -906,11 +906,22 @@ function repeatedWithoutLine(
   const kept = answers.filter(
     (entry) => !unopened.has(entry) && !(entry.turnId && openedByLine.has(entry.turnId)),
   );
+  // A copy is logged after what it repeats: one said again later leaves the earlier one as it is.
+  const place = new Map(log.map((entry, index) => [entry, index]));
+  const isLoggedBefore = (other: ConversationLogEntry, entry: ConversationLogEntry) =>
+    (place.get(other) ?? 0) < (place.get(entry) ?? 0);
   const repeats = new Set<ConversationLogEntry>();
   const turnsWentOn = new Set<string | undefined>();
   for (const entry of unopened) {
     if (turnsWentOn.has(entry.turnId)) continue;
-    if (kept.some((other) => other.turnId !== entry.turnId && replyHolds(other.text, entry.text))) {
+    if (
+      kept.some(
+        (other) =>
+          other.turnId !== entry.turnId &&
+          isLoggedBefore(other, entry) &&
+          replyHolds(other.text, entry.text),
+      )
+    ) {
       repeats.add(entry);
     } else {
       turnsWentOn.add(entry.turnId);
