@@ -1,16 +1,17 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "in_development"
-updated_at: "2026-12-26T11:10:00Z"
+status: "ready_for_deploy"
+updated_at: "2026-12-26T12:45:00Z"
 ---
 
 # Product Progression — Chat em grupo de agentes
 
 > **Próximo alvo:** [Conversar em grupo com agentes e conversas](progression/grupo-com-agentes.md)
 >
-> O owner aprovou a definição e liberou o desenvolvimento da fase 01 em 19/12/2026. A fase 01 está
-> em desenvolvimento na PR 77, com o teste com provedores reais no Mac pendente. As outras fases
+> O owner aprovou a definição e liberou o desenvolvimento da fase 01 em 19/12/2026. A fase 01 foi
+> entregue na PR 77 (testes, validação independente e roteiro com Codex e Claude reais no Mac,
+> 26/12/2026). As outras fases
 > seguem `planned`; nenhuma começa sem o owner pedir. As outras evoluções têm lifecycle e
 > alvo próprios; Threads soltas só entra pela dependência declarada na fase 02.
 
@@ -25,7 +26,7 @@ está em [studies/](studies/ESTUDO.md).
 
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
-| 01 | [Conversar em grupo com agentes e conversas](progression/grupo-com-agentes.md) | A pessoa cria um grupo na lista de Threads ou a partir de um agente ou conversa, convida agentes e conversas de agentes com prévia do que cada um traz e vê, toca em Iniciar e acompanha uma rodada curta com réplicas citadas. As vozes podem pesquisar e ler conexões; ações pedem confirmação. Intervém, menciona, pausa e retoma. O grupo sobrevive ao reinício e nenhuma origem muda. | in_development |
+| 01 | [Conversar em grupo com agentes e conversas](progression/grupo-com-agentes.md) | A pessoa cria um grupo na lista de Threads ou a partir de um agente ou conversa, convida agentes e conversas de agentes com prévia do que cada um traz e vê, toca em Iniciar e acompanha uma rodada curta com réplicas citadas. As vozes podem pesquisar e ler conexões; ações pedem confirmação. Intervém, menciona, pausa e retoma. O grupo sobrevive ao reinício e nenhuma origem muda. | delivered |
 | 02 | [Trazer subthreads e novidades](progression/subthreads-e-novidades.md) | Pesquisas, tentativas de etapa e threads soltas entram no grupo como vozes próprias, inclusive duas do mesmo agente. Uma origem que conclui algo novo mostra "Há um resultado novo · Revisar", e a pessoa traz a nova versão sem duplicar. | planned |
 | 03 | [Concluir com fonte e decidir](progression/concluir-com-fonte.md) | Resumir mostra proposta, objeções, fonte vigente de cada ponto, fontes superadas e quem não respondeu. A pessoa registra a decisão; se uma premissa mudar, a decisão pede revisão. Remover voz e retirar fonte funcionam. | planned |
 | 04 | [Ouvir todos primeiro](progression/ouvir-todos-primeiro.md) | Numa pergunta, cada participante prepara a resposta sem ver as outras; o grupo revela todas juntas e abre réplicas só sobre as diferenças. | planned |
