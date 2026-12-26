@@ -13,6 +13,7 @@ import type {
   ConnectionSetupSnapshot,
   ConversationSnapshot,
 } from "../shared/ipc";
+import { providerOfModel } from "../shared/providers";
 import {
   type AgentProviderRuntime,
   AgentService,
@@ -95,6 +96,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_RESEARCH_LATE_SUBMIT;
   delete process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING;
   delete process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS;
+  delete process.env.OPENBOT_FAKE_MODEL_LIST;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -943,6 +945,160 @@ describe.sequential("AgentService", () => {
       ]),
     });
     expect((await store.getOrCreate("chief")).threadId).toBe(threadId);
+  });
+
+  it("offers the models Codex lists, in its order, and moves agents off retired ones", async () => {
+    const efforts = (...names: string[]) => names.map((reasoningEffort) => ({ reasoningEffort }));
+    const past = Math.floor(Date.now() / 1000) - 86_400;
+    const future = Math.floor(Date.now() / 1000) + 86_400;
+    process.env.OPENBOT_FAKE_MODEL_LIST = JSON.stringify([
+      {
+        id: "gpt-6.3-astra",
+        model: "gpt-6.3-astra",
+        displayName: "GPT-6.3-Astra",
+        description: "Our most capable and intuitive model.",
+        hidden: false,
+        isDefault: true,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: efforts(
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra",
+          "persistent",
+        ),
+      },
+      {
+        id: "gpt-6.2-sol",
+        model: "gpt-6.2-sol",
+        displayName: "GPT-6.2-Sol",
+        description: "Fast, go-to model.",
+        hidden: false,
+        defaultReasoningEffort: "low",
+        supportedReasoningEfforts: efforts("low", "medium", "high"),
+      },
+      {
+        id: "gpt-6.1-terra",
+        model: "gpt-6.1-terra",
+        displayName: "GPT-6.1 Terra",
+        hidden: false,
+        defaultReasoningEffort: "low",
+        supportedReasoningEfforts: efforts("low", "medium"),
+      },
+      {
+        id: "gpt-reserve",
+        model: "gpt-reserve",
+        displayName: "GPT-Reserve",
+        hidden: true,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: efforts("medium"),
+      },
+      {
+        id: "gpt-5.6-sol",
+        model: "gpt-5.6-sol",
+        displayName: "GPT-5.6-Sol",
+        hidden: true,
+        upgrade: "gpt-6.2-sol",
+        upgradeInfo: { migrationMarkdown: "GPT-5.6 Sol retires.", retirementAt: past },
+        defaultReasoningEffort: "low",
+        supportedReasoningEfforts: efforts("low", "medium", "high", "xhigh"),
+      },
+      {
+        id: "gpt-5.6-terra",
+        model: "gpt-5.6-terra",
+        displayName: "GPT-5.6-Terra",
+        hidden: true,
+        upgrade: "gpt-6.1-terra",
+        retirementAt: future,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: efforts("medium"),
+      },
+      {
+        id: "gpt-5.6-luna",
+        model: "gpt-5.6-luna",
+        displayName: "GPT-5.6-Luna",
+        description: "Legacy fast model for simpler tasks.",
+        hidden: false,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: efforts("low", "medium", "high", "xhigh", "max"),
+      },
+      {
+        id: "codex-auto-review",
+        model: "codex-auto-review",
+        displayName: "Codex Auto Review",
+        hidden: true,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: efforts("medium"),
+      },
+    ]);
+    const { store, mailbox } = stores();
+    await store.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "gpt-5.6-sol", reasoningEffort: "xhigh" });
+    await store.updateBot({ botId: "chief", fallbackModel: "gpt-6.2-sol" });
+    const sales = await store.createBot();
+    await store.updateBot({
+      botId: sales.id,
+      model: "gpt-5.6-terra",
+      fallbackModel: "gpt-5.6-sol",
+    });
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+
+    expect(
+      service
+        .listModels()
+        .filter((model) => providerOfModel(model.id) === "codex")
+        .map(({ id, name }) => [id, name]),
+    ).toEqual([
+      ["gpt-6.3-astra", "GPT-6.3-Astra"],
+      ["gpt-6.2-sol", "GPT-6.2-Sol"],
+      ["gpt-6.1-terra", "GPT-6.1 Terra"],
+      ["gpt-5.6-luna", "GPT-5.6-Luna"],
+    ]);
+    expect(service.listModels().find((model) => model.id === "gpt-6.3-astra")).toMatchObject({
+      description: "Our most capable and intuitive model.",
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+    });
+    expect(service.listModels().map((model) => model.id)).toContain("claude-opus-5");
+    // Retired yesterday: moves to the replacement, with an effort it supports, and drops a
+    // fallback that is now the same model.
+    expect(store.list().find((bot) => bot.id === "chief")).toMatchObject({
+      model: "gpt-6.2-sol",
+      reasoningEffort: "low",
+      fallbackModel: null,
+    });
+    // Retires tomorrow: stays; its retired fallback moves.
+    expect(store.list().find((bot) => bot.id === sales.id)).toMatchObject({
+      model: "gpt-5.6-terra",
+      fallbackModel: "gpt-6.2-sol",
+    });
+    const requests = await protocolMessages();
+    expect(requests).toContainEqual(
+      expect.objectContaining({
+        method: "model/list",
+        params: expect.objectContaining({ includeHidden: true }),
+      }),
+    );
+    // New agents keep Bastion's default while Codex still lists it.
+    const created = await service.createBot();
+    expect(created.model).toBe("gpt-5.6-luna");
+  });
+
+  it("offers the fallback Codex models when Codex cannot list them", async () => {
+    process.env.OPENBOT_FAKE_MODEL_LIST = "error";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+
+    expect(
+      service
+        .listModels()
+        .filter((model) => providerOfModel(model.id) === "codex")
+        .map((model) => model.id),
+    ).toEqual(["gpt-5.6-luna"]);
   });
 
   it("unarchives a stored Codex thread and resumes the queued delivery", async () => {
@@ -6212,7 +6368,9 @@ process.stdin.on("data", (chunk) => {
       if (message.method === "initialize") write({ id: message.id, result: {} });
       if (message.method === "account/read") write({ id: message.id, result: { account: { type: "chatgpt", email: "codex@example.com" } } });
       if (message.method === "account/rateLimits/read") write({ id: message.id, result: { rateLimits: { limitId: "codex", primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1786563600 }, secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 1787040000 } }, rateLimitsByLimitId: null } });
-      if (message.method === "model/list") write({ id: message.id, result: { data: [
+      if (message.method === "model/list" && process.env.OPENBOT_FAKE_MODEL_LIST === "error") write({ id: message.id, error: { code: -32601, message: "Method not found: model/list" } });
+      else if (message.method === "model/list" && process.env.OPENBOT_FAKE_MODEL_LIST) write({ id: message.id, result: { data: JSON.parse(process.env.OPENBOT_FAKE_MODEL_LIST), nextCursor: null } });
+      else if (message.method === "model/list") write({ id: message.id, result: { data: [
         { model: "gpt-5.6-luna", displayName: "GPT-5.6 Luna", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }] },
         { model: "gpt-5.6-terra", displayName: "GPT-5.6 Terra", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }] },
         { model: "gpt-5.6-sol", displayName: "GPT-5.6 Sol", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh" }] }

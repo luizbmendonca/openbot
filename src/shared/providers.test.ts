@@ -71,14 +71,17 @@ describe("agent providers", () => {
     expect(unqualifyModel("claude-opus-5")).toBe("claude-opus-5");
   });
 
-  it("accepts well-formed Copilot ids and the static catalog only", () => {
+  it("accepts well-formed Copilot and Codex ids and the static catalog only", () => {
     expect(isCopilotModelId("copilot:gpt-5.4")).toBe(true);
     expect(isCopilotModelId("copilot:")).toBe(false);
     expect(isCopilotModelId("copilot:../../etc")).toBe(false);
     expect(isCopilotModelId(`copilot:${"a".repeat(101)}`)).toBe(false);
     expect(isAgentModel("copilot:gpt-5.4")).toBe(true);
     expect(isAgentModel("gpt-5.6-sol")).toBe(true);
-    expect(isAgentModel("gpt-4")).toBe(false);
+    expect(isAgentModel("gpt-6.3-astra")).toBe(true);
+    expect(isAgentModel("gpt-")).toBe(false);
+    expect(isAgentModel("gpt-../../etc")).toBe(false);
+    expect(isAgentModel("codex-auto-review")).toBe(false);
   });
 
   it("declares capabilities for every provider", () => {
