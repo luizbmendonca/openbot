@@ -46,8 +46,14 @@ retomada é ignorado. Uma sessão que começou antes de uma ferramenta existir s
 servidor MCP local informado em `config.mcp_servers` a cada retomada. É assim que a memória chega
 às conversas antigas do Codex, sem trocar de sessão, e esse caminho também rodou com o Codex
 0.177.4 e conta real no Mac do owner. Instruções permanentes alteradas chegam a uma sessão do
-Codex que já existe só depois da próxima compactação dela. `[INFERRED]` Claude, Copilot e ACP
-recebem ferramentas e instruções a cada retomada (lido no código e conferido com programas de
+Codex que já existe só depois da próxima compactação dela. Medido de novo em 26/12/2026, com o
+Codex 0.177.4, um modelo de mentira e uma execução: chegaram quando a retomada foi feita por um
+processo novo do Codex; no mesmo processo, nem depois de compactar. `[EVIDENCED]` no mesmo dia, com
+um modelo de mentira e uma execução em cada versão:
+no Claude Code 2.1.332, o do Mac do owner, uma sessão retomada também segue com as instruções do
+início e só recebe as novas no primeiro turno depois de uma compactação; no 2.1.228, que vem com o
+SDK, a retomada já as recebe. `[INFERRED]` O Claude recebe as ferramentas a cada retomada, e
+Copilot e ACP recebem ferramentas e instruções (lido no código e conferido com programas de
 mentira). A fase 02 conta com instruções permanentes para o caderno e precisa levar isso em conta.
 
 ## Direções por capacidade

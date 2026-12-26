@@ -316,10 +316,13 @@ O detalhe de cada número, com as ressalvas de leitura, está em
 
 ## Decisões, suposições e pontos abertos
 
-Em 26/12/2026 o owner respondeu às sete decisões dos reparos, e uma rodada do lembrete com `apps`
-ligado foi feita. O que ele respondeu e o que se viu estão em
-[PRODUCT-PROGRESSION.md](PRODUCT-PROGRESSION.md#depois-dos-reparos-26122026), e valem sobre o que
-os itens abaixo ainda dizem como pendente.
+Em 26/12/2026 o owner aceitou as recomendações para as sete decisões dos reparos, numa resposta
+só. Três estavam ditas na pergunta: os três reparos ficam, resultados antigos de ferramentas entram
+no registro e nos backups, e o defeito do agente movido vira um item à parte. As outras quatro
+foram aceitas em conjunto, sem serem ditas uma a uma. Os itens abaixo já dizem o que ficou e de
+qual dos dois jeitos; o do agente movido não está entre eles, porque fica fora desta evolução. Ele
+pode mudar cada uma. O relato está em
+[PRODUCT-PROGRESSION.md](PRODUCT-PROGRESSION.md#depois-dos-reparos-26122026).
 
 - `[DECIDED]` Os dez pontos do [mandato](#mandato-da-mudança) e as oito
   [regras](#regras-que-não-mudam).
@@ -338,27 +341,28 @@ os itens abaixo ainda dizem como pendente.
 - `[OPEN]` Se a busca de texto acha paráfrase. Se não achar, embeddings voltam à mesa.
 - `[OPEN]` Se o investigador auxiliar da fase 05 é necessário. Só entra se perguntas históricas
   difíceis falharem no teste.
-- `[OPEN]` (fase 01) Se o Bastion recupera o que as ferramentas devolveram antes da atualização.
-  Decisão do owner pendente. O resultado da fase 02 avisou que isso seria construído antes do merge,
-  a não ser que ele decidisse outra coisa, e ele ainda não respondeu. Foi construído em 25/12/2026:
-  as chamadas e os resultados que os provedores ainda entregam entram no registro, marcados como
-  recuperados. O owner pode reverter. Também são dele: se é aceitável copiar texto privado antigo
-  para o registro e os backups, e poder acabar com as cópias automáticas pelo tamanho; e se o
-  Bastion deve ler os arquivos de sessão do próprio Codex para trazer os comandos das sessões
-  escritas pelo 0.150.0 ou anterior, que hoje não voltam. Isso seria um acesso novo, a um formato
-  privado. E se, mais tarde, o Bastion deve abrir em segundo plano uma conversa anterior no Copilot,
-  no Gemini ou no Grok para trazer as ferramentas dela, já que isso pode prender ou estragar um
-  turno da pessoa.
+- `[DECIDED]` (fase 01, em 26/12/2026) O Bastion recupera o que as ferramentas devolveram antes da
+  atualização, e esse texto antigo, que pode ser privado, é copiado para o registro e os backups.
+  As duas coisas estavam ditas na pergunta que o owner respondeu. O reparo tinha
+  sido construído em 25/12/2026, antes da resposta, como o resultado da fase 02 avisou: as chamadas
+  e os resultados que os provedores ainda entregam entram no registro, marcados como recuperados.
+  Aceitas em conjunto, sem serem ditas uma a uma: a cópia não tem interruptor; o tamanho ainda pode
+  acabar com as cópias automáticas, e se haverá um teto se decide com a fase 04, que traz o apagar
+  de um item; o Bastion não lê, por
+  ora, os arquivos de sessão do próprio Codex, e os comandos das sessões escritas pelo 0.150.0 ou
+  anterior seguem sem voltar; no Copilot, no Gemini e no Grok, uma conversa anterior só é
+  recuperada quando o agente volta a ela. Ele pode mudar cada uma.
 - `[OPEN]` (fase 02) Se o aviso de retomada pode citar uma frase antiga da pessoa. A regra 4 diz que
   o que foi substituído é filtrado antes de chegar ao modelo. O caderno filtra. O aviso cita os três
   últimos pedidos dela ao pé da letra, cortados quando longos, com a data, e um valor depois
-  corrigido pode estar numa dessas frases. Decisão do owner pendente. Como avisado no resultado da
-  fase 02, e sem resposta dele até aqui, foi construída em 25/12/2026 a marca: ao lado de um pedido
-  citado, o aviso diz quando uma nota feita daquela mensagem foi substituída, retirada ou venceu. A
-  frase antiga continua ali. A marca é mais fraca que o filtro da regra 4, então o texto da regra
-  ainda não é cumprido pelo aviso. Um valor que nunca virou nota, ou repetido em outra mensagem,
-  fica sem marca. O owner diz se a marca basta ou se a frase antiga deve sair do aviso, e pode
-  reverter.
+  corrigido pode estar numa dessas frases. Em 25/12/2026, antes da resposta do owner, como o
+  resultado da fase 02 avisou, foi construída a marca: ao lado de um pedido citado, o aviso diz
+  quando uma nota feita daquela mensagem foi substituída, retirada ou venceu. A frase antiga
+  continua ali. A marca é mais fraca que o filtro da regra 4, então o texto da regra ainda não é
+  cumprido pelo aviso. Um valor que nunca virou nota, ou repetido em outra mensagem, fica sem marca.
+  Em 26/12/2026 o owner manteve a marca, como um dos três reparos, e aceitou, em conjunto com as
+  outras recomendações, que a campanha meça se o modelo a respeita. Segue aberto se a marca basta
+  ou se a frase antiga deve sair do aviso: é dele, com os números da campanha.
 - `[OPEN]` (fase 02) Se uma sessão do Claude perdida pede reenvio automático. Hoje a mensagem que
   encontra a sessão recusada pelo provedor falha à vista, a pessoa reenvia e a conversa segue com o
   aviso de retomada. O resultado da fase diz "sem a pessoa reexplicar"; reenviar não é reexplicar,
@@ -366,19 +370,26 @@ os itens abaixo ainda dizem como pendente.
 - `[OPEN]` (fase 02) Onde fica um lembrete no Codex. Com `apps` do Codex ligado, que é a
   configuração normal, um agente real mandou "me lembre amanhã" para as automações do próprio Codex
   e não anotou no caderno. O texto da ferramenta agora pede a nota no Bastion mesmo quando outra
-  ferramenta é usada. Nenhum modelo real o tentou com `apps` ligado, porque o teste pode criar algo
-  real na conta do owner. As saídas são repetir o teste com a permissão dele, aceitar sem repetir,
-  ou o Bastion desligar `apps` nos agentes.
+  ferramenta é usada. Em 26/12/2026 o owner liberou uma rodada com `apps` ligado: o agente anotou
+  no caderno, criou também uma automação de verdade na conta dele, apagada depois a pedido dele, e
+  lembrou sozinho no dia seguinte do roteiro. Foi uma rodada só, no `gpt-6.3-astra`, por uma cópia
+  alterada da porta, então não separa o texto corrigido do modelo. Fica aberto: o compromisso passa
+  a existir em dois lugares, e se a pessoa cancelar num, o outro pode continuar valendo, o que não
+  foi testado; e se a rodada deve ser repetida no `gpt-5.6-luna`, o modelo da falha, o que cria
+  outra automação de verdade. As outras saídas seguem sendo aceitar como está, ou o Bastion
+  desligar `apps` nos agentes.
 - `[OPEN]` (fase 02) Se o consolidador segue ligado por padrão, com 100 mil tokens por dia para
   todos os agentes, sabendo que ele envia trechos da conversa com o agente ocioso. A frase de
   "Capacidades e consequências" sobre quando um trecho sai do computador é corrigida depois da
   decisão.
-- `[OPEN]` (fase 02) Se o pedido do consolidador no Codex é fechado em código antes do merge:
-  rodar numa pasta própria em vez de `~/OpenBot/Shared`, tirar a ferramenta de sub-agente onde a
-  versão do Codex aceita, exigir uma versão mínima do Codex e conferir antes de enviar que nenhum
-  servidor está ligado para o pedido.
-  Decisão do owner pendente. Como avisado no resultado da fase 02, e sem resposta dele até aqui, foi
-  construído em 25/12/2026, e ele pode reverter.
+- `[DECIDED]` (fase 02, em 26/12/2026) O pedido do consolidador no Codex é fechado em código: roda
+  numa pasta própria em vez de `~/OpenBot/Shared`, sem a ferramenta de sub-agente onde a versão do
+  Codex aceita, com uma versão mínima do Codex e com a conferência, antes de enviar, de que nenhum
+  servidor está ligado para o pedido. Foi construído em 25/12/2026, antes da resposta do owner, como
+  o resultado da fase 02 avisou. O owner manteve o reparo, como um dos três ditos na pergunta, e
+  aceitou, em conjunto com as outras recomendações, que o que ainda alcança o pedido fechado fica
+  como está. Nas conferências de 26/12/2026 com a conta real dele o pedido saiu assim duas vezes.
+  Ele pode mudar isso.
 - `[ASSUMED]` (reparos) A versão mínima do Codex para o consolidador é a 0.150.0, a primeira que diz
   de cada servidor se está desligado; a das conversas segue 0.144.1. Abaixo dela, o consolidador
   funciona como desligado para os agentes no Codex, e o que foi dito até a atualização não é enviado
@@ -390,7 +401,8 @@ os itens abaixo ainda dizem como pendente.
   pública dele e existe para os quatro tipos de provedor. A linha de busca diz que a entrada foi
   recuperada. No Copilot, no Gemini e no Grok a recuperação não abre conversa nenhuma: lê só a que o
   Bastion já abriu para a tela ou para um turno. Uma leitura que não termina é abandonada em dois
-  minutos nesses provedores e no Claude. O owner pode mudar cada um.
+  minutos, desde 26/12/2026 também no Codex, e desde então não gasta uma das três tentativas de uma
+  sessão. O owner pode mudar cada um.
 - `[OPEN]` (fase 02) Qual modelo pequeno o consolidador usa no Claude. Com o Haiku ele guardou 1
   de 3 fatos e depois 0 de 1 nas passadas com a conta real. As saídas são manter e medir na
   campanha 1, ou usar um modelo maior e mais caro. Enquanto a decisão não vem, segue o Haiku.
@@ -416,7 +428,8 @@ os itens abaixo ainda dizem como pendente.
   "pergunta ou adapta" e o exercício diz que ele "pergunta antes de aplicar o mesmo formato". A
   orientação, que só chega com a lembrança aberta, manda dizer o que difere e perguntar, salvo
   quando a pessoa já disse como fazer. Nos 22 turnos relatados com conta real, 13 deles com a
-  lembrança já aberta, os agentes fizeram uma versão sem os valores, sem perguntar. As saídas são
+  lembrança já aberta, os agentes fizeram uma versão sem os valores, sem perguntar. Em 26/12/2026,
+  no `gpt-6.3-astra`, o agente perguntou antes de adaptar em duas rodadas de duas. As saídas são
   manter, ou mandar sempre perguntar, o que ainda não garante que o modelo pergunte. Decisão do
   owner pendente; enquanto ela não vem, a orientação fica como está.
 - `[OPEN]` (fase 03) Onde fica o aviso do trabalho já feito depois de uma sessão perdida ou de uma
@@ -445,8 +458,9 @@ os itens abaixo ainda dizem como pendente.
 
 ## Decisão do owner
 
-`proceed`. Em 19/12/2026 o owner corrigiu o processo ("é para você fazer o plano aqui", com o
-Codex "só depois para executar o teste quando implementar") e aprovou o plano escolhendo "Aprovar e
-construir os passos 1 a 3". As fases 01, 02 e 03 são construídas em sequência no mesmo ramo, com um
-teste curto em cada uma. O Codex recebe o pedido de teste depois das três. As fases 04 a 06 ficam
-planejadas, e o owner decide sobre elas com o relatório da campanha 1.
+`proceed`. Em 19/12/2026 o owner corrigiu o processo (o plano é feito e aprovado aqui, e o Codex
+entra só depois da implementação, para executar o teste) e aprovou o plano escolhendo "Aprovar e
+construir os passos 1 a 3". As fases 01, 02 e 03 foram construídas em sequência no mesmo ramo, com
+um teste curto em cada uma. O Codex recebeu o pedido de teste em 26/12/2026, depois das três e dos
+reparos. As fases 04 a 06 ficam planejadas, e o owner decide sobre elas com o relatório da
+campanha 1.

@@ -2,7 +2,7 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "ready_for_deploy"
-updated_at: "2026-12-26T13:30:00Z"
+updated_at: "2026-12-26T14:26:00Z"
 ---
 
 # Product Progression — Memória infinita
@@ -22,9 +22,9 @@ updated_at: "2026-12-26T13:30:00Z"
 > mesmo dia os reparos A e C rodaram com a conta real dele, e o ramo recebeu mais consertos (código até o
 > `abfd027f8`): ver [Depois dos reparos](#depois-dos-reparos-26122026). As três fases seguem `delivered`. No plano
 > aprovado, o que vem depois das três fases é a campanha 1 do teste, com o Codex, que não é fase deste
-> mapa: o pedido está escrito em [studies/plano-de-teste.md](studies/plano-de-teste.md) e ainda não foi
-> enviado. Desde 26/12/2026 ele aponta para o commit `abfd027f8`, que tem os reparos. A ordem entre a
-> campanha e o merge segue com o owner. A fase seguinte no mapa é
+> mapa: o pedido, escrito em [studies/plano-de-teste.md](studies/plano-de-teste.md), foi enviado ao
+> Codex em 26/12/2026, fixado no commit `abfd027f8`, que tem os reparos, e a campanha está em
+> andamento. O merge segue sem autorização do owner. A fase seguinte no mapa é
 > [A pessoa vê, corrige e apaga](progression/a-pessoa-ve-corrige-e-apaga.md): segue `planned`, como
 > a 05 e a 06, e nenhuma começa sem o owner pedir. Os resultados das três fases e dos reparos, com o que
 > fica em aberto e o que cabe ao owner decidir, estão abaixo. As outras evoluções têm lifecycle e alvo
@@ -566,7 +566,9 @@ aprovado pelo owner chamou estas fases de "passos 1 a 6".
 Não é uma fase nova. É o que aconteceu com a fatia de reparos no dia seguinte: o owner respondeu, a
 conta real dele foi usada pela primeira vez nos reparos, e disso saíram um conserto na recuperação,
 um modelo novo na lista do Codex e a causa de um início lento do Codex, que é do app e mais antigo
-que a memória. O último commit que muda o código do produto passou a ser o `abfd027f8`.
+que a memória. O último commit que muda o código do produto passou a ser o `abfd027f8`. No mesmo
+dia o pedido da campanha 1 foi enviado ao Codex, e uma medição mostrou o que uma conversa que já
+existia deixa de receber até a primeira compactação dela.
 
 - O que o owner respondeu. No chat do projeto, o coordenador perguntou se ele aceitava as
   recomendações para as sete decisões do resultado dos reparos, devolvido a ele em 25/12/2026, e
@@ -631,7 +633,8 @@ que a memória. O último commit que muda o código do produto passou a ser o `a
     limites. A rodada foi no `gpt-6.3-astra`, por uma cópia da porta com o nome do modelo
     acrescentado, porque o Bastion ainda não o aceitava: ela não diz se quem resolveu foi o texto
     corrigido da ferramenta ou o modelo, e não é a rodada de um commit. E foi uma só. O
-    `gpt-5.6-luna`, o modelo da falha, não foi tentado de novo assim.
+    `gpt-5.6-luna`, o modelo da falha, não foi tentado de novo assim. A automação criada na conta
+    foi apagada no mesmo dia, a pedido do owner.
   - Lembranças de trabalhos no `gpt-6.3-astra`, pela mesma cópia alterada, uma rodada do roteiro que
     isola a lembrança: o agente abriu a lembrança antes de começar, fez o relatório na ordem certa,
     disse que seguiu o trabalho anterior, com a data, e na exceção perguntou antes de adaptar. Nos
@@ -734,6 +737,70 @@ que a memória. O último commit que muda o código do produto passou a ser o `a
   hora mostra a cópia local com um erro, e uma primeira mensagem cuja retomada demora falha sem ser
   enviada. Na conta do owner, o que fazia esses pedidos demorarem era o início lento descrito acima,
   e a primeira mensagem falhando foi vista pela porta. O limite em si não foi mexido.
+- O pedido da campanha 1 foi enviado ao Codex:
+  - Em 26/12/2026, às 10:36 de Brasília, numa conversa nova do projeto no aplicativo do Codex, no
+    computador do owner, com o GPT-6.3 Astra no esforço Ultra, como ele tinha pedido. O texto é o de
+    [studies/plano-de-teste.md](studies/plano-de-teste.md#pedido-ao-codex), fixado no `abfd027f8`.
+  - Antes da primeira rodada real, o Codex fez o que o plano manda: achou, na configuração do owner,
+    plugins que alcançam contas dele, e perguntou se podia rodar assim. O owner escolheu manter a
+    configuração e rodar. Na resposta ao Codex, o desenvolvimento repetiu o que o plano já fixava:
+    `apps`, a memória do Codex e os conectores do Claude seguem desligados nas rodadas, e uma
+    chamada a ferramenta que não é do roteiro nem da memória para a campanha. As
+    outras saídas postas a ele eram desligar esses plugins só nas rodadas, que o desenvolvimento
+    recomendou, e ficar só nos ensaios sem conta. Com a escolha dele, um agente de teste tem esses
+    plugins ao alcance, e a regra de parar só age depois de a chamada ter acontecido.
+  - O owner pediu que a conversa do Codex seja acompanhada na tela dele durante a campanha, para as
+    perguntas não ficarem paradas. Uma pergunta sobre como rodar o teste é respondida ali pelo
+    desenvolvimento, que assina a resposta, e o que é escolha do owner vai a ele.
+  - O que o Codex entregar não está neste registro. Até aqui só se sabe, por ele, que a primeira
+    rodada curta com a conta real terminou sem ferramenta de fora.
+- Instruções permanentes numa sessão que já existe. A fase 01 já tinha visto que o Codex só entrega
+  instruções permanentes alteradas depois da compactação seguinte
+  ([TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md), "O que o Bastion controla"). Em 26/12/2026 o
+  assunto voltou por outra frente do projeto e foi medido de novo, com um modelo de mentira, que
+  mostra o que chega ao modelo:
+  - Codex CLI 0.177.4, uma execução. As instruções dadas ao retomar uma sessão não entram no
+    contexto que ela já tem. Quando a retomada é feita por um processo novo do Codex, como ao abrir
+    o Bastion, a compactação seguinte remonta o contexto com elas. Com o Codex ainda aberto, retomar
+    com outras instruções não muda nada, nem depois de compactar. As instruções do início de uma
+    sessão seguem depois de compactar.
+  - Claude Code, uma execução em cada versão. O Bastion usa o Claude Code instalado no computador.
+    Com o 2.1.332, o do computador do owner, é como no Codex: a sessão retomada segue com as
+    instruções do início, e as novas só chegam no primeiro turno depois de uma compactação. Ela foi
+    pedida à mão, com `/compact`, e cada turno foi um processo novo: uma compactação automática, e o
+    turno seguinte no mesmo processo, não foram vistos. Com o 2.1.228, o que vem com o SDK, a
+    retomada já as recebe. Até aqui o Claude constava como recebendo instruções a cada retomada, por
+    leitura do código e com programas de mentira.
+  - O que isso muda. A memória manda três parágrafos nas instruções permanentes. O primeiro diz
+    que há um registro, que é para buscar antes de dizer que não lembra, dizer de quando e de onde
+    vem a informação e não chutar, e que a linha do relógio não é da pessoa. O segundo diz o que é
+    o aviso de retomada. O terceiro apresenta o caderno, com as regras dele. Uma conversa aberta
+    com a memória ligada os tem desde o início. Uma conversa que já existia, no Codex ou nesse
+    Claude Code, fica sem eles da atualização até a primeira compactação dela.
+  - O que ela tem nesse intervalo, desde o primeiro turno. As ferramentas, e a descrição da busca
+    já manda buscar antes de dizer que não lembra e não chutar. O bloco do caderno, que vai inteiro
+    na primeira mensagem, com as regras dele na última linha; nas seguintes vai só o que mudou. O
+    aviso de retomada, quando há um, que diz ele mesmo quem o escreveu e o que não repetir. Os
+    compromissos e o aviso de um trabalho pedido de novo, que também vão na própria mensagem. Falta
+    a versão permanente dessas orientações, a que o provedor não compacta. Duas coisas não vão por
+    outro caminho: que a pessoa não escreveu a linha do relógio, e dizer de quando e de onde vem o
+    que foi achado no registro. Para uma nota do caderno, as regras dele já mandam dizer a origem.
+  - Até onde isso é sabido. É dedução das medições e da leitura do código: nas rodadas com conta
+    real ninguém olhou o que chegava ao modelo. Nelas, o que se viu foi um agente cuja sessão
+    começou sem a memória buscar e acertar antes de qualquer compactação: sozinho, no Codex, na fase
+    01; e no Codex e no Claude no reparo C, acima, em que a própria mensagem mandava procurar na
+    memória. Se a falta dos parágrafos muda o que o agente faz, ninguém mediu.
+  - Na campanha. Só um roteiro com `upgrade` passa por esse intervalo, até a primeira compactação
+    depois do `upgrade`.
+  - O que falta. Levar esses parágrafos às conversas que já existiam, antes da primeira compactação
+    delas. A PR #83, de outra frente, faz isso para qualquer instrução permanente que mudou, uma
+    vez, junto da mensagem seguinte: no Codex por um item posto na sessão, que ela repõe depois de
+    uma compactação, e no Claude no começo do texto da mensagem (lido no código dela, no commit
+    `225dcee11`). Ela entrou na `main` em 26/12/2026, às 11:16 de Brasília, e este ramo ainda não a
+    tem. Os três parágrafos fazem parte das instruções permanentes, então devem ir juntos depois
+    que a `main` for juntada a este ramo. É dedução: nada disso rodou com a memória. A campanha roda
+    no `abfd027f8`, sem a #83, e lá o intervalo é o descrito acima. Na junção fica por conferir que
+    os parágrafos chegam e que esse texto não entra no registro da memória nem na recuperação.
 - Fica em aberto, com o owner:
   - O compromisso em dois lugares. Com `apps` ligado, o lembrete ficou no caderno do Bastion e numa
     automação da conta do provedor. Se a pessoa cancelar em um, o outro pode continuar valendo. Isso
@@ -745,8 +812,9 @@ que a memória. O último commit que muda o código do produto passou a ser o `a
     `main` (PR #80). É de um item à parte.
   - As três notas do validador que ficaram.
 - Falta fazer neste ramo, sem depender do owner: juntar a `main`. Desde as PRs #79 e #80, de
-  26/12/2026, há conflito, e a CI da PR só volta a rodar sozinha depois disso. Com a #82, que entrou
-  no mesmo dia, são nove arquivos. A #79 conserta o defeito do agente movido durante um turno,
+  26/12/2026, há conflito, e a CI da PR só volta a rodar sozinha depois disso. Com a #82 eram nove
+  arquivos; com a #83, que entrou depois no mesmo dia e leva instruções alteradas às sessões que já
+  existem, são 16. A #79 conserta o defeito do agente movido durante um turno,
   descrito em "Fora da fatia" nos reparos; a #80 troca a lista fixa de modelos do Codex; a #82 traz
   as mesmas mudanças do início lento. A campanha 1 roda no `abfd027f8`, antes dessa junção.
 
@@ -754,7 +822,7 @@ que a memória. O último commit que muda o código do produto passou a ser o `a
 
 | Resultado da mudança | Status | Fase(s) |
 | --- | --- | --- |
-| Registro local sem teto, com chamadas e resultados de ferramenta, levando o histórico atual | DECIDED | [01](progression/nada-se-perde-e-o-agente-procura.md); os resultados anteriores à atualização, até onde cada provedor entrega e o Bastion lê sem abrir uma conversa, nos [reparos](#reparos-das-fases-01-e-02-25122026) (ponto aberto do owner) |
+| Registro local sem teto, com chamadas e resultados de ferramenta, levando o histórico atual | DECIDED | [01](progression/nada-se-perde-e-o-agente-procura.md); os resultados anteriores à atualização, até onde cada provedor entrega e o Bastion lê sem abrir uma conversa, nos [reparos](#reparos-das-fases-01-e-02-25122026) (mantido pelo owner em 26/12/2026) |
 | Busca pelo agente: buscar, abrir um trecho e ver a linha do tempo, nos quatro provedores | DECIDED | [01](progression/nada-se-perde-e-o-agente-procura.md) |
 | Relógio: data e hora locais em cada turno | DECIDED | [01](progression/nada-se-perde-e-o-agente-procura.md) |
 | Compromissos com data: o agente fica sabendo do que vence | DECIDED | [02](progression/o-agente-retoma-sozinho.md) |

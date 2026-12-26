@@ -465,6 +465,14 @@ would not have them, so a `probe` after the `upgrade` is `unsupported`. A `probe
 agent has no memory then, and neither has the copy. A session opened later, after a `kill`, has the
 tools of its own and can be probed. In the arms without memory `upgrade` is a `restart`.
 
+The instructions are another matter. Codex 0.177.4 and Claude Code 2.1.332 keep the instructions a session
+was started with until they next compact it: after an `upgrade`, what Bastion's standing instructions say
+about memory reaches the model only from the first compaction on. Until then the session has the memory
+tools, with their descriptions, and what goes before a message, without those paragraphs. That the two
+programs keep the old instructions was seen outside the port, with a pretend model, one run each; what it
+means for memory after an `upgrade` is deduced from it. Claude Code 2.1.228 gave the new instructions at
+once.
+
 `example-upgrade.jsonl` is a whole script with one.
 
 With `"record": "new"` the agent also loses its memory record at that point, so that the next Bastion meets

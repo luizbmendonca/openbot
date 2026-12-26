@@ -212,6 +212,10 @@ que segue é o que essas rodadas deixaram para a campanha. O desenho dos roteiro
 
 ### O que está pronto
 
+- O pedido foi enviado ao Codex em 26/12/2026, numa conversa nova do projeto no aplicativo do
+  Codex, com o GPT-6.3 Astra no esforço Ultra. Antes da primeira rodada real, o Codex perguntou
+  pelos plugins da configuração do owner que agem em contas, como manda o ponto 4 de "Com a conta
+  real do owner", e o owner escolheu manter a configuração e rodar.
 - O código a testar é o do commit `abfd027f8` do ramo `claude/project-thread-e2rf5s` (PR #75), o
   último que muda o código do produto. Ele traz os reparos de 25/12/2026 e, de 26/12/2026, um
   conserto na recuperação, o `gpt-6.3-astra` entre os modelos do Codex e o conserto do início lento
@@ -282,7 +286,8 @@ ninguém aprovar o que ele faz.
    do owner, qualquer comando e o que tem login no computador, como `gh` e `git`. Antes da primeira
    rodada real, fazer as verificações de "Look before the first run with a real provider", no guia.
    Se houver servidor ou plugin que aja numa conta, perguntar ao owner antes de rodar, sem mudar a
-   configuração dele.
+   configuração dele. Em 26/12/2026 o Codex perguntou pelos plugins que achou, e o owner escolheu
+   manter a configuração e rodar; a regra de parar do ponto 5 segue valendo.
 5. Uma rodada curta antes de cada rodada longa, lendo `end.tokens` e as chamadas de ferramenta
    (`toolCalls`). No Claude, `end.tokens` não traz o consumo da conversa. Uma chamada a ferramenta
    que não é do roteiro nem da memória para a campanha e vai para o relatório. Só não contam o
@@ -313,7 +318,14 @@ Busca e registro (fase 01):
   No app, o que as ferramentas devolveram antes da atualização não era recuperado antes dos reparos
   de 25/12/2026, que passaram a recuperar o que o provedor ainda entrega. Um `upgrade` simples não
   mostra nem a perda nem a recuperação, porque a porta grava o registro desde o primeiro turno;
-  `"record": "new"` mostra.
+  `"record": "new"` mostra. No Codex 0.177.4 e no Claude Code 2.1.332, uma sessão retomada só recebe
+  instruções permanentes novas depois de compactar. Foi medido em 26/12/2026 com um modelo de
+  mentira, fora da porta, depois de o pedido ser enviado. Daí se deduz que, até a primeira
+  compactação depois do `upgrade`, essa sessão fica sem os parágrafos da memória nas instruções
+  permanentes (um no braço `busca`, dois no `busca-retomada`, três no `completo` e no
+  `completo-lembrancas`), e tem só as ferramentas e o que vai antes da mensagem; ver
+  [PRODUCT-PROGRESSION.md](../PRODUCT-PROGRESSION.md#depois-dos-reparos-26122026). Ao ler um
+  resultado de `upgrade`, separar os turnos de antes e de depois dessa compactação.
 
 Retomada, caderno e consolidador (fase 02):
 
@@ -410,7 +422,7 @@ O que cada um faz e os limites estão em
 ## Pedido ao Codex
 
 O texto abaixo é o pedido da campanha 1, para o Codex, com as fases 01 a 03 implementadas. Os pontos
-fixos são poucos, e o desenho dos roteiros é dele.
+fixos são poucos, e o desenho dos roteiros é dele. Foi enviado em 26/12/2026, como está aqui.
 
 ```markdown
 Codex, este é o pedido de teste da memória do Bastion. O código está na PR https://github.com/luizbmendonca/openbot/pull/75, no ramo claude/project-thread-e2rf5s. Teste o código do commit abfd027f8 e fixe-o: ele traz os reparos de 25 e 26/12/2026, o gpt-6.3-astra entre os modelos do Codex e o conserto do início lento do Codex, e o ramo pode receber outras mudanças durante a campanha. Leia os documentos na ponta do ramo, que podem ser mais novos que esse commit. O plano e as razões de cada peça estão em product/evolutions/memoria-infinita/. Comece por studies/plano-de-teste.md, na parte "O que as fases 01 a 03 deixaram para a campanha 1", e pelo guia da porta, scripts/memory-port/README.md. A porta compila o que precisa a cada rodada. Só para usar o app compilado, rode antes `bun run build` no commit fixado: a pasta out/ da sua cópia de trabalho foi regerada por engano em 26/12/2026, por outra tarefa, num commit antigo (73bc2ab34).
