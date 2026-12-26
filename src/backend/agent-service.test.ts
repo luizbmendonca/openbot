@@ -98,7 +98,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS;
   delete process.env.OPENBOT_FAKE_CODEX_CONFIG;
   delete process.env.OPENBOT_FAKE_MODEL_LIST;
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 describe.sequential("AgentService", () => {
