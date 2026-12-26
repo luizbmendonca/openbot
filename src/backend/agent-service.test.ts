@@ -75,6 +75,9 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_TURN_OFFSET;
   delete process.env.OPENBOT_FAKE_EXTERNAL_TURN_MS;
   delete process.env.OPENBOT_FAKE_CONTEXT_USAGE;
+  delete process.env.OPENBOT_FAKE_INJECT_ERROR_AT;
+  delete process.env.OPENBOT_FAKE_REFUSED_TURNS;
+  delete process.env.OPENBOT_FAKE_LOST_ROLLOUTS;
   delete process.env.OPENBOT_FAKE_COMPACTION_ERROR;
   delete process.env.OPENBOT_FAKE_ARCHIVED_THREAD;
   delete process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY;
@@ -1433,6 +1436,119 @@ describe.sequential("AgentService a thread's agent", () => {
       "turn/start",
     ]);
     expect((await injected())[0]?.text).toContain("Lia answers in bullets.");
+  });
+
+  describe("when Codex compacts during a turn", () => {
+    /** A thread whose session started without an agent and now holds Lia's instructions. */
+    async function followingLia() {
+      const opened = await withAgents();
+      const thread = await opened.agents.createThread();
+      await ask(opened.agents, thread.id, "One");
+      await opened.agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+      return { ...opened, thread };
+    }
+
+    it("puts that turn's instructions back at once, and never twice", async () => {
+      // The answer comes after the turn ended: the next one waits for it.
+      process.env.OPENBOT_FAKE_INJECT_DELAY = "80";
+      const { agents, thread } = await followingLia();
+      await ask(agents, thread.id, "Compact while you work");
+      await waitFor(async () => (await injected()).length === 2);
+      await ask(agents, thread.id, "Next");
+      const all = (await sent()).slice(1);
+      expect(all.map((message) => message.method)).toEqual([
+        "thread/inject_items",
+        "turn/start",
+        "thread/inject_items",
+        "turn/start",
+      ]);
+      expect(all[2]).toEqual(all[0]);
+      expect(all[2]?.text).toContain("Lia answers in bullets.");
+    });
+
+    it("puts back the instructions the turn had, not a choice made meanwhile", async () => {
+      const { agents, thread } = await followingLia();
+      agents.on("event", (event) => {
+        if (event.type !== "turn-started") return;
+        void agents.setThreadAgent({ botId: thread.id, agentId: "rui" });
+        void agents.updateBot({ botId: thread.id, reasoningEffort: "high" });
+      });
+      await ask(agents, thread.id, "Compact while you work");
+      await ask(agents, thread.id, "Next");
+      const texts = (await injected()).map((message) => message.text);
+      expect(texts).toHaveLength(3);
+      expect(texts[1]).toBe(texts[0]);
+      expect(texts[2]).toContain("Rui cites clauses.");
+    });
+
+    it("sends nothing when the session was opened with those instructions", async () => {
+      const { agents } = await withAgents();
+      const thread = await agents.createThread({ agentId: "lia" });
+      await ask(agents, thread.id, "Compact while you work");
+      await ask(agents, thread.id, "Next");
+      expect(await injected()).toEqual([]);
+    });
+
+    it("reports a refusal and sends them with the next turn", async () => {
+      process.env.OPENBOT_FAKE_INJECT_ERROR = "inject refused";
+      process.env.OPENBOT_FAKE_INJECT_ERROR_AT = "2";
+      const { agents, store, thread } = await followingLia();
+      const errors: AgentEvent[] = [];
+      agents.on("event", (event) => {
+        if (event.type === "error") errors.push(event);
+      });
+      await ask(agents, thread.id, "Compact while you work");
+      await waitFor(() => errors.length > 0);
+      expect(JSON.stringify(errors)).toContain("inject refused");
+      expect(store.find(thread.id)).not.toHaveProperty("sessionInstructions");
+      await ask(agents, thread.id, "Next");
+      expect((await sent()).slice(-2)).toEqual([
+        expect.objectContaining({
+          method: "thread/inject_items",
+          text: expect.stringContaining("Lia answers in bullets."),
+        }),
+        expect.objectContaining({ method: "turn/start", text: "Next" }),
+      ]);
+    });
+  });
+
+  it.each([false, true])(
+    "replaces a session that never had a turn when Codex has no rollout of it (restart: %s)",
+    async (restart) => {
+      process.env.OPENBOT_FAKE_LOST_ROLLOUTS = "1";
+      process.env.OPENBOT_FAKE_REFUSED_TURNS = "1";
+      let { agents, store } = await withAgents();
+      const thread = await agents.createThread({ agentId: "lia" });
+      await agents.sendMessage({ botId: thread.id, text: "One" });
+      await waitFor(() => agents.listQueue(thread.id).deliveries[0]?.status === "failed");
+      const unused = store.find(thread.id)?.threadId as string;
+      expect(store.isUnusedSession(unused)).toBe(true);
+      if (restart) {
+        delete process.env.OPENBOT_FAKE_REFUSED_TURNS;
+        ({ agents, store } = await reopen(agents));
+      }
+      await agents.setThreadAgent({ botId: thread.id, agentId: "rui" });
+      await ask(agents, thread.id, "Two");
+      const starts = (await protocolMessages()).filter((item) => item.method === "thread/start");
+      expect(starts).toHaveLength(2);
+      expect(JSON.stringify(starts[1]?.params)).toContain("Rui cites clauses.");
+      expect(store.isUnusedSession(unused)).toBe(false);
+      expect(store.isUnusedSession(store.find(thread.id)?.threadId as string)).toBe(false);
+    },
+  );
+
+  it("keeps a session that had turns when Codex lost its rollout", async () => {
+    process.env.OPENBOT_FAKE_LOST_ROLLOUTS = "1";
+    const { agents, store } = await withAgents();
+    const thread = await agents.createThread({ agentId: "lia" });
+    await ask(agents, thread.id, "One");
+    const session = store.find(thread.id)?.threadId;
+    // The fake forgets its turns when it restarts.
+    const again = await reopen(agents);
+    await again.agents.sendMessage({ botId: thread.id, text: "Two" });
+    await waitFor(() => again.agents.listQueue(thread.id).deliveries[1]?.status === "failed");
+    expect(again.agents.listQueue(thread.id).deliveries[1]?.error).toContain("no rollout found");
+    expect(again.store.find(thread.id)?.threadId).toBe(session);
   });
 
   it("fails the delivery when Codex refuses the instructions, and sends them next time", async () => {
@@ -6283,6 +6399,8 @@ if (process.argv.includes("--version")) {
 const log = process.env.OPENBOT_FAKE_CODEX_LOG;
 let buffer = "";
 let threadCounter = 0;
+let injectCounter = 0;
+let refusedTurns = Number(process.env.OPENBOT_FAKE_REFUSED_TURNS || 0);
 let turnCounter = Number(process.env.OPENBOT_FAKE_TURN_OFFSET || 0);
 const turns = new Map();
 let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
@@ -6372,11 +6490,15 @@ process.stdin.on("data", (chunk) => {
         else if (mode !== "hang") write({ id: message.id, result: { content: [{ type: "text", text: "DOC-SYNTH-42: synthetic onboarding document for " + message.params.arguments.id }] } });
       }
       if (message.method === "thread/resume") {
-        if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
+        const hasRollout = [...turns.values()].some((turn) => turn.threadId === message.params.threadId);
+        if (process.env.OPENBOT_FAKE_LOST_ROLLOUTS && !hasRollout) write({ id: message.id, error: { code: -32600, message: "no rollout found for thread id " + message.params.threadId } });
+        else if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
         else write({ id: message.id, result: { thread: { id: message.params.threadId, turns: [] } } });
       }
       if (message.method === "thread/inject_items") {
-        const inject = () => process.env.OPENBOT_FAKE_INJECT_ERROR
+        injectCounter += 1;
+        const refused = Number(process.env.OPENBOT_FAKE_INJECT_ERROR_AT || injectCounter) === injectCounter;
+        const inject = () => process.env.OPENBOT_FAKE_INJECT_ERROR && refused
           ? write({ id: message.id, error: { code: -32603, message: process.env.OPENBOT_FAKE_INJECT_ERROR } })
           : write({ id: message.id, result: {} });
         setTimeout(inject, Number(process.env.OPENBOT_FAKE_INJECT_DELAY || 0));
@@ -6441,6 +6563,8 @@ process.stdin.on("data", (chunk) => {
         if (process.env.OPENBOT_FAKE_SETUP_TOOL !== "hold") {
           write({ id: "setup-list-" + turnId, method: "item/tool/call", params: { threadId, turnId, callId: "list-" + turnId, namespace: "bastion_setup", tool: "list_codex_mcp_servers", arguments: {} } });
         }
+      } else if (message.method === "turn/start" && refusedTurns-- > 0) {
+        write({ id: message.id, error: { code: -32603, message: "turn refused" } });
       } else if (message.method === "turn/start") {
         const turnId = "turn-" + (++turnCounter);
         turns.set(turnId, { id: turnId, status: "inProgress", items: [], threadId: message.params.threadId });
@@ -6463,6 +6587,11 @@ process.stdin.on("data", (chunk) => {
         if (process.env.OPENBOT_FAKE_DYNAMIC_CALL && turnCounter === 1) {
           const call = JSON.parse(process.env.OPENBOT_FAKE_DYNAMIC_CALL);
           setTimeout(() => write({ id: "agent-dynamic-1", method: "item/tool/call", params: { threadId: message.params.threadId, turnId, callId: "call-dyn-1", namespace: call.namespace, tool: call.tool, arguments: call.arguments } }), 30);
+        }
+        if (message.params.input.some((item) => item.text === "Compact while you work")) {
+          const item = { type: "contextCompaction", id: "compact-item-" + turnId };
+          write({ method: "item/started", params: { threadId: message.params.threadId, turnId, item } });
+          setTimeout(() => write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } }), 10);
         }
         if (process.env.OPENBOT_FAKE_AUTO_COMPLETE) {
           setTimeout(() => {

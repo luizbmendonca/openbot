@@ -47,6 +47,11 @@ interface StoredState {
   version: typeof BOT_STATE_VERSION;
   examplesInitialized: boolean;
   bots: StoredBot[];
+  /**
+   * Sessions Bastion started that never accepted a turn. The provider may keep nothing of them
+   * (Codex writes no rollout), so one that cannot resume is replaced without losing anything.
+   */
+  unusedSessions?: string[];
 }
 
 export const DEFAULT_AGENT_MODEL: AgentModelId = "gpt-5.6-luna";
@@ -393,6 +398,7 @@ export class BotStore {
   async deleteBot(id: string): Promise<string[]> {
     const bot = this.#requireBot(id);
     this.#state.bots = this.#state.bots.filter((candidate) => candidate.id !== id);
+    this.#forgetUnusedSessions([bot.threadId, ...Object.values(bot.providerThreads ?? {})]);
     const followers = this.#state.bots.filter((candidate) => candidate.agentId === id);
     const at = new Date().toISOString();
     for (const thread of followers) {
@@ -418,8 +424,10 @@ export class BotStore {
     return { ...record };
   }
 
-  async setThreadId(id: string, threadId: string): Promise<void> {
+  /** `unused` when the session was just started: see `isUnusedSession`. */
+  async setThreadId(id: string, threadId: string, unused = false): Promise<void> {
     const bot = this.#requireBot(id);
+    if (unused) this.#state.unusedSessions = [...(this.#state.unusedSessions ?? []), threadId];
     bot.threadId = threadId;
     bot.providerThreads = {
       ...(bot.providerThreads ?? {}),
@@ -429,6 +437,23 @@ export class BotStore {
     await this.#persist();
   }
 
+  /** Whether Bastion started this session and it is known to have never accepted a turn. */
+  isUnusedSession(threadId: string): boolean {
+    return this.#state.unusedSessions?.includes(threadId) === true;
+  }
+
+  async markSessionUsed(threadId: string): Promise<void> {
+    if (!this.isUnusedSession(threadId)) return;
+    this.#forgetUnusedSessions([threadId]);
+    await this.#persist();
+  }
+
+  #forgetUnusedSessions(threadIds: Array<string | null>): void {
+    const rest = this.#state.unusedSessions?.filter((threadId) => !threadIds.includes(threadId));
+    if (rest?.length) this.#state.unusedSessions = rest;
+    else delete this.#state.unusedSessions;
+  }
+
   /**
    * Forgets the current provider's session, which could not be resumed: the next turn starts a
    * new one. That provider then has seen nothing of the conversation.
@@ -436,6 +461,7 @@ export class BotStore {
   async clearThreadId(id: string): Promise<BotSummary> {
     const bot = this.#requireBot(id);
     const provider = providerOfModel(bot.model);
+    this.#forgetUnusedSessions([bot.threadId]);
     bot.threadId = null;
     delete bot.sessionInstructions;
     if (bot.providerThreads) {
@@ -541,7 +567,15 @@ export class BotStore {
       for (const bot of bots) {
         if (bot.agentId !== undefined && !agents.has(bot.agentId)) delete bot.agentId;
       }
-      return { version: 1, examplesInitialized: parsed.examplesInitialized, bots };
+      const unusedSessions = Array.isArray(parsed.unusedSessions)
+        ? parsed.unusedSessions.filter((value): value is string => typeof value === "string")
+        : [];
+      return {
+        version: 1,
+        examplesInitialized: parsed.examplesInitialized,
+        bots,
+        ...(unusedSessions.length ? { unusedSessions } : {}),
+      };
     } catch (error) {
       if (isRecord(error) && error.code === "ENOENT") {
         return { version: 1, examplesInitialized: false, bots: [] };

@@ -557,6 +557,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** Sessions open in their runtime, with the instructions each was last started or resumed with. */
   readonly #loadedThreads = new Map<string, string>();
   /**
+   * Codex sessions open in a client. `opened`: the instructions the session was started or first
+   * resumed with there, which Codex puts back when it compacts (a later resume does not change
+   * them). `turn`: those its latest turn was sent with.
+   */
+  readonly #codexSessions = new Map<
+    string,
+    { client: AgentClient; opened: string; turn: string | null }
+  >();
+  /** Instructions being put back into a session compacted during a turn. */
+  readonly #instructionRestores = new Map<string, Promise<void>>();
+  /**
    * Per thread: the agent its latest turn started with (null: none), as the choice may change
    * before the turn ends. `turnId` is null until the provider names the turn.
    */
@@ -1396,6 +1407,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     for (const threadId of threads) {
       this.#threadToBot.delete(threadId);
       this.#loadedThreads.delete(threadId);
+      this.#codexSessions.delete(threadId);
       this.#restoredThreads.delete(threadId);
       await this.#forgetProviderThread(threadId);
     }
@@ -2819,9 +2831,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         try {
           await this.#resumeThread(bot, client);
         } catch (error) {
-          if (!restored || !isMissingSession(error)) throw error;
-          // The session a switch back restored is gone: a new one starts, and as it has seen
-          // nothing, the whole transcript goes with its first message.
+          const replaceable = restored || this.#store.isUnusedSession(bot.threadId);
+          if (!replaceable || !isMissingSession(error)) throw error;
+          // The session a switch back restored is gone, or this one never had a turn and so was
+          // never saved: a new one starts, and as it has seen nothing, the whole transcript goes
+          // with its first message.
           this.#restoredThreads.delete(bot.threadId);
           this.#threadToBot.delete(bot.threadId);
           // clearThreadId marks the provider's session fresh, also across a restart.
@@ -2831,7 +2845,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#restoredThreads.delete(bot.threadId);
       }
       if (client.provider === "codex") {
+        await this.#instructionRestores.get(bot.threadId);
         await this.#injectChangedInstructions(bot, client, bot.threadId, instructions);
+        const session = this.#codexSessions.get(bot.threadId);
+        if (session) session.turn = instructions;
       }
       return bot.threadId;
     }
@@ -2848,8 +2865,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ],
     });
     const threadId = response.thread.id;
-    await this.#store.setThreadId(bot.id, threadId);
+    await this.#store.setThreadId(bot.id, threadId, true);
     if (client.provider === "codex") {
+      const instructions = params.developerInstructions;
+      this.#codexSessions.set(threadId, { client, opened: instructions, turn: instructions });
       await this.#store.setSessionInstructions(
         bot.id,
         instructionsDigest(params.developerInstructions),
@@ -2879,20 +2898,51 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (!current || current.sessionInstructions === digest) return;
     await this.#requestWithArchivedThreadRecovery(bot, client, "thread/inject_items", {
       threadId,
-      items: [
-        {
-          type: "message",
-          role: "developer",
-          content: [
-            { type: "input_text", text: `${REPLACED_INSTRUCTIONS_HEADER}\n${instructions}` },
-          ],
-        },
-      ],
+      items: instructionItems(instructions),
     });
     // Its provider may have changed meanwhile: the record is only of the current session.
     if (this.#store.find(bot.id)?.threadId === threadId) {
       await this.#store.setSessionInstructions(bot.id, digest);
     }
+  }
+
+  /**
+   * Codex compacted a session: it dropped the injected instructions and put back the ones the
+   * session was opened with. Between turns, the next turn sends them again. During a turn, that
+   * turn's own go back in right away, as it goes on answering; if that fails the turn goes on, the
+   * error is reported and the next turn sends them.
+   */
+  #restoreCompactedInstructions(botId: string, threadId: string, duringTurn: boolean): void {
+    const save = (digest: string | null) =>
+      this.#store
+        .setSessionInstructions(botId, digest)
+        .catch((error) => this.#emitError("agent_state_save_failed", error, botId));
+    const session = this.#codexSessions.get(threadId);
+    const instructions = duringTurn ? session?.turn : null;
+    if (!session || !instructions || this.#clients.get("codex") !== session.client) {
+      void save(null);
+      return;
+    }
+    if (instructions === session.opened) {
+      void save(instructionsDigest(instructions));
+      return;
+    }
+    void save(null);
+    const restore = session.client
+      .request("thread/inject_items", { threadId, items: instructionItems(instructions) })
+      .then(async () => {
+        // A later compaction dropped these again, or the session is no longer the current one.
+        if (this.#instructionRestores.get(threadId) !== restore) return;
+        if (this.#store.find(botId)?.threadId !== threadId) return;
+        await save(instructionsDigest(instructions));
+      })
+      .catch((error) => this.#emitError("instructions_restore_failed", error, botId))
+      .finally(() => {
+        if (this.#instructionRestores.get(threadId) === restore) {
+          this.#instructionRestores.delete(threadId);
+        }
+      });
+    this.#instructionRestores.set(threadId, restore);
   }
 
   async #resumeThread(bot: BotSummary, client: AgentClient): Promise<void> {
@@ -2913,6 +2963,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (client.provider !== "codex" || !isArchivedThreadError(error)) throw error;
       await client.request("thread/unarchive", { threadId: bot.threadId });
       await client.request("thread/resume", params);
+      this.#codexSessions.delete(bot.threadId);
+    }
+    if (client.provider === "codex" && this.#codexSessions.get(bot.threadId)?.client !== client) {
+      this.#codexSessions.set(bot.threadId, {
+        client,
+        opened: params.developerInstructions,
+        turn: null,
+      });
     }
     this.#loadedThreads.set(bot.threadId, params.developerInstructions);
   }
@@ -3357,6 +3415,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         },
       );
       await this.#mailbox.markRunning(delivery.id, response.turn.id);
+      await this.#store.markSessionUsed(threadId);
       await this.#store.clearFreshSession(bot.id, providerForBot(bot));
       // The switch note says how many messages the transcript really left out, now that it went.
       const omittedChanged =
@@ -3921,6 +3980,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }
         const snapshot = this.#ensureSnapshot(botId, threadId);
         snapshot.activeTurnId = turnId;
+        void this.#store
+          .markSessionUsed(threadId)
+          .catch((error) => this.#emitError("agent_state_save_failed", error, botId));
         const turnAgent = this.#turnAgents.get(botId);
         if (turnAgent) turnAgent.turnId ??= turnId;
         const association = this.#associateStartedTurn(botId, threadId, turnId);
@@ -3945,10 +4007,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         if (item.type === "contextCompaction") {
           if (notification.method === "item/completed") {
             this.#markContextCompacted(threadId);
-            // Compacting may drop the instructions item: they go again with the next turn.
-            void this.#store
-              .setSessionInstructions(botId, null)
-              .catch((error) => this.#emitError("agent_state_save_failed", error, botId));
+            // Bastion's own compaction runs between turns, in a turn of its own.
+            const duringTurn =
+              this.#contextBudgets.get(threadId)?.compactionTurnId !== turnId &&
+              Boolean(this.#snapshots.get(botId)?.activeTurnId);
+            this.#restoreCompactedInstructions(botId, threadId, duringTurn);
           }
           return;
         }
@@ -4023,7 +4086,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         return;
       }
       case "thread/archived": {
-        if (threadId) this.#loadedThreads.delete(threadId);
+        if (threadId) {
+          this.#loadedThreads.delete(threadId);
+          this.#codexSessions.delete(threadId);
+        }
         return;
       }
       case "mcpServer/startupStatus/updated": {
@@ -4646,6 +4712,11 @@ const OPENBOT_THREAD_DYNAMIC_TOOLS = {
 /** What a Codex session is told before instructions that replace the ones in its history. */
 const REPLACED_INSTRUCTIONS_HEADER =
   "These instructions replace all earlier Bastion instructions in this conversation:";
+
+function instructionItems(instructions: string) {
+  const text = `${REPLACED_INSTRUCTIONS_HEADER}\n${instructions}`;
+  return [{ type: "message", role: "developer", content: [{ type: "input_text", text }] }];
+}
 
 function instructionsDigest(instructions: string): string {
   return createHash("sha256").update(instructions).digest("hex");
