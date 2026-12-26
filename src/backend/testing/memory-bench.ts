@@ -33,6 +33,8 @@ type ProviderName = (typeof MEMORY_PROVIDERS)[number];
 
 export class MemoryBench {
   readonly userData: string;
+  /** How long an ordinary request of the provider may take in each Bastion started from now on. */
+  requestTimeoutMs = 30_000;
   readonly #stops: Array<() => Promise<unknown>> = [];
   readonly #paths = PROVIDER_PATHS.map((key) => [key, process.env[key]] as const);
 
@@ -76,7 +78,7 @@ export class MemoryBench {
       profile.mailbox,
       fakeBrowser(),
       null,
-      30_000,
+      this.requestTimeoutMs,
       provider.provider,
       { ...provider.options, ...options },
     );

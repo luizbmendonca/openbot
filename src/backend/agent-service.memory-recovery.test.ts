@@ -365,6 +365,73 @@ describe.sequential("AgentService: tool results from before the memory record", 
     expect(recovered(await bench.record("chief"))).toHaveLength(2);
   });
 
+  it("recovers a session that Codex takes longer to give than an ordinary request may take", async () => {
+    const codex = await bench.provider("codex");
+    await oldAgent(codex);
+    // Codex also has to start within this limit, on a slow machine too.
+    bench.requestTimeoutMs = 2_000;
+    process.env.OPENBOT_FAKE_THREAD_READ_DELAY = "2300";
+    const bastion = await start(codex);
+    await bastion.agents.toolsRecovered();
+    expect(recoveries).toMatchObject([{ botId: "chief", state: "done", calls: 1, results: 1 }]);
+    expect(recovered(await bench.record("chief")).map(({ text }) => text)).toContain(
+      "Protocolo 7731-QX\n",
+    );
+  });
+
+  it("reads a session that Codex never gives in time again at each connection", async () => {
+    const codex = await bench.provider("codex");
+    await oldAgent(codex);
+    const threadId = await threadOf("chief");
+    process.env.OPENBOT_FAKE_THREAD_READ_DELAY = "6000000";
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const lines = () => warned.mock.calls.filter(([line]) => String(line).includes("Old tool"));
+    let asked = gate();
+    const { request } = CodexAppServerClient.prototype;
+    const requested = vi.spyOn(CodexAppServerClient.prototype, "request");
+    requested.mockImplementation(function (
+      this: CodexAppServerClient,
+      method: string,
+      params: unknown,
+      timeoutMs?: number,
+    ): Promise<unknown> {
+      if (method === "thread/read") {
+        // Before the limits of this reading are set: both are timers of this process.
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        asked.release();
+      }
+      return request.call(this, method, params, timeoutMs);
+    } as typeof request);
+    for (let time = 1; time <= 5; time += 1) {
+      asked = gate();
+      recoveries = [];
+      warned.mockClear();
+      try {
+        const bastion = await start(codex);
+        await asked.held;
+        await vi.advanceTimersByTimeAsync(READ_LIMIT - 1_000);
+        expect(recoveries).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1_000);
+        vi.useRealTimers();
+        await bastion.agents.toolsRecovered();
+        expect(bastion.errors()).toEqual([]);
+        await bastion.agents.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(recoveries).toMatchObject([{ botId: "chief", state: "failed", calls: 0, results: 0 }]);
+      expect(lines()).toEqual([["Old tool results could not be recovered (provider_timeout)."]]);
+      expect(await recoveryMark("chief", "codex", threadId)).toBeNull();
+    }
+
+    requested.mockRestore();
+    delete process.env.OPENBOT_FAKE_THREAD_READ_DELAY;
+    recoveries = [];
+    const again = await start(codex);
+    await again.agents.toolsRecovered();
+    expect(recoveries).toMatchObject([{ botId: "chief", state: "done", calls: 1, results: 1 }]);
+  });
+
   it("reads the session of an earlier provider, and the current one through its adapter", async () => {
     const codex = await bench.provider("codex");
     await oldAgent(codex);
@@ -789,14 +856,8 @@ describe.sequential("AgentService: when a stored session is read, and when again
     ]);
     expect(await texts(hung)).toEqual([]);
     expect(await texts(next)).toContain("Protocolo 4410-CL");
-    // It counts as one of the three tries.
-    const store = new MemoryStore(bench.userData);
-    try {
-      const mark = await (await store.registro(hung)).getMeta(`tools_recovered:claude:${hanging}`);
-      expect(JSON.parse(String(mark))).toMatchObject({ state: "failed", tries: 1 });
-    } finally {
-      await store.close();
-    }
+    // It is not one of the three tries.
+    expect(await recoveryMark(hung, "claude", String(hanging))).toBeNull();
   });
 });
 
@@ -892,6 +953,16 @@ async function findsTheCode(bastion: Bastion, provider: MemoryProvider): Promise
 }
 
 /** A promise and what settles it. */
+/** What an agent's record keeps of the recovery of a session. */
+async function recoveryMark(botId: string, provider: string, threadId: string) {
+  const store = new MemoryStore(bench.userData);
+  try {
+    return await (await store.registro(botId)).getMeta(`tools_recovered:${provider}:${threadId}`);
+  } finally {
+    await store.close();
+  }
+}
+
 function gate() {
   let release: () => void = () => undefined;
   const held = new Promise<void>((resolve) => {
@@ -1233,12 +1304,7 @@ describe.sequential("AgentService: old tool results through each provider's adap
 
   /** What the agent's record says of the recovery of this session, if it says anything. */
   async function markOf(name: OtherProvider, threadId: string) {
-    const store = new MemoryStore(bench.userData);
-    try {
-      return await (await store.registro("chief")).getMeta(`tools_recovered:${name}:${threadId}`);
-    } finally {
-      await store.close();
-    }
+    return recoveryMark("chief", name, threadId);
   }
 });
 

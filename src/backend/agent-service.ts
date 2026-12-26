@@ -159,6 +159,7 @@ import {
   NOTEBOOK_STANDING_INSTRUCTIONS,
   NOTEBOOK_UNAVAILABLE_TEXT,
   RESUME_NOTICE_STANDING_INSTRUCTIONS,
+  StoredToolsTimeoutError,
   type ToolsRecovery,
   type TurnHead,
   type TurnHeadRequest,
@@ -696,6 +697,7 @@ const MID_TURN_STEERS = 3;
 /**
  * The longest one reading of a stored session for its old tool results may take. They are read one
  * at a time in the whole app, so one that never ends would keep all the others from being read.
+ * Codex took 40 seconds for one right after it opened, more than its ordinary requests may take.
  */
 const STORED_TOOLS_TIMEOUT_MS = 2 * 60_000;
 
@@ -2083,26 +2085,29 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // Before the read too: what an opening replayed is given once, and would be thrown away.
     if (this.#isCurrentSession(session) && this.#hasTurn(session.botId)) return { state: "later" };
     let timer: NodeJS.Timeout | undefined;
+    const inTime = <T>(reading: Promise<T>): Promise<T> =>
+      Promise.race([
+        reading,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new StoredToolsTimeoutError()), STORED_TOOLS_TIMEOUT_MS);
+          timer.unref();
+        }),
+      ]);
     try {
       if (!givesStoredTools(client)) {
         // A plain request: a thread the person archived stays archived.
         const params = { threadId, includeTurns: true };
-        const { thread } = await client.request<ThreadResponse>("thread/read", params);
+        // Its own limit is the later one, so that what passes first is always the limit of `inTime`.
+        const limit = STORED_TOOLS_TIMEOUT_MS + 1_000;
+        const { thread } = await inTime(
+          client.request<ThreadResponse>("thread/read", params, limit),
+        );
         const turns = codexStoredTurns(thread);
         // Codex answers with no turns, and no error, for a session that its history database lacks,
         // until the session is resumed: the end of the next turn asks again.
         return turns.length ? { state: "read", turns } : { state: "later" };
       }
-      const reading = await Promise.race([
-        client.readStoredTools(threadId),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error("The stored session was not read in time.")),
-            STORED_TOOLS_TIMEOUT_MS,
-          );
-          timer.unref();
-        }),
-      ]);
+      const reading = await inTime(client.readStoredTools(threadId));
       // Unlike Codex, the others do not say which turn is still running. One that began meanwhile
       // is captured live, and may be half in what was read.
       const isDisturbed = this.#isCurrentSession(session) && this.#hasTurn(session.botId);

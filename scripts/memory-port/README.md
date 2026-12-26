@@ -482,7 +482,7 @@ until that ended, and the `upgrade` record says in `recovered` how it went: `sta
 | --- | --- |
 | `done` | The session was read. `results` can still be 0: see below. |
 | `gone` | The provider no longer has the session. |
-| `failed` | It could not be read, or not written. Bastion's console has one line with a code. It is tried three times in all, once for each connection of the provider. |
+| `failed` | It could not be read, or not written. Bastion's console has one line with a code. It is tried three times in all, once for each connection of the provider. A session that the provider did not give within two minutes (`provider_timeout`) is no try: it is read again at each connection. |
 | `later` | Nothing could be read now, and nothing is marked as done. See below. |
 | `none` | No session was asked for: no provider that was connected can give the tools of a stored one. |
 

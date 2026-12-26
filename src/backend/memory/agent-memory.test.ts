@@ -30,6 +30,7 @@ import {
   type MemoryUpkeepRun,
   NOTEBOOK_KNOWN_META_KEY,
   RESUME_NOTICE_META_KEY,
+  StoredToolsTimeoutError,
   TOOLS_RECOVERY_BATCH,
   TOOLS_RECOVERY_BATCH_CHARS,
   TURN_HEAD_TIMEOUT_MS,
@@ -1122,6 +1123,42 @@ describe("AgentMemory recovery of old tool results", () => {
       expect(warned).toEqual([]);
     },
   );
+
+  it("does not count a reading that was not answered in time as a try", async () => {
+    const late = async (): Promise<StoredToolsReading> => {
+      throw new StoredToolsTimeoutError();
+    };
+    const failing = async (): Promise<StoredToolsReading> => {
+      throw new Error("No.");
+    };
+    const gone = async (): Promise<StoredToolsReading> => ({ state: "gone" });
+    const failed = { state: "failed", calls: 0, results: 0 };
+    const lines = () => vi.mocked(console.warn).mock.calls.splice(0).flat();
+    const TIMEOUT = "Old tool results could not be recovered (provider_timeout).";
+    const UNANSWERED = "Old tool results could not be recovered (provider_unanswered).";
+
+    for (let time = 0; time < 4; time += 1) {
+      expect(await memory.recoverTools("chief", session, late)).toEqual(failed);
+    }
+    expect(await markOf()).toBeNull();
+    expect(lines()).toEqual(Array(4).fill(TIMEOUT));
+
+    // Nor does it touch what an earlier try left.
+    for (const [read, state, tries, logged] of [
+      [gone, "gone", 1, []],
+      [failing, "failed", 2, [UNANSWERED]],
+    ] as const) {
+      expect(await memory.recoverTools("chief", session, read)).toMatchObject({ state });
+      expect(lines()).toEqual(logged);
+      const mark = await markOf();
+      expect(mark).toMatchObject({ state, tries });
+      expect(await memory.recoverTools("chief", session, late)).toEqual(failed);
+      expect(await markOf()).toEqual(mark);
+      expect(lines()).toEqual([TIMEOUT]);
+    }
+    expect(warned).toEqual([]);
+    expect(await memory.recoverTools("chief", session, stored(1))).toMatchObject({ state: "done" });
+  });
 
   it("writes no mark while the session cannot be read yet", async () => {
     for (let time = 0; time < 4; time += 1) {

@@ -272,7 +272,10 @@ export const MEMORY_PENDING_BYTES = 64 * 1024 * 1024;
 /** The most entries, and the most characters, that one step of a recovery writes: see recoverTools. */
 export const TOOLS_RECOVERY_BATCH = 100;
 export const TOOLS_RECOVERY_BATCH_CHARS = 1_000_000;
-/** How often a session that was gone, or could not be read, is tried in all. */
+/**
+ * How often a session that was gone, or could not be read, is tried in all. A reading that was only
+ * too slow is no try: see StoredToolsTimeoutError.
+ */
 export const TOOLS_RECOVERY_TRIES = 3;
 
 /**
@@ -685,6 +688,16 @@ interface RecoveryMark {
 /** The provider did not give the session, and did not say that it is gone. */
 class StoredToolsUnreadError extends Error {}
 
+/**
+ * What the `read` of `recoverTools` rejects with when the provider did not answer in time. A provider
+ * that is slow to start is enough for that, and it says nothing about the session: it is no try.
+ */
+export class StoredToolsTimeoutError extends StoredToolsUnreadError {
+  constructor() {
+    super("The stored session was not read in time.");
+  }
+}
+
 const recoveryMarkKey = (provider: string, threadId: string): string =>
   `tools_recovered:${provider}:${threadId}`;
 
@@ -1015,6 +1028,7 @@ function textBytes(event: MemoryEventInput): number {
 /** What a log line may say about a failure: a code, never a path or anything said. */
 function failureCode(error: unknown): string {
   if (error instanceof PendingLimitError) return "too_much_pending";
+  if (error instanceof StoredToolsTimeoutError) return "provider_timeout";
   if (error instanceof StoredToolsUnreadError) return "provider_unanswered";
   if (error instanceof MemoryUnavailableError) return error.code;
   return error instanceof TypeError ? "invalid_event" : "unknown";
@@ -1730,7 +1744,8 @@ export class AgentMemory {
    * Writes into the agent's record the tool calls and results that a session holds from before the
    * record: `read` asks the provider for them. Once per session: a mark in the record says how it
    * ended, so a session that is `done` is never read again, and one that was gone or failed is not
-   * read more than TOOLS_RECOVERY_TRIES times.
+   * read more than TOOLS_RECOVERY_TRIES times. A reading that ends with StoredToolsTimeoutError
+   * leaves the mark as it was, so that it can be asked for again however often that happened.
    *
    * It works beside everything else. The provider answers outside the agent's lane, and each batch
    * is a short step in it, after what was captured by then. Whoever waits for the lane gets its
@@ -1779,8 +1794,8 @@ export class AgentMemory {
       if (await step((registro) => this.#beganLive(registro, session.threadId))) {
         return { state: "known", calls: 0, results: 0 };
       }
-      const reading = await read().catch(() => {
-        throw new StoredToolsUnreadError();
+      const reading = await read().catch((error: unknown) => {
+        throw error instanceof StoredToolsTimeoutError ? error : new StoredToolsUnreadError();
       });
       if (reading.state === "later") return { state: "later", calls: 0, results: 0 };
       if (reading.state === "gone") return await mark("gone");
@@ -1816,6 +1831,9 @@ export class AgentMemory {
       // While the record refuses what is captured, the log and the person know of it already.
       if (error instanceof StoredToolsUnreadError || !this.#lane(botId).failing) {
         console.warn(`Old tool results could not be recovered (${failureCode(error)}).`);
+      }
+      if (error instanceof StoredToolsTimeoutError) {
+        return { state: "failed", calls: earlier?.calls ?? 0, results: earlier?.results ?? 0 };
       }
       try {
         // Not over a mark that could not be read.
