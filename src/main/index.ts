@@ -761,6 +761,13 @@ if (!hasSingleInstanceLock) {
       workflowService = new WorkflowService(workflowStore, {
         routineExists: (routineId) =>
           routineStore.state.routines.some((routine) => routine.id === routineId),
+        routineOf: (routineId) =>
+          routineStore.state.routines.find((routine) => routine.id === routineId) ?? null,
+        // Only the person's "Run again" on a round fires a routine from a workflow.
+        routines: {
+          board: () => routines.board(),
+          fire: (routineId, requestId) => routines.fire(routineId, requestId),
+        },
         botExists,
         steps: service.attachWorkflowSteps(stepSessions),
         forgetSessions: (sessionIds) => stepSessions.forget(sessionIds),

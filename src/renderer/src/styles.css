@@ -6089,6 +6089,29 @@ textarea {
   margin: 0;
 }
 
+/* "+ Add routine" between the routines and "Wait for all". */
+.workflow-block-add {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.workflow-block-add p {
+  margin: 0;
+}
+
+.workflow-wait-all .workflow-next-round {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.workflow-input-issue {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .workflow-plan ol {
   display: flex;
   flex-direction: column;
@@ -6134,6 +6157,23 @@ textarea {
 .workflow-run-header small {
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.workflow-round {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.workflow-round p {
+  margin: 0;
+}
+
+.workflow-round-progress {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .workflow-run-lines {

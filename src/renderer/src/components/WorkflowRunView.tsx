@@ -1,14 +1,28 @@
 import { For, type JSX, Show } from "solid-js";
 import type { EmailSend } from "../../../shared/email";
+import type { RoutineBoard } from "../../../shared/routines";
+import {
+  canCloseRound,
+  canRerunSource,
+  gapNote,
+  incompleteRoundNote,
+  roundProgressLabel,
+  roundSourceView,
+  roundState,
+  roundTitle,
+  timeIn,
+} from "../../../shared/workflow-rounds";
 import {
   canRetryStep,
   canStopStep,
   runState,
+  runStateLabel,
   stepQueuePosition,
+  stepStateLabel,
   WORKFLOW_INPUT_STATE_LABELS,
-  WORKFLOW_RUN_STATE_LABELS,
-  WORKFLOW_STEP_STATE_LABELS,
+  type WorkflowRound,
   type WorkflowRun,
+  type WorkflowRunInput,
 } from "../../../shared/workflows";
 import { EmailSendStatus } from "./EmailSendStatus";
 
@@ -22,8 +36,8 @@ export interface WorkflowRunViewProps {
   /** The send of this run's result by e-mail, once it exists. */
   emailSend?: EmailSend | null;
   onBack: () => void;
-  /** Opens the routine agent's conversation at the reply this run started from. */
-  onOpenSourceReply?: (run: WorkflowRun) => void;
+  /** Opens the routine agent's conversation at the reply of one of this run's inputs. */
+  onOpenSourceReply?: (run: WorkflowRun, input: WorkflowRunInput) => void;
   /** Opens a step session beside its agent. */
   onOpenStepSession?: (run: WorkflowRun, sessionId: string) => void;
   onRetryStep: (run: WorkflowRun) => void;
@@ -34,7 +48,23 @@ export interface WorkflowRunViewProps {
   retryBlocked?: string | null;
   /** Stops the step working now: it ends interrupted and can be retried. */
   onStopStep?: (run: WorkflowRun) => void;
+  /** The routines and their occurrences: what a round shows of a source not arrived yet. */
+  routineBoard?: RoutineBoard | null;
+  /** Closes an incomplete round without its step. */
+  onCloseRound?: (run: WorkflowRun) => void;
+  /** "Run again" for one source of an open round: triggers that routine once, by hand. */
+  onRerunSource?: (run: WorkflowRun, input: WorkflowRunInput) => void;
+  /** The clock, for the deadline (tests). */
+  now?: () => number;
 }
+
+const ARRIVAL_WHY: Record<WorkflowRound["extra"][number]["why"], string> = {
+  "source-filled": "not used: this source already had its occurrence",
+  ready: "not used: the round already had every reply",
+  closed: "only recorded: the round was closed",
+  archived: "only recorded: the round was archived",
+  "other-slot": "not used: not the run this round expects of the routine",
+};
 
 export function formatRunTime(iso: string | undefined): string {
   if (!iso) return "—";
@@ -65,27 +95,33 @@ function Fact(props: { label: string; children: JSX.Element }) {
 }
 
 /**
- * One run of a workflow: a line for the input (the routine's reply) and a line for the step (the
+ * One run of a workflow: a line for each input (a routine's reply) and a line for the step (the
  * agent's session), each with its times, state, reason and who has to act, and what can be opened
  * from it.
  */
 export function WorkflowRunView(props: WorkflowRunViewProps) {
   const run = () => props.run;
-  const state = () => runState(run(), Boolean(props.retryBlocked));
+  const now = () => props.now?.() ?? Date.now();
+  const state = () => runState(run(), Boolean(props.retryBlocked), now());
+  const round = () => run().round ?? null;
+  const zone = () => round()?.zone ?? "UTC";
+  const view = (input: WorkflowRunInput) =>
+    roundSourceView(input, props.routineBoard ?? null, round(), now());
+  const routineName = (routineId: string) =>
+    run().inputs.find((input) => input.routineId === routineId)?.routineName ?? "a routine";
   const agent = (botId: string) => props.agentName(botId) ?? "Deleted agent";
   const position = () => stepQueuePosition(props.runs, run());
   const stepSession = () => run().step.sessionId;
   /** Why the routine's reply cannot be opened; null when it can. */
-  const sourceReplyBlock = () => {
-    if (!run().input.replyMessageId) {
-      return run().input.state === "waiting"
+  const sourceReplyBlock = (input: WorkflowRunInput) => {
+    if (!input.replyMessageId) {
+      return input.state === "waiting" || input.state === "expected"
         ? "The routine's agent has not replied yet."
         : "This run has no reply from the routine's agent.";
     }
-    if (props.agentName(run().input.botId) === null) return "The routine's agent was deleted.";
+    if (props.agentName(input.botId) === null) return "The routine's agent was deleted.";
     return null;
   };
-  const stepNotStarted = () => run().input.state !== "completed" && run().step.state === "pending";
 
   return (
     <section
@@ -97,6 +133,7 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
         <div>
           <h2>{run().workflowName}</h2>
           <small>
+            <Show when={round()}>{(current) => `${roundTitle(current())} · `}</Show>
             Version {run().version.number} · opened {formatRunTime(run().createdAt)}
           </small>
         </div>
@@ -104,66 +141,206 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
           class={`connection-state workflow-run-state-${state()}`}
           data-testid="workflow-run-state"
         >
-          {WORKFLOW_RUN_STATE_LABELS[state()]}
+          {runStateLabel(run(), state())}
         </span>
       </header>
 
-      <ol class="workflow-run-lines">
-        <li
-          class="workflow-run-line"
-          data-testid="workflow-run-input"
-          data-state={run().input.state}
-        >
-          <div class="workflow-run-line-top">
-            <h3>Input · routine “{run().input.routineName}”</h3>
-            <span class={`connection-state workflow-line-state-${run().input.state}`}>
-              {WORKFLOW_INPUT_STATE_LABELS[run().input.state]}
-            </span>
-          </div>
-          <dl class="workflow-run-facts">
-            <Fact label="Agent">{agent(run().input.botId)}</Fact>
-            <Fact label="Trigger">{run().input.trigger}</Fact>
-            <Fact label="Triggered">{formatRunTime(run().input.triggeredAt)}</Fact>
-            <Fact label="Queued for the agent">{formatRunTime(run().input.deliveredAt)}</Fact>
-            <Fact label="Run opened">{formatRunTime(run().input.openedAt)}</Fact>
-            <Fact label={run().input.state === "completed" ? "Reply received" : "Ended"}>
-              {formatRunTime(run().input.endedAt)}
-            </Fact>
-          </dl>
-          <p class="connections-note workflow-run-note">
-            When the agent's turn started is not recorded. The last time is when this workflow
-            learned how the routine's turn ended.
-          </p>
-          <Show when={run().input.reason}>
-            {(reason) => (
-              <p class="connection-reason workflow-run-reason" role="status">
-                {reason()}
+      <Show when={round()}>
+        {(current) => (
+          <section class="workflow-round" aria-label="Round" data-testid="workflow-round">
+            <p class="workflow-round-progress" data-testid="workflow-round-progress">
+              {roundProgressLabel(run())}
+            </p>
+            <Show when={roundState(run(), now()) === "waiting"}>
+              <p class="connections-note">
+                Waiting for every reply until the deadline,{" "}
+                {timeIn(current().deadlineAt, current().zone)} ({current().zone}). The step starts
+                as soon as the last one arrives.
               </p>
-            )}
-          </Show>
-          <Show when={run().input.whoActs}>
-            {(who) => <p class="connections-note workflow-run-who">Who needs to act: {who()}</p>}
-          </Show>
-          <div class="routine-row-actions">
-            <button
-              type="button"
-              class="mac-permission-action"
-              disabled={!props.onOpenSourceReply || sourceReplyBlock() !== null}
-              title={sourceReplyBlock() ?? undefined}
-              onClick={() => props.onOpenSourceReply?.(run())}
+            </Show>
+            <Show when={canCloseRound(run(), now())}>
+              <p class="connection-reason" role="status" data-testid="workflow-round-incomplete">
+                {incompleteRoundNote(run())}
+              </p>
+              <div class="routine-row-actions">
+                <button
+                  type="button"
+                  class="mac-permission-action"
+                  disabled={props.busy || !props.onCloseRound}
+                  title="Ends this round without the step: no step runs and no e-mail is sent. A reply that arrives later is only recorded."
+                  onClick={() => props.onCloseRound?.(run())}
+                >
+                  Close without step
+                </button>
+              </div>
+            </Show>
+            <Show when={current().status === "archived"}>
+              <p class="connection-reason" role="status">
+                Archived as incomplete at {formatRunTime(current().closedAt)}, when the next round
+                opened. No step ran and no e-mail was sent.
+              </p>
+            </Show>
+            <Show when={current().status === "closed"}>
+              <p class="connection-reason" role="status">
+                Closed without step at {formatRunTime(current().closedAt)}. {current().reason ?? ""}
+              </p>
+            </Show>
+            <Show when={gapNote(current())}>
+              {(note) => (
+                <p class="connections-note" data-testid="workflow-round-gap">
+                  {note()}
+                </p>
+              )}
+            </Show>
+            <Show when={current().extra.length}>
+              <ul class="workflow-run-attempts" aria-label="Other arrivals">
+                <For each={current().extra}>
+                  {(arrival) => (
+                    <li>
+                      <span>
+                        “{routineName(arrival.routineId)}” also arrived ({arrival.trigger},{" "}
+                        {formatRunTime(arrival.at)}) — {ARRIVAL_WHY[arrival.why]}.
+                      </span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
+          </section>
+        )}
+      </Show>
+
+      <ol class="workflow-run-lines">
+        <For each={run().inputs}>
+          {(input) => (
+            <li
+              class="workflow-run-line"
+              data-testid="workflow-run-input"
+              data-routine-id={input.routineId}
+              data-state={input.state}
             >
-              Open source reply
-            </button>
-          </div>
-        </li>
+              <div class="workflow-run-line-top">
+                <h3>Input · routine “{input.routineName}”</h3>
+                <span
+                  class={`connection-state workflow-line-state-${input.state}`}
+                  data-testid="workflow-run-input-state"
+                >
+                  {view(input)?.label ?? WORKFLOW_INPUT_STATE_LABELS[input.state]}
+                </span>
+              </div>
+              <Show when={view(input)?.detail}>
+                {(detail) => (
+                  <p class="connections-note workflow-round-source" role="status">
+                    {detail()}
+                  </p>
+                )}
+              </Show>
+              <dl class="workflow-run-facts">
+                <Show when={input.slot}>
+                  {(slot) => (
+                    <Fact label="Scheduled">
+                      {timeIn(slot().at, zone())} ({zone()})
+                    </Fact>
+                  )}
+                </Show>
+                <Fact label="Agent">{input.botId ? agent(input.botId) : "—"}</Fact>
+                <Fact label="Trigger">{input.trigger ?? "—"}</Fact>
+                <Fact label="Triggered">{formatRunTime(input.triggeredAt)}</Fact>
+                <Fact label="Queued for the agent">{formatRunTime(input.deliveredAt)}</Fact>
+                <Fact label="Run opened">{formatRunTime(input.openedAt)}</Fact>
+                <Fact label={input.state === "completed" ? "Reply received" : "Ended"}>
+                  {formatRunTime(input.endedAt)}
+                </Fact>
+              </dl>
+              <p class="connections-note workflow-run-note">
+                When the agent's turn started is not recorded. The last time is when this workflow
+                learned how the routine's turn ended.
+              </p>
+              <Show when={input.afterDeadline && !input.afterRound}>
+                <p class="connections-note" data-testid="workflow-run-after-deadline">
+                  This reply came after the deadline. The round was still waiting, so it counted,
+                  once.
+                </p>
+              </Show>
+              <Show when={input.afterRound}>
+                {(over) => (
+                  <p class="connections-note" data-testid="workflow-run-after-round">
+                    This reply came after the round was {over()}. It is only recorded: it did not
+                    count for this round.
+                  </p>
+                )}
+              </Show>
+              <Show when={input.previous?.length}>
+                <ul class="workflow-run-attempts" aria-label="Earlier attempts of this routine">
+                  <For each={input.previous}>
+                    {(attempt) => (
+                      <li>
+                        <span>
+                          Earlier attempt ({attempt.trigger ?? "—"}) ·{" "}
+                          {WORKFLOW_INPUT_STATE_LABELS[attempt.state]}
+                          {attempt.reason ? ` · ${attempt.reason}` : ""} ·{" "}
+                          {formatRunTime(attempt.endedAt)}
+                        </span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+              <Show when={input.reason}>
+                {(reason) => (
+                  <p class="connection-reason workflow-run-reason" role="status">
+                    {reason()}
+                  </p>
+                )}
+              </Show>
+              <Show when={input.whoActs}>
+                {(who) => (
+                  <p class="connections-note workflow-run-who">Who needs to act: {who()}</p>
+                )}
+              </Show>
+              <div class="routine-row-actions">
+                <button
+                  type="button"
+                  class="mac-permission-action"
+                  aria-label={
+                    run().inputs.length > 1
+                      ? `Open the reply of the routine “${input.routineName}”`
+                      : undefined
+                  }
+                  disabled={!props.onOpenSourceReply || sourceReplyBlock(input) !== null}
+                  title={sourceReplyBlock(input) ?? undefined}
+                  onClick={() => props.onOpenSourceReply?.(run(), input)}
+                >
+                  Open source reply
+                </button>
+                <Show
+                  when={
+                    round() &&
+                    props.onRerunSource &&
+                    canRerunSource(run(), input.routineId, props.routineBoard ?? null, now())
+                  }
+                >
+                  <button
+                    type="button"
+                    class="mac-permission-action"
+                    aria-label={`Run “${input.routineName}” again for this round`}
+                    disabled={props.busy}
+                    title="Triggers this routine once now, as Run now does in Routines; its reply counts for this round. Its approval, conversation and e-mail apply as usual."
+                    onClick={() => props.onRerunSource?.(run(), input)}
+                  >
+                    Run again
+                  </button>
+                </Show>
+              </div>
+            </li>
+          )}
+        </For>
 
         <li class="workflow-run-line" data-testid="workflow-run-step" data-state={run().step.state}>
           <div class="workflow-run-line-top">
             <h3>Step · ask {agent(run().step.botId)}</h3>
             <span class={`connection-state workflow-line-state-${run().step.state}`}>
-              {stepNotStarted() && run().input.state !== "waiting"
-                ? "Not started"
-                : WORKFLOW_STEP_STATE_LABELS[run().step.state]}
+              {stepStateLabel(run())}
             </span>
           </div>
           <dl class="workflow-run-facts">

@@ -13,7 +13,8 @@
 //   "reply" again or the turn is interrupted; with step "stuck" it never ends, even when
 //   interrupted.
 // For the parent, control "parentReply" replaces the plain "Ok." answer and parent "hold" keeps
-// the turn working until it is interrupted.
+// the turn working until it is interrupted. Control "parentDelay" (ms, 100 by default) is how long
+// the parent works before it answers.
 // - a request that names the agent Lia ("peça à Lia ..."): the parent calls openbot.list_agents,
 //   then openbot.research with route "agent" and Lia's id for the fourth supplier (page D); that
 //   child reads D and submits one finding. A parent whose instructions carry a thread prompt
@@ -378,7 +379,10 @@ function startParentTurn(message) {
       heldParentTurns.add(turnId);
       return;
     }
-    setTimeout(() => completeParentTurn(threadId, turnId, now.parentReply || "Ok."), 100);
+    setTimeout(
+      () => completeParentTurn(threadId, turnId, now.parentReply || "Ok."),
+      Number(now.parentDelay) || 100,
+    );
     return;
   }
   const callId = nextId("parent-research");

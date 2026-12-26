@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EmailSend } from "../../../shared/email";
-import type { Routine } from "../../../shared/routines";
+import type { Routine, RoutineBoard } from "../../../shared/routines";
 import type {
   Workflow,
   WorkflowBoard,
@@ -40,7 +40,7 @@ function routine(id: string, name: string): Routine {
 const ROUTINES = [routine("routine-1", "Daily survey"), routine("routine-2", "Weekly digest")];
 
 const DEFINITION: WorkflowDefinition = {
-  input: { kind: "routine-result", routineId: "routine-1" },
+  inputs: [{ kind: "routine-result", routineId: "routine-1" }],
   step: { kind: "ask-agent", botId: "writer", request: "Summarize it" },
   emailResult: false,
 };
@@ -79,6 +79,7 @@ function renderPanel(
     startFromRunId?: string;
     emailSends?: Record<string, EmailSend>;
     routines?: Routine[];
+    routineBoard?: RoutineBoard | null;
     bots?: typeof BOTS;
   } = {},
 ) {
@@ -93,6 +94,7 @@ function renderPanel(
       <WorkflowsPanel
         bots={options.bots ?? BOTS}
         routines={options.routines ?? ROUTINES}
+        routineBoard={options.routineBoard ?? null}
         board={value()}
         onBoardChange={setValue}
         emailAccount={options.emailAccount ?? null}
@@ -170,6 +172,8 @@ beforeEach(() => {
         }),
         retryStep: vi.fn(),
         stopStep: vi.fn(),
+        closeRound: vi.fn(async () => ({})),
+        rerunSource: vi.fn(async () => ({})),
         session: vi.fn(),
       },
     },
@@ -432,15 +436,17 @@ describe("WorkflowsPanel", () => {
         workflowName: "After the survey",
         version: { ...DEFINITION, number: 1, activatedAt: STAMP },
         sourceKey: "routine.routine-1.o1",
-        input: {
-          routineId: "routine-1",
-          routineName: "Daily survey",
-          occurrenceId: "o1",
-          trigger: "manual",
-          botId: "chief",
-          state: "completed",
-          openedAt: STAMP,
-        },
+        inputs: [
+          {
+            routineId: "routine-1",
+            routineName: "Daily survey",
+            occurrenceId: "o1",
+            trigger: "manual",
+            botId: "chief",
+            state: "completed",
+            openedAt: STAMP,
+          },
+        ],
         step: { botId: "writer", state: "completed", attempt: 1, sessionId: "s1", threadId: null },
         sessions: [],
         result: { text: "Done", at: STAMP, sessionId: "s1" },
@@ -495,21 +501,23 @@ function run(patch: Partial<WorkflowRun> = {}): WorkflowRun {
     workflowName: "After the survey",
     version: { ...DEFINITION, number: 1, activatedAt: STAMP },
     sourceKey: "routine.routine-1.occurrence-1",
-    input: {
-      routineId: "routine-1",
-      routineName: "Daily survey",
-      occurrenceId: "occurrence-1",
-      trigger: "manual",
-      botId: "chief",
-      state: "completed",
-      triggeredAt: "2026-12-14T11:59:58.000Z",
-      deliveredAt: "2026-12-14T11:59:59.000Z",
-      openedAt: "2026-12-14T12:00:00.000Z",
-      endedAt: "2026-12-14T12:01:00.000Z",
-      turnId: "turn-1",
-      replyMessageId: "reply-1",
-      text: "The survey.",
-    },
+    inputs: [
+      {
+        routineId: "routine-1",
+        routineName: "Daily survey",
+        occurrenceId: "occurrence-1",
+        trigger: "manual",
+        botId: "chief",
+        state: "completed",
+        triggeredAt: "2026-12-14T11:59:58.000Z",
+        deliveredAt: "2026-12-14T11:59:59.000Z",
+        openedAt: "2026-12-14T12:00:00.000Z",
+        endedAt: "2026-12-14T12:01:00.000Z",
+        turnId: "turn-1",
+        replyMessageId: "reply-1",
+        text: "The survey.",
+      },
+    ],
     step: {
       botId: "writer",
       state: "queued",
@@ -525,6 +533,248 @@ function run(patch: Partial<WorkflowRun> = {}): WorkflowRun {
     ...patch,
   };
 }
+
+describe("WorkflowsPanel with several routines", () => {
+  const zone = "America/Sao_Paulo";
+  const daily = (time: string, days?: number[]) => ({
+    kind: "daily" as const,
+    times: [time],
+    zone,
+    ...(days ? { days } : {}),
+    missed: "ask" as const,
+  });
+  const SCHEDULED = [
+    { ...routine("routine-1", "Morning news"), schedule: daily("07:00") },
+    { ...routine("routine-2", "Inbox digest"), schedule: daily("08:00", [1, 3, 5]) },
+    {
+      ...routine("routine-3", "Hourly check"),
+      schedule: { kind: "interval" as const, everyMinutes: 60, zone, missed: "ask" as const },
+    },
+  ];
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // Monday Dec 21 2026, 06:00 in São Paulo.
+    vi.setSystemTime(new Date("2026-12-21T09:00:00Z"));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function twoRoutines(): Promise<HTMLElement> {
+    renderPanel({ routines: SCHEDULED });
+    await fireEvent.click(await screen.findByRole("button", { name: "New workflow" }));
+    const form = screen.getByRole("form", { name: "New workflow" });
+    await fireEvent.input(within(form).getByLabelText("Name"), { target: { value: "Morning" } });
+    await fireEvent.change(within(form).getByLabelText("Routine"), {
+      target: { value: "routine-1" },
+    });
+    expect(within(form).queryByRole("listitem", { name: "Wait for all" })).toBeNull();
+    await fireEvent.click(within(form).getByRole("button", { name: "+ Add routine" }));
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-2" },
+    });
+    await fireEvent.change(within(form).getByLabelText("Agent"), { target: { value: "writer" } });
+    await fireEvent.input(within(form).getByLabelText("Request"), {
+      target: { value: "Combine them" },
+    });
+    return form;
+  }
+
+  it("names each routine select and the agent select exactly by their visible label", async () => {
+    const form = await twoRoutines();
+    const selects = within(form).getAllByRole("combobox");
+    // A label that wraps a select also holds the text of its options, and Playwright's getByLabel
+    // reads that whole text. The select names itself so an exact match finds each one.
+    expect(selects[0]).toHaveAttribute("aria-label", "Routine");
+    expect(selects[1]).toHaveAttribute("aria-label", "Routine 2");
+    expect(within(form).getByRole("combobox", { name: "Routine" })).toBe(selects[0]);
+    expect(within(form).getByRole("combobox", { name: "Routine 2" })).toBe(selects[1]);
+    const agent = within(form).getByRole("combobox", { name: "Agent" });
+    expect(agent).toHaveAttribute("aria-label", "Agent");
+    expect(agent).toHaveValue("writer");
+    expect(within(form).getByLabelText("Routine", { exact: true })).toBe(selects[0]);
+    expect(within(form).getByLabelText("Routine 2", { exact: true })).toBe(selects[1]);
+  });
+
+  it("adds a routine, waits for all with default zone and deadline, previews the next round and activates", async () => {
+    const form = await twoRoutines();
+    expect(within(form).getAllByRole("heading", { name: "Use routine result" })).toHaveLength(2);
+    const wait = within(form).getByRole("listitem", { name: "Wait for all" });
+    expect(within(wait).getByRole("heading", { name: "Wait for all" })).toBeInTheDocument();
+    // The first routine's zone; the latest time plus an hour.
+    expect(within(wait).getByLabelText("Reference time zone")).toHaveValue(zone);
+    expect(within(wait).getByLabelText("Deadline")).toHaveValue("09:00");
+    expect(within(wait).getByText(/^Next round:/)).toHaveTextContent(
+      "Next round: Mon, Dec 21 — “Morning news” 07:00, “Inbox digest” 08:00 · deadline 09:00",
+    );
+    expect(within(wait).getByText(/do not run on the same days/)).toHaveTextContent(
+      "Mon, Wed and Fri",
+    );
+    const plan = within(form).getByRole("region", { name: "Plan preview" });
+    expect(plan).toHaveTextContent(
+      "waits for all of the routines “Morning news” and “Inbox digest”",
+    );
+    expect(within(form).queryByText(/To activate:/)).not.toBeInTheDocument();
+
+    await fireEvent.click(within(form).getByRole("button", { name: "Activate" }));
+    await waitFor(() => expect(window.openbot.workflows.activate).toHaveBeenCalled());
+    expect(window.openbot.workflows.save).toHaveBeenCalledWith({
+      name: "Morning",
+      definition: {
+        inputs: [
+          { kind: "routine-result", routineId: "routine-1" },
+          { kind: "routine-result", routineId: "routine-2" },
+        ],
+        step: { kind: "ask-agent", botId: "writer", request: "Combine them" },
+        emailResult: false,
+        round: { zone, deadline: "09:00" },
+      },
+    });
+    const list = await screen.findByRole("region", { name: "Workflows" });
+    expect(
+      within(list).getByText("After routines: Morning news, Inbox digest · Ask: Writer"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows why a routine cannot be waited for, a repeated routine and a deadline too early", async () => {
+    const form = await twoRoutines();
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-3" },
+    });
+    const second = within(form).getAllByTestId("workflow-input-block")[1];
+    expect(
+      within(second).getByText(/“Hourly check” cannot be one of several routines to wait for/),
+    ).toHaveTextContent("It runs at intervals");
+    expect(within(form).getByText(/To activate: “Hourly check” cannot be/)).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Activate" })).toBeDisabled();
+
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-1" },
+    });
+    expect(
+      within(within(form).getAllByTestId("workflow-input-block")[1]).getByText(/is chosen twice/),
+    ).toBeInTheDocument();
+    expect(
+      within(form).getByText(/To activate: “Morning news” is chosen twice/),
+    ).toBeInTheDocument();
+
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-2" },
+    });
+    await fireEvent.change(within(form).getByLabelText("Deadline"), {
+      target: { value: "06:30" },
+    });
+    expect(
+      within(form).getByText(
+        "To activate: The deadline (06:30) must be after the first scheduled time (07:00).",
+      ),
+    ).toBeInTheDocument();
+    await fireEvent.change(within(form).getByLabelText("Deadline"), {
+      target: { value: "08:00" },
+    });
+    expect(
+      within(form).getByText(/“Inbox digest” runs at 08:00, at or after the deadline/),
+    ).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Activate" })).toBeEnabled();
+
+    await fireEvent.click(within(form).getByRole("button", { name: "Remove routine 2" }));
+    expect(within(form).queryByLabelText("Routine 2")).toBeNull();
+    expect(within(form).queryByRole("listitem", { name: "Wait for all" })).toBeNull();
+  });
+
+  it("saves no round settings before every routine is chosen, then proposes those of all", async () => {
+    renderPanel({ routines: SCHEDULED });
+    await fireEvent.click(await screen.findByRole("button", { name: "New workflow" }));
+    let form = screen.getByRole("form", { name: "New workflow" });
+    await fireEvent.input(within(form).getByLabelText("Name"), { target: { value: "Morning" } });
+    await fireEvent.change(within(form).getByLabelText("Routine"), {
+      target: { value: "routine-1" },
+    });
+    await fireEvent.click(within(form).getByRole("button", { name: "+ Add routine" }));
+    // Routine 2 still unset: the routine of 07:00 alone would propose 08:00.
+    expect(within(form).getByLabelText("Deadline")).toHaveValue("");
+    await fireEvent.click(within(form).getByRole("button", { name: "Save draft" }));
+    await waitFor(() => expect(window.openbot.workflows.save).toHaveBeenCalled());
+    expect(
+      vi.mocked(window.openbot.workflows.save).mock.calls[0][0].definition.round,
+    ).toBeUndefined();
+
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit Morning" }));
+    form = screen.getByRole("form", { name: "Edit workflow" });
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-3" },
+    });
+    // A routine that cannot wait for the others: nothing to propose yet.
+    expect(within(form).getByLabelText("Reference time zone")).toHaveValue("");
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-2" },
+    });
+    expect(within(form).getByLabelText("Reference time zone")).toHaveValue(zone);
+    expect(within(form).getByLabelText("Deadline")).toHaveValue("09:00");
+    expect(within(form).queryByText(/at or after the deadline/)).not.toBeInTheDocument();
+  });
+
+  it("lets saved settings equal to the defaults follow the routines", async () => {
+    stored = [
+      workflow({
+        active: null,
+        draft: {
+          inputs: [
+            { kind: "routine-result", routineId: "routine-1" },
+            { kind: "routine-result", routineId: "routine-2" },
+          ],
+          step: { kind: "ask-agent", botId: "writer", request: "Combine them" },
+          emailResult: false,
+          round: { zone, deadline: "09:00" },
+        },
+      }),
+    ];
+    renderPanel({
+      routines: [
+        ...SCHEDULED,
+        { ...routine("routine-4", "Late report"), schedule: daily("10:00") },
+      ],
+    });
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit After the survey" }));
+    const form = screen.getByRole("form", { name: "Edit workflow" });
+    expect(within(form).getByLabelText("Deadline")).toHaveValue("09:00");
+    // Never set by the person: it follows the routine chosen now, the latest at 10:00.
+    await fireEvent.change(within(form).getByLabelText("Routine 2"), {
+      target: { value: "routine-4" },
+    });
+    expect(within(form).getByLabelText("Deadline")).toHaveValue("11:00");
+    expect(within(form).queryByText(/at or after the deadline/)).not.toBeInTheDocument();
+  });
+
+  it("edits a saved multi-input workflow with its zone and deadline as saved", async () => {
+    stored = [
+      workflow({
+        active: {
+          inputs: [
+            { kind: "routine-result", routineId: "routine-1" },
+            { kind: "routine-result", routineId: "routine-2" },
+          ],
+          step: { kind: "ask-agent", botId: "writer", request: "Combine them" },
+          emailResult: false,
+          round: { zone: "UTC", deadline: "13:00" },
+          number: 1,
+          activatedAt: STAMP,
+        },
+      }),
+    ];
+    renderPanel({ routines: SCHEDULED });
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit After the survey" }));
+    const form = screen.getByRole("form", { name: "Edit workflow" });
+    expect(within(form).getByLabelText("Routine")).toHaveValue("routine-1");
+    expect(within(form).getByLabelText("Routine 2")).toHaveValue("routine-2");
+    expect(within(form).getByLabelText("Reference time zone")).toHaveValue("UTC");
+    expect(within(form).getByLabelText("Deadline")).toHaveValue("13:00");
+    expect(within(form).getByRole("button", { name: "Activate" })).toBeDisabled();
+    expect(within(form).getByText("Version 1 active.")).toBeInTheDocument();
+  });
+});
 
 function stepSession(attempt: number, status: "running" | "completed" | "failed" | "interrupted") {
   return {
@@ -552,7 +802,7 @@ describe("WorkflowsPanel runs", () => {
       run({ id: "run-2", createdAt: "2026-12-14T13:00:00.000Z" }),
       run({
         id: "run-1",
-        input: { ...run().input, state: "needs-review", reason: "Delegated a research." },
+        inputs: [{ ...run().inputs[0], state: "needs-review", reason: "Delegated a research." }],
         step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
       }),
       run({ id: "run-other", workflowId: "w2", workflowName: "Other" }),
@@ -629,28 +879,79 @@ describe("WorkflowsPanel runs", () => {
 
     await fireEvent.click(within(input).getByRole("button", { name: "Open source reply" }));
     expect(onOpenSourceReply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: "run-1",
-        input: expect.objectContaining({ replyMessageId: "reply-1" }),
-      }),
+      expect.objectContaining({ id: "run-1" }),
+      expect.objectContaining({ replyMessageId: "reply-1" }),
     );
 
     await fireEvent.click(within(view).getByRole("button", { name: "Back to runs" }));
     expect(await screen.findByRole("region", { name: "Runs" })).toBeVisible();
   });
 
+  it("shows one input line per routine of a run with several inputs, each with its reply", async () => {
+    stored = [workflow()];
+    const first = run().inputs[0];
+    runs = [
+      run({
+        inputs: [
+          first,
+          {
+            ...first,
+            routineId: "routine-2",
+            routineName: "Inbox",
+            occurrenceId: "occurrence-2",
+            state: "waiting",
+            replyMessageId: undefined,
+            endedAt: undefined,
+            text: undefined,
+          },
+        ],
+        step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
+      }),
+    ];
+    const { onOpenSourceReply } = renderPanel();
+    await fireEvent.click(await screen.findByRole("button", { name: "Runs of After the survey" }));
+    const row = screen
+      .getByRole("region", { name: "Runs" })
+      .querySelector('[data-run-id="run-1"]') as HTMLElement;
+    expect(row).toHaveTextContent("Routines “Daily survey” and “Inbox” · version 1");
+    expect(within(row).getByTestId("workflow-run-state-run-1")).toHaveTextContent(
+      "Waiting for the routine",
+    );
+    await fireEvent.click(within(row).getByRole("button", { name: /^Open the run of / }));
+
+    const view = await screen.findByRole("region", { name: "Run of After the survey" });
+    const inputs = within(view).getAllByTestId("workflow-run-input");
+    expect(inputs.map((input) => input.dataset.state)).toEqual(["completed", "waiting"]);
+    expect(inputs[1]).toHaveTextContent("Input · routine “Inbox”");
+    expect(
+      within(view).getByRole("button", { name: "Open the reply of the routine “Inbox”" }),
+    ).toBeDisabled();
+    await fireEvent.click(
+      within(view).getByRole("button", { name: "Open the reply of the routine “Daily survey”" }),
+    );
+    expect(onOpenSourceReply).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "run-1" }),
+      expect.objectContaining({ routineId: "routine-1", replyMessageId: "reply-1" }),
+    );
+    expect(within(view).getByTestId("workflow-run-step")).toHaveTextContent(
+      "Waiting for the routine's reply",
+    );
+  });
+
   it("shows why the step did not run and who needs to act when the routine failed", async () => {
     stored = [workflow()];
     runs = [
       run({
-        input: {
-          ...run().input,
-          state: "failed",
-          reason: "The routine's turn was interrupted.",
-          whoActs: "You: trigger the routine again. Its next reply starts a new run.",
-          text: undefined,
-          replyMessageId: undefined,
-        },
+        inputs: [
+          {
+            ...run().inputs[0],
+            state: "failed",
+            reason: "The routine's turn was interrupted.",
+            whoActs: "You: trigger the routine again. Its next reply starts a new run.",
+            text: undefined,
+            replyMessageId: undefined,
+          },
+        ],
         step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
       }),
     ];
@@ -671,13 +972,15 @@ describe("WorkflowsPanel runs", () => {
     stored = [workflow()];
     runs = [
       run({
-        input: {
-          ...run().input,
-          state: "needs-review",
-          reason: "The routine's agent delegated a research in this turn.",
-          whoActs: "You: read the research result in the agent's conversation.",
-          text: undefined,
-        },
+        inputs: [
+          {
+            ...run().inputs[0],
+            state: "needs-review",
+            reason: "The routine's agent delegated a research in this turn.",
+            whoActs: "You: read the research result in the agent's conversation.",
+            text: undefined,
+          },
+        ],
         step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
       }),
     ];
@@ -969,13 +1272,15 @@ describe("WorkflowsPanel runs", () => {
     stored = [workflow()];
     runs = [
       run({
-        input: {
-          ...run().input,
-          state: "failed",
-          reason: "The routine's turn was interrupted.",
-          replyMessageId: undefined,
-          text: undefined,
-        },
+        inputs: [
+          {
+            ...run().inputs[0],
+            state: "failed",
+            reason: "The routine's turn was interrupted.",
+            replyMessageId: undefined,
+            text: undefined,
+          },
+        ],
         step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
       }),
     ];
@@ -1093,6 +1398,305 @@ describe("WorkflowsPanel runs", () => {
     expect(email).toHaveTextContent("Sent");
     expect(email).toHaveTextContent("Sent from owner@gmail.com to owner@gmail.com");
     expect(email).toHaveTextContent("Gmail id 42");
+  });
+});
+
+function cleanupRender(): void {
+  cleanup();
+}
+
+describe("WorkflowsPanel rounds", () => {
+  const HOUR = 3_600_000;
+  const iso = (offset: number) => new Date(Date.now() + offset).toISOString();
+  const TWO: WorkflowDefinition = {
+    ...DEFINITION,
+    inputs: [
+      { kind: "routine-result", routineId: "routine-1" },
+      { kind: "routine-result", routineId: "routine-2" },
+    ],
+    round: { zone: "UTC", deadline: "09:00" },
+  };
+
+  /** A round of today: “Daily survey” replied, “Weekly digest” not arrived. */
+  function round(
+    options: { deadline?: number; second?: number; patch?: Partial<WorkflowRun> } = {},
+  ): WorkflowRun {
+    const first = run().inputs[0];
+    return run({
+      id: "round-1",
+      sourceKey: "round.2026-12-21",
+      version: { ...TWO, number: 1, activatedAt: STAMP },
+      inputs: [
+        { ...first, slot: { identity: "daily.UTC.2026-12-21 07:00", at: iso(-2 * HOUR) } },
+        {
+          routineId: "routine-2",
+          routineName: "Weekly digest",
+          occurrenceId: null,
+          botId: "chief",
+          state: "expected",
+          openedAt: iso(-2 * HOUR),
+          slot: {
+            identity: "daily.UTC.2026-12-21 08:00",
+            at: iso(options.second ?? -HOUR),
+          },
+        },
+      ],
+      step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
+      round: {
+        date: "2026-12-21",
+        zone: "UTC",
+        opensAt: iso(-2 * HOUR),
+        deadlineAt: iso(options.deadline ?? -HOUR / 2),
+        cutAt: iso(20 * HOUR),
+        status: "open",
+        gapDates: ["2026-12-19", "2026-12-20"],
+        extra: [],
+      },
+      ...options.patch,
+    });
+  }
+
+  function routineBoard(missed: "skip" | "latest" | "ask"): RoutineBoard {
+    const scheduled = (id: string, name: string, time: string): Routine => ({
+      ...routine(id, name),
+      schedule: { kind: "daily", times: [time], zone: "UTC", missed },
+    });
+    return {
+      routines: [
+        scheduled("routine-1", "Daily survey", "07:00"),
+        scheduled("routine-2", "Weekly digest", "08:00"),
+      ],
+      occurrences: [],
+      webhook: { origin: null, error: null },
+      started: true,
+      revision: 1,
+    };
+  }
+
+  async function openRound(): Promise<HTMLElement> {
+    await fireEvent.click(await screen.findByRole("button", { name: "Runs of After the survey" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Open the round dec 21" }));
+    return screen.findByRole("region", { name: "Run of After the survey" });
+  }
+
+  it("lists a round with what is missing, and closes it without step after the deadline", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    runs = [round()];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    expect(await screen.findByText(/Last round: Dec 21 · Incomplete · 1 of 2/)).toBeVisible();
+    await fireEvent.click(await screen.findByRole("button", { name: "Runs of After the survey" }));
+    const row = screen
+      .getByRole("region", { name: "Runs" })
+      .querySelector('[data-run-id="round-1"]') as HTMLElement;
+    expect(row).toHaveTextContent("Round Dec 21");
+    expect(within(row).getByTestId("workflow-round-progress-round-1")).toHaveTextContent(
+      "1 of 2 — missing “Weekly digest” · version 1",
+    );
+    expect(within(row).getByTestId("workflow-run-state-round-1")).toHaveTextContent("Incomplete");
+
+    await fireEvent.click(within(row).getByRole("button", { name: "Open the round dec 21" }));
+    const view = await screen.findByRole("region", { name: "Run of After the survey" });
+    expect(within(view).getByTestId("workflow-round-progress")).toHaveTextContent(
+      "1 of 2 — missing “Weekly digest”",
+    );
+    expect(within(view).getByTestId("workflow-round-incomplete")).toHaveTextContent(
+      /Incomplete — waiting until the next round opens/,
+    );
+    expect(within(view).getByTestId("workflow-round-gap")).toHaveTextContent(
+      "No round on Sat, Dec 19 or Sun, Dec 20: Bastion was closed when they were due.",
+    );
+    const inputs = within(view).getAllByTestId("workflow-run-input");
+    expect(within(inputs[1]).getByTestId("workflow-run-input-state")).toHaveTextContent(
+      "Missed while Bastion was closed",
+    );
+    expect(inputs[1]).toHaveTextContent("skips runs missed while Bastion is closed");
+    expect(inputs[1]).toHaveTextContent(/Scheduled\d{2}:\d{2} \(UTC\)/);
+
+    await fireEvent.click(within(view).getByRole("button", { name: "Close without step" }));
+    await waitFor(() =>
+      expect(window.openbot.workflows.closeRound).toHaveBeenCalledWith("round-1"),
+    );
+  });
+
+  it("shows the effect of each missed-run policy, and a source still scheduled", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    runs = [round()];
+    renderPanel({ routineBoard: routineBoard("latest") });
+    let view = await openRound();
+    expect(view).toHaveTextContent("runs only its most recent missed run");
+    cleanupRender();
+
+    runs = [round()];
+    const asked = routineBoard("ask");
+    asked.routines[1].missed = {
+      count: 1,
+      from: Date.parse(runs[0].inputs[1].slot?.at ?? ""),
+      to: Date.parse(runs[0].inputs[1].slot?.at ?? ""),
+      identity: "daily.UTC.2026-12-21 08:00",
+    };
+    renderPanel({ routineBoard: asked });
+    view = await openRound();
+    expect(view).toHaveTextContent("choose Run now in Routines");
+    cleanupRender();
+
+    // Before the deadline, with B still to come: waiting, nothing to close.
+    runs = [round({ deadline: 2 * HOUR, second: HOUR })];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    view = await openRound();
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent(
+      "Waiting for the routines",
+    );
+    expect(within(view).queryByRole("button", { name: "Close without step" })).toBeNull();
+    expect(within(view).getAllByTestId("workflow-run-input-state")[1]).toHaveTextContent(
+      /^Scheduled \d{2}:\d{2}$/,
+    );
+  });
+
+  it("offers Run again on a source that never arrived or failed, never on one that replied", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    runs = [round()];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    let view = await openRound();
+    expect(
+      within(view).queryByRole("button", { name: "Run “Daily survey” again for this round" }),
+    ).toBeNull();
+    const again = within(view).getByRole("button", {
+      name: "Run “Weekly digest” again for this round",
+    });
+    await fireEvent.click(again);
+    await waitFor(() =>
+      expect(window.openbot.workflows.rerunSource).toHaveBeenCalledWith("round-1", "routine-2"),
+    );
+    cleanupRender();
+
+    // A Run again that could not start says why and is offered again.
+    const failed = round();
+    failed.inputs[1].rerun = {
+      requestId: "11111111-2222-4333-8444-555555555555",
+      at: iso(0),
+      error: "Run again did not start: Routines are starting.",
+    };
+    runs = [failed];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    view = await openRound();
+    const source = within(view).getAllByTestId("workflow-run-input")[1];
+    expect(within(source).getByTestId("workflow-run-input-state")).toHaveTextContent(
+      "Run again did not start",
+    );
+    expect(source).toHaveTextContent("Routines are starting.");
+    expect(
+      within(source).getByRole("button", { name: "Run “Weekly digest” again for this round" }),
+    ).toBeEnabled();
+    cleanupRender();
+
+    // One on its way is not offered twice.
+    const asked = round();
+    asked.inputs[1].rerun = { requestId: "11111111-2222-4333-8444-555555555555", at: iso(0) };
+    runs = [asked];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    view = await openRound();
+    expect(within(view).getAllByTestId("workflow-run-input-state")[1]).toHaveTextContent(
+      "Run again requested",
+    );
+    expect(within(view).queryByRole("button", { name: /again for this round/ })).toBeNull();
+  });
+
+  it("shows an archived round with what arrived too late", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    const archived = round();
+    archived.round = {
+      ...(archived.round as NonNullable<WorkflowRun["round"]>),
+      status: "archived",
+      closedAt: iso(0),
+      gapDates: undefined,
+      extra: [
+        {
+          routineId: "routine-2",
+          occurrenceId: "late",
+          identity: "daily.UTC.2026-12-21 08:00",
+          trigger: "schedule",
+          at: iso(0),
+          why: "archived",
+        },
+      ],
+    };
+    runs = [archived];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    const view = await openRound();
+    expect(view).toHaveTextContent("Archived as incomplete");
+    expect(view).toHaveTextContent("No step ran and no e-mail was sent.");
+    expect(view).toHaveTextContent("“Weekly digest” also arrived (schedule, ");
+    expect(view).toHaveTextContent("only recorded: the round was archived");
+    expect(within(view).queryByRole("button", { name: "Close without step" })).toBeNull();
+    expect(within(view).queryByTestId("workflow-round-gap")).toBeNull();
+  });
+
+  it("shows a reply that came once the round was closed as only recorded, not counted", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    const closed = round();
+    closed.round = {
+      ...(closed.round as NonNullable<WorkflowRun["round"]>),
+      status: "closed",
+      closedAt: iso(-HOUR / 4),
+      gapDates: undefined,
+    };
+    closed.inputs[1] = {
+      ...closed.inputs[1],
+      occurrenceId: "occurrence-2",
+      trigger: "schedule",
+      state: "completed",
+      endedAt: iso(0),
+      replyMessageId: "reply-2",
+      text: "Too late.",
+      afterRound: "closed",
+    };
+    runs = [closed];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    const view = await openRound();
+    expect(within(view).getByTestId("workflow-round-progress")).toHaveTextContent(
+      "1 of 2 — missing “Weekly digest”",
+    );
+    expect(within(view).getByTestId("workflow-run-after-round")).toHaveTextContent(
+      "This reply came after the round was closed. It is only recorded: it did not count for this round.",
+    );
+    expect(within(view).queryByTestId("workflow-run-after-deadline")).toBeNull();
+    expect(within(view).getByTestId("workflow-run-step")).toHaveTextContent("Not started");
+    expect(within(view).queryByRole("button", { name: /again for this round/ })).toBeNull();
+  });
+
+  it("words a round's waiting step for several routines", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    const working = round({ deadline: 2 * HOUR });
+    working.inputs[1] = {
+      ...working.inputs[1],
+      occurrenceId: "occurrence-2",
+      trigger: "schedule",
+      state: "waiting",
+    };
+    runs = [working];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    const view = await openRound();
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent(
+      "Waiting for the routines",
+    );
+    expect(within(view).getByTestId("workflow-run-step")).toHaveTextContent(
+      "Waiting for the routines' replies",
+    );
+  });
+
+  it("never says Missed while Bastion was closed of a routine whose agent was deleted", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    runs = [round()];
+    const board = routineBoard("skip");
+    board.routines[1].ownerDeleted = true;
+    renderPanel({ routineBoard: board });
+    const view = await openRound();
+    const source = within(view).getAllByTestId("workflow-run-input")[1];
+    expect(within(source).getByTestId("workflow-run-input-state")).toHaveTextContent(
+      "Agent deleted",
+    );
+    expect(source).not.toHaveTextContent("Missed while Bastion was closed");
+    expect(within(view).queryByRole("button", { name: /again for this round/ })).toBeNull();
   });
 });
 
