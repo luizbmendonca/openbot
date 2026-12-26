@@ -13,15 +13,37 @@
 //   "reply" again or the turn is interrupted; with step "stuck" it never ends, even when
 //   interrupted.
 // For the parent, control "parentReply" replaces the plain "Ok." answer and parent "hold" keeps
-// the turn working until it is interrupted.
+// the turn working until it is interrupted. Control "parentDelay" (ms, 100 by default) is how long
+// the parent works before it answers; parent "wait" keeps it working until the control changes, and
+// then it gives the answer it had.
 // - a request that names the agent Lia ("peça à Lia ..."): the parent calls openbot.list_agents,
 //   then openbot.research with route "agent" and Lia's id for the fourth supplier (page D); that
 //   child reads D and submits one finding. A parent whose instructions carry a thread prompt
 //   (<thread_prompt>) answers in bullet points.
+// - a group voice (a thread whose instructions say "Group voice:"): one read-only turn answered
+//   with the group JSON contract {say, quote, next, pass}. By default it says one line naming
+//   itself, quotes the newest group message it was shown and, when the question asks about the
+//   weather ("weather" or "tempo"), first reports a web search. It passes once it has already
+//   spoken since the person's last message. Control "voice": "hold" keeps the turn working until
+//   it is interrupted or the mode changes, "fail" ends it failed. With control "voiceLate" true, a
+//   voice turn ignores turn/interrupt (no interrupted turn/completed) and, once "voice" is no
+//   longer "hold", answers late to the question it was asked, logging "fake/lateVoiceAnswer" to
+//   OPENBOT_E2E_CODEX_LOG. Control "voiceReplies"
+//   ({ "<Name>": { say, quote, next, pass } }) replaces a voice's answer. When the question asks
+//   for an email ("e-mail" or "email"), the first voice to answer it first calls
+//   bastion_group.request_action with a send_email proposal and waits for the app's answer.
+// - Codex's own MCP servers and apps: control "nativeServers" (["gmail_mcp"]) declares those
+//   servers in config/read and, with them, reports them and `codex_apps` as exposing tools in
+//   mcpServerStatus/list. Scoped to a thread (threadId), a declared server whose thread config has
+//   mcp_servers.<name>.enabled = false, and codex_apps with features.apps = false, report no tools
+//   and runtimeStatus "disabled", as Codex does, unless control "nativeLeak" names it: that one
+//   keeps its tools whatever the thread's config says.
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
-// OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received. With
-// OPENBOT_E2E_CODEX_STATE (scripts/memory-e2e.ts and scripts/memory-resume-e2e.ts) sessions and turns are played by
-// scripts/e2e/fake-codex-memory.cjs instead, which also logs what each memory tool returned.
+// OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received.
+// With OPENBOT_E2E_CODEX_STATE (scripts/memory-e2e.ts and scripts/memory-resume-e2e.ts) sessions
+// and turns are played by scripts/e2e/fake-codex-memory.cjs instead, which also logs what each
+// memory tool returned.
+// With OPENBOT_E2E_CODEX_TURNS, a file path, the parent's turns outlive a relaunch, as Codex's do.
 const fs = require("node:fs");
 
 if (process.argv.includes("--version")) {
@@ -32,6 +54,7 @@ if (process.argv.includes("--version")) {
 const origin = process.env.OPENBOT_E2E_ORIGIN || "http://127.0.0.1:1";
 const controlPath = process.env.OPENBOT_E2E_CONTROL;
 const logPath = process.env.OPENBOT_E2E_CODEX_LOG;
+const turnsPath = process.env.OPENBOT_E2E_CODEX_TURNS;
 const PAGE = {
   a: `${origin}/fornecedor-a`,
   b: `${origin}/fornecedor-b`,
@@ -154,7 +177,15 @@ const LATE_SUBMIT = {
 };
 
 const researchThreads = new Set();
+/** threadId -> the config overrides of its thread/start */
+const threadConfigs = new Map();
 const stepThreads = new Set();
+/** Group voice threads: threadId -> the voice's name, from its instructions. */
+const voiceThreads = new Map();
+/** turnId -> { threadId, done } for group voice turns */
+const voiceTurns = new Map();
+/** Questions a voice already proposed an email for: only the first voice proposes. */
+const proposedQuestions = new Set();
 /** turnId -> { threadId, done } for workflow step turns */
 const stepTurns = new Map();
 /** Parent turns held by control parent "hold": turnId -> true until interrupted. */
@@ -164,16 +195,47 @@ const researchTurns = new Map();
 /** request id -> continuation for the parent's own tool calls */
 const parentCalls = new Map();
 /** turnId -> stored turn, for thread/read */
-const turns = new Map();
-/** threadId -> the developer instructions of its last thread/start or thread/resume */
+const turns = new Map(storedTurns());
+/**
+ * threadId -> the developer instructions the model follows. As in Codex, a resume does not change
+ * the ones of a session this process knows; thread/inject_items does.
+ */
 const instructions = new Map();
 
 function write(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
+function storedTurns() {
+  if (!turnsPath || !fs.existsSync(turnsPath)) return [];
+  return JSON.parse(fs.readFileSync(turnsPath, "utf8"));
+}
+
 function log(message) {
   if (logPath) fs.appendFileSync(logPath, `${JSON.stringify(message)}\n`);
+}
+
+/** Codex's own servers as mcpServerStatus/list reports them (see "nativeServers" above). */
+function nativeServerStatus(threadId) {
+  const settings = control();
+  const declared = settings.nativeServers || [];
+  if (!declared.length) return [];
+  const config = threadId ? threadConfigs.get(threadId) || {} : {};
+  const entry = (name, off) => {
+    const disabled = off && settings.nativeLeak !== name;
+    return {
+      name,
+      tools: disabled ? {} : { send: { name: "send", inputSchema: { type: "object" } } },
+      resources: [],
+      resourceTemplates: [],
+      authStatus: "oAuth",
+      runtimeStatus: disabled ? "disabled" : "running",
+    };
+  };
+  return [
+    ...declared.map((name) => entry(name, config[`mcp_servers.${name}.enabled`] === false)),
+    entry("codex_apps", config["features.apps"] === false),
+  ];
 }
 
 function control() {
@@ -221,6 +283,121 @@ function startStepTurn(message) {
   setTimeout(poll, 150);
 }
 
+/** The group voice's answer to its prompt, following the group JSON contract. */
+function voiceAnswer(name, prompt) {
+  const override = control().voiceReplies?.[name];
+  if (override) return { say: "", quote: null, next: null, pass: false, ...override };
+  const history = prompt.split("Recent group messages")[1] || "";
+  const ids = [...history.matchAll(/<group_material from="([^"]*)" id="([^"]+)">/g)];
+  const last = ids.at(-1);
+  const afterPerson = ids.slice(ids.map((match) => match[1]).lastIndexOf("Person") + 1);
+  if (afterPerson.some((match) => match[1].startsWith(name))) {
+    return { say: "", quote: null, next: null, pass: true };
+  }
+  const question = (prompt.split("Open question:")[1] || "").trim();
+  const topic =
+    question
+      .replace(/<[^>]+>/g, "")
+      .trim()
+      .split("\n")[0] || "the shared material";
+  return {
+    say: `${name} here, on: ${topic.slice(0, 120)}`,
+    quote: last && last[1] !== "Person" ? last[2] : null,
+    next: null,
+    pass: false,
+  };
+}
+
+/** A group voice: one turn answered with the JSON contract, unless held or failed. */
+function startVoiceTurn(message) {
+  const threadId = message.params.threadId;
+  const turnId = nextId("voice-turn");
+  const turn = { threadId, done: false };
+  voiceTurns.set(turnId, turn);
+  const name = voiceThreads.get(threadId);
+  const prompt = (message.params.input || []).map((part) => part.text || "").join("\n");
+  write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+  write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+  const poll = () => {
+    if (turn.done) return;
+    const mode = control().voice || "reply";
+    if (mode === "hold") {
+      setTimeout(poll, 100);
+      return;
+    }
+    turn.done = true;
+    write({
+      method: "thread/tokenUsage/updated",
+      params: {
+        threadId,
+        turnId,
+        tokenUsage: { total: { inputTokens: 1200, outputTokens: 80, totalTokens: 1280 } },
+      },
+    });
+    if (mode === "fail") {
+      write({
+        method: "turn/completed",
+        params: {
+          threadId,
+          turn: { id: turnId, status: "failed", error: { message: "rate limited" } },
+        },
+      });
+      return;
+    }
+    const question = prompt.split("Open question:")[1] || "";
+    if (/weather|tempo/i.test(question)) {
+      write({
+        method: "item/completed",
+        params: {
+          threadId,
+          turnId,
+          item: { type: "webSearch", id: `search-${turnId}`, query: "weather friday" },
+        },
+      });
+    }
+    const answer = voiceAnswer(name, prompt);
+    const finish = (extra = {}) => {
+      if (turn.interrupted || turn.ended) return;
+      turn.ended = true;
+      const text = JSON.stringify({ ...answer, ...extra });
+      if (turn.late) log({ method: "fake/lateVoiceAnswer", params: { threadId, turnId, text } });
+      agentMessage(threadId, turnId, text);
+      write({
+        method: "turn/completed",
+        params: { threadId, turn: { id: turnId, status: "completed" } },
+      });
+    };
+    if (/e-?mail/i.test(question) && !answer.pass && !proposedQuestions.has(question)) {
+      // A proposal only: the voice waits for "Proposed" and says the person decides.
+      proposedQuestions.add(question);
+      const callId = `voice-action-${turnId}`;
+      parentCalls.set(callId, () =>
+        finish({ say: `${name}: propus enviar o plano ao time por e-mail; você decide.` }),
+      );
+      write({
+        id: callId,
+        method: "item/tool/call",
+        params: {
+          threadId,
+          turnId,
+          callId,
+          namespace: "bastion_group",
+          tool: "request_action",
+          arguments: {
+            kind: "send_email",
+            to: ["time@example.com"],
+            subject: "Plano do piloto",
+            body: "Segue o plano do piloto discutido no grupo: 4 semanas, 5 clientes.",
+          },
+        },
+      });
+      return;
+    }
+    finish();
+  };
+  setTimeout(poll, 50);
+}
+
 function agentMessage(threadId, turnId, text, suffix = "") {
   const item = {
     type: "agentMessage",
@@ -241,7 +418,8 @@ function completeParentTurn(threadId, turnId, text) {
   const turn = turns.get(turnId);
   if (turn) {
     turn.status = "completed";
-    turn.items = [item];
+    turn.items.push({ ...item, startedAtMs: Date.now(), completedAtMs: Date.now() });
+    if (turnsPath) fs.writeFileSync(turnsPath, JSON.stringify([...turns]));
   }
   write({
     method: "turn/completed",
@@ -337,7 +515,25 @@ function startResearchTurn(message) {
 function startParentTurn(message) {
   const threadId = message.params.threadId;
   const turnId = nextId("turn");
-  turns.set(turnId, { threadId, id: turnId, status: "inProgress", items: [] });
+  // As Codex 0.177.4 stores a turn: its start in seconds, and the person's message with the id
+  // the app sent and its time in milliseconds.
+  const startedAtMs = Date.now();
+  turns.set(turnId, {
+    threadId,
+    id: turnId,
+    status: "inProgress",
+    startedAt: Math.floor(startedAtMs / 1000),
+    items: [
+      {
+        type: "userMessage",
+        id: `user-${turnId}`,
+        clientId: message.params.clientUserMessageId ?? null,
+        content: message.params.input || [],
+        startedAtMs,
+        completedAtMs: startedAtMs,
+      },
+    ],
+  });
   write({
     id: message.id,
     result: { turn: { id: turnId, status: "inProgress", items: [] } },
@@ -380,7 +576,19 @@ function startParentTurn(message) {
       heldParentTurns.add(turnId);
       return;
     }
-    setTimeout(() => completeParentTurn(threadId, turnId, now.parentReply || "Ok."), 100);
+    if (now.parent === "wait") {
+      const poll = () => {
+        if (turns.get(turnId)?.status !== "inProgress") return;
+        if (control().parent === "wait") setTimeout(poll, 100);
+        else completeParentTurn(threadId, turnId, now.parentReply || "Ok.");
+      };
+      poll();
+      return;
+    }
+    setTimeout(
+      () => completeParentTurn(threadId, turnId, now.parentReply || "Ok."),
+      Number(now.parentDelay) || 100,
+    );
     return;
   }
   const callId = nextId("parent-research");
@@ -532,29 +740,46 @@ function handle(message) {
       return write({ id, result: { data: MODELS } });
     case "plugin/list":
       return write({ id, result: { marketplaces: [] } });
-    case "config/read":
-      return write({ id, result: { config: { mcp_servers: {} } } });
+    case "config/read": {
+      const declared = control().nativeServers || [];
+      const servers = Object.fromEntries(
+        declared.map((name) => [name, { command: "native-mcp", enabled: true }]),
+      );
+      return write({ id, result: { config: { mcp_servers: servers } } });
+    }
     case "mcpServerStatus/list":
-      return write({ id, result: { data: [], nextCursor: null } });
+      return write({ id, result: { data: nativeServerStatus(params.threadId), nextCursor: null } });
     case "thread/start": {
       const threadId = nextId("thread");
+      threadConfigs.set(threadId, params.config || {});
       instructions.set(threadId, String(params.developerInstructions || ""));
       if ((params.dynamicTools || []).some((tool) => tool.name === "openbot_research")) {
         researchThreads.add(threadId);
       } else if (String(params.developerInstructions || "").includes("Workflow step session")) {
         stepThreads.add(threadId);
+      } else if (String(params.developerInstructions || "").includes("Group voice:")) {
+        const named = /you are (.+?)(?: ·|,| one voice)/.exec(String(params.developerInstructions));
+        voiceThreads.set(threadId, named ? named[1].trim() : "Voice");
       }
       return write({ id, result: { thread: { id: threadId, turns: [] } } });
     }
     case "thread/resume":
     case "thread/unarchive":
-      if (typeof params.developerInstructions === "string") {
+      if (typeof params.developerInstructions === "string" && !instructions.has(params.threadId)) {
         instructions.set(params.threadId, params.developerInstructions);
       }
       return write({
         id,
         result: { thread: { id: params.threadId, turns: [] } },
       });
+    case "thread/inject_items": {
+      const text = (params.items || [])
+        .filter((item) => item.role === "developer")
+        .flatMap((item) => (item.content || []).map((part) => part.text || ""))
+        .join("\n");
+      if (text) instructions.set(params.threadId, text);
+      return write({ id, result: {} });
+    }
     case "thread/read":
       return write({
         id,
@@ -570,9 +795,20 @@ function handle(message) {
     case "turn/start":
       if (researchThreads.has(params.threadId)) return startResearchTurn(message);
       if (stepThreads.has(params.threadId)) return startStepTurn(message);
+      if (voiceThreads.has(params.threadId)) return startVoiceTurn(message);
       return startParentTurn(message);
     case "turn/interrupt": {
       write({ id, result: {} });
+      const voice = voiceTurns.get(params.turnId);
+      if (voice && control().voiceLate && !voice.done) {
+        // Ignores the interrupt: keeps working and answers the old question later.
+        voice.late = true;
+        return;
+      }
+      if (voice) {
+        voice.done = true;
+        voice.interrupted = true;
+      }
       const step = stepTurns.get(params.turnId);
       if (step) {
         // A stuck step never ends, whatever it is told.

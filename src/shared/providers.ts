@@ -14,6 +14,11 @@ export interface AgentProviderDefinition {
   label: string;
   /** The local runtime Bastion drives for this provider. */
   runtimeLabel: string;
+  /**
+   * How Bastion talks to the runtime: Codex's App Server, an SDK adapter (Claude, Copilot) or the
+   * Agent Client Protocol (Gemini, Grok).
+   */
+  transport: "app-server" | "sdk" | "acp";
   /** Command the user runs to sign in to the provider's CLI. */
   signInCommand: string;
   /** A short note the screen shows under signInCommand, such as another way to sign in. */
@@ -51,6 +56,7 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
     id: "codex",
     label: "Codex",
     runtimeLabel: "Codex CLI",
+    transport: "app-server",
     signInCommand: "codex login",
     installCommands: {
       unix: "npm install -g @openai/codex",
@@ -71,6 +77,7 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
     id: "claude",
     label: "Claude",
     runtimeLabel: "Claude Code",
+    transport: "sdk",
     signInCommand: "claude auth login",
     installCommands: {
       unix: "curl -fsSL https://claude.ai/install.sh | bash",
@@ -91,6 +98,7 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
     id: "copilot",
     label: "GitHub Copilot",
     runtimeLabel: "Copilot CLI",
+    transport: "sdk",
     signInCommand: "copilot login",
     installCommands: {
       unix: "npm install -g @github/copilot",
@@ -114,6 +122,7 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
     label: "Gemini",
     // Google ended Gemini CLI for personal accounts; Antigravity CLI (`agy acp`) serves Gemini.
     runtimeLabel: "Antigravity CLI",
+    transport: "acp",
     // https://antigravity.google/docs/cli/acp.md: `agy acp --login` for a personal Google account.
     signInCommand: "agy acp --login",
     signInNote: "Or run `agy` and sign in with your Google account when it asks.",
@@ -140,6 +149,7 @@ export const AGENT_PROVIDERS: Record<AgentProviderId, AgentProviderDefinition> =
     label: "Grok",
     // xAI's Grok Build CLI, driven over ACP (`grok agent stdio`).
     runtimeLabel: "Grok Build",
+    transport: "acp",
     signInCommand: "grok login",
     // https://docs.x.ai/build/overview; `npm install -g @xai-official/grok` does the same.
     installCommands: {

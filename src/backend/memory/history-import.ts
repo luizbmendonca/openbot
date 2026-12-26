@@ -296,10 +296,10 @@ function attachmentNames(lines: string): string[] {
 
 /**
  * What was said in a user text that a provider's session gave back. That text is the one Bastion
- * composed for the provider: this removes the clock line and the blocks after it, the transcript of
- * a provider switch, the list of attached files (their names are kept, never their paths) and the
- * wrapper of a reply, of another agent's message or of a research result. A text with none of these
- * comes back as it is.
+ * composed for the provider: this removes the clock line and the blocks after it, the changed
+ * instructions, the transcript of a provider switch, the list of attached files (their names are
+ * kept, never their paths) and the wrapper of a reply, of another agent's message or of a research
+ * result. A text with none of these comes back as it is.
  */
 export function unwrapUserText(composed: string): SaidText {
   const meta: MemoryMeta = {};

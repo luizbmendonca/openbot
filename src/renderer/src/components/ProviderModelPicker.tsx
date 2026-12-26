@@ -631,7 +631,7 @@ function OpenModelMark(props: { provider: AgentProviderId; large?: boolean }) {
   );
 }
 
-function ChevronDownIcon() {
+export function ChevronDownIcon() {
   return (
     <svg class="provider-model-chevron" viewBox="0 0 16 16" aria-hidden="true">
       <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />
@@ -639,7 +639,7 @@ function ChevronDownIcon() {
   );
 }
 
-function CheckIcon() {
+export function CheckIcon() {
   return (
     <svg class="provider-model-check" viewBox="0 0 16 16" aria-hidden="true">
       <path d="m3 8.25 3.1 3.1L13 4.8" />

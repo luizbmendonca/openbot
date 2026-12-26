@@ -2,9 +2,9 @@ import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { BotProfile } from "../data";
-import { ComposerEditor } from "./ComposerEditor";
+import { ComposerEditor, tightenMentions } from "./ComposerEditor";
 
-function renderComposer(bots: BotProfile[] = []) {
+function renderComposer(bots: BotProfile[] = [], mentionTag?: (bot: BotProfile) => string) {
   const onSubmit = vi.fn();
   const onValueChange = vi.fn();
 
@@ -23,6 +23,7 @@ function renderComposer(bots: BotProfile[] = []) {
           setValue(nextValue);
         }}
         onSubmit={onSubmit}
+        mentionTag={mentionTag}
       />
     );
   });
@@ -131,5 +132,49 @@ describe("ComposerEditor", () => {
     expect(
       Array.from(picker.querySelectorAll('[role="option"]')).map((o) => o.textContent),
     ).toEqual([expect.stringContaining("Lia")]);
+  });
+
+  it("tags each name in the @ list as the caller says, Agent by default", async () => {
+    const profile = (id: string, name: string): BotProfile =>
+      ({ id, name, role: "", setup: null }) as BotProfile;
+    const { editor } = renderComposer(
+      [profile("p-1", "Caio"), profile("p-2", "Caio · conversation")],
+      (bot) => (bot.id === "p-2" ? "Conversation" : "Agent"),
+    );
+    editor.textContent = "@";
+    placeCaretAtEnd(editor);
+    await fireEvent.input(editor);
+    const picker = await screen.findByRole("listbox", { name: "Tag an agent" });
+    expect(
+      Array.from(picker.querySelectorAll('[role="option"]')).map((o) => o.textContent),
+    ).toEqual(["CaioAgent", "Caio · conversationConversation"]);
+  });
+
+  it("keeps punctuation right after a mention, without the space the picker added", async () => {
+    const { editor, onValueChange } = renderComposer([
+      { id: "caio", name: "Caio", role: "", setup: null } as BotProfile,
+    ]);
+    editor.textContent = "@Ca";
+    placeCaretAtEnd(editor);
+    await fireEvent.input(editor);
+    await fireEvent.click(await screen.findByRole("option", { name: /Caio/ }));
+    expect(onValueChange).toHaveBeenLastCalledWith("@[Caio](caio) ");
+    // Right after picking, the caret is just past the mention's trailing space.
+    placeCaretAtEnd(editor);
+    // Typing a comma: the beforeinput takes the space back, then the browser inserts the comma.
+    await fireEvent(
+      editor,
+      new InputEvent("beforeinput", { inputType: "insertText", data: ",", bubbles: true }),
+    );
+    const selection = window.getSelection();
+    const node = selection?.anchorNode as Text;
+    expect(node.nodeType).toBe(Node.TEXT_NODE);
+    node.insertData(selection?.anchorOffset ?? 0, ", dá");
+    await fireEvent.input(editor);
+    expect(onValueChange).toHaveBeenLastCalledWith("@[Caio](caio), dá");
+    expect(editor.textContent).toBe("Caio, dá");
+    expect(tightenMentions("@[Caio](caio) , dá @[Bia](b) ok")).toBe(
+      "@[Caio](caio), dá @[Bia](b) ok",
+    );
   });
 });

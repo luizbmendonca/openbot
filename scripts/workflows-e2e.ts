@@ -24,6 +24,11 @@
  *    old request.
  * 6. A step that never ends is stopped: interrupted, no result, no e-mail, and the next step
  *    queued for the same agent runs.
+ * 7. Phase 02: two daily routines (UTC) scheduled a minute or two ahead and a workflow that waits
+ *    for both. The round opens at the first time ("0 of 2"; each routine's agent takes 20 s to
+ *    answer), the first reply leaves "1 of 2" and no step, and the last one releases one step that
+ *    receives both replies in order: one run, one result, one e-mail. This step waits for the
+ *    clock, so it takes a few minutes.
  */
 import { spawnSync } from "node:child_process";
 import { chownSync, existsSync, readFileSync } from "node:fs";
@@ -345,6 +350,8 @@ interface Control {
   /** The routine agent's turn: answers with parentReply, or works until interrupted. */
   parent: "reply" | "hold";
   parentReply: string;
+  /** How long the routine agent works before it answers, in ms (100 by default). */
+  parentDelay?: number;
   /** A step session's turn: answers with stepReply, waits, or never ends. */
   step: "reply" | "hold" | "stuck";
   stepReply: string;
@@ -475,7 +482,7 @@ async function waitForRun(
   } catch (error) {
     const runs = (await workflowBoard(page)).runs.map((run) => ({
       id: run.id,
-      input: { state: run.input.state, reason: run.input.reason },
+      input: { state: run.inputs[0].state, reason: run.inputs[0].reason },
       step: run.step,
       result: run.result?.text,
     }));
@@ -757,8 +764,8 @@ async function main(): Promise<void> {
       (run) => run.id === first.id && run.result !== null,
     );
     check(
-      firstDone.input.state === "completed" &&
-        firstDone.input.text === surveyReply(1) &&
+      firstDone.inputs[0].state === "completed" &&
+        firstDone.inputs[0].text === surveyReply(1) &&
         firstDone.step.state === "completed" &&
         firstDone.step.attempt === 1 &&
         firstDone.result?.text === stepReply(1),
@@ -904,7 +911,7 @@ async function main(): Promise<void> {
       retried.step.attempt === 2 &&
         retried.sessions.length === 2 &&
         retried.result?.text === stepReply(2) &&
-        retried.input.text === surveyReply(2) &&
+        retried.inputs[0].text === surveyReply(2) &&
         stepThreadStarts(context) === 3,
       "“Retry step” runs only the step again (attempt 2) with the same routine reply: one result",
     );
@@ -973,12 +980,12 @@ async function main(): Promise<void> {
     const refused = await waitForRun(
       page,
       "the third run to end without its step",
-      (run) => run.id === third.id && run.input.state === "failed",
+      (run) => run.id === third.id && run.inputs[0].state === "failed",
     );
     await sleep(1_500);
     check(
-      refused.input.reason === ROUTINE_INTERRUPTED &&
-        Boolean(refused.input.whoActs) &&
+      refused.inputs[0].reason === ROUTINE_INTERRUPTED &&
+        Boolean(refused.inputs[0].whoActs) &&
         refused.step.state === "pending" &&
         refused.step.attempt === 0 &&
         refused.sessions.length === 0 &&
@@ -1177,6 +1184,210 @@ async function main(): Promise<void> {
       finalB.messages.length === beforeB.messages.length,
       "agent B's main conversation is still unchanged after every step",
     );
+    await closePanel(page, "Results");
+
+    // --- 7. Phase 02: a workflow waits for two routines scheduled a minute or two ahead.
+    // The app runs in UTC (TZ above) and each routine names UTC as its zone, so the round's
+    // reference zone is UTC too.
+    const hhmm = (date: Date) =>
+      `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")}`;
+    // Both times on one reference date, with room for the deadline after them: close to midnight,
+    // wait for the next day first.
+    const slotTimes = () => {
+      const first = new Date(Math.ceil((Date.now() + 90_000) / 60_000) * 60_000);
+      return [first, new Date(first.getTime() + 60_000)] as const;
+    };
+    let [firstTime, secondTime] = slotTimes();
+    if (
+      secondTime.getUTCDate() !== firstTime.getUTCDate() ||
+      secondTime.getUTCHours() * 60 + secondTime.getUTCMinutes() > 23 * 60 + 50
+    ) {
+      const midnight = new Date(firstTime);
+      midnight.setUTCHours(24, 0, 5, 0);
+      await sleep(Math.max(0, midnight.getTime() - Date.now()));
+      [firstTime, secondTime] = slotTimes();
+    }
+    const PRICE_REPLY = "PRICE-REPLY: the CX-40 box costs 4.10 at Beta.";
+    const STOCK_REPLY = "STOCK-REPLY: 1,200 CX-40 boxes in stock.";
+    const roundRoutines = [
+      { name: "Price check", time: hhmm(firstTime) },
+      { name: "Stock check", time: hhmm(secondTime) },
+    ];
+    const routinesPanel = await openPanel(page, "Routines");
+    for (const { name, time } of roundRoutines) {
+      await routinesPanel.getByRole("button", { name: "New routine" }).click();
+      const form = routinesPanel.getByRole("form", { name: "New routine" });
+      await form.getByLabel("Name").fill(name);
+      await form.getByLabel("Agent").selectOption({ label: AGENT_A.name });
+      await form.getByLabel("Request").fill(`${name} for the CX-40 boxes.`);
+      await form.getByLabel("Schedule").selectOption({ label: "At set times" });
+      await form.getByLabel("Time 1", { exact: true }).fill(time);
+      await form.getByLabel("Time zone").fill("UTC");
+      await form.getByRole("button", { name: "Save routine" }).click();
+      await form.waitFor({ state: "detached" });
+    }
+    await closePanel(page, "Routines");
+    const roundsPanel = await openPanel(page, "Workflows");
+    await roundsPanel.getByRole("button", { name: "New workflow" }).click();
+    const roundForm = roundsPanel.getByRole("form", { name: "New workflow" });
+    await roundForm.getByLabel("Name").fill("Morning round");
+    // exact only where an aria-label names the control: "Routine 2" is also part of "Remove
+    // routine 2", the button next to it. A label that wraps a select or a filled input also reads
+    // the chosen option or the value, so those keep the default substring match.
+    await roundForm.getByLabel("Routine", { exact: true }).selectOption({ label: "Price check" });
+    await roundForm.getByRole("button", { name: "+ Add routine" }).click();
+    await roundForm.getByLabel("Routine 2", { exact: true }).selectOption({ label: "Stock check" });
+    await roundForm.getByLabel("Agent", { exact: true }).selectOption({ label: AGENT_B.name });
+    await roundForm.getByLabel("Request").fill("Combine both checks (request ROUND-C3).");
+    await roundForm.getByLabel("Send the result by email").check();
+    const waitAll = roundForm.getByRole("listitem", { name: "Wait for all", exact: true });
+    check(
+      (await waitAll.getByLabel("Reference time zone").inputValue()) === "UTC",
+      "the round's reference zone is the first routine's zone",
+    );
+    const nextRound = await waitAll.locator(".workflow-next-round").innerText();
+    check(
+      nextRound.startsWith("Next round:") &&
+        nextRound.includes(`“Price check” ${roundRoutines[0].time}, `) &&
+        nextRound.includes(`“Stock check” ${roundRoutines[1].time} · deadline `),
+      `the editor previews the next round: ${nextRound}`,
+    );
+    await shot(context, page, "16-rodada-editor.png");
+    const roundsBefore = (await workflowBoard(page)).runs.length;
+    const emailsBefore = totalEmails();
+    const roundStepsBefore = stepThreadStarts(context);
+    // Each routine's agent works 20 s before it answers: the round is seen open with no reply.
+    await setControl(context, {
+      parentReply: PRICE_REPLY,
+      parentDelay: 20_000,
+      step: "reply",
+      stepReply: stepReply(7),
+    });
+    await roundForm.getByRole("button", { name: "Activate" }).click();
+    await roundForm.waitFor({ state: "detached" });
+    const roundWorkflow = await waitFor("the round workflow to be active", async () =>
+      (await workflowBoard(page)).workflows.find(
+        (workflow) => workflow.name === "Morning round" && workflow.active,
+      ),
+    );
+    check(
+      Date.now() < firstTime.getTime() &&
+        (await roundsPanel
+          .getByText("After routines: Price check, Stock check · Ask: Writer · result by e-mail")
+          .count()) === 1,
+      "the workflow that waits for both routines is active before the first scheduled time",
+    );
+    await roundsPanel.getByRole("button", { name: "Runs of Morning round", exact: true }).click();
+    await roundsPanel.getByText(/^No rounds yet\./).waitFor();
+    const opened = await waitFor(
+      "the round to open at the first scheduled time",
+      async () =>
+        (await workflowBoard(page)).runs.find(
+          (run) => run.workflowId === roundWorkflow.id && run.round,
+        ),
+      firstTime.getTime() - Date.now() + 90_000,
+    );
+    check(
+      opened.inputs.length === 2 &&
+        opened.round?.status === "open" &&
+        opened.inputs.every((input) => input.state !== "completed") &&
+        Date.now() >= firstTime.getTime(),
+      `the round of ${opened.round?.date} opened at the first time, with no reply yet`,
+    );
+    const row = roundsPanel.locator(`li[data-run-id="${opened.id}"]`);
+    const rowProgress = row.getByTestId(`workflow-round-progress-${opened.id}`);
+    await rowProgress.waitFor();
+    check(
+      (await rowProgress.innerText()).startsWith("0 of 2 — missing “Price check”, “Stock check”"),
+      `the run list shows the open round: ${await rowProgress.innerText()}`,
+    );
+    await row.getByRole("button", { name: /^Open the round / }).click();
+    const roundView = roundsPanel.locator(`section.workflow-run[data-run-id="${opened.id}"]`);
+    const viewProgress = roundView.getByTestId("workflow-round-progress");
+    await viewProgress.waitFor();
+    check(
+      (await viewProgress.innerText()) === "0 of 2 — missing “Price check”, “Stock check”" &&
+        (await roundView.getByTestId("workflow-run-input").count()) === 2,
+      "the round's view shows one line per routine, neither answered yet",
+    );
+    await shot(context, page, "17-rodada-aberta.png");
+    // The first reply fills its source; the step waits for the second routine, a minute later.
+    const half = await waitFor(
+      "the first routine's reply to fill its source",
+      async () => {
+        const run = await runById(page, opened.id);
+        return run?.inputs[0]?.state === "completed" ? run : undefined;
+      },
+      // The routine timer may fire up to a minute after the slot, then the agent works 20 s.
+      2 * 60_000,
+    );
+    await setControl(context, { parentReply: STOCK_REPLY });
+    await waitFor(
+      "the round's view to show one reply of two",
+      async () => (await viewProgress.innerText()) === "1 of 2 — missing “Stock check”",
+    );
+    check(
+      half.inputs[1]?.state !== "completed" &&
+        half.step.state === "pending" &&
+        stepThreadStarts(context) === roundStepsBefore,
+      `one reply of two: no step yet (step ${half.step.state})`,
+    );
+    await shot(context, page, "18-rodada-uma-de-duas.png");
+    const roundDone = await waitFor(
+      "the round to complete with one step",
+      async () => {
+        const run = await runById(page, opened.id);
+        return run?.result ? run : undefined;
+      },
+      secondTime.getTime() - Date.now() + 120_000,
+    );
+    await waitFor(
+      "the round's view to show both replies",
+      async () => (await viewProgress.innerText()) === "2 of 2",
+    );
+    const roundInput = stepInputs(context).at(-1) ?? "";
+    check(
+      roundDone.round?.status === "ready" &&
+        roundDone.inputs.every((input) => input.state === "completed" && input.replyMessageId) &&
+        roundDone.step.attempt === 1 &&
+        roundDone.sessions.length === 1 &&
+        roundDone.result?.text === stepReply(7) &&
+        stepThreadStarts(context) === roundStepsBefore + 1 &&
+        (roundInput.match(/<routine_reply /g) ?? []).length === 2 &&
+        (roundInput.match(/scheduled at /g) ?? []).length === 2 &&
+        roundInput.indexOf("PRICE-REPLY") >= 0 &&
+        roundInput.indexOf("PRICE-REPLY") < roundInput.indexOf("STOCK-REPLY"),
+      "the last reply released one step that received both replies in order, each with its scheduled time",
+    );
+    await shot(context, page, "19-rodada-concluida.png");
+    const roundSend = await waitForSend(
+      page,
+      roundDone,
+      "the round's e-mail",
+      (send) => send.state === "sent",
+    );
+    // A moment later still: no second step, no second run, no second e-mail.
+    await sleep(3_000);
+    const roundsAfter = (await workflowBoard(page)).runs;
+    check(
+      roundsAfter.length === roundsBefore + 1 &&
+        roundsAfter.filter((run) => run.workflowId === roundWorkflow.id).length === 1 &&
+        stepThreadStarts(context) === roundStepsBefore + 1,
+      "the round is one run with one step: no run per routine reply",
+    );
+    check(
+      countFor(roundSend.rfcMessageId as string) === 1 && totalEmails() === emailsBefore + 1,
+      "the round sent exactly one e-mail",
+    );
+    await setControl(context, { parentReply: "Ok.", parentDelay: 100 });
+    await closeRunView(page);
+    resultsPanel = await openPanel(page, "Results");
+    await resultsPanel.getByText("SUMMARY-7").first().waitFor();
+    check(
+      (await resultsPanel.locator("li.results-item").count()) === 5,
+      "the round's result is listed in Results, once",
+    );
+    await shot(context, page, "20-rodada-resultado.png");
     await closePanel(page, "Results");
   } catch (error) {
     failed = true;

@@ -35,7 +35,7 @@ describe("parseUpdateBot", () => {
     );
   });
 
-  it("accepts a known fallback model or null, and nothing else", () => {
+  it("accepts a well-formed fallback model or null, and nothing else", () => {
     expect(parseUpdateBot({ botId: "chief", fallbackModel: "copilot:gpt-5.4" })).toEqual({
       botId: "chief",
       fallbackModel: "copilot:gpt-5.4",
@@ -44,7 +44,7 @@ describe("parseUpdateBot", () => {
       botId: "chief",
       fallbackModel: null,
     });
-    expect(() => parseUpdateBot({ botId: "chief", fallbackModel: "gpt-0" })).toThrow(
+    expect(() => parseUpdateBot({ botId: "chief", fallbackModel: "o3" })).toThrow(
       "Invalid fallback model.",
     );
   });

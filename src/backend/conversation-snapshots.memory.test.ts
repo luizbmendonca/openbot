@@ -9,7 +9,7 @@ import {
 import type { DeliveryContext } from "./mailbox-store";
 import { formatClockLine, withClockLine } from "./memory/clock";
 import { memoryLookupMessage } from "./memory/lookup-mark";
-import { composeTurnHead, turnHeadBlock } from "./memory/turn-head";
+import { composeTurnHead, instructionsBlock, turnHeadBlock } from "./memory/turn-head";
 import type { ThreadItem, ThreadRecord } from "./protocol";
 
 const ZONE = "America/Sao_Paulo";
@@ -200,6 +200,20 @@ describe("snapshotFromThread", () => {
     expect(shownTexts(userItem(composeTurnHead("", NOW, ZONE, head)), answerItem)).toEqual([
       "O protocolo é 2026/001.234-5.",
     ]);
+  });
+
+  it("shows a message whose delivery is gone without the instructions sent before it", () => {
+    const sent = `${instructionsBlock("You are Ana.\n\nAnswer in Portuguese.")}${QUESTION}`;
+    const notice = turnHeadBlock("resume notice", "x", ["- a"]);
+    for (const text of [
+      // With memory off, or before it, nothing comes before the instructions.
+      sent,
+      withClockLine(sent, NOW, ZONE),
+      composeTurnHead(sent, NOW, ZONE, { notice }),
+    ]) {
+      const item = userItem(text, { clientId: "delivery-gone" });
+      expect(shownTexts(item, answerItem)).toEqual([QUESTION, "O protocolo é 2026/001.234-5."]);
+    }
   });
 
   it("never edits what the agent said", () => {

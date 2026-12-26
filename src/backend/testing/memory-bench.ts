@@ -219,7 +219,7 @@ export async function runWorkflowStep(
   const saved = await workflows.save({
     name: "After the survey",
     definition: {
-      input: { kind: "routine-result", routineId: "routine-1" },
+      inputs: [{ kind: "routine-result", routineId: "routine-1" }],
       step: { kind: "ask-agent", botId, request },
       emailResult: false,
     },

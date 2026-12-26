@@ -1,6 +1,15 @@
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { roleFromPurpose, templatePrompt } from "../../shared/agent-setup";
+import {
+  GROUPS_QUARANTINE_NOTICE,
+  type Group,
+  type GroupPreview,
+  type InviteInput,
+  type StartRoundInput,
+  summarizeGroup,
+  type Utterance,
+} from "../../shared/groups";
 import type {
   AgentEvent,
   AgentPromptQuestion,
@@ -369,6 +378,10 @@ describe("OpenBot connected desktop shell", () => {
           })),
           deleteBot: vi.fn().mockResolvedValue(undefined),
           createThread: vi.fn().mockResolvedValue(NEW_THREAD),
+          setThreadAgent: vi.fn().mockImplementation(async ({ botId, agentId }) => ({
+            ...[...THREADS, NEW_THREAD].find((bot) => bot.id === botId),
+            agentId: agentId ?? undefined,
+          })),
           deleteThread: vi.fn().mockResolvedValue(undefined),
           saveSetupStep: vi.fn().mockRejectedValue(new Error("No setup in progress.")),
           confirmSetup: vi.fn().mockRejectedValue(new Error("No setup in progress.")),
@@ -861,7 +874,7 @@ describe("OpenBot connected desktop shell", () => {
       revision: 0,
     };
     const definition = {
-      input: { kind: "routine-result" as const, routineId: routine.id },
+      inputs: [{ kind: "routine-result" as const, routineId: routine.id }],
       step: { kind: "ask-agent" as const, botId: "missing", request: "Summarize" },
       emailResult: false,
     };
@@ -926,7 +939,7 @@ describe("OpenBot connected desktop shell", () => {
   it("opens a workflow run's source reply and its step session beside the agent, live", async () => {
     const stamp = "2026-12-14T12:00:00.000Z";
     const definition = {
-      input: { kind: "routine-result" as const, routineId: "routine-1" },
+      inputs: [{ kind: "routine-result" as const, routineId: "routine-1" }],
       step: { kind: "ask-agent" as const, botId: "chief", request: "Summarize" },
       emailResult: false,
     };
@@ -962,18 +975,20 @@ describe("OpenBot connected desktop shell", () => {
           workflowName: "After the survey",
           version,
           sourceKey: "routine.routine-1.occurrence-1",
-          input: {
-            routineId: "routine-1",
-            routineName: "Daily survey",
-            occurrenceId: "occurrence-1",
-            trigger: "manual",
-            botId: "chief",
-            state: "completed" as const,
-            openedAt: stamp,
-            endedAt: stamp,
-            replyMessageId: "reply-1",
-            text: "The survey.",
-          },
+          inputs: [
+            {
+              routineId: "routine-1",
+              routineName: "Daily survey",
+              occurrenceId: "occurrence-1",
+              trigger: "manual",
+              botId: "chief",
+              state: "completed" as const,
+              openedAt: stamp,
+              endedAt: stamp,
+              replyMessageId: "reply-1",
+              text: "The survey.",
+            },
+          ],
           step: {
             botId: "chief",
             state: "running" as const,
@@ -1070,7 +1085,7 @@ describe("OpenBot connected desktop shell", () => {
   it("opens Results from the navigation rail, with the e-mail of a result, and goes to its run", async () => {
     const stamp = "2026-12-14T12:00:00.000Z";
     const version = {
-      input: { kind: "routine-result" as const, routineId: "routine-1" },
+      inputs: [{ kind: "routine-result" as const, routineId: "routine-1" }],
       step: { kind: "ask-agent" as const, botId: "chief", request: "Summarize" },
       emailResult: true,
       number: 1,
@@ -1097,18 +1112,20 @@ describe("OpenBot connected desktop shell", () => {
           workflowName: "After the survey",
           version,
           sourceKey: "routine.routine-1.occurrence-1",
-          input: {
-            routineId: "routine-1",
-            routineName: "Daily survey",
-            occurrenceId: "occurrence-1",
-            trigger: "manual",
-            botId: "chief",
-            state: "completed" as const,
-            openedAt: stamp,
-            endedAt: stamp,
-            replyMessageId: "reply-1",
-            text: "The survey.",
-          },
+          inputs: [
+            {
+              routineId: "routine-1",
+              routineName: "Daily survey",
+              occurrenceId: "occurrence-1",
+              trigger: "manual",
+              botId: "chief",
+              state: "completed" as const,
+              openedAt: stamp,
+              endedAt: stamp,
+              replyMessageId: "reply-1",
+              text: "The survey.",
+            },
+          ],
           step: {
             botId: "chief",
             state: "completed" as const,
@@ -1211,25 +1228,27 @@ describe("OpenBot connected desktop shell", () => {
           workflowId: "w1",
           workflowName: "After the survey",
           version: {
-            input: { kind: "routine-result" as const, routineId: "routine-1" },
+            inputs: [{ kind: "routine-result" as const, routineId: "routine-1" }],
             step: { kind: "ask-agent" as const, botId: "gone", request: "Summarize" },
             emailResult: false,
             number: 1,
             activatedAt: stamp,
           },
           sourceKey: "routine.routine-1.occurrence-1",
-          input: {
-            routineId: "routine-1",
-            routineName: "Daily survey",
-            occurrenceId: "occurrence-1",
-            trigger: "manual",
-            botId: "chief",
-            state: "completed" as const,
-            openedAt: stamp,
-            endedAt: stamp,
-            replyMessageId: "reply-1",
-            text: "The survey.",
-          },
+          inputs: [
+            {
+              routineId: "routine-1",
+              routineName: "Daily survey",
+              occurrenceId: "occurrence-1",
+              trigger: "manual",
+              botId: "chief",
+              state: "completed" as const,
+              openedAt: stamp,
+              endedAt: stamp,
+              replyMessageId: "reply-1",
+              text: "The survey.",
+            },
+          ],
           step: {
             botId: "gone",
             state: "completed" as const,
@@ -4003,7 +4022,7 @@ describe("OpenBot connected desktop shell", () => {
       },
     });
     expect(
-      await screen.findByText("LUNA AFTER SWITCH OK", { selector: ".message-copy" }),
+      await screen.findByText("LUNA AFTER SWITCH OK", { selector: ".message-markdown p" }),
     ).toBeInTheDocument();
     expect(screen.getByText(note.text).closest(".message-entry")).toHaveClass(
       "message-entry-notice",
@@ -5200,7 +5219,8 @@ describe("OpenBot connected desktop shell", () => {
     await screen.findByRole("heading", { name: "Chief" });
     await fireEvent.click(railButton("Threads"));
 
-    await fireEvent.click(screen.getByRole("button", { name: "New thread" }));
+    await fireEvent.click(screen.getByRole("button", { name: "New thread or group" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "New thread" }));
     expect(window.openbot.agent.createThread).toHaveBeenCalledTimes(1);
     expect(window.openbot.agent.createBot).not.toHaveBeenCalled();
     expect(await screen.findByRole("heading", { name: "New thread" })).toBeInTheDocument();
@@ -5479,7 +5499,8 @@ describe("OpenBot connected desktop shell", () => {
     await fireEvent.click(railButton("Threads"));
     expect(screen.getByText("No threads yet")).toBeInTheDocument();
 
-    await fireEvent.click(screen.getByRole("button", { name: "New thread" }));
+    await fireEvent.click(screen.getByRole("button", { name: "New thread or group" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "New thread" }));
     const list = screen.getByRole("navigation", { name: "Thread list" });
     expect(await within(list).findByRole("alert")).toHaveTextContent("Disk is full");
     // Never in the agent's conversation.
@@ -5527,6 +5548,421 @@ describe("OpenBot connected desktop shell", () => {
         .getAllByRole("tab")
         .map((tab) => tab.textContent),
     ).toEqual(["Subagents", "Context", "Routines"]);
+  });
+
+  describe("the agent of a thread", () => {
+    const AGENTS: BotSummary[] = [
+      ...BOTS,
+      { ...NEW_AGENT, id: "agent-in-setup", name: "Half made" },
+    ];
+    /** A backend that keeps the threads' agent, as the real one does. */
+    function useThreadAgentBackend(threads: BotSummary[] = THREADS): { bots: BotSummary[] } {
+      const state = { bots: structuredClone([...AGENTS, ...threads]) };
+      vi.mocked(window.openbot.agent.listBots).mockImplementation(async () =>
+        structuredClone(state.bots),
+      );
+      vi.mocked(window.openbot.agent.setThreadAgent).mockImplementation(
+        async ({ botId, agentId }) => {
+          state.bots = state.bots.map((bot) =>
+            bot.id === botId ? { ...bot, agentId: agentId ?? undefined } : bot,
+          );
+          emitAgentEvent?.({ type: "bots-changed", bots: structuredClone(state.bots) });
+          return structuredClone(state.bots.find((bot) => bot.id === botId) as BotSummary);
+        },
+      );
+      vi.mocked(window.openbot.agent.updateBot).mockImplementation(async (input) => {
+        state.bots = state.bots.map((bot) =>
+          bot.id === input.botId ? { ...bot, ...input, id: bot.id } : bot,
+        );
+        return structuredClone(state.bots.find((bot) => bot.id === input.botId) as BotSummary);
+      });
+      return state;
+    }
+    const following = (agentId: string) => [THREADS[0], { ...THREADS[1], agentId }];
+
+    async function openThreads() {
+      render(() => <App />);
+      await screen.findByRole("heading", { name: "Chief" });
+      await fireEvent.click(railButton("Threads"));
+      await screen.findByRole("heading", { name: "Trip plan" });
+    }
+    async function choose(name: string) {
+      await fireEvent.click(screen.getByRole("button", { name: /^Thread agent:/ }));
+      const picker = screen.getByRole("dialog", { name: "Choose thread agent" });
+      await fireEvent.click(within(picker).getByRole("option", { name }));
+    }
+    async function openContext() {
+      await fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+      const panel = screen.getByRole("complementary", { name: "Subagents" });
+      await fireEvent.click(within(panel).getByRole("tab", { name: "Context" }));
+      return within(panel).getByRole("region", { name: "Context" });
+    }
+
+    it("offers finished agents only, chooses one, changes it and removes it", async () => {
+      useThreadAgentBackend();
+      await openThreads();
+      const row = screen.getByRole("button", { name: /Day one: Lisbon/ });
+      expect(row.querySelector(".thread-mark")).not.toBeNull();
+
+      const trigger = screen.getByRole("button", { name: "Thread agent: No agent" });
+      expect(trigger).toHaveAttribute("title", "No agent. Applies from the next message");
+      await fireEvent.click(trigger);
+      const picker = screen.getByRole("dialog", { name: "Choose thread agent" });
+      expect(
+        within(picker)
+          .getAllByRole("option")
+          .map((option) => option.textContent),
+      ).toEqual(["No agent", "Chief", "Sales Outbound"]);
+      expect(within(picker).queryByRole("searchbox")).not.toBeInTheDocument();
+      expect(within(picker).getByRole("option", { name: "No agent" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      await fireEvent.click(within(picker).getByRole("option", { name: "Chief" }));
+      expect(window.openbot.agent.setThreadAgent).toHaveBeenLastCalledWith({
+        botId: "thread-recent",
+        agentId: "chief",
+      });
+      const chosen = await screen.findByRole("button", { name: "Thread agent: Chief" });
+      expect(chosen.querySelector(".bot-avatar-shape-cercle")).not.toBeNull();
+      expect(chosen).toHaveAttribute("title", "Chief. Applies from the next message");
+      // The thread keeps its title; its row shows the agent's avatar.
+      expect(listRows("Thread list")).toEqual(["Trip plan", "Supplier comparison"]);
+      expect(row.querySelector(".bot-avatar")).not.toBeNull();
+      expect(row.querySelector(".thread-mark")).toBeNull();
+      expect(within(row).getByText("Follows Chief")).toBeInTheDocument();
+
+      await choose("Sales Outbound");
+      expect(await screen.findByRole("button", { name: "Thread agent: Sales Outbound" })).toBe(
+        chosen,
+      );
+      // The same choice again changes nothing.
+      await choose("Sales Outbound");
+      expect(window.openbot.agent.setThreadAgent).toHaveBeenCalledTimes(2);
+
+      await choose("No agent");
+      expect(window.openbot.agent.setThreadAgent).toHaveBeenLastCalledWith({
+        botId: "thread-recent",
+        agentId: null,
+      });
+      await screen.findByRole("button", { name: "Thread agent: No agent" });
+      expect(row.querySelector(".thread-mark")).not.toBeNull();
+
+      // An agent's own conversation has no such picker.
+      await fireEvent.click(railButton("Agents"));
+      expect(screen.queryByRole("button", { name: /^Thread agent:/ })).not.toBeInTheDocument();
+    });
+
+    it("works with the keyboard, and searches once there are more than eight agents", async () => {
+      const state = useThreadAgentBackend();
+      state.bots.push(
+        ...Array.from({ length: 7 }, (_, index) => ({
+          ...BOTS[1],
+          id: `extra-${index}`,
+          name: `Extra ${index}`,
+          role: "Helper",
+        })),
+      );
+      await openThreads();
+      const trigger = screen.getByRole("button", { name: "Thread agent: No agent" });
+      await fireEvent.keyDown(trigger, { key: "ArrowDown" });
+      const search = screen.getByRole("searchbox", { name: "Search agents" });
+      await waitFor(() => expect(search).toHaveFocus());
+      await fireEvent.keyDown(search, { key: "ArrowDown" });
+      expect(screen.getByRole("option", { name: "No agent" })).toHaveFocus();
+      await fireEvent.keyDown(document.activeElement as Element, { key: "End" });
+      expect(screen.getByRole("option", { name: "Extra 6" })).toHaveFocus();
+      await fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: "Choose thread agent" })).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+      expect(window.openbot.agent.setThreadAgent).not.toHaveBeenCalled();
+
+      await fireEvent.click(trigger);
+      const again = screen.getByRole("searchbox", { name: "Search agents" });
+      await fireEvent.input(again, { target: { value: "outbound" } });
+      expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+        "Sales Outbound",
+      ]);
+      await fireEvent.keyDown(again, { key: "Enter" });
+      expect(window.openbot.agent.setThreadAgent).toHaveBeenCalledWith({
+        botId: "thread-recent",
+        agentId: "sales-outbound",
+      });
+    });
+
+    it("keeps the stored choice and shows why when a choice is refused", async () => {
+      useThreadAgentBackend(following("chief"));
+      vi.mocked(window.openbot.agent.setThreadAgent).mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'agent:set-thread-agent': Error: This agent is gone.",
+        ),
+      );
+      await openThreads();
+      await choose("Sales Outbound");
+      expect(await screen.findByText("This agent is gone.")).toBeInTheDocument();
+      expect(screen.getByText("Agent change failed")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Thread agent: Chief" })).toBeInTheDocument();
+    });
+
+    it("starts a thread with an agent from the threads +", async () => {
+      useThreadAgentBackend();
+      vi.mocked(window.openbot.agent.createThread).mockResolvedValue({
+        ...NEW_THREAD,
+        agentId: "chief",
+      });
+      await openThreads();
+      const plus = screen.getByRole("button", { name: "New thread or group" });
+      await fireEvent.click(plus);
+      expect(
+        within(screen.getByRole("menu", { name: "New" }))
+          .getAllByRole("menuitem")
+          .map((item) => item.textContent),
+      ).toEqual(["New thread", "New thread with an agent…", "New group"]);
+      await fireEvent.click(screen.getByRole("menuitem", { name: "New thread with an agent…" }));
+      const list = screen.getByRole("dialog", { name: "New thread with an agent" });
+      expect(
+        within(list)
+          .getAllByRole("option")
+          .map((option) => option.textContent),
+      ).toEqual(["Chief", "Sales Outbound"]);
+      await waitFor(() =>
+        expect(within(list).getByRole("option", { name: "Chief" })).toHaveFocus(),
+      );
+      await fireEvent.click(within(list).getByRole("option", { name: "Chief" }));
+      expect(window.openbot.agent.createThread).toHaveBeenCalledWith({ agentId: "chief" });
+      expect(await screen.findByRole("heading", { name: "New thread" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Thread agent: Chief" })).toBeInTheDocument();
+      expect(list).not.toBeInTheDocument();
+    });
+
+    it("disables starting with an agent while none is ready", async () => {
+      vi.mocked(window.openbot.agent.listBots).mockResolvedValue([AGENTS[2], ...THREADS]);
+      render(() => <App />);
+      await waitFor(() => expect(listRows("Bot list")).toEqual(["Half made"]));
+      await fireEvent.click(railButton("Threads"));
+      await fireEvent.click(screen.getByRole("button", { name: "New thread or group" }));
+      expect(screen.getByRole("menuitem", { name: "New thread with an agent…" })).toBeDisabled();
+    });
+
+    it("shows and edits the agent's prompt in Context, and keeps the thread's own", async () => {
+      useThreadAgentBackend(following("chief"));
+      await openThreads();
+      const context = await openContext();
+      expect(within(context).getByText("Chief's prompt")).toBeInTheDocument();
+      expect(within(context).getByText("Coordinates work")).toBeInTheDocument();
+      expect(within(context).getByRole("note")).toHaveTextContent(
+        "This thread follows Chief. Editing here changes Chief everywhere.",
+      );
+      expect(within(context).getByRole("note")).toHaveTextContent(
+        "This thread's own prompt is kept and returns when you remove the agent.",
+      );
+      await fireEvent.click(within(context).getByRole("button", { name: "Edit" }));
+      await fireEvent.input(within(context).getByLabelText("Edit Chief's prompt"), {
+        target: { value: "Be brief" },
+      });
+      await fireEvent.click(within(context).getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
+          botId: "chief",
+          description: "Be brief",
+        }),
+      );
+      expect(await within(context).findByText("Be brief")).toBeInTheDocument();
+
+      await choose("No agent");
+      expect(await within(context).findByText("Thread prompt")).toBeInTheDocument();
+      expect(within(context).getByText("Answer in bullet points")).toBeInTheDocument();
+      expect(within(context).queryByRole("note")).not.toBeInTheDocument();
+    });
+
+    it("shows the thread's own memory upkeep in Context while it follows an agent", async () => {
+      useThreadAgentBackend(following("chief"));
+      await openThreads();
+      vi.mocked(window.openbot.agent.getMemoryUpkeep).mockClear();
+      const context = await openContext();
+      expect(within(context).getByText("Chief's prompt")).toBeInTheDocument();
+      expect(
+        await within(context).findByText("This thread today: 8,100 tokens"),
+      ).toBeInTheDocument();
+      const asked = vi.mocked(window.openbot.agent.getMemoryUpkeep).mock.calls;
+      expect(asked.length).toBeGreaterThan(0);
+      expect(new Set(asked.map(([id]) => id))).toEqual(new Set(["thread-recent"]));
+    });
+
+    it("drops a Context draft when the agent changes, and a save in progress stays its own", async () => {
+      useThreadAgentBackend(following("chief"));
+      await openThreads();
+      const context = await openContext();
+      await fireEvent.click(within(context).getByRole("button", { name: "Edit" }));
+      await fireEvent.input(within(context).getByLabelText("Edit Chief's prompt"), {
+        target: { value: "Draft for Chief" },
+      });
+      await choose("Sales Outbound");
+      expect(await within(context).findByText("Sales Outbound's prompt")).toBeInTheDocument();
+      expect(within(context).queryByRole("textbox")).not.toBeInTheDocument();
+      expect(window.openbot.agent.updateBot).not.toHaveBeenCalled();
+
+      // Saving one agent's prompt while moving to the next one's draft.
+      let finish: ((bot: BotSummary) => void) | undefined;
+      vi.mocked(window.openbot.agent.updateBot).mockImplementationOnce(
+        () => new Promise((resolve) => (finish = resolve)),
+      );
+      await fireEvent.click(within(context).getByRole("button", { name: "Edit" }));
+      await fireEvent.input(within(context).getByLabelText("Edit Sales Outbound's prompt"), {
+        target: { value: "Sell more" },
+      });
+      await fireEvent.click(within(context).getByRole("button", { name: "Save" }));
+      await choose("Chief");
+      await within(context).findByText("Chief's prompt");
+      await fireEvent.click(within(context).getByRole("button", { name: "Edit" }));
+      await fireEvent.input(within(context).getByLabelText("Edit Chief's prompt"), {
+        target: { value: "Second draft" },
+      });
+      finish?.({ ...BOTS[1], description: "Sell more" });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(window.openbot.agent.updateBot).toHaveBeenCalledTimes(1);
+      expect(window.openbot.agent.updateBot).toHaveBeenCalledWith({
+        botId: "sales-outbound",
+        description: "Sell more",
+      });
+      expect(within(context).getByLabelText("Edit Chief's prompt")).toHaveValue("Second draft");
+      expect(within(context).getByRole("button", { name: "Save" })).toBeEnabled();
+    });
+
+    it("keeps a newer draft of the same agent when an older save ends", async () => {
+      useThreadAgentBackend(following("chief"));
+      await openThreads();
+      const context = await openContext();
+      let finish: ((bot: BotSummary) => void) | undefined;
+      vi.mocked(window.openbot.agent.updateBot).mockImplementationOnce(
+        () => new Promise((resolve) => (finish = resolve)),
+      );
+      await fireEvent.click(within(context).getByRole("button", { name: "Edit" }));
+      await fireEvent.input(within(context).getByLabelText("Edit Chief's prompt"), {
+        target: { value: "First" },
+      });
+      await fireEvent.click(within(context).getByRole("button", { name: "Save" }));
+      await choose("Sales Outbound");
+      await within(context).findByText("Sales Outbound's prompt");
+      await choose("Chief");
+      await within(context).findByText("Chief's prompt");
+      await fireEvent.click(within(context).getByRole("button", { name: "Edit" }));
+      await fireEvent.input(within(context).getByLabelText("Edit Chief's prompt"), {
+        target: { value: "Second" },
+      });
+      finish?.({ ...BOTS[0], description: "First" });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(within(context).getByLabelText("Edit Chief's prompt")).toHaveValue("Second");
+      expect(within(context).getByRole("button", { name: "Save" })).toBeEnabled();
+    });
+
+    it("shows a failed save of the agent's prompt in the thread, not in the agent's conversation", async () => {
+      useThreadAgentBackend(following("chief"));
+      await openThreads();
+      const context = await openContext();
+      vi.mocked(window.openbot.agent.updateBot).mockRejectedValueOnce(new Error("Disk is full."));
+      await fireEvent.click(within(context).getByRole("button", { name: "Edit" }));
+      await fireEvent.click(within(context).getByRole("button", { name: "Save" }));
+      expect(await within(context).findByRole("alert")).toHaveTextContent("Disk is full.");
+      expect(await screen.findByText("Settings failed")).toBeInTheDocument();
+      await fireEvent.click(railButton("Agents"));
+      await screen.findByRole("heading", { name: "Chief" });
+      expect(screen.queryByText("Settings failed")).not.toBeInTheDocument();
+      expect(screen.queryByText("Disk is full.")).not.toBeInTheDocument();
+    });
+
+    it("remembers the agent of a running turn in a thread left and reopened", async () => {
+      useThreadAgentBackend(following("chief"));
+      vi.mocked(window.openbot.agent.readConversation).mockImplementation(async (botId) => ({
+        botId,
+        threadId: null,
+        activeTurnId: botId === "thread-recent" ? "turn-1" : null,
+        revision: 1,
+        messages: [],
+      }));
+      await openThreads();
+      const working = () => screen.findByRole("status", { name: "Trip plan is working" });
+      expect((await working()).querySelector(".bot-avatar-shape-cercle")).not.toBeNull();
+      await choose("Sales Outbound");
+      await screen.findByRole("button", { name: "Thread agent: Sales Outbound" });
+      // Another thread, then an agent, and back.
+      await fireEvent.click(screen.getByRole("button", { name: /^Supplier comparison/ }));
+      await screen.findByRole("heading", { name: "Supplier comparison" });
+      await fireEvent.click(railButton("Agents"));
+      await screen.findByRole("heading", { name: "Chief" });
+      await fireEvent.click(railButton("Threads"));
+      await fireEvent.click(await screen.findByRole("button", { name: /^Trip plan/ }));
+      await screen.findByRole("heading", { name: "Trip plan" });
+      const indicator = await working();
+      expect(indicator.querySelector(".bot-avatar-shape-cercle")).not.toBeNull();
+      expect(indicator.querySelector(".bot-avatar-shape-nuage")).toBeNull();
+    });
+
+    it("stays available during a turn, whose indicator keeps the agent it started with", async () => {
+      useThreadAgentBackend(following("chief"));
+      await openThreads();
+      await screen.findByText(/Ask anything to start this thread/);
+      emitAgentEvent?.({
+        type: "turn-started",
+        botId: "thread-recent",
+        threadId: "native-1",
+        turnId: "turn-1",
+      });
+      const indicator = await screen.findByRole("status", { name: "Trip plan is working" });
+      expect(indicator.querySelector(".bot-avatar-shape-cercle")).not.toBeNull();
+      expect(screen.getByRole("button", { name: "Thread agent: Chief" })).toBeEnabled();
+      await choose("Sales Outbound");
+      await screen.findByRole("button", { name: "Thread agent: Sales Outbound" });
+      expect(indicator.querySelector(".bot-avatar-shape-cercle")).not.toBeNull();
+      emitAgentEvent?.({
+        type: "turn-started",
+        botId: "thread-recent",
+        threadId: "native-1",
+        turnId: "turn-2",
+      });
+      await waitFor(() =>
+        expect(indicator.querySelector(".bot-avatar-shape-nuage")).not.toBeNull(),
+      );
+    });
+
+    it("shows agent changes as discreet lines and follows a rename and a deletion", async () => {
+      const state = useThreadAgentBackend(following("chief"));
+      vi.mocked(window.openbot.agent.readConversation).mockImplementation(async (botId) => ({
+        botId,
+        threadId: null,
+        activeTurnId: null,
+        revision: 1,
+        messages:
+          botId === "thread-recent"
+            ? [
+                {
+                  id: "agent-change-1",
+                  author: "system",
+                  source: "system",
+                  text: "Now following Chief",
+                  createdAt: "2026-12-19T09:00:00.000Z",
+                  status: "completed",
+                  itemType: "agentChanged",
+                },
+              ]
+            : [],
+      }));
+      await openThreads();
+      const note = await screen.findByText("Now following Chief");
+      expect(note).toHaveClass("conversation-notice");
+
+      const renamed = state.bots.map((bot) => (bot.id === "chief" ? { ...bot, name: "Lia" } : bot));
+      emitAgentEvent?.({ type: "bots-changed", bots: structuredClone(renamed) });
+      expect(await screen.findByRole("button", { name: "Thread agent: Lia" })).toBeInTheDocument();
+      emitAgentEvent?.({
+        type: "bots-changed",
+        bots: structuredClone(renamed)
+          .filter((bot) => bot.id !== "chief")
+          .map((bot) => (bot.id === "thread-recent" ? { ...bot, agentId: undefined } : bot)),
+      });
+      await screen.findByRole("button", { name: "Thread agent: No agent" });
+      expect(screen.getByRole("heading", { name: "Trip plan" })).toBeInTheDocument();
+    });
   });
 
   it("never offers a thread as an agent in Routines, Workflows or the new-agent picker", async () => {
@@ -5577,6 +6013,309 @@ describe("OpenBot connected desktop shell", () => {
         .getAllByRole("option")
         .map((option) => option.textContent),
     ).toEqual(["Create new agent", "Chief", "Sales Outbound"]);
+  });
+
+  it("creates a group from the Threads +, lists it with its own mark, and keeps it out of agent pickers and mentions", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, ...THREADS]);
+    Object.assign(window.openbot, {
+      routines: {
+        board: vi.fn().mockResolvedValue({
+          routines: [],
+          occurrences: [],
+          webhook: { origin: null, error: null },
+          started: true,
+          revision: 0,
+        }),
+      },
+      workflows: {
+        board: vi.fn().mockResolvedValue({ workflows: [], runs: [] }),
+        session: vi.fn(),
+      },
+    });
+    const backend = useGroupsBackend();
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(railButton("Threads"));
+
+    await fireEvent.click(screen.getByRole("button", { name: "New thread or group" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "New group" }));
+    expect(backend.api.create).toHaveBeenCalledTimes(1);
+    expect(window.openbot.agent.createThread).not.toHaveBeenCalled();
+    const pane = await screen.findByRole("region", { name: "Group" });
+    expect(within(pane).getByRole("heading", { name: "New group" })).toBeInTheDocument();
+    expect(within(pane).getByText(/No participants yet/)).toBeInTheDocument();
+
+    // Mixed with the threads, most recent first, with its own mark, preview and state.
+    await waitFor(() =>
+      expect(listRows("Thread list")).toEqual(["New group", "Trip plan", "Supplier comparison"]),
+    );
+    const row = screen.getByRole("button", { name: /New group/ });
+    expect(row.querySelector(".group-mark")).not.toBeNull();
+    expect(within(row).getByText("No messages yet")).toBeInTheDocument();
+    expect(within(row).getByText("Not started")).toBeInTheDocument();
+
+    // Never an agent: not in the agent list, the agent picker or the mentions.
+    await fireEvent.click(railButton("Agents"));
+    expect(listRows("Bot list")).not.toContain("New group");
+    await waitForComposerReady();
+    const editor = screen.getByLabelText("Message Chief");
+    editor.textContent = "@";
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    await fireEvent.input(editor);
+    const mentions = await screen.findByRole("listbox", { name: "Tag an agent" });
+    const mentionNames = Array.from(mentions.querySelectorAll('[role="option"]')).map(
+      (option) => option.textContent ?? "",
+    );
+    expect(mentionNames.some((name) => name.includes("New group"))).toBe(false);
+    expect(mentionNames.some((name) => name.includes("Sales Outbound"))).toBe(true);
+    await fireEvent.click(screen.getByRole("button", { name: "New agent" }));
+    expect(
+      within(screen.getByRole("listbox", { name: "" }))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["Create new agent", "Chief", "Sales Outbound"]);
+
+    // Nor a recipient of a routine or a workflow step.
+    const optionNames = (select: HTMLElement) =>
+      Array.from(select.querySelectorAll("option")).map((option) => option.textContent ?? "");
+    await fireEvent.click(railButton("Routines"));
+    const routines = await screen.findByRole("dialog", { name: "Routines" });
+    await fireEvent.click(await within(routines).findByRole("button", { name: "New routine" }));
+    const routineForm = within(routines).getByRole("form", { name: "New routine" });
+    expect(optionNames(within(routineForm).getByLabelText("Agent"))).not.toContain("New group");
+    await fireEvent.click(railButton("Workflows"));
+    const workflows = await screen.findByRole("dialog", { name: "Workflows" });
+    await fireEvent.click(await within(workflows).findByRole("button", { name: "New workflow" }));
+    const workflowForm = within(workflows).getByRole("form", { name: "New workflow" });
+    const stepAgents = optionNames(within(workflowForm).getByLabelText("Agent"));
+    expect(stepAgents).toEqual(expect.arrayContaining(["Chief"]));
+    expect(stepAgents).not.toContain("New group");
+  });
+
+  it("adds an agent's conversation to a group, reviews it instead of duplicating, and previews without calling a model", async () => {
+    const backend = useGroupsBackend();
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Add to group…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add Chief to a group" });
+    expect(within(dialog).getByRole("radio", { name: /This conversation/ })).toBeChecked();
+    expect(within(dialog).getByRole("radio", { name: "New group" })).toBeChecked();
+    await fireEvent.input(within(dialog).getByLabelText("Group title"), {
+      target: { value: "Pilot" },
+    });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Add to group" }));
+    expect(backend.api.invite).toHaveBeenCalledWith({
+      target: { newGroupTitle: "Pilot" },
+      kind: "agent-conversation",
+      botId: "chief",
+    });
+    const pane = await screen.findByRole("region", { name: "Group" });
+    expect(within(pane).getByRole("heading", { name: "Pilot" })).toBeInTheDocument();
+    const review = await within(pane).findByRole("region", { name: "Participant review" });
+    expect(within(review).getByText("Plan a pilot for 40 customers.")).toBeInTheDocument();
+    expect(within(review).getByText("Pilot plan: 4 weeks.")).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Thread list" })).toBeInTheDocument();
+
+    // From the agent list: the same origin again opens its review, never a second participant.
+    await fireEvent.click(railButton("Agents"));
+    await fireEvent.contextMenu(screen.getByRole("button", { name: /Chief/ }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Add to group…" }));
+    const again = await screen.findByRole("dialog", { name: "Add Chief to a group" });
+    expect(within(again).getByRole("radio", { name: /The agent/ })).toBeChecked();
+    await fireEvent.click(within(again).getByRole("radio", { name: /This conversation/ }));
+    await fireEvent.click(within(again).getByRole("radio", { name: "Pilot" }));
+    await fireEvent.click(within(again).getByRole("button", { name: "Add to group" }));
+    const reopened = await screen.findByRole("region", { name: "Group" });
+    expect(
+      await within(reopened).findByRole("region", { name: "Participant review" }),
+    ).toBeInTheDocument();
+    expect(backend.groups[0]?.participations).toHaveLength(1);
+
+    // An agent on an ACP provider is unavailable as a voice, with another model to pick.
+    await fireEvent.change(within(reopened).getByLabelText("Add participant"), {
+      target: { value: "agent|sales-outbound" },
+    });
+    await fireEvent.click(within(reopened).getByRole("button", { name: "Add" }));
+    await within(reopened).findByRole("region", { name: "Before you start" });
+    await waitFor(() => {
+      const current = within(reopened).getByRole("region", { name: "Before you start" });
+      expect(
+        within(current).getByText(/This provider can't be limited to read-only tools yet/),
+      ).toBeInTheDocument();
+      expect(within(current).getByLabelText("Model for Sales Outbound")).toBeInTheDocument();
+      expect(
+        within(current).getByRole("listitem", { name: "Preview of Chief · conversation" }),
+      ).toHaveTextContent("Pilot plan: 4 weeks.");
+    });
+    // Start is offered once a voice is available; nothing has called a model yet.
+    expect(
+      within(within(reopened).getByRole("region", { name: "Before you start" })).getByRole(
+        "button",
+        { name: "Start" },
+      ),
+    ).toBeEnabled();
+    expect(backend.api.start).not.toHaveBeenCalled();
+    expect(window.openbot.agent.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("hides the thread's conversation and composer while a group is open, and says when groups were set aside", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, ...THREADS]);
+    const backend = useGroupsBackend();
+    backend.api.status.mockResolvedValue({ notice: GROUPS_QUARANTINE_NOTICE });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(railButton("Threads"));
+    expect(await screen.findByText(GROUPS_QUARANTINE_NOTICE)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: /^Message / })).toBeInTheDocument(),
+    );
+    const threadComposer = screen.getByRole("textbox", { name: /^Message / });
+    const threadName = threadComposer.getAttribute("aria-label");
+
+    await fireEvent.click(screen.getByRole("button", { name: "New thread or group" }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "New group" }));
+    await screen.findByRole("region", { name: "Group" });
+    // Only the group's own composer can be reached; the thread's stays mounted, hidden and inert.
+    expect(screen.queryByRole("textbox", { name: threadName ?? "" })).toBeNull();
+    expect(screen.getAllByRole("textbox").map((box) => box.getAttribute("aria-label"))).toEqual([
+      "Message the group",
+    ]);
+    const hidden = threadComposer.closest("main");
+    expect(hidden).toHaveAttribute("hidden");
+    expect(hidden).toHaveAttribute("inert");
+  });
+
+  it("starts a round and shows who speaks, from where, what they quote, the usage and the pause", async () => {
+    const backend = useGroupsBackend();
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(screen.getByRole("button", { name: "Add to group…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add Chief to a group" });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Add to group" }));
+    const pane = await screen.findByRole("region", { name: "Group" });
+    const start = await within(pane).findByRole("button", { name: "Start" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await fireEvent.click(start);
+    expect(backend.api.start).toHaveBeenCalledWith({
+      groupId: "group-1",
+      startKey: expect.any(String),
+    });
+    const conversation = await within(pane).findByRole("region", { name: "Group conversation" });
+    expect(within(conversation).getByText("Pilot plan holds: 4 weeks.")).toBeInTheDocument();
+    expect(within(conversation).getByText("Support can take 10 a week.")).toBeInTheDocument();
+    expect(
+      within(conversation).getAllByText("Chief · Chief of staff, conversation").length,
+    ).toBeGreaterThan(0);
+    expect(
+      within(conversation).getByText(/Replying to Chief: “Pilot plan holds/),
+    ).toBeInTheDocument();
+    expect(within(conversation).getByText("Used: web_search weather friday")).toBeInTheDocument();
+    expect(
+      within(pane).getByText("Chief · Chief of staff, conversation is answering…"),
+    ).toBeInTheDocument();
+    expect(
+      within(pane).getByText(/This round: 2 replies · 2,400 tokens · cost unknown/),
+    ).toBeInTheDocument();
+
+    // After Start the participants and the preview fold away; the person can unfold them.
+    expect(within(pane).queryByRole("region", { name: "Before you start" })).toBeNull();
+    expect(within(pane).queryByRole("region", { name: "Participants" })).toBeNull();
+    const fold = within(pane).getByRole("button", { name: "Participants (1)" });
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    await fireEvent.click(fold);
+    expect(within(pane).getByRole("region", { name: "Before you start" })).toBeInTheDocument();
+    const unfold = within(pane).getByRole("button", { name: "Hide participants" });
+    expect(unfold).toHaveAttribute("aria-expanded", "true");
+    await fireEvent.click(unfold);
+    expect(within(pane).queryByRole("region", { name: "Before you start" })).toBeNull();
+
+    await fireEvent.click(within(pane).getByRole("button", { name: "Pause" }));
+    expect(backend.api.pause).toHaveBeenCalledWith("group-1");
+    expect(await within(pane).findByRole("button", { name: "Resume" })).toBeInTheDocument();
+    expect(within(pane).getByText("Paused")).toBeInTheDocument();
+    expect(window.openbot.agent.interrupt).not.toHaveBeenCalled();
+  });
+
+  it("lists an idle group that already had rounds as Idle, and shows Bastion's notices and why a voice didn't respond", async () => {
+    const backend = useGroupsBackend();
+    const created = await backend.api.create("Pilot");
+    const group = backend.groups.find((item) => item.id === created.id) as Group;
+    group.rounds.push({
+      id: "r-1",
+      seq: 1,
+      question: "",
+      questionUtteranceId: null,
+      startKey: "k",
+      generation: 0,
+      eligibleParticipationIds: [],
+      mentionOnly: false,
+      questionVersion: 1,
+      maxUtterances: 3,
+      state: "completed",
+      callId: null,
+      failedCallId: null,
+      usage: {
+        utterances: 1,
+        inputTokens: null,
+        outputTokens: null,
+        costUsd: null,
+        unreportedCalls: 1,
+      },
+      stopReason: "budget",
+      createdAt: group.createdAt,
+      endedAt: group.createdAt,
+    });
+    const base = {
+      quoteUtteranceId: null,
+      roundId: "r-1",
+      generation: 0,
+      excerptIds: [],
+      toolsUsed: [],
+      mentions: [],
+      nextParticipationId: null,
+      createdAt: group.createdAt,
+    };
+    group.utterances.push(
+      {
+        ...base,
+        id: "call-1",
+        seq: 1,
+        author: { kind: "participant", participationId: "p-1", name: "Chief" },
+        text: "",
+        state: "no-response",
+        callId: "call-1",
+        error: "took too long",
+      },
+      {
+        ...base,
+        id: "notice-1",
+        seq: 2,
+        author: { kind: "system" },
+        text: "No one you mentioned can speak right now.",
+        state: "published",
+        callId: null,
+        error: null,
+      },
+    );
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(railButton("Threads"));
+    const row = await screen.findByRole("button", { name: /Pilot/ });
+    expect(within(row).getByText("Idle")).toBeInTheDocument();
+    expect(within(row).queryByText("Not started")).toBeNull();
+    await fireEvent.click(row);
+    const pane = await screen.findByRole("region", { name: "Group" });
+    const conversation = await within(pane).findByRole("region", { name: "Group conversation" });
+    expect(within(conversation).getByText("Didn't respond: took too long")).toBeInTheDocument();
+    expect(
+      within(conversation).getByText("No one you mentioned can speak right now."),
+    ).toBeInTheDocument();
+    expect(within(pane).getByText("Idle")).toBeInTheDocument();
   });
 });
 
@@ -5639,6 +6378,254 @@ function copilotStatus(): AgentStatus {
     message: null,
     fullAccess: true,
   };
+}
+
+/** An in-memory groups backend: groups are never bots, and nothing here calls a model. */
+function useGroupsBackend() {
+  const groups: Group[] = [];
+  let next = 0;
+  const stamp = () => new Date(Date.UTC(2026, 11, 19, 13, 0, next++)).toISOString();
+  const find = (groupId: string) => groups.find((group) => group.id === groupId) as Group;
+  const bump = (group: Group) => {
+    group.revision += 1;
+    group.updatedAt = stamp();
+  };
+  const create = async (title?: string | null): Promise<Group> => {
+    const at = stamp();
+    const group: Group = {
+      id: `group-${groups.length + 1}`,
+      title: title || "New group",
+      state: "idle",
+      nextSeq: 1,
+      revision: 1,
+      generation: 0,
+      createdAt: at,
+      updatedAt: at,
+      participations: [],
+      excerpts: [],
+      utterances: [],
+      rounds: [],
+      actions: [],
+      calls: [],
+    };
+    groups.push(group);
+    return structuredClone(group);
+  };
+  const api = {
+    list: vi.fn(async () => groups.map(summarizeGroup)),
+    get: vi.fn(async (groupId: string) => structuredClone(find(groupId))),
+    create: vi.fn(create),
+    rename: vi.fn(async (groupId: string, title: string) => {
+      const group = find(groupId);
+      group.title = title;
+      bump(group);
+      return structuredClone(group);
+    }),
+    remove: vi.fn(async (groupId: string) => {
+      groups.splice(groups.indexOf(find(groupId)), 1);
+      return groups.map(summarizeGroup);
+    }),
+    invite: vi.fn(async (input: InviteInput) => {
+      const group =
+        "groupId" in input.target
+          ? find(input.target.groupId)
+          : find((await create(input.target.newGroupTitle)).id);
+      const key = `${group.id}:${input.kind}:${input.botId}`;
+      const existing = group.participations.find((item) => item.inviteKey === key);
+      if (existing) {
+        return { group: structuredClone(group), participationId: existing.id, review: true };
+      }
+      const bot = BOTS.find((item) => item.id === input.botId) as BotSummary;
+      const id = `p-${group.participations.length + 1}`;
+      const at = stamp();
+      const excerptId = input.kind === "agent-conversation" ? `e-${id}` : null;
+      group.participations.push({
+        id,
+        kind: input.kind,
+        botId: bot.id,
+        inviteKey: key,
+        identity: {
+          name: bot.name,
+          role: bot.role,
+          description: bot.description,
+          avatarShape: bot.avatarShape,
+          avatarColor: bot.avatarColor,
+          model: bot.model,
+          provider: bot.id === "sales-outbound" ? "gemini" : "codex",
+        },
+        modelOverride: null,
+        excerptId,
+        createdAt: at,
+        updatedAt: at,
+        removedAt: null,
+      });
+      if (excerptId) {
+        group.excerpts.push({
+          id: excerptId,
+          participationId: id,
+          version: 1,
+          prev: null,
+          source: {
+            kind: "agent-conversation",
+            botId: bot.id,
+            threadId: null,
+            messageIds: ["q", "a"],
+          },
+          selection: { exchanges: 1, includeQuestion: true },
+          availableExchanges: 1,
+          entries: [
+            {
+              messageId: "q",
+              turnId: "t",
+              author: "question",
+              text: "Plan a pilot for 40 customers.",
+              createdAt: at,
+            },
+            {
+              messageId: "a",
+              turnId: "t",
+              author: "reply",
+              text: "Pilot plan: 4 weeks.",
+              createdAt: at,
+            },
+          ],
+          text: "Question: Plan a pilot for 40 customers.\n\nChief: Pilot plan: 4 weeks.",
+          createdAt: at,
+        });
+      }
+      bump(group);
+      return { group: structuredClone(group), participationId: id, review: false };
+    }),
+    setExcerpt: vi.fn(),
+    setParticipantModel: vi.fn(),
+    removeParticipant: vi.fn(),
+    preview: vi.fn(async (groupId: string): Promise<GroupPreview> => {
+      const group = find(groupId);
+      const name = (item: Group["participations"][number]) =>
+        item.kind === "agent-conversation"
+          ? `${item.identity.name} · conversation`
+          : item.identity.name;
+      return {
+        groupId,
+        revision: group.revision,
+        participants: group.participations.map((item) => {
+          const acp = item.identity.provider === "gemini";
+          return {
+            participationId: item.id,
+            kind: item.kind,
+            botId: item.botId,
+            identity: item.identity,
+            excerpt: group.excerpts.find((excerpt) => excerpt.id === item.excerptId) ?? null,
+            sees: {
+              members: group.participations.map(name),
+              groupHistory: 0,
+              sharedExcerpts: [],
+            },
+            provider: item.identity.provider,
+            model: item.identity.model,
+            modelOverridden: false,
+            available: !acp,
+            unavailableReason: acp ? "This provider can't be limited to read-only tools yet" : null,
+          };
+        }),
+      };
+    }),
+    status: vi.fn(async () => ({ notice: null as string | null })),
+    start: vi.fn(async (input: StartRoundInput) => {
+      const group = find(input.groupId);
+      const [conversation] = group.participations;
+      const at = stamp();
+      const utterance = (id: string, seq: number, text: string, extra: Partial<Utterance> = {}) =>
+        ({
+          id,
+          seq,
+          author: {
+            kind: "participant",
+            participationId: conversation?.id ?? "p-1",
+            name: "Chief",
+          },
+          text,
+          quoteUtteranceId: null,
+          roundId: "r-1",
+          generation: 0,
+          excerptIds: [],
+          toolsUsed: [],
+          state: "published",
+          callId: id,
+          mentions: [],
+          nextParticipationId: null,
+          error: null,
+          createdAt: at,
+          ...extra,
+        }) satisfies Utterance;
+      group.utterances.push(
+        utterance("call-1", 1, "Pilot plan holds: 4 weeks."),
+        utterance("call-2", 2, "Support can take 10 a week.", {
+          quoteUtteranceId: "call-1",
+          toolsUsed: ["web_search weather friday"],
+        }),
+      );
+      group.calls.push({
+        id: "call-3",
+        roundId: "r-1",
+        participationId: group.participations.at(-1)?.id ?? "p-1",
+        generation: 0,
+        questionVersion: 1,
+        state: "running",
+        quoteUtteranceId: null,
+        nextParticipationId: null,
+        error: null,
+        usage: { inputTokens: null, outputTokens: null, costUsd: null },
+        startedAt: at,
+        endedAt: null,
+      });
+      group.rounds.push({
+        id: "r-1",
+        seq: 1,
+        question: "",
+        questionUtteranceId: null,
+        startKey: input.startKey,
+        generation: 0,
+        eligibleParticipationIds: group.participations.map((item) => item.id),
+        mentionOnly: false,
+        questionVersion: 1,
+        maxUtterances: 3,
+        state: "running",
+        callId: "call-3",
+        failedCallId: null,
+        usage: {
+          utterances: 2,
+          inputTokens: 2_200,
+          outputTokens: 200,
+          costUsd: null,
+          unreportedCalls: 0,
+        },
+        stopReason: null,
+        createdAt: at,
+        endedAt: null,
+      });
+      group.nextSeq = 3;
+      group.state = "running";
+      bump(group);
+      return structuredClone(group);
+    }),
+    say: vi.fn(),
+    pause: vi.fn(async (groupId: string) => {
+      const group = find(groupId);
+      const round = group.rounds.at(-1) as Group["rounds"][number];
+      round.state = "paused";
+      round.callId = null;
+      group.state = "paused";
+      bump(group);
+      return structuredClone(group);
+    }),
+    resume: vi.fn(),
+    skip: vi.fn(),
+    retry: vi.fn(),
+    onChanged: vi.fn(() => () => undefined),
+  };
+  Object.assign(window.openbot, { groups: api });
+  return { api, groups };
 }
 
 /** The Context tab of the agent panel, opened from the Subagents button of the header. */

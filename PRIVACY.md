@@ -44,6 +44,10 @@ agent can search it later. The record is one database file per agent or thread:
 - The file stays on your computer. Parts of it go to the agent's provider: what the agent finds when it
   searches its own record, its [notebook](#notebook), its memories of [jobs](#jobs-the-agent-did), the
   [resume notice](#resume-notice), and the excerpts that [memory upkeep](#memory-upkeep) sends.
+- A thread that follows an agent keeps its own record, notebook and jobs. It does not read the agent's
+  memory, and the agent does not read the thread's. The agent's name, title and prompt go to the provider
+  of the thread, which can be another one than the agent's. Deleting the agent leaves the thread and its
+  memory.
 - A backup includes it, unless that record is over 1 GB or cannot be copied; OpenBot then tells you.
   So do the automatic copies made before an update, unless memory is over 200 MB or cannot be copied,
   and the folders a restore sets aside.
@@ -215,7 +219,10 @@ does not take back what was already sent to the provider.
 
 **The provider's program keeps its own copy of the agent's turns on your computer.** What OpenBot adds to a
 turn is in that copy too: the resume notice, the notebook, the jobs, and the conversation sent after a
-switch or a lost session.
+switch or a lost session. With Codex and Claude, so are the instructions of the agent or thread, with the
+agent's name and prompt or the thread's own prompt, when OpenBot gives them again to a conversation that
+already began: after you change them, after the provider shortens the conversation, or when OpenBot does
+not know which ones it has.
 
 - Codex keeps it in `~/.codex`, Claude in `~/.claude` and GitHub Copilot in `~/.copilot`. Gemini and Grok
   may keep one in `~/.gemini` and `~/.grok`.

@@ -23,6 +23,10 @@ import { formatClockLine, stripClockLine, withClockLine } from "./clock";
  *   ...
  *   [end of Bastion job]
  *
+ *   <bastion_instructions>          (only on Claude, when they changed)
+ *   ...
+ *   </bastion_instructions>
+ *
  *   <the transcript of a provider switch, then the message>
  *
  * The same head, with nothing after it and without the job, is what an agent is given in the middle
@@ -120,14 +124,40 @@ function withoutBlock(text: string, name: TurnHeadBlockName): string | null {
   return null;
 }
 
+/** The line that opens an agent's changed instructions, whatever way its provider gets them. */
+export const REPLACED_INSTRUCTIONS_HEADER =
+  "These instructions replace all earlier Bastion instructions in this conversation:";
+
+/** An agent's changed instructions, as a provider that takes them only in a message gets them. */
+export function instructionsBlock(instructions: string): string {
+  return `<bastion_instructions>\n${REPLACED_INSTRUCTIONS_HEADER}\n${instructions}\n</bastion_instructions>\n\n`;
+}
+
+const INSTRUCTIONS_START = new RegExp(
+  `^<bastion_instructions>\\r?\\n${REPLACED_INSTRUCTIONS_HEADER}\\r?\\n`,
+);
+/** The closing mark alone on its line, then a blank line or the end of the text. */
+const INSTRUCTIONS_END = /\r?\n<\/bastion_instructions>(?:(?:\r?\n){2}|$)/;
+
+/** The text after the instructions block it starts with; the same text when there is no whole one. */
+function withoutInstructions(text: string): string {
+  const start = INSTRUCTIONS_START.exec(text);
+  if (!start) return text;
+  const rest = text.slice(start[0].length);
+  const end = INSTRUCTIONS_END.exec(rest);
+  return end ? rest.slice(end.index + end[0].length) : text;
+}
+
 /**
- * The text without what Bastion put at its head: the clock line and the known blocks right after
- * it, in any order, each once. Without a clock line in its exact shape nothing is removed, and a
- * block without its last line stays whole. A text that was nothing but Bastion's comes back empty.
+ * The text without what Bastion put at its head: the clock line, the known blocks right after it,
+ * in any order, each once, and then one block of changed instructions. Without a clock line in its
+ * exact shape only that last block is removed, from the very start of the text: it goes first when
+ * memory is off, and in the sessions from before memory. A block without its last line stays
+ * whole. A text that was nothing but Bastion's comes back empty.
  */
 export function stripTurnHead(text: string): string {
   let rest = stripClockLine(text);
-  if (rest === text) return text;
+  if (rest === text) return withoutInstructions(text);
   const left = new Set<TurnHeadBlockName>(Object.values(TURN_HEAD_BLOCK_NAMES));
   for (let found = true; found; ) {
     found = false;
@@ -140,7 +170,7 @@ export function stripTurnHead(text: string): string {
       break;
     }
   }
-  return rest;
+  return withoutInstructions(rest);
 }
 
 // --- Quoting -------------------------------------------------------------------------------------

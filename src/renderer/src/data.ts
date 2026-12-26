@@ -1,4 +1,5 @@
 import {
+  AGENT_CHANGED_ITEM_TYPE,
   type AgentExchangeSummary,
   type AgentModelId,
   type AgentReasoningEffort,
@@ -20,11 +21,15 @@ export const AVATAR_SHAPES: BotAvatarShape[] = [...BOT_AVATAR_SHAPES];
 
 export const AVATAR_COLORS: BotAvatarColor[] = [...BOT_AVATAR_COLORS];
 
-/** `notice` is a discreet centered line, such as "Instructions updated" or "Consulted memory". */
+/**
+ * `notice` is a discreet centered line, such as "Instructions updated", "Now following Lia" or
+ * "Consulted memory".
+ */
 export type MessageKind = "text" | "thinking" | "exchange" | "notice";
 
 /** Item types of Bastion's own lines about a conversation: each shows as a `notice`. */
 const NOTICE_ITEM_TYPES = new Set<string>([
+  AGENT_CHANGED_ITEM_TYPE,
   INSTRUCTIONS_UPDATED_ITEM_TYPE,
   MEMORY_LOOKUP_ITEM_TYPE,
 ]);
@@ -76,6 +81,8 @@ export interface BotProfile {
   preview: string;
   /** "thread": a standalone thread (Threads), never offered as an agent. Absent: an agent. */
   kind?: "thread";
+  /** The agent a thread follows; `null` or absent for a standalone thread and for an agent. */
+  agentId?: string | null;
   /** A thread still titled "New thread": its first message names it. */
   titlePending?: boolean;
   /** ISO time of the last activity, for ordering threads (most recent first). */

@@ -13,6 +13,8 @@ interface ComposerEditorProps {
   disabled: boolean;
   onValueChange: (value: string) => void;
   onSubmit: () => void;
+  /** The tag next to each name in the @ list; "Agent" when absent. */
+  mentionTag?: (bot: BotProfile) => string;
 }
 
 interface MentionContext {
@@ -28,6 +30,14 @@ interface PickerPosition {
 }
 
 const MENTION_PATTERN = /@\[([^\]]+)]\(([^)]+)\)/g;
+
+/** The space the composer adds after a mention goes away before punctuation: "@Caio, dá". */
+const SPACE_BEFORE_PUNCTUATION = /(@\[[^\]]+]\([^)]+\)) +(?=[,.;:!?)])/g;
+const PUNCTUATION = /^[,.;:!?)]/;
+
+export function tightenMentions(value: string): string {
+  return value.replace(SPACE_BEFORE_PUNCTUATION, "$1");
+}
 
 export function expandComposerMentions(value: string): string {
   return value.replace(MENTION_PATTERN, (_match, name: string) => `@${name}`);
@@ -123,6 +133,47 @@ export function ComposerEditor(props: ComposerEditorProps) {
     editor.focus();
   }
 
+  /**
+   * Typing punctuation right after a mention's own trailing space takes that space back, so the
+   * comma sits against the name as it would after any word.
+   */
+  function dropSpaceAfterMention() {
+    const selection = window.getSelection();
+    const anchor = selection?.anchorNode;
+    if (!selection?.isCollapsed || !anchor) return;
+    // The caret sits in the text after the mention, or (right after picking) just past it.
+    let node: Node | null | undefined =
+      anchor.nodeType === Node.TEXT_NODE ? anchor : anchor.childNodes[selection.anchorOffset - 1];
+    let offset = anchor.nodeType === Node.TEXT_NODE ? selection.anchorOffset : -1;
+    while (
+      anchor.nodeType !== Node.TEXT_NODE &&
+      node?.nodeType === Node.TEXT_NODE &&
+      !node.textContent
+    ) {
+      node = node.previousSibling;
+    }
+    if (!node || node.nodeType !== Node.TEXT_NODE) return;
+    if (offset < 0) offset = node.textContent?.length ?? 0;
+    let previous = node.previousSibling;
+    while (previous?.nodeType === Node.TEXT_NODE && !previous.textContent) {
+      previous = previous.previousSibling;
+    }
+    if (
+      offset !== 1 ||
+      !node.textContent?.startsWith(" ") ||
+      !(previous instanceof HTMLElement) ||
+      !previous.dataset.mentionId
+    ) {
+      return;
+    }
+    (node as Text).deleteData(0, 1);
+    const range = document.createRange();
+    range.setStart(node, 0);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
   function handleKeyDown(event: KeyboardEvent) {
     if (event.key === "Enter" && (isComposing || event.isComposing)) return;
 
@@ -198,6 +249,11 @@ export function ComposerEditor(props: ComposerEditorProps) {
         aria-disabled={props.disabled}
         aria-multiline="true"
         spellcheck="true"
+        onBeforeInput={(event) => {
+          if (event.inputType === "insertText" && PUNCTUATION.test(event.data ?? "")) {
+            dropSpaceAfterMention();
+          }
+        }}
         onInput={() => {
           emitValue();
           updateMention();
@@ -242,7 +298,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 >
                   <AgentAvatar bot={bot} />
                   <strong>{bot.name}</strong>
-                  <span>Agent</span>
+                  <span>{props.mentionTag?.(bot) ?? "Agent"}</span>
                 </button>
               )}
             </For>
@@ -307,7 +363,7 @@ function renderEditorValue(editor: HTMLDivElement, value: string, bots: BotProfi
 
 function serializeEditor(editor: HTMLDivElement): string {
   if (editor.textContent === "" && !editor.querySelector("[data-mention-id]")) return "";
-  return Array.from(editor.childNodes).map(serializeNode).join("");
+  return tightenMentions(Array.from(editor.childNodes).map(serializeNode).join(""));
 }
 
 function serializeNode(node: Node): string {

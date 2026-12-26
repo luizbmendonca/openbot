@@ -69,6 +69,27 @@ import { join } from "node:path";
  * ephemeral is never read back. OPENBOT_FAKE_TOKEN_USAGE="1" makes it report token usage after each
  * answer and compaction in the shape a real one uses, with counts made of the length of the texts
  * (four characters a token): numbers to test with, not a measure of anything.
+ *
+ * OPENBOT_FAKE_MODEL_LIST is what model/list returns instead of its four models, as JSON, or "error":
+ * then it says it has no such method.
+ *
+ * It takes thread/inject_items for any thread and answers after OPENBOT_FAKE_INJECT_DELAY
+ * milliseconds; what was injected is only in the log, never in a thread/read, as in a real one.
+ * OPENBOT_FAKE_INJECT_ERROR is a message that refuses them all, or only the one whose place in this
+ * process OPENBOT_FAKE_INJECT_ERROR_AT gives, from 1.
+ *
+ * OPENBOT_FAKE_LOST_ROLLOUTS="1" makes it refuse to resume a thread of which it holds no turn:
+ * without a script, every one from before it was started. OPENBOT_FAKE_REFUSED_TURNS is how many of
+ * the first ordinary turns it refuses to start, and OPENBOT_FAKE_TURN_OFFSET the number after which
+ * the ids of turns go on, so that a second process does not repeat those of the first (with a
+ * script they already go on from the turns that were kept).
+ *
+ * A turn whose text ends with "Compact while you work" compacts its context as it runs.
+ * OPENBOT_FAKE_COMPACTION_ERROR="1" makes it refuse thread/compact/start, and
+ * OPENBOT_FAKE_COMPACTION_HANGS="1" start that compaction and never end it.
+ *
+ * OPENBOT_FAKE_SETUP_PROPOSE_TOOL is the tool a setup conversation proposes with, propose_connection
+ * when absent.
  */
 export async function createFakeCodex(directory: string): Promise<string> {
   const executable = join(directory, "codex");
@@ -101,7 +122,9 @@ const threadServers = (threadId) => {
 const log = process.env.OPENBOT_FAKE_CODEX_LOG;
 let buffer = "";
 let threadCounter = 0;
-let turnCounter = 0;
+let injectCounter = 0;
+let refusedTurns = Number(process.env.OPENBOT_FAKE_REFUSED_TURNS || 0);
+let turnCounter = Number(process.env.OPENBOT_FAKE_TURN_OFFSET || 0);
 let heldByPluginList = false;
 const turns = new Map();
 let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
@@ -343,7 +366,9 @@ process.stdin.on("data", (chunk) => {
       if (message.method === "initialize") write({ id: message.id, result: {} });
       if (message.method === "account/read") write({ id: message.id, result: { account: { type: "chatgpt", email: "codex@example.com" } } });
       if (message.method === "account/rateLimits/read") write({ id: message.id, result: { rateLimits: { limitId: "codex", primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1786563600 }, secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 1787040000 } }, rateLimitsByLimitId: null } });
-      if (message.method === "model/list") write({ id: message.id, result: { data: [
+      if (message.method === "model/list" && process.env.OPENBOT_FAKE_MODEL_LIST === "error") write({ id: message.id, error: { code: -32601, message: "Method not found: model/list" } });
+      else if (message.method === "model/list" && process.env.OPENBOT_FAKE_MODEL_LIST) write({ id: message.id, result: { data: JSON.parse(process.env.OPENBOT_FAKE_MODEL_LIST), nextCursor: null } });
+      else if (message.method === "model/list") write({ id: message.id, result: { data: [
         { model: "gpt-5.6-luna", displayName: "GPT-5.6 Luna", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }] },
         { model: "gpt-5.6-terra", displayName: "GPT-5.6 Terra", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }] },
         { model: "gpt-5.6-sol", displayName: "GPT-5.6 Sol", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh" }] },
@@ -397,7 +422,9 @@ process.stdin.on("data", (chunk) => {
         else if (mode !== "hang") write({ id: message.id, result: { content: [{ type: "text", text: "DOC-SYNTH-42: synthetic onboarding document for " + message.params.arguments.id }] } });
       }
       if (message.method === "thread/resume") {
-        if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
+        const hasRollout = [...turns.values()].some((turn) => turn.threadId === message.params.threadId);
+        if (process.env.OPENBOT_FAKE_LOST_ROLLOUTS && !hasRollout) write({ id: message.id, error: { code: -32600, message: "no rollout found for thread id " + message.params.threadId } });
+        else if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
         else if (process.env.OPENBOT_FAKE_OWN_MCP_SERVER && message.params.config?.mcp_servers?.[process.env.OPENBOT_FAKE_OWN_MCP_SERVER]) {
           const name = process.env.OPENBOT_FAKE_OWN_MCP_SERVER;
           write({ id: message.id, error: { code: -32600, message: "failed to load configuration: url is not supported for stdio\\nin \`mcp_servers." + name + "\`" } });
@@ -407,6 +434,14 @@ process.stdin.on("data", (chunk) => {
           const { turnId, total, last } = usages.get(message.params.threadId) || {};
           if (last) write({ method: "thread/tokenUsage/updated", params: { threadId: message.params.threadId, turnId, tokenUsage: { total, last, modelContextWindow: 100000 } } });
         }
+      }
+      if (message.method === "thread/inject_items") {
+        injectCounter += 1;
+        const refused = Number(process.env.OPENBOT_FAKE_INJECT_ERROR_AT || injectCounter) === injectCounter;
+        const inject = () => process.env.OPENBOT_FAKE_INJECT_ERROR && refused
+          ? write({ id: message.id, error: { code: -32603, message: process.env.OPENBOT_FAKE_INJECT_ERROR } })
+          : write({ id: message.id, result: {} });
+        setTimeout(inject, Number(process.env.OPENBOT_FAKE_INJECT_DELAY || 0));
       }
       if (message.method === "thread/fork") {
         const source = message.params.threadId;
@@ -476,7 +511,7 @@ process.stdin.on("data", (chunk) => {
         const setup = setupTurns.get(turnId);
         const mode = process.env.OPENBOT_FAKE_SETUP_TOOL || "propose";
         if (setup && step === "list" && mode !== "list") {
-          write({ id: "setup-propose-" + turnId, method: "item/tool/call", params: { threadId: setup.threadId, turnId, callId: "propose-" + turnId, namespace: "bastion_setup", tool: "propose_connection", arguments: JSON.parse(process.env.OPENBOT_FAKE_SETUP_PROPOSAL || "{}") } });
+          write({ id: "setup-propose-" + turnId, method: "item/tool/call", params: { threadId: setup.threadId, turnId, callId: "propose-" + turnId, namespace: "bastion_setup", tool: process.env.OPENBOT_FAKE_SETUP_PROPOSE_TOOL || "propose_connection", arguments: JSON.parse(process.env.OPENBOT_FAKE_SETUP_PROPOSAL || "{}") } });
         } else if (setup && mode !== "propose-hold") {
           finishSetupTurn(setup.threadId, turnId, "Review the preview card. You pasted Bearer sk-TEST-4444444444444444444444.");
         }
@@ -520,6 +555,8 @@ process.stdin.on("data", (chunk) => {
         if (process.env.OPENBOT_FAKE_SETUP_TOOL !== "hold") {
           write({ id: "setup-list-" + turnId, method: "item/tool/call", params: { threadId, turnId, callId: "list-" + turnId, namespace: "bastion_setup", tool: "list_codex_mcp_servers", arguments: {} } });
         }
+      } else if (message.method === "turn/start" && refusedTurns-- > 0) {
+        write({ id: message.id, error: { code: -32603, message: "turn refused" } });
       } else if (message.method === "turn/start") {
         const turnId = "turn-" + (++turnCounter);
         turns.set(turnId, { id: turnId, status: "inProgress", items: [], threadId: message.params.threadId });
@@ -544,6 +581,12 @@ process.stdin.on("data", (chunk) => {
         if (process.env.OPENBOT_FAKE_DYNAMIC_CALL && turnCounter === 1) {
           const call = JSON.parse(process.env.OPENBOT_FAKE_DYNAMIC_CALL);
           if (asks(call)) setTimeout(() => write({ id: "agent-dynamic-1", method: "item/tool/call", params: { threadId: message.params.threadId, turnId, callId: "call-dyn-1", namespace: call.namespace, tool: call.tool, arguments: call.arguments } }), 30);
+        }
+        // With memory on, a head comes before what the person wrote.
+        if (message.params.input.some((item) => (item.text || "").endsWith("Compact while you work"))) {
+          const item = { type: "contextCompaction", id: "compact-item-" + turnId };
+          write({ method: "item/started", params: { threadId: message.params.threadId, turnId, item } });
+          setTimeout(() => write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } }), 10);
         }
         if (scriptPath) startScriptedTurn(turnId, message.params);
         if (process.env.OPENBOT_FAKE_AUTO_COMPLETE) {
@@ -587,8 +630,10 @@ process.stdin.on("data", (chunk) => {
           usage.context = Math.ceil(usage.context / 4);
           tellUsage(message.params.threadId, turnId, { totalTokens: usage.context, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 });
         }
-        write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
-        write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status: "completed" } } });
+        if (process.env.OPENBOT_FAKE_COMPACTION_HANGS !== "1") {
+          write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
+          write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status: "completed" } } });
+        }
       }
       if (message.method === "turn/steer") {
         const { threadId, expectedTurnId: turnId, input } = message.params;

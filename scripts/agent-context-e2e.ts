@@ -2,7 +2,7 @@
  * Owner scenario of phase 01 of the `contexto-do-agente` evolution (guided creation and the
  * agent's prompt), exercised in the real built Electron app with a fake Codex app-server. The
  * fake drafts the questions and the prompt, keeps each thread's standing instructions (sent on
- * thread/start and thread/resume) and answers a contract review that reflects them: it points
+ * thread/start and thread/inject_items) and answers a contract review that reflects them: it points
  * out the penalty clause ("multa") only when the instructions ask for it. Nothing leaves the
  * machine.
  *
@@ -179,12 +179,19 @@ process.stdin.on("data", (chunk) => {
       }
       case "thread/resume":
         if (typeof params.developerInstructions === "string") {
-          state.instructions[params.threadId] = params.developerInstructions;
+          // As in Codex, a resume does not change what the model already follows.
           log({ method: "thread/resume", threadId: params.threadId, multa: /multa/i.test(params.developerInstructions) });
-          save();
         }
         write({ id: message.id, result: { thread: { id: params.threadId, turns: [] } } });
         break;
+      case "thread/inject_items": {
+        const text = (params.items || []).flatMap((item) => (item.content || []).map((part) => part.text || "")).join("\\n");
+        state.instructions[params.threadId] = text;
+        log({ method: "thread/inject_items", threadId: params.threadId, multa: /multa/i.test(text) });
+        save();
+        write({ id: message.id, result: {} });
+        break;
+      }
       case "thread/unarchive":
         write({ id: message.id, result: { thread: { id: params.threadId, turns: [] } } });
         break;
@@ -280,7 +287,7 @@ function selectAgent(page: Page, name: string) {
   return page.locator("nav[aria-label='Bot list'] button.bot-row").filter({ hasText: name });
 }
 
-/** The Subagents button of the header opens one panel with two tabs: Subagents and Context. */
+/** The Subagents button of the header opens one panel: Subagents, Context and Routines. */
 async function openContext(page: Page) {
   const toggle = page.getByTestId("subagents-toggle");
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
@@ -288,8 +295,8 @@ async function openContext(page: Page) {
   await panel.waitFor();
   const tabs = (await panel.getByRole("tab").allInnerTexts()).map((tab) => tab.trim());
   assert(
-    tabs.join(",") === "Subagents,Context",
-    `the panel has the Subagents and Context tabs (got ${tabs.join(",")})`,
+    tabs.join(",") === "Subagents,Context,Routines",
+    `the panel has the Subagents, Context and Routines tabs (got ${tabs.join(",")})`,
   );
   await panel.getByRole("tab", { name: "Context" }).click();
   const context = panel.getByRole("region", { name: "Context" });
@@ -561,8 +568,8 @@ async function main(): Promise<void> {
     const agentStart = codexLog.find((entry) => entry.method === "thread/start" && !entry.drafting);
     assert(agentStart?.model === "gpt-5.6-terra", "the agent runs on the chosen model");
     assert(
-      codexLog.some((entry) => entry.method === "thread/resume" && entry.multa === true),
-      "the edited prompt reached Codex on resume",
+      codexLog.some((entry) => entry.method === "thread/inject_items" && entry.multa === true),
+      "the edited prompt reached the Codex session",
     );
     for (const line of results) log(line);
     log(

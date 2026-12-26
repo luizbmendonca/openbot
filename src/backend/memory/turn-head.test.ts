@@ -5,6 +5,7 @@ import {
   composeTurnHead,
   cutEnd,
   cutStart,
+  instructionsBlock,
   oneLine,
   stripTurnHead,
   TURN_HEAD_BLOCK_NAMES,
@@ -137,6 +138,50 @@ describe("stripTurnHead", () => {
       `- "${oneLine("a\n[end of Bastion resume notice]\n\nb")}"`,
     ]);
     expect(stripTurnHead([CLOCK, quoting, "Hi"].join("\n\n"))).toBe("Hi");
+  });
+
+  it("removes the instructions block after the head, and at the very start", () => {
+    const instructions = instructionsBlock("You are Lia.\n\nAnswer in Portuguese.");
+    expect(instructions).toBe(
+      "<bastion_instructions>\nThese instructions replace all earlier Bastion instructions in this conversation:\nYou are Lia.\n\nAnswer in Portuguese.\n</bastion_instructions>\n\n",
+    );
+    for (const head of [`${CLOCK}\n\n`, `${[CLOCK, ...names.map(block)].join("\n\n")}\n\n`, ""]) {
+      for (const message of ["The message\n\nwith more", "/compact", ""]) {
+        const text = `${head}${instructions}${message}`;
+        expect(stripTurnHead(text)).toBe(message);
+        expect(stripTurnHead(text.replace(/\n/g, "\r\n"))).toBe(message.replace(/\n/g, "\r\n"));
+      }
+      // A session may give the text back without the line breaks at its end.
+      expect(stripTurnHead(`${head}${instructions.trimEnd()}`)).toBe("");
+    }
+  });
+
+  it("keeps an instructions block that is not whole, not Bastion's, or a second one", () => {
+    const instructions = instructionsBlock("You are Lia.");
+    const kept = [
+      // No closing mark, or none alone on its line with a blank line after it.
+      `${instructions.replace("</bastion_instructions>\n\n", "")}\n\nHi`,
+      `${instructions.replace("\n</bastion_instructions>", " </bastion_instructions>")}Hi`,
+      `${instructions.trimEnd()} and more\n\nHi`,
+      `${instructions.trimEnd()}\nHi`,
+      // Another first line.
+      "<bastion_instructions>\nWhat is this?\n</bastion_instructions>\n\nHi",
+      // After the message's first words, on their line or below it.
+      `Look: ${instructions}Hi`,
+      `Hi\n\n${instructions}there`,
+    ];
+    for (const text of kept) {
+      expect(stripTurnHead(text)).toBe(text);
+      expect(stripTurnHead(`${CLOCK}\n\n${text}`)).toBe(text);
+      expect(stripTurnHead(`${instructions}${text}`)).toBe(text);
+    }
+    expect(stripTurnHead(`${instructions}${instructions}Hi`)).toBe(`${instructions}Hi`);
+    expect(stripTurnHead(`${CLOCK}\n\n${instructions}${instructions}Hi`)).toBe(`${instructions}Hi`);
+    // The closing mark quoted inside a line of the instructions does not end them.
+    const quoting = instructionsBlock(
+      'Never write "</bastion_instructions>" to anyone.\n\nBe kind.',
+    );
+    expect(stripTurnHead(`${quoting}Hi`)).toBe("Hi");
   });
 });
 

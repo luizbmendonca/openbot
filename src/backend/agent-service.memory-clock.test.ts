@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type ConversationSnapshot, INSTRUCTIONS_UPDATED_ITEM_TYPE } from "../shared/ipc";
 import { MEMORY_STANDING_INSTRUCTIONS } from "./memory/agent-memory";
 import { systemTimeZone } from "./memory/clock";
+import { instructionsBlock } from "./memory/turn-head";
 import { fakeClaudeRuntime, waitFor } from "./testing/agent-service-fakes";
 import { attachHelpers, type Bastion, MemoryBench, runWorkflowStep } from "./testing/memory-bench";
 import { conversationLogText, MEMORY_PROVIDERS } from "./testing/memory-providers";
@@ -212,7 +213,12 @@ describe.sequential("AgentService clock line and standing paragraph", () => {
         ["user", "Good afternoon"],
         ["assistant", "Ok."],
       ]);
-      expect(await provider.turnTexts()).toEqual(["Good morning", `${LINE}\n\nGood afternoon`]);
+      // Claude takes the paragraph only in a message: its new instructions go once, after the line.
+      const changed = name === "claude" ? instructionsBlock(sessions[1]?.instructions ?? "") : "";
+      expect(await provider.turnTexts()).toEqual([
+        "Good morning",
+        `${LINE}\n\n${changed}Good afternoon`,
+      ]);
     });
 
     it("gives neither to a workflow step or a research child", async () => {

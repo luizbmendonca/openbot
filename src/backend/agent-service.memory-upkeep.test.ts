@@ -905,7 +905,7 @@ describe("an agent that is not idle", () => {
     const saved = await workflows.save({
       name: "After the survey",
       definition: {
-        input: { kind: "routine-result", routineId: "routine-1" },
+        inputs: [{ kind: "routine-result", routineId: "routine-1" }],
         step: { kind: "ask-agent", botId: "chief", request: "Sum it up" },
         emailResult: false,
       },

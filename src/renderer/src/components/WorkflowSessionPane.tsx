@@ -2,6 +2,7 @@ import { createEffect, createSignal, Show } from "solid-js";
 import type { AttachmentSummary } from "../../../shared/ipc";
 import {
   canStopStep,
+  runRoutinesLabel,
   WORKFLOW_SESSION_STATUS_LABELS,
   type WorkflowRun,
   type WorkflowStepSession,
@@ -121,7 +122,7 @@ export function WorkflowSessionPane(props: WorkflowSessionPaneProps) {
         <section class="child-session-summary" aria-label="Step details">
           <span>
             Workflow step · attempt {props.session.attempt}
-            <Show when={props.run}>{(run) => <> · routine “{run().input.routineName}”</>}</Show>
+            <Show when={props.run}>{(run) => <> · {runRoutinesLabel(run())}</>}</Show>
           </span>
           <small class="child-session-model">
             A session of its own: this agent's main conversation receives nothing from it.

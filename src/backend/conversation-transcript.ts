@@ -5,7 +5,11 @@ import type {
   ConversationSnapshot,
   QueueDeliveryStatus,
 } from "../shared/ipc";
-import { INSTRUCTIONS_UPDATED_ITEM_TYPE, MEMORY_LOOKUP_ITEM_TYPE } from "../shared/ipc";
+import {
+  AGENT_CHANGED_ITEM_TYPE,
+  INSTRUCTIONS_UPDATED_ITEM_TYPE,
+  MEMORY_LOOKUP_ITEM_TYPE,
+} from "../shared/ipc";
 import { AGENT_PROVIDERS } from "../shared/providers";
 import {
   byCreatedAt,
@@ -24,6 +28,7 @@ const NOT_SAID_ITEM_TYPES = new Set([
   RESEARCH_RESULT_ITEM_TYPE,
   INSTRUCTIONS_UPDATED_ITEM_TYPE,
   MEMORY_LOOKUP_ITEM_TYPE,
+  AGENT_CHANGED_ITEM_TYPE,
 ]);
 
 /** Deliveries whose message the agent received: a failed or cancelled one never was. */
@@ -33,13 +38,15 @@ const RECEIVED_STATUSES = new Set<QueueDeliveryStatus>(["completed", "interrupte
  * The messages of a snapshot that belong in the conversation log: what the person, the agent and
  * other agents said, once complete. A turn still running is left for later. An agent reply read
  * back from the provider under other ids than the live one (Claude) is not logged twice: a turn
- * already logged takes no new reply ids.
+ * already logged takes no new reply ids. `speakerOf` names who answered a turn, when that is not
+ * simply the conversation's own name: a thread's agent may change while a turn runs.
  */
 export function logInputsFromSnapshot(
   snapshot: ConversationSnapshot,
   provider: AgentProviderId,
   logged: readonly ConversationLogEntry[],
   nameOf: (botId: string) => string | undefined,
+  speakerOf: (turnId: string) => string | undefined = () => undefined,
 ): ConversationLogInput[] {
   const loggedIds = new Set(logged.map((entry) => entry.id));
   const loggedReplyTurns = new Set(
@@ -59,7 +66,9 @@ export function logInputsFromSnapshot(
       if (unfinishedTurns.has(input.turnId)) continue;
       if (!loggedIds.has(input.id) && loggedReplyTurns.has(input.turnId)) continue;
     }
-    inputs.push(input);
+    const speaker =
+      input.author === "assistant" && input.turnId ? speakerOf(input.turnId) : undefined;
+    inputs.push(speaker ? { ...input, authorName: speaker } : input);
   }
   return inputs;
 }
@@ -137,8 +146,8 @@ export interface TranscriptOptions {
   includeOwn?: boolean;
   /** Messages it must not carry: the one being sent and those still waiting. */
   excludedIds: Set<string>;
-  /** The agent's name, for its own messages. */
-  agentName: string;
+  /** The agent's name, for its own messages; by time when a thread changed agents. */
+  agentName: string | ((at: string) => string);
   nameOf: (botId: string) => string | undefined;
   maxChars?: number;
 }
@@ -202,11 +211,12 @@ export function buildTranscript(
 }
 
 function transcriptLine(entry: ConversationLogEntry, options: TranscriptOptions): string {
+  const { agentName } = options;
   const speaker =
     entry.author === "user"
       ? "Person"
       : entry.author === "assistant"
-        ? `${options.agentName} (${AGENT_PROVIDERS[entry.provider].label})`
+        ? `${entry.authorName ?? (typeof agentName === "string" ? agentName : agentName(entry.createdAt))} (${AGENT_PROVIDERS[entry.provider].label})`
         : `${entry.authorName ?? (entry.senderBotId ? options.nameOf(entry.senderBotId) : undefined) ?? entry.senderBotId ?? "Another agent"} (agent)`;
   const attachments = entry.attachmentNames?.length
     ? ` [attachments: ${entry.attachmentNames.join(", ")}]`

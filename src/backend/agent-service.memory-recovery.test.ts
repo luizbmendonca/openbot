@@ -1178,7 +1178,7 @@ describe.sequential("AgentService: old tool results through each provider's adap
   );
 
   it.each(WHEN_OPENED)(
-    "recovers an earlier session on $name that a turn opened, when the agent left during that turn",
+    "recovers an earlier session on $name that a turn opened, when a move during that turn is refused",
     async ({ name, shell: shellName }) => {
       const { provider, codex, openings } = await leftForCodex(name);
       const bastion = await start(provider);
@@ -1199,13 +1199,21 @@ describe.sequential("AgentService: old tool results through each provider's adap
       expect(status()).toBe("running");
       expect(await openings()).toBe(openedBefore + 1);
 
-      await bastion.agents.updateBot({ botId: "chief", model: codex.model });
-      // The turn still runs there: it is the reading of the conversation that asks.
+      await expect(
+        bastion.agents.updateBot({ botId: "chief", model: codex.model }),
+      ).rejects.toThrow("Stop the current reply before switching models.");
+      // The turn still runs there, and nothing asks before it ends.
       expect(status()).toBe("running");
       expect(statesOf(name)).toEqual(["later"]);
-      await bastion.agents.readConversation("chief");
+      const turnId = bastion.shown("chief")?.activeTurnId;
+      await bastion.agents.interrupt("chief", turnId ?? "");
+      await waitFor(() => status() === "interrupted");
+      await waitFor(() => statesOf(name).length > 1);
       await bastion.agents.toolsRecovered();
       expect(statesOf(name)).toEqual(["later", "done"]);
+      // Stopped, the agent can leave, and what was recovered is there from Codex too.
+      await bastion.agents.updateBot({ botId: "chief", model: codex.model });
+      expect(bastion.store.find("chief")?.model).toBe(codex.model);
       expect(recoveries.at(-1)).toEqual(doneFor(name));
       expect(await openings()).toBe(openedBefore + 1);
       expect(tools(await bench.record("chief"))).toEqual(oldTools(shellName));

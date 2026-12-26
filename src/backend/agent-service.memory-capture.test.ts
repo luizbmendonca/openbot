@@ -1330,7 +1330,7 @@ describe.sequential("AgentService memory capture", () => {
       const saved = await steps.save({
         name: "After the survey",
         definition: {
-          input: { kind: "routine-result", routineId: "routine-1" },
+          inputs: [{ kind: "routine-result", routineId: "routine-1" }],
           step: { kind: "ask-agent", botId: "chief", request: "Summarize STEP-REQUEST-MARK." },
           emailResult: false,
         },

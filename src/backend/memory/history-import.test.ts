@@ -48,7 +48,7 @@ import {
   writtenByPerson,
 } from "./history-import";
 import { MemoryStore } from "./registro";
-import { composeTurnHead, turnHeadBlock } from "./turn-head";
+import { composeTurnHead, instructionsBlock, turnHeadBlock } from "./turn-head";
 
 const MINUTE = 60_000;
 /** 2026-12-01 10:00 UTC: when the conversations of these tests start. */
@@ -794,6 +794,19 @@ describe("unwrapUserText", () => {
     const notice = turnHeadBlock("resume notice", "x", ['- "<transcript> diz </transcript>"']);
     const text = composeTurnHead(`${transcript}Oi`, START, "America/Sao_Paulo", { notice });
     expect(unwrapUserText(text)).toEqual({ text: "Oi", actor: "person", meta: {} });
+  });
+
+  it("loses the changed instructions, with and without a transcript", () => {
+    const instructions = instructionsBlock("You are Lia.\n\nAnswer in Portuguese.");
+    for (const text of [
+      composed("Oi").replace(transcript, () => `${instructions}${transcript}`),
+      withClockLine(`${instructions}Oi`, START, "America/Sao_Paulo"),
+      `${instructions}${transcript}Oi`,
+      `${instructions}Oi`,
+    ]) {
+      expect(text).toContain(instructions);
+      expect(unwrapUserText(text)).toEqual({ text: "Oi", actor: "person", meta: {} });
+    }
   });
 
   it("keeps the names of attached files and never their paths", () => {

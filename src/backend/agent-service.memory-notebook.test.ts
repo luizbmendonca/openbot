@@ -24,6 +24,7 @@ import {
 import { parseNotebookKnown } from "./memory/notebook-block";
 import { NOTEBOOK_TOOL_NAMES, NOTEBOOK_TOOL_UNAVAILABLE_TEXT } from "./memory/notebook-tools";
 import { MemoryStore, type Registro } from "./memory/registro";
+import { instructionsBlock } from "./memory/turn-head";
 import { toolCallChanged, toolCallStarted, toolCallText } from "./testing/acp-agent-fake";
 import { protocolMessages, waitFor } from "./testing/agent-service-fakes";
 import {
@@ -241,9 +242,14 @@ describe.sequential("the notebook", () => {
       await bastion.turn("chief", "Boa tarde");
       expect(blocks(await lastSent(provider))).toEqual(FULL);
       expect(block(await lastSent(provider), "notebook")).toContain(line);
-      expect((await lastSent(provider)).endsWith("[end of Bastion notebook]\n\nBoa tarde")).toBe(
-        true,
-      );
+      // Claude also gets its instructions again after a compaction, behind the blocks.
+      const again =
+        name === "claude"
+          ? instructionsBlock((await provider.sessions()).at(-1)?.instructions ?? "")
+          : "";
+      expect(
+        (await lastSent(provider)).endsWith(`[end of Bastion notebook]\n\n${again}Boa tarde`),
+      ).toBe(true);
       later();
       await bastion.turn("chief", "Boa noite");
       expect(blocks(await lastSent(provider))).toEqual(["clock"]);
@@ -1484,7 +1490,8 @@ describe.sequential("the jobs the agent did before", () => {
       bastion = await restarted(bastion, withTools({ memory }));
       await bastion.turn("chief", "Voltei");
       await bastion.agents.stop();
-      return provider.turnTexts();
+      // The instructions that go again after the compaction name this bench's own folder.
+      return (await provider.turnTexts()).map((text) => text.replaceAll(bench.root, "<bench>"));
     };
     const off = await heads({ processes: false });
     now = NOW;

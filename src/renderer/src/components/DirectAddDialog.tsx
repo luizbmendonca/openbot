@@ -11,6 +11,9 @@ import type {
   DirectSecretInput,
   McpConnection,
 } from "../../../shared/ipc";
+import { findCatalogServer, SERVICE_CATALOG } from "../../../shared/service-catalog";
+import { CatalogGuide, CatalogPicker } from "./CatalogPicker";
+import { RedirectUrl } from "./RedirectUrl";
 
 interface DirectAddDialogProps {
   /** The flow in progress, as the last snapshot or direct-add event left it. */
@@ -20,8 +23,13 @@ interface DirectAddDialogProps {
   onFlowChange: (flow: DirectAddSnapshot | null) => void;
   /** The flow ended without saving (cancelled or closed). */
   onClose: () => void;
-  /** The flow saved a connection, which is now testing. */
-  onSaved: (connection: McpConnection) => void;
+  /**
+   * The flow saved a connection, which is now testing. keepOpen: the dialog goes on (the next
+   * server of a catalog entry, or its details to retry it), so it is not closed.
+   */
+  onSaved: (connection: McpConnection, options?: { keepOpen?: boolean }) => void;
+  /** A catalog entry to open on its details (the setup assistant's catalog-open). */
+  initialEntryId?: string | null;
 }
 
 const DEFAULT_HEADER_HINT = "Authorization: Bearer";
@@ -56,6 +64,16 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
   const [envFilled, setEnvFilled] = createSignal<ReadonlySet<string>>(new Set());
   // The person opened "Set up manually" from an automatic outcome.
   const [manual, setManual] = createSignal(false);
+  // The catalog of known services shows above the address field, unless an address is edited.
+  const [catalogShown, setCatalogShown] = createSignal(!props.initialTarget);
+  const [catalogSelected, setCatalogSelected] = createSignal<string | null>(null);
+  // The servers of an entry still to connect after a queued one could not start (to retry).
+  const [retryServers, setRetryServers] = createSignal<readonly string[] | null>(null);
+  const [riskAccepted, setRiskAccepted] = createSignal(false);
+  // Several servers of one catalog entry, connected one after another; cancel stops it.
+  const [queue, setQueue] = createSignal<CatalogQueue | null>(null);
+  // Between a queued save and the next server's start.
+  const [advancing, setAdvancing] = createSignal(false);
 
   // Each request bumps this; a sign-in that ends after a newer request leaves the flow alone.
   let latest = 0;
@@ -71,12 +89,70 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
         setUseKey(false);
         setKeyFilled(false);
         setManual(false);
+        setRiskAccepted(false);
         setError("");
       },
     ),
   );
 
+  // A catalog entry the assistant opened while the queue was between two servers: it waits until
+  // the queue settles, so the next server's flow is never hidden behind the catalog.
+  let pendingEntry: string | null = null;
+
+  /** Shows the catalog on an entry's details; a flow in progress stays shown. */
+  function openEntry(entryId: string): void {
+    if (advancing()) {
+      pendingEntry = entryId;
+      return;
+    }
+    setCatalogShown(true);
+    setRetryServers(null);
+    if (!props.flow) setEditing((text) => text ?? "");
+    setCatalogSelected(entryId);
+  }
+
+  // The assistant opened a catalog entry: the dialog shows the catalog on its details.
+  createEffect(
+    on(
+      () => props.initialEntryId,
+      (entryId) => {
+        if (!entryId || !SERVICE_CATALOG.some((entry) => entry.id === entryId)) return;
+        openEntry(entryId);
+      },
+    ),
+  );
+
+  /** The catalog entry and server the flow connects, for its guide; null otherwise. */
+  const catalogOf = () => {
+    const ref = props.flow?.catalog;
+    if (!ref) return null;
+    return findCatalogServer(ref.entryId, ref.serverId, SERVICE_CATALOG);
+  };
+
+  /** Back to the address field with a text to edit (the catalog stays out of the way). */
+  function editTarget(text: string): void {
+    setCatalogShown(false);
+    setEditing(text);
+  }
+
+  /** The queue's progress while its current server's flow is shown; null otherwise. */
+  const queueProgress = () => {
+    const current = queue();
+    const ref = props.flow?.catalog;
+    if (!current || !ref || ref.entryId !== current.entryId) return null;
+    if (ref.serverId !== current.serverIds[current.position]) return null;
+    const entry = SERVICE_CATALOG.find((candidate) => candidate.id === current.entryId);
+    const name = (id: string) => entry?.servers.find((server) => server.id === id)?.name ?? id;
+    return {
+      position: current.position + 1,
+      total: current.serverIds.length,
+      name: name(ref.serverId),
+      saved: current.serverIds.slice(0, current.position).map(name),
+    };
+  };
+
   const view = () => {
+    if (advancing() && !props.flow) return "probing" as const;
     if (editing() !== null || !props.flow) return "enter" as const;
     if (manual() && props.flow.canChooseMethod) return "choose-method" as const;
     return props.flow.stage;
@@ -98,15 +174,53 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
   function start(): Promise<void> {
     const text = (editing() ?? "").trim();
     if (!text) return Promise.resolve();
+    setQueue(null);
     return run(async () => {
       props.onFlowChange(await window.openbot.connections.startDirect(text));
       setEditing(null);
     }, "Bastion could not check this address or command.");
   }
 
+  /**
+   * Starts the add flow for a catalog server; only its ids and a non-secret answer leave. queued:
+   * the entry's other servers the person checked, each started after the previous one is saved.
+   */
+  function startCatalog(
+    entryId: string,
+    serverId: string,
+    answer?: string,
+    queued?: readonly string[],
+  ): Promise<void> {
+    const rest = (queued ?? []).filter((id) => id !== serverId);
+    setRetryServers(null);
+    setQueue(
+      rest.length
+        ? {
+            entryId,
+            serverIds: [serverId, ...rest],
+            position: 0,
+            ...(answer === undefined ? {} : { answer }),
+          }
+        : null,
+    );
+    return run(async () => {
+      props.onFlowChange(
+        answer === undefined
+          ? await window.openbot.connections.startDirectCatalog(entryId, serverId)
+          : await window.openbot.connections.startDirectCatalog(entryId, serverId, answer),
+      );
+      setEditing(null);
+      setCatalogSelected(null);
+    }, "Bastion could not start connecting this service.");
+  }
+
   async function cancel(): Promise<void> {
     const flow = props.flow;
     latest += 1;
+    // The queue stops; the servers it already saved stay.
+    setQueue(null);
+    setAdvancing(false);
+    pendingEntry = null;
     setEditing(null);
     props.onFlowChange(null);
     props.onClose();
@@ -153,14 +267,93 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
         props.onFlowChange(current);
         if (current.error || current.stage !== "confirm-command") return;
       }
-      const result = await window.openbot.connections.confirmDirect(current.flowId);
+      // A risky catalog server is saved only with the risk accepted (the backend checks it too).
+      const risky = current.stage === "preview" && Boolean(current.preview?.items[0]?.risk);
+      const result = risky
+        ? await window.openbot.connections.confirmDirect(current.flowId, riskAccepted())
+        : await window.openbot.connections.confirmDirect(current.flowId);
       if (result.connection) {
+        if (await startQueued(current)) {
+          props.onSaved(result.connection, { keepOpen: true });
+          return;
+        }
         props.onFlowChange(null);
         props.onSaved(result.connection);
         return;
       }
       props.onFlowChange(result.flow);
     }, "Bastion could not continue.");
+  }
+
+  /**
+   * After a queued server is saved, starts the queue's next one (its app is offered again, so the
+   * person only signs in). When it cannot start, the dialog stays on the entry's details with the
+   * servers still to connect, and says why. Returns false when the queue is over (the dialog may
+   * close), true when the dialog goes on.
+   */
+  async function startQueued(saved: DirectAddSnapshot): Promise<boolean> {
+    const current = queue();
+    const ref = saved.catalog;
+    if (
+      !current ||
+      ref?.entryId !== current.entryId ||
+      ref.serverId !== current.serverIds[current.position]
+    ) {
+      setQueue(null);
+      return false;
+    }
+    const position = current.position + 1;
+    const nextId = current.serverIds[position];
+    if (nextId === undefined) {
+      setQueue(null);
+      return false;
+    }
+    setQueue({ ...current, position });
+    setAdvancing(true);
+    const entry = SERVICE_CATALOG.find((candidate) => candidate.id === current.entryId);
+    const name = (id: string) => entry?.servers.find((server) => server.id === id)?.name ?? id;
+    /** Back to the entry, with the servers not yet connected checked: the saved ones stay. */
+    const stop = (reason: string): true => {
+      setQueue(null);
+      props.onFlowChange(null);
+      setRetryServers(current.serverIds.slice(position));
+      setCatalogShown(true);
+      setEditing("");
+      setCatalogSelected(current.entryId);
+      setError(
+        `Saved ${current.serverIds.slice(0, position).map(name).join(", ")}. Bastion could not start ${name(nextId)}: ${reason}`,
+      );
+      return true;
+    };
+    try {
+      const next =
+        current.answer === undefined
+          ? await window.openbot.connections.startDirectCatalog(current.entryId, nextId)
+          : await window.openbot.connections.startDirectCatalog(
+              current.entryId,
+              nextId,
+              current.answer,
+            );
+      if (queue() === null) {
+        // Cancelled meanwhile: the started flow is cancelled too.
+        await window.openbot.connections.cancelDirect(next.flowId).catch(() => undefined);
+        return false;
+      }
+      if (next.stage === "failed") {
+        // The next server answered but cannot connect: the queue stops there, like an error.
+        await window.openbot.connections.cancelDirect(next.flowId).catch(() => undefined);
+        return stop(next.explanation ?? next.error ?? "it could not be reached.");
+      }
+      props.onFlowChange(next);
+      return true;
+    } catch (cause) {
+      return stop(cause instanceof Error ? cause.message : "it did not answer.");
+    } finally {
+      setAdvancing(false);
+      const pending = pendingEntry;
+      pendingEntry = null;
+      if (pending) openEntry(pending);
+    }
   }
 
   /**
@@ -327,6 +520,20 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
       >
         {(target) => <p class="direct-add-target">{target()}</p>}
       </Show>
+      <Show when={view() !== "enter" ? queueProgress() : null}>
+        {(progress) => (
+          <p class="direct-add-queue" role="status" data-testid="direct-add-queue">
+            <strong>
+              {progress().position} of {progress().total}
+            </strong>
+            : {progress().name}
+            <Show when={progress().saved.length}>
+              {" "}
+              <small class="connections-note">Saved: {progress().saved.join(", ")}.</small>
+            </Show>
+          </p>
+        )}
+      </Show>
       <Show when={view() !== "enter" ? props.flow?.warning : null}>
         {(warning) => (
           <p class="direct-add-warning" role="note" data-testid="direct-add-warning">
@@ -335,7 +542,24 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
         )}
       </Show>
 
-      <Show when={view() === "enter"}>
+      <Show when={view() === "enter" && catalogShown()}>
+        <CatalogPicker
+          busy={busy()}
+          selected={catalogSelected()}
+          onSelect={setCatalogSelected}
+          onCancel={() => void cancel()}
+          initialEntryId={props.initialEntryId ?? null}
+          initialServerIds={retryServers()}
+          onStart={(
+            entryId: string,
+            serverId: string,
+            answer?: string,
+            queued?: readonly string[],
+          ) => void startCatalog(entryId, serverId, answer, queued)}
+        />
+      </Show>
+
+      <Show when={view() === "enter" && catalogSelected() === null}>
         <form
           class="direct-add-enter"
           onSubmit={(event) => {
@@ -344,7 +568,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
           }}
         >
           <label>
-            <span>Address or command</span>
+            <span>{catalogShown() ? "Or paste an address or command" : "Address or command"}</span>
             <textarea
               aria-label="Address or command"
               rows={2}
@@ -425,7 +649,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
             type="button"
             class="initial-setup-secondary"
             disabled={busy()}
-            onClick={() => setEditing(props.flow?.target ?? "")}
+            onClick={() => editTarget(props.flow?.target ?? "")}
           >
             Edit address
           </button>
@@ -445,11 +669,26 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
         <KeyForm />
       </Show>
 
+      <Show
+        when={
+          (view() === "choose-method" ||
+            view() === "needs-login" ||
+            view() === "waiting-browser") &&
+          !useKey()
+            ? catalogOf()
+            : null
+        }
+      >
+        {(found) => <CatalogGuide entry={found().entry} servers={[found().server]} />}
+      </Show>
+
       <Show when={view() === "choose-method" ? props.flow : null}>
         {(flow) => (
           <MethodForm
             config={flow().config}
             address={props.flow?.editOf ? props.flow.target : null}
+            sharedApp={Boolean(props.flow?.editOf && catalogOf()?.entry.clientGroup)}
+            secretRequired={Boolean(catalogOf()?.entry.ownApp?.secretRequired)}
             explanation={flow().explanation}
             redirectUrl={flow().redirectUrl}
             busy={busy()}
@@ -564,7 +803,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
             envFilled={envFilled()}
             registerEnv={(name, input) => envInputs.set(name, input)}
             onEnvInput={setEnvField}
-            onEdit={() => setEditing(editableCommandText(command()))}
+            onEdit={() => editTarget(editableCommandText(command()))}
             onCancel={() => void cancel()}
             onRun={() => void confirm()}
           />
@@ -600,6 +839,8 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
           <DirectPreview
             item={item()}
             busy={busy()}
+            riskAccepted={riskAccepted()}
+            onRiskAccepted={setRiskAccepted}
             editing={Boolean(props.flow?.editOf)}
             onCancel={() => void cancel()}
             onConnect={() => void confirm()}
@@ -620,7 +861,7 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
           <button
             type="button"
             class="initial-setup-secondary"
-            onClick={() => setEditing(editableTarget(props.flow?.target ?? ""))}
+            onClick={() => editTarget(editableTarget(props.flow?.target ?? ""))}
           >
             Edit
           </button>
@@ -648,6 +889,16 @@ export function DirectAddDialog(props: DirectAddDialogProps) {
   );
 }
 
+/** Servers of one catalog entry connected one after another. */
+interface CatalogQueue {
+  entryId: string;
+  serverIds: string[];
+  /** The index of the server whose flow is shown. */
+  position: number;
+  /** The entry's non-secret answer, when it asks one. */
+  answer?: string;
+}
+
 /** Short names of the step an error stopped at. */
 const ERROR_STEP_LABELS: Record<DirectErrorStep, string> = {
   address: "address",
@@ -659,29 +910,6 @@ const ERROR_STEP_LABELS: Record<DirectErrorStep, string> = {
   "sign-in": "sign-in",
   unsupported: "unsupported",
 };
-
-function RedirectUrl(props: { url: string }) {
-  const [copied, setCopied] = createSignal(false);
-  async function copy(): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(props.url);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
-  }
-  return (
-    <div class="direct-add-redirect">
-      <label>
-        <span>Redirect URL</span>
-        <input type="text" readOnly aria-label="Redirect URL" value={props.url} />
-      </label>
-      <button type="button" class="initial-setup-secondary" onClick={() => void copy()}>
-        {copied() ? "Copied" : "Copy"}
-      </button>
-    </div>
-  );
-}
 
 interface MethodFormProps {
   config: DirectConfigView | null;
@@ -697,6 +925,10 @@ interface MethodFormProps {
   onKey: () => void;
   onCancel: () => void;
   onSubmit: (input: DirectConfigureInput) => void;
+  /** Editing a connection whose app other catalog servers share (each keeps its own copy). */
+  sharedApp?: boolean;
+  /** The catalog's own-app guide says the service requires the client secret (Google, Slack). */
+  secretRequired?: boolean;
 }
 
 interface HeaderRow {
@@ -1080,7 +1312,7 @@ function MethodForm(props: MethodFormProps) {
               />
             </label>
             <label>
-              <span>Client secret (optional)</span>
+              <span>{props.secretRequired ? "Client secret" : "Client secret (optional)"}</span>
               <input
                 ref={secretInput}
                 type="password"
@@ -1091,6 +1323,11 @@ function MethodForm(props: MethodFormProps) {
                 disabled={props.busy || props.storageBlocked}
               />
             </label>
+            <Show when={props.sharedApp}>
+              <small class="connections-note" data-testid="direct-add-shared-app">
+                Other connections that use this app keep their own copy; update them too.
+              </small>
+            </Show>
             <Show when={props.redirectUrl}>{(url) => <RedirectUrl url={url()} />}</Show>
             <small class="connections-note">
               Create an app on the service and register the redirect URL above exactly. Leave the
@@ -1291,6 +1528,9 @@ function CommandConfirm(props: CommandConfirmProps) {
 interface DirectPreviewProps {
   item: ConnectionPreviewItem;
   busy: boolean;
+  /** A risky item (catalog) is connected only once the person ticks its risk. */
+  riskAccepted: boolean;
+  onRiskAccepted: (accepted: boolean) => void;
   /** Saving changes to an existing connection. */
   editing: boolean;
   onCancel: () => void;
@@ -1349,6 +1589,20 @@ function DirectPreview(props: DirectPreviewProps) {
         Bastion connects the whole server: every agent can call all {props.item.tools.length} tools
         <Show when={writeCount()}> below, including the {writeCount()} that write or delete</Show>.
       </p>
+      <Show when={props.item.risk}>
+        {(risk) => (
+          <label class="connection-risk direct-add-risk">
+            <input
+              type="checkbox"
+              aria-label="I accept this risk"
+              checked={props.riskAccepted}
+              disabled={props.busy}
+              onChange={(event) => props.onRiskAccepted(event.currentTarget.checked)}
+            />
+            <span>{risk()} I accept this risk.</span>
+          </label>
+        )}
+      </Show>
       <ul class="direct-add-tools" aria-label="Tools">
         <For each={props.item.tools}>
           {(tool) => (
@@ -1381,7 +1635,7 @@ function DirectPreview(props: DirectPreviewProps) {
         <button
           type="button"
           class="initial-setup-save"
-          disabled={props.busy}
+          disabled={props.busy || (Boolean(props.item.risk) && !props.riskAccepted)}
           onClick={props.onConnect}
         >
           {props.busy

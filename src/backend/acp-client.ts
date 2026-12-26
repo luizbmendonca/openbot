@@ -935,6 +935,13 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> implements Stored
         runtime.transcript = previous?.transcript ?? [];
         rememberToolCalls(runtime, previous?.earlierToolCalls ?? []);
       }
+      if (config && this.#nativeSystemPrompt()) {
+        // The session was opened with these instructions: its next prompt does not repeat them.
+        const ledger = this.#ledgers.get(threadId) ?? { cwd, instructions: null, turns: [] };
+        ledger.instructions = digest(this.#instructions(runtime, config));
+        this.#ledgers.set(threadId, ledger);
+        await this.#saveLedger(threadId);
+      }
       if (config) this.#warnUnreachable(runtime, config);
       this.#readModels(runtime, response);
       if (config?.model) await this.#applyModel(runtime, config.model);
@@ -1125,11 +1132,11 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> implements Stored
     this.#ledgers.set(threadId, ledger);
     const config = runtime.config;
     const instructions = config?.developerInstructions ? this.#instructions(runtime, config) : "";
-    // Without a native system prompt, the instructions travel with the first prompt the session
-    // gets after they changed (or after Bastion first opened it), until a turn completes with them.
+    // The instructions travel with the first prompt the session gets after they changed (or after
+    // Bastion first opened it), until a turn completes with them. A native system prompt is only
+    // read when the session opens, so a change on an open session travels with the prompt too.
     const instructionsDigest = digest(instructions);
-    const sendInstructions =
-      !this.#nativeSystemPrompt() && instructions && ledger.instructions !== instructionsDigest;
+    const sendInstructions = instructions && ledger.instructions !== instructionsDigest;
     const text = sendInstructions ? wrapInstructions(instructions, userText) : userText;
     const links = readInputLinks(params);
     const prompt: ContentBlock[] = [{ type: "text", text }, ...links];
@@ -2218,8 +2225,12 @@ export function mcpToolResult(result: unknown): McpBridgeToolResult {
   return failed ? { content, isError: true } : { content };
 }
 
+/** ACP runtimes decide their own tools: they cannot be limited to reading, so no group voice. */
+export const ACP_GROUP_VOICE_REFUSED = "This provider can't be limited to read-only tools yet.";
+
 function readToolProfile(params: unknown): AcpToolProfile {
   const requested = getString(params, "toolProfile");
+  if (requested === "group-voice") throw new Error(ACP_GROUP_VOICE_REFUSED);
   return requested === "research-child" || requested === "workflow-step" ? requested : "agent";
 }
 

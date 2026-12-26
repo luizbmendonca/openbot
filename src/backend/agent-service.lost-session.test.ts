@@ -38,6 +38,9 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+/** What a move to another provider is answered while a message is starting. */
+const MOVE_REFUSED = "Stop the current reply before switching models.";
+
 /** Makes a provider refuse to open this session, with this error. */
 function refuse(provider: MemoryProvider, threadId: string, says: string): void {
   if (provider.provider === "codex") {
@@ -420,7 +423,7 @@ describe.sequential("a session that its provider refuses to resume", () => {
   }
 
   it.each(["thread/resume", "clearThreadId", "thread/start"])(
-    "is never filed under a provider where the agent has none, when it moves there during %s",
+    "stays where it is when the agent is asked to move during %s, and the message gets a new session",
     async (during) => {
       const codex = await bench.provider("codex");
       const claude = await bench.provider("claude");
@@ -429,15 +432,21 @@ describe.sequential("a session that its provider refuses to resume", () => {
       const bastion = await bench.start(codex, { ...claude.options, ...TRANSCRIPT_ONLY });
       const sent = await bastion.agents.sendMessage({ botId: "chief", text: NEXT });
       await reached();
-      await bastion.agents.updateBot({ botId: "chief", model: claude.model });
+      await expect(
+        bastion.agents.updateBot({ botId: "chief", model: claude.model }),
+      ).rejects.toThrow(MOVE_REFUSED);
       open();
       await bastion.ended("chief", sent.deliveries[0]?.id);
-      // A session of its own there, not the one Codex lost or has just opened.
-      expect(threadOf(bastion)).toMatch(/^claude-thread/);
-      const told = await claude.turnTexts();
+      expect(statusOf(bastion, sent.deliveries[0]?.id)).toBe("completed");
+      // A session of its own on Codex, in place of the one that was lost.
+      expect(bastion.store.find("chief")?.model).toBe(codex.model);
+      expect(threadOf(bastion)).toBeTruthy();
+      expect(threadOf(bastion)).not.toBe(lost);
+      expect(threadOf(bastion)).not.toMatch(/^claude-thread/);
+      const told = (await codex.turnTexts()).filter((text) => text.endsWith(NEXT));
       expect(told).toHaveLength(1);
       expectTranscript(told[0], NEXT);
-      expect((await codex.turnTexts()).filter((text) => text.endsWith(NEXT))).toEqual([]);
+      expect(await claude.turnTexts()).toEqual([]);
       expect(bastion.errors()).toEqual([]);
     },
   );
@@ -498,7 +507,7 @@ describe.sequential("a session that its provider refuses to resume", () => {
   });
 
   it.each(["thread/resume", "clearThreadId", "thread/start"])(
-    "never costs the other provider's session when the agent moves there during %s",
+    "never costs the other provider's session when a move is refused during %s",
     async (during) => {
       const codex = await bench.provider("codex");
       const claude = await bench.provider("claude");
@@ -549,20 +558,24 @@ describe.sequential("a session that its provider refuses to resume", () => {
       const bastion = await bench.start(codex, { ...claude.options, ...TRANSCRIPT_ONLY });
       const sent = await bastion.agents.sendMessage({ botId: "chief", text: NEXT });
       await waitFor(() => reached);
-      await bastion.agents.updateBot({ botId: "chief", model: claude.model });
+      await expect(
+        bastion.agents.updateBot({ botId: "chief", model: claude.model }),
+      ).rejects.toThrow(MOVE_REFUSED);
       open();
-      // The message goes on where the agent is now, once, and nothing was sent to Codex.
+      // The message goes on in a new session on Codex, once, and nothing was sent to Claude.
       await bastion.ended("chief", sent.deliveries[0]?.id);
-      expect(threadOf(bastion)).toBe(onClaude);
+      expect(statusOf(bastion, sent.deliveries[0]?.id)).toBe("completed");
+      expect(threadOf(bastion)).not.toBe(lost);
       expect(bastion.store.find("chief")?.providerThreads?.claude).toBe(onClaude);
-      const told = await claude.turnTexts();
-      expect(told).toHaveLength(2);
-      expect(told[1]).toContain(`Person: ${FIRST}`);
-      expect(told[1]?.endsWith(NEXT)).toBe(true);
-      expect((await codex.turnTexts()).filter((text) => text.endsWith(NEXT))).toEqual([]);
-      // Codex was asked for a new session only when the agent was still there.
-      expect(opened).toBe(during === "thread/start" ? 1 : 0);
+      const told = (await codex.turnTexts()).filter((text) => text.endsWith(NEXT));
+      expect(told).toHaveLength(1);
+      expectTranscript(told[0], NEXT);
+      expect(await claude.turnTexts()).toHaveLength(1);
+      expect(opened).toBe(1);
       expect(bastion.errors()).toEqual([]);
+      // Once nothing is starting the agent can move, to the session it always had there.
+      await bastion.agents.updateBot({ botId: "chief", model: claude.model });
+      expect(threadOf(bastion)).toBe(onClaude);
     },
   );
 

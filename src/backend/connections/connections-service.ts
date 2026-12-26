@@ -9,6 +9,14 @@ import type {
   McpConnection,
   OriginDefinitionReference,
 } from "../../shared/ipc";
+import {
+  type CatalogEntry,
+  CatalogTargetError,
+  findCatalogServer,
+  findCatalogServerByUrl,
+  resolveCatalogTarget,
+  SERVICE_CATALOG,
+} from "../../shared/service-catalog";
 import { type DynamicToolCallParams, type DynamicToolResult, isRecord } from "../protocol";
 import {
   type CodexOriginBridge,
@@ -21,6 +29,8 @@ import {
   needsOriginInteraction,
   needsSignIn,
   notFound,
+  OriginCallNotSentError,
+  OriginUnavailableError,
   scopedTools,
   toConnectionTool,
 } from "./codex-origin";
@@ -42,6 +52,7 @@ import {
   wasNotSent,
 } from "./direct-errors";
 import {
+  catalogPresetOf,
   commandLabel,
   DirectAddFlow,
   type DirectFlowDeps,
@@ -152,7 +163,15 @@ export interface DirectConnectionsDeps {
   login?: DirectFlowDeps["login"];
   loginOptions?: DirectFlowDeps["loginOptions"];
   onFlowChanged: (flow: DirectAddSnapshot | null) => void;
+  /** The catalog of known services (tests give their own; the app uses SERVICE_CATALOG). */
+  catalog?: readonly CatalogEntry[];
+  /** Checks Bastion's public client record before a sign-in with it (tests replace it). */
+  hostedClient?: DirectFlowDeps["hostedClient"];
 }
+
+export const CATALOG_UNKNOWN = "Bastion does not know this service in its catalog.";
+export const CATALOG_ANSWER_REFUSED =
+  "This answer looks like it carries a key or password. Enter only the address or folder; keys go in a secure field on the next step.";
 
 /** How #tryCandidates reaches one connection's server, whatever its origin. */
 interface CandidateCaller {
@@ -226,6 +245,11 @@ export class ConnectionsService {
           openExternal: direct.openExternal,
           login: direct.login,
           loginOptions: direct.loginOptions,
+          ...(direct.hostedClient ? { hostedClient: direct.hostedClient } : {}),
+          catalogFor: (url) => {
+            const found = findCatalogServerByUrl(url, direct.catalog ?? SERVICE_CATALOG);
+            return found ? catalogPresetOf(found.entry, found.server) : null;
+          },
           onChanged: direct.onFlowChanged,
           onSaved: (connection) => {
             this.#emit();
@@ -276,6 +300,47 @@ export class ConnectionsService {
     return this.#directFlow;
   }
 
+  /**
+   * Starts the add flow for a server of the catalog of known services, by ids: the backend
+   * resolves its address (the read-only one when offered, or built from the person's non-secret
+   * answer) and how it connects. A closed or still-checked service, or an answer that carries a
+   * credential, is refused before anything is contacted.
+   */
+  async startCatalogConnection(
+    entryId: string,
+    serverId: string,
+    answer?: string | null,
+  ): Promise<DirectAddSnapshot> {
+    const catalog = this.#direct?.catalog ?? SERVICE_CATALOG;
+    const entry = catalog.find((candidate) => candidate.id === entryId);
+    if (entry && entry.status !== "available") {
+      throw new Error(entry.closedReason ?? `${entry.name} cannot connect from Bastion.`);
+    }
+    const found = findCatalogServer(entryId, serverId, catalog);
+    if (!found) throw new Error(CATALOG_UNKNOWN);
+    if (answer !== undefined && answer !== null) {
+      if (
+        typeof answer !== "string" ||
+        redactText(answer) !== answer ||
+        /\b(?:token|key|secret|password)=/i.test(answer)
+      ) {
+        throw new Error(CATALOG_ANSWER_REFUSED);
+      }
+    }
+    let target: ReturnType<typeof resolveCatalogTarget>;
+    try {
+      target = resolveCatalogTarget(found.entry, found.server, answer);
+    } catch (error) {
+      if (error instanceof CatalogTargetError) throw new Error(error.message);
+      throw error;
+    }
+    return this.direct.start(
+      target.kind === "http" ? target.url : commandLine(target.command, target.args),
+      null,
+      { catalog: catalogPresetOf(found.entry, found.server) },
+    );
+  }
+
   /** Starts the add flow again for a direct connection, to replace its access. */
   async reconnect(connectionId: string): Promise<DirectAddSnapshot> {
     const connection = this.#store.get(connectionId);
@@ -294,6 +359,8 @@ export class ConnectionsService {
         connection.id,
       );
     }
+    // A catalog server's saved address brings back its whole preset (own-app sign-in, Google's
+    // access_type and prompt, its guide): the flow matches it against the catalog.
     return this.direct.start(await this.#savedAddress(connection.id, reference), connection.id);
   }
 
@@ -969,6 +1036,16 @@ export class ConnectionsService {
       const outcome = classifyCallError(error, server);
       if (outcome.failure === "invalid-arguments") {
         return textResult(false, rejectedArguments(redactError(error)));
+      }
+      // Codex lost the server or timed out mid-call: the tool may have run. Codex itself out of
+      // reach, or a failure before the call was sent (the bridge thread did not start), means
+      // the call was never made.
+      if (
+        outcome.failure === "transport" &&
+        !(error instanceof OriginUnavailableError) &&
+        !(error instanceof OriginCallNotSentError)
+      ) {
+        return textResult(false, `${UNCERTAIN_RESULT} (${outcome.reason ?? redactError(error)})`);
       }
       return textResult(false, outcome.reason ?? redactError(error));
     }

@@ -1586,7 +1586,7 @@ describe("what is refused before anything runs", () => {
   it("a model Bastion does not know, or one of another provider", async () => {
     const asked = (provider: string, model: string) =>
       options([READ_ONLY_TURN], { args: ["--provider", provider, "--model", model] });
-    await expect(asked("codex", "gpt-4")).rejects.toThrow(/does not know this model/);
+    await expect(asked("codex", "gpt-")).rejects.toThrow(/does not know this model/);
     await expect(asked("claude", "gpt-6.3-astra")).rejects.toThrow(/not one of claude's/);
   });
 

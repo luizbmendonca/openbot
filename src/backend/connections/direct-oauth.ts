@@ -20,7 +20,11 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { checkResourceAllowed } from "@modelcontextprotocol/sdk/shared/auth-utils.js";
-import { DIRECT_REDIRECT_PORT } from "../../shared/connections";
+import {
+  BASTION_CLIENT_METADATA_URL,
+  BASTION_HOSTED_CALLBACK_URL,
+  DIRECT_REDIRECT_PORT,
+} from "../../shared/connections";
 import type { DirectErrorStep } from "../../shared/ipc";
 import { isRecord } from "../protocol";
 import { DirectAuthError } from "./direct-errors";
@@ -86,6 +90,8 @@ export const LOGIN_UNSUPPORTED_MACHINE =
   "This service's sign-in only offers machine credentials (client_credentials), not a sign-in in the browser. Bastion does not support that form yet, so nothing was saved.";
 export const LOGIN_UNSUPPORTED_CLIENT_AUTH =
   "This service only accepts clients that authenticate with a certificate or a signed key (mTLS or private_key_jwt). Bastion does not support that form yet, so nothing was saved.";
+export const LOGIN_HOSTED_CLIENT_REFUSED =
+  "The service did not accept Bastion's public client record (bastion.oddworks.space). Check that the server supports signing in with it, then try again.";
 export const PROVIDER_ADDRESS_REFUSED =
   "The provider address must start with https:// (http:// only for an address on this computer) and carry no user name or password.";
 
@@ -425,6 +431,88 @@ export interface BrowserLoginOptions {
    * server's own origin, never to another one.
    */
   gateHeaders?: Record<string, string>;
+  /**
+   * Extra parameters of the authorization request a service needs (only access_type and prompt),
+   * added when the request does not carry them already.
+   */
+  authorizationParams?: AuthorizationParams;
+  /**
+   * Signs in as Bastion's public client: its Client ID Metadata Document URL as client_id, no
+   * secret, and the hosted callback page as redirect_uri (which forwards the answer to the fixed
+   * loopback port on this computer). Ignored with an own client.
+   */
+  metadataClient?: boolean;
+}
+
+/** Extra authorization request parameters Bastion may send (an allowlist). */
+export interface AuthorizationParams {
+  access_type?: string;
+  prompt?: string;
+}
+
+const AUTHORIZATION_PARAM_NAMES = ["access_type", "prompt"] as const;
+const AUTHORIZATION_PARAM_VALUE = /^[A-Za-z0-9_][A-Za-z0-9_ ]{0,63}$/;
+
+/**
+ * Only the allowed parameters with a plain value; null when none is left. Unknown names and odd
+ * values are dropped, never sent.
+ */
+export function allowedAuthorizationParams(params: unknown): AuthorizationParams | null {
+  if (!isRecord(params)) return null;
+  const allowed: Record<string, string> = {};
+  for (const name of AUTHORIZATION_PARAM_NAMES) {
+    const value = params[name];
+    if (typeof value === "string" && AUTHORIZATION_PARAM_VALUE.test(value)) allowed[name] = value;
+  }
+  return Object.keys(allowed).length ? (allowed as AuthorizationParams) : null;
+}
+
+/** Adds the allowed parameters the authorization URL does not carry yet. */
+export function withAuthorizationParams(url: URL, params: unknown): URL {
+  const allowed = allowedAuthorizationParams(params);
+  if (!allowed) return url;
+  const next = new URL(url.href);
+  for (const [name, value] of Object.entries(allowed)) {
+    if (!next.searchParams.has(name)) next.searchParams.set(name, value);
+  }
+  return next;
+}
+
+/** How long Bastion waits for its public client record before saying the page is not online. */
+export const HOSTED_CLIENT_TIMEOUT_MS = 5_000;
+
+/**
+ * Whether Bastion's public client record is online and as expected: the Client ID Metadata
+ * Document at BASTION_CLIENT_METADATA_URL names itself as client_id and lists the hosted callback
+ * among its redirect_uris. Anything else (unreachable, slow, not JSON, other values) is false.
+ */
+export async function checkHostedClient(
+  fetchFn: FetchFn,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<boolean> {
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? HOSTED_CLIENT_TIMEOUT_MS);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  try {
+    const response = await fetchFn(BASTION_CLIENT_METADATA_URL, {
+      headers: { accept: "application/json" },
+      signal,
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return false;
+    }
+    const text = await response.text();
+    if (text.length > 64 * 1024) return false;
+    const document: unknown = JSON.parse(text);
+    return (
+      isRecord(document) &&
+      document.client_id === BASTION_CLIENT_METADATA_URL &&
+      Array.isArray(document.redirect_uris) &&
+      document.redirect_uris.includes(BASTION_HOSTED_CALLBACK_URL)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** Headers that gate a server, sent only to its own origin and never as Authorization. */
@@ -656,20 +744,25 @@ export async function loginWithBrowser(
     return response;
   };
   const expectedState = randomBytes(32).toString("base64url");
+  // Bastion's public client: no secret, and its registered way back is the hosted page.
+  const metadataClient = options.metadataClient === true && !options.client;
   const callback = await LoopbackCallback.open(
     options.signal,
     options.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS,
     expectedState,
-    options.client ? (options.redirectPort ?? DIRECT_REDIRECT_PORT) : 0,
+    options.client || metadataClient ? (options.redirectPort ?? DIRECT_REDIRECT_PORT) : 0,
   );
+  // The redirect_uri of both the authorization request and the code exchange (the SDK sends the
+  // provider's one in both): the hosted page forwards its answer to the loopback callback.
+  const redirectUrl = metadataClient ? BASTION_HOSTED_CALLBACK_URL : callback.redirectUrl;
   try {
     options.onListening?.(callback.redirectUrl);
     const signIn = new MemoryOAuthProvider(
-      callback.redirectUrl,
+      redirectUrl,
       {
         client_name: "Bastion",
         ...(options.version ? { software_version: options.version } : {}),
-        redirect_uris: [callback.redirectUrl],
+        redirect_uris: [redirectUrl],
         grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
         token_endpoint_auth_method: options.client?.client_secret ? "client_secret_basic" : "none",
@@ -682,7 +775,7 @@ export async function loginWithBrowser(
           );
         }
         options.signal.throwIfAborted();
-        await options.openExternal(url.href);
+        await options.openExternal(withAuthorizationParams(url, options.authorizationParams).href);
       },
       expectedState,
     );
@@ -693,7 +786,14 @@ export async function loginWithBrowser(
         client_id: options.client.client_id,
         ...(options.client.client_secret ? { client_secret: options.client.client_secret } : {}),
       };
+    } else if (metadataClient) {
+      // The Client ID Metadata Document's URL is the client_id: nothing is registered.
+      signIn.client = {
+        client_id: BASTION_CLIENT_METADATA_URL,
+        token_endpoint_auth_method: "none",
+      };
     }
+    const clientKind = options.client ? "own" : metadataClient ? "hosted" : "registered";
     // The typed provider replaces discovery: the SDK then skips Protected Resource Metadata's
     // authorization server and its metadata lookup.
     if (manual) {
@@ -715,13 +815,7 @@ export async function loginWithBrowser(
     try {
       first = await auth(signIn, { serverUrl, fetchFn, ...discovery });
     } catch (error) {
-      throw loginFailure(
-        error,
-        signIn,
-        registrationRefused,
-        Boolean(options.client),
-        callback.redirectUrl,
-      );
+      throw loginFailure(error, signIn, registrationRefused, clientKind, redirectUrl);
     }
     if (first !== "REDIRECT") throw new DirectLoginError("The server did not start a sign-in.");
     const answer = await callback.wait();
@@ -737,16 +831,19 @@ export async function loginWithBrowser(
     }
     if (answer.error === "invalid_scope") throw new DirectLoginError(LOGIN_SCOPE_REFUSED, "scope");
     if (answer.error && aboutRedirect(answer.error, answer.description)) {
-      throw new DirectLoginError(redirectRefusedMessage(callback.redirectUrl), "redirect");
+      throw new DirectLoginError(redirectRefusedMessage(redirectUrl), "redirect");
     }
     if (answer.error === "unauthorized_client" || answer.error === "invalid_client") {
-      throw new DirectLoginError(LOGIN_CLIENT_REFUSED, "client");
+      throw new DirectLoginError(
+        clientKind === "hosted" ? LOGIN_HOSTED_CLIENT_REFUSED : LOGIN_CLIENT_REFUSED,
+        "client",
+      );
     }
     if (answer.error || !answer.code) throw new DirectLoginError(LOGIN_REFUSED);
     try {
       await auth(signIn, { serverUrl, authorizationCode: answer.code, fetchFn, ...discovery });
     } catch (error) {
-      throw loginFailure(error, signIn, false, Boolean(options.client), callback.redirectUrl);
+      throw loginFailure(error, signIn, false, clientKind, redirectUrl);
     }
     const tokens = signIn.savedTokens;
     const client = signIn.client;
@@ -773,7 +870,7 @@ function loginFailure(
   error: unknown,
   provider: MemoryOAuthProvider,
   registrationRefused: boolean,
-  ownClient: boolean,
+  clientKind: "own" | "hosted" | "registered",
   redirectUrl: string,
 ): unknown {
   if (isRecord(error) && error.name === "AbortError") return error;
@@ -791,10 +888,13 @@ function loginFailure(
   // Refused at registration: Bastion's own client is not welcome, retrying cannot help.
   if (!provider.client && registrationRefused) return new DirectRegistrationRefusedError();
   if (
-    ownClient &&
+    clientKind !== "registered" &&
     (error instanceof InvalidClientError || error instanceof UnauthorizedClientError)
   ) {
-    return new DirectLoginError(LOGIN_CLIENT_REFUSED, "client");
+    return new DirectLoginError(
+      clientKind === "hosted" ? LOGIN_HOSTED_CLIENT_REFUSED : LOGIN_CLIENT_REFUSED,
+      "client",
+    );
   }
   if (error instanceof InvalidScopeError) return new DirectLoginError(LOGIN_SCOPE_REFUSED, "scope");
   // A token endpoint that refuses the code for its redirect URL (redirect_uri mismatch).

@@ -473,6 +473,7 @@ describe("MemoryUpkeep in the Context tab", () => {
     render(() => (
       <ContextTab
         botId="chief"
+        upkeepBotId="chief"
         prompt="Coordinates work"
         updatedAt={null}
         settingUp={settingUp()}

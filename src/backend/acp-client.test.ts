@@ -98,7 +98,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.stop()));
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 interface Harness {
@@ -453,6 +453,43 @@ describe("AcpAgentClient", () => {
     expect(promptTexts(agent)).toEqual(["Hello"]);
   });
 
+  it("sends changed instructions once to an open session with a native system prompt", async () => {
+    const agent = new FakeAcpAgent();
+    agent.initialize = {
+      agentCapabilities: {
+        loadSession: true,
+        mcpCapabilities: { http: true },
+        sessionCapabilities: { systemPrompt: {}, additionalDirectories: {} },
+      },
+    };
+    const h = await harness({ agent });
+    const threadId = await startThread(h);
+    const ask = async (on: Harness, text: string) => {
+      await on.client.request("turn/start", turnStart(threadId, text, text));
+      await waitFor(() => Boolean(completion(on, text)));
+    };
+    await ask(h, "one");
+    const lia = startParams({ developerInstructions: "You are Lia." });
+    await h.client.request("thread/resume", { threadId, ...lia });
+    await ask(h, "two");
+    await ask(h, "three");
+    const prompts = promptTexts(agent);
+    expect(prompts[0]).toBe("one");
+    expect(prompts[1]).toMatch(/^<bastion-instructions>\nYou are Lia\./);
+    expect(prompts[1]?.endsWith("\n\ntwo")).toBe(true);
+    expect(prompts[2]).toBe("three");
+
+    // A reloaded session takes them as its system prompt: the next prompt does not repeat them.
+    await h.client.stop();
+    const second = await harness({ agent });
+    const rui = startParams({ developerInstructions: "You are Rui." });
+    await second.client.request("thread/resume", { threadId, ...rui });
+    const load = agent.requests.findLast((request) => request.method === "session/load");
+    expect(JSON.stringify(load?.params)).toContain("You are Rui.");
+    await ask(second, "four");
+    expect(promptTexts(agent).at(-1)).toBe("four");
+  });
+
   it("streams the reply as deltas and completes the turn", async () => {
     const h = await harness();
     h.agent.onPrompt = async (context) => {
@@ -645,6 +682,13 @@ describe("AcpAgentClient", () => {
     await expect(
       h.client.request("turn/start", turnStart(threadId, "Again", "turn-2")),
     ).rejects.toThrow("Unknown Gemini thread");
+  });
+
+  it("refuses to run a group voice: an ACP runtime can't be limited to reading", async () => {
+    const h = await harness();
+    await expect(startThread(h, { toolProfile: "group-voice", ephemeral: true })).rejects.toThrow(
+      "read-only",
+    );
   });
 
   it("runs a workflow step without ask_user and closes its session after one turn", async () => {

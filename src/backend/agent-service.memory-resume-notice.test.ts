@@ -13,6 +13,7 @@ import {
 } from "./memory/agent-memory";
 import { MemoryStore } from "./memory/registro";
 import { RESUME_NOTICE_CHARS } from "./memory/resume-notice";
+import { instructionsBlock } from "./memory/turn-head";
 import { waitFor } from "./testing/agent-service-fakes";
 import { attachHelpers, type Bastion, MemoryBench, runWorkflowStep } from "./testing/memory-bench";
 import {
@@ -114,7 +115,15 @@ function noticeOf(text: string | undefined): string | null {
 }
 
 const lastSent = async (provider: MemoryProvider) => (await provider.turnTexts()).at(-1);
-const lastNotice = async (provider: MemoryProvider) => noticeOf(await lastSent(provider));
+/** What Claude's next message carries after a compaction: the session's instructions, whole. */
+const instructionsAgain = async (provider: MemoryProvider) =>
+  instructionsBlock((await provider.sessions()).at(-1)?.instructions ?? "");
+/**
+ * The notice of the last turn. The instructions that Claude gets again name the notice's marks, so
+ * exactly that text is left out before they are counted.
+ */
+const lastNotice = async (provider: MemoryProvider) =>
+  noticeOf((await lastSent(provider))?.replace(await instructionsAgain(provider), () => ""));
 
 const markersOf = async (botId = "chief") =>
   (await bench.record(botId))
@@ -165,9 +174,12 @@ describe.sequential("the resume notice", () => {
           ? `- ${label} probably compacted your context around 2026-12-24 14:00: what came before may be summarized or gone.\n`
           : `- ${label} compacted your context at 2026-12-24 14:00: what came before is summarized or gone.\n`,
       );
-      expect((await lastSent(provider))?.endsWith(`${END}\n\nGood afternoon`)).toBe(true);
+      // Claude also gets its instructions again after a compaction, behind the notice.
+      const again = name === "claude" ? await instructionsAgain(provider) : "";
+      expect((await lastSent(provider))?.endsWith(`${END}\n\n${again}Good afternoon`)).toBe(true);
       await bastion.turn("chief", "Good evening");
       expect(await lastNotice(provider)).toBeNull();
+      expect(await lastSent(provider)).not.toContain("<bastion_instructions>");
     });
 
     it("comes once after Bastion was closed and opened again", async () => {
@@ -1167,29 +1179,44 @@ describe.sequential("the resume notice", () => {
     );
   });
 
-  it("goes to the provider the agent moved to while its turn was starting", async () => {
+  it("stays with its provider while its turn is starting: a move is refused", async () => {
     const codex = await bench.provider("codex");
     const claude = await bench.provider("claude");
     const bastion = await start(codex, both(codex, claude));
     await bastion.agent("chief");
     await bastion.turn("chief", "Good morning");
     const open = MemoryStore.prototype.registro;
-    let slow = true;
-    let reading = 0;
+    let held = true;
+    let reading = false;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     vi.spyOn(MemoryStore.prototype, "registro").mockImplementation(async function (
       this: MemoryStore,
       botId,
     ) {
-      reading += 1;
-      if (slow) await new Promise((resolve) => setTimeout(resolve, 300));
+      const status = bastion.agents.listQueue("chief").deliveries.at(-1)?.status;
+      if (held && status === "starting") {
+        reading = true;
+        await gate;
+      }
       return open.call(this, botId);
     });
     const sent = await bastion.agents.sendMessage({ botId: "chief", text: "Good afternoon" });
-    await waitFor(() => reading > 0);
-    await bastion.agents.updateBot({ botId: "chief", model: claude.model });
-    slow = false;
+    await waitFor(() => reading);
+    await expect(bastion.agents.updateBot({ botId: "chief", model: claude.model })).rejects.toThrow(
+      "Stop the current reply before switching models.",
+    );
+    held = false;
+    release();
     await bastion.ended("chief", sent.deliveries[0]?.id);
-    expect(await codex.turnTexts()).toHaveLength(1);
+    expect(bastion.agents.listQueue("chief").deliveries.at(-1)?.status).toBe("completed");
+    expect(await codex.turnTexts()).toHaveLength(2);
+    expect(await claude.turnTexts()).toEqual([]);
+    // Once nothing is starting the agent can move, and its next turn is told so.
+    await bastion.agents.updateBot({ botId: "chief", model: claude.model });
+    await bastion.turn("chief", "Good evening", {}, claude);
     expect(await lastNotice(claude)).toContain("- The conversation moved from Codex to Claude at");
   });
 

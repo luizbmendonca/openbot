@@ -1,4 +1,5 @@
 import type { EmailBoard, EmailDesktopApi } from "./email";
+import type { GroupsDesktopApi } from "./groups";
 import { isCopilotModelId, providerOfModel } from "./providers";
 import type { ResearchBoard, ResearchRun } from "./research";
 import type { Occurrence, Routine, RoutineBoard, RoutineDraft } from "./routines";
@@ -30,6 +31,7 @@ export const IPC_CHANNELS = {
   agentDeleteBot: "agent:delete-bot",
   agentCreateThread: "agent:create-thread",
   agentDeleteThread: "agent:delete-thread",
+  agentSetThreadAgent: "agent:set-thread-agent",
   agentSaveSetupStep: "agent:save-setup-step",
   agentConfirmSetup: "agent:confirm-setup",
   agentDraftSetup: "agent:draft-setup",
@@ -67,6 +69,7 @@ export const IPC_CHANNELS = {
   connectionsReviewOrigin: "connections:review-origin",
   connectionsDiscoverOrigins: "connections:discover-origins",
   connectionsDirectStart: "connections:direct-start",
+  connectionsDirectStartCatalog: "connections:direct-start-catalog",
   connectionsDirectSubmitSecret: "connections:direct-submit-secret",
   connectionsDirectLogin: "connections:direct-login",
   connectionsDirectConfigure: "connections:direct-configure",
@@ -105,7 +108,30 @@ export const IPC_CHANNELS = {
   workflowsRemove: "workflows:remove",
   workflowsRetryStep: "workflows:retry-step",
   workflowsStopStep: "workflows:stop-step",
+  workflowsCloseRound: "workflows:close-round",
+  workflowsRerunSource: "workflows:rerun-source",
   workflowsSession: "workflows:session",
+  groupsList: "groups:list",
+  groupsGet: "groups:get",
+  groupsCreate: "groups:create",
+  groupsRename: "groups:rename",
+  groupsRemove: "groups:remove",
+  groupsInvite: "groups:invite",
+  groupsSetExcerpt: "groups:set-excerpt",
+  groupsSetParticipantModel: "groups:set-participant-model",
+  groupsRemoveParticipant: "groups:remove-participant",
+  groupsPreview: "groups:preview",
+  groupsStatus: "groups:status",
+  groupsStart: "groups:start",
+  groupsSay: "groups:say",
+  groupsPause: "groups:pause",
+  groupsResume: "groups:resume",
+  groupsSkip: "groups:skip",
+  groupsRetry: "groups:retry",
+  groupsDecideAction: "groups:decide-action",
+  groupsCheckActions: "groups:check-actions",
+  /** Main to renderer: a group was created, changed or deleted. */
+  groupsChanged: "groups:changed",
   emailBoard: "email:board",
   emailConnect: "email:connect",
   emailDisconnect: "email:disconnect",
@@ -340,6 +366,49 @@ export interface BotSummary {
   kind?: "thread";
   /** A thread still titled "New thread": its first message names it. A manual rename clears it. */
   titlePending?: true;
+  /**
+   * The agent a thread follows: only its instructions and its name in transcripts. The thread keeps
+   * its own session, queue, folder, model and title. Absent: a standalone thread.
+   */
+  agentId?: string;
+  /** Each change of a thread's agent, oldest first (at most AGENT_CHANGES_MAX); each shows a note. */
+  agentChanges?: ThreadAgentChange[];
+  /**
+   * Internal: the digest of the instructions the Codex or Claude session holds. Absent when
+   * unknown (a session older than this field, or compacted): they are sent again with the next turn.
+   */
+  sessionInstructions?: string;
+}
+
+/** An agent as it was called when a thread started or stopped following it. */
+export interface ThreadAgentRef {
+  id: string;
+  name: string;
+}
+
+export interface ThreadAgentChange {
+  at: string;
+  /** Null: the thread followed no agent. */
+  from: ThreadAgentRef | null;
+  to: ThreadAgentRef | null;
+  /** The thread stopped following the agent because it was deleted. */
+  deleted?: true;
+}
+
+/** How many agent changes a thread keeps notes for. */
+export const AGENT_CHANGES_MAX = 50;
+/** `itemType` of the conversation line added when a thread's agent changes. */
+export const AGENT_CHANGED_ITEM_TYPE = "agentChanged";
+
+export interface CreateThreadInput {
+  /** The agent the thread follows from its first message. */
+  agentId?: string;
+}
+
+/** Chooses the agent a thread follows from its next turn, or none. */
+export interface SetThreadAgentInput {
+  botId: string;
+  agentId: string | null;
 }
 
 /** True for a standalone thread (Threads), false for an agent. */
@@ -425,17 +494,19 @@ export interface ConfirmAgentSetupInput {
   prompt: string;
 }
 
+/** Claude models Bastion offers. Codex models come from the Codex CLI's own catalog. */
 export const AGENT_MODELS = [
-  "gpt-5.6-luna",
-  "gpt-5.6-terra",
-  "gpt-5.6-sol",
-  "gpt-6.3-astra",
   "claude-fable-5",
   "claude-opus-5",
   "claude-sonnet-5",
   "claude-haiku-4-5",
 ] as const;
 export type StaticAgentModelId = (typeof AGENT_MODELS)[number];
+/**
+ * A Codex model, as the Codex CLI's `model/list` names it (`gpt-6.3-astra`). Bastion offers the
+ * models that catalog lists, so a model the provider adds or retires needs no Bastion release.
+ */
+export type CodexModelId = `gpt-${string}`;
 /** A GitHub Copilot model, discovered at runtime: `copilot:<sdk model id>`. */
 export type CopilotModelId = `copilot:${string}`;
 /**
@@ -445,7 +516,13 @@ export type CopilotModelId = `copilot:${string}`;
 export type GeminiModelId = `gemini:${string}`;
 /** A Grok model, as Grok Build names it: `grok:<model id>` (`grok:auto` is the CLI's default). */
 export type GrokModelId = `grok:${string}`;
-export type AgentModelId = StaticAgentModelId | CopilotModelId | GeminiModelId | GrokModelId;
+export type AgentModelId =
+  | StaticAgentModelId
+  | CodexModelId
+  | CopilotModelId
+  | GeminiModelId
+  | GrokModelId;
+const CODEX_MODEL_ID_PATTERN = /^gpt-[A-Za-z0-9._-]{1,96}$/;
 /** Same shape as providers.ts checks; kept here so this file's imports stay as they are. */
 const GEMINI_MODEL_ID_PATTERN = /^gemini:[A-Za-z0-9._-]{1,100}$/;
 const GROK_MODEL_ID_PATTERN = /^grok:[A-Za-z0-9._-]{1,100}$/;
@@ -520,10 +597,15 @@ export type NamedBotAvatarColor = Exclude<BotAvatarColor, "auto">;
 export function isAgentModel(value: unknown): value is AgentModelId {
   return (
     (typeof value === "string" && AGENT_MODELS.includes(value as StaticAgentModelId)) ||
+    isCodexModelId(value) ||
     isCopilotModelId(value) ||
     (typeof value === "string" && GEMINI_MODEL_ID_PATTERN.test(value)) ||
     (typeof value === "string" && GROK_MODEL_ID_PATTERN.test(value))
   );
+}
+
+export function isCodexModelId(value: unknown): value is CodexModelId {
+  return typeof value === "string" && CODEX_MODEL_ID_PATTERN.test(value);
 }
 
 export function isClaudeModel(model: AgentModelId): boolean {
@@ -891,6 +973,8 @@ export type AgentEvent =
   | { type: "connection-preview"; preview: ConnectionPreview | null }
   /** The direct add flow changed; null once it closed (saved or cancelled). */
   | { type: "direct-add"; flow: DirectAddSnapshot | null }
+  /** The setup assistant asks to open the add dialog on a catalog entry's details. */
+  | { type: "catalog-open"; entryId: string }
   | { type: "error"; botId?: string; code: string; message: string }
   | { type: "routines-changed"; board: RoutineBoard }
   | { type: "research-changed"; board: ResearchBoard }
@@ -954,6 +1038,8 @@ export interface ConnectionTool {
   description: string;
   /** Set when the server's MCP annotations say the tool writes or deletes data. */
   writes?: boolean;
+  /** Set when the server's MCP annotations say the tool only reads (readOnlyHint true). */
+  readOnly?: boolean;
   /** The tool's input schema, masked and size-capped. */
   inputSchema?: Record<string, unknown>;
 }
@@ -1151,8 +1237,10 @@ export interface AgentDesktopApi {
   createBot: () => Promise<BotSummary>;
   updateBot: (input: UpdateBotInput) => Promise<BotSummary>;
   deleteBot: (botId: string) => Promise<void>;
-  /** Opens an empty standalone thread with the default model (no guided setup). */
-  createThread: () => Promise<BotSummary>;
+  /** Opens an empty thread with the default model (no guided setup), standalone or with an agent. */
+  createThread: (input?: CreateThreadInput) => Promise<BotSummary>;
+  /** Changes the agent a thread follows, from its next turn; null leaves it standalone. */
+  setThreadAgent: (input: SetThreadAgentInput) => Promise<BotSummary>;
   /** Deletes a thread: stops its work, removes its conversation, research and workspace folder. */
   deleteThread: (botId: string) => Promise<void>;
   saveSetupStep: (input: SaveAgentSetupStepInput) => Promise<BotSummary>;
@@ -1436,6 +1524,15 @@ export interface ConnectionsDesktopApi {
   discoverOrigins: () => Promise<OriginDiscovery>;
   /** Starts adding a server by address (or command); replaces any flow in progress. */
   startDirect: (target: string) => Promise<DirectAddSnapshot>;
+  /**
+   * Starts the same add flow for a server of the catalog of known services, by ids only. answer is
+   * what the server asks of the person (their instance's https address, a folder), never a secret.
+   */
+  startDirectCatalog: (
+    entryId: string,
+    serverId: string,
+    answer?: string,
+  ) => Promise<DirectAddSnapshot>;
   /** Sends a key from the secure field; it goes to the vault on save and never comes back. */
   submitDirectSecret: (flowId: string, input: DirectSecretInput) => Promise<DirectAddSnapshot>;
   /** Signs in through the browser; the tokens go to the vault on save and never come back. */
@@ -1445,8 +1542,11 @@ export interface ConnectionsDesktopApi {
    * client); header values and the client secret go to the vault on save and never come back.
    */
   configureDirect: (flowId: string, input: DirectConfigureInput) => Promise<DirectAddSnapshot>;
-  /** Confirms the current step: an open server, or the preview (which saves and tests it). */
-  confirmDirect: (flowId: string) => Promise<DirectConfirmResult>;
+  /**
+   * Confirms the current step: an open server, or the preview (which saves and tests it).
+   * acceptRisk: the person ticked the risk of a catalog server; its preview is not saved without.
+   */
+  confirmDirect: (flowId: string, acceptRisk?: boolean) => Promise<DirectConfirmResult>;
   /** Cancels the flow; nothing it gathered is saved. */
   cancelDirect: (flowId: string) => Promise<void>;
   /** Starts the same add flow for an existing direct connection, to replace its access. */
@@ -1509,6 +1609,14 @@ export interface DirectAddSnapshot {
   editOf: string | null;
   /** Which step the error belongs to; null when there is no error or it is general. */
   errorStep: DirectErrorStep | null;
+  /** The catalog server this flow connects, when it started from the catalog. */
+  catalog?: DirectCatalogRef | null;
+}
+
+/** A server of the catalog of known services, by ids (see shared/service-catalog). */
+export interface DirectCatalogRef {
+  entryId: string;
+  serverId: string;
 }
 
 /** The step a direct add error belongs to, so the dialog can name it. */
@@ -1647,4 +1755,5 @@ export interface OpenBotDesktopApi {
   research: ResearchDesktopApi;
   workflows: WorkflowDesktopApi;
   email: EmailDesktopApi;
+  groups: GroupsDesktopApi;
 }

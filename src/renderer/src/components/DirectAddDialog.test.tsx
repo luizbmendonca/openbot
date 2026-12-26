@@ -502,6 +502,8 @@ describe("DirectAddDialog", () => {
     await fireEvent.input(screen.getByLabelText("Client ID"), {
       target: { value: " own-client-SYNTH " },
     });
+    // Outside the catalog the service may not need a secret.
+    expect(screen.getByText("Client secret (optional)")).toBeInTheDocument();
     const secret = screen.getByLabelText("Client secret") as HTMLInputElement;
     expect(secret.type).toBe("password");
     await fireEvent.input(secret, { target: { value: SECRET } });

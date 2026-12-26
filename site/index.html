@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'sha256-eEjT0jnpiKqoFtKeko6OvNXbgsjMjfEfX4nHysI8hHU='; base-uri 'none'; form-action 'none'">
+    <meta name="referrer" content="no-referrer">
+    <meta name="description" content="Bastion is a desktop app where AI agents run on your own computer. This page describes Bastion as a sign-in client.">
+    <title>Bastion</title>
+    <link rel="icon" href="/logo.png">
+    <link rel="redirect_uri" href="https://bastion.oddworks.space/oauth/callback">
+    <style>
+      body {
+        margin: 0;
+        padding: 3rem 1.5rem;
+        font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+        color: #1d2125;
+        background: #f6f5f2;
+      }
+      main {
+        max-width: 40rem;
+        margin: 0 auto;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+      }
+      header img {
+        width: 64px;
+        height: 64px;
+        border-radius: 14px;
+      }
+      h1 {
+        margin: 0;
+      }
+      a {
+        color: #9a4a2a;
+      }
+      code {
+        font-size: 0.9em;
+        overflow-wrap: anywhere;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="h-app">
+      <header>
+        <img class="u-logo" src="/logo.png" alt="Bastion logo">
+        <h1><a class="p-name u-url" href="https://bastion.oddworks.space/">Bastion</a></h1>
+      </header>
+
+      <p class="p-summary">
+        Bastion is a desktop app for persistent AI teammates. It runs on your own computer, and the
+        agents work there, in local workspaces.
+      </p>
+
+      <h2>Bastion as a sign-in client</h2>
+      <p>
+        Some services ask an app to publish who it is before you can sign in to them through it.
+        This page and its <a href="/oauth/client-metadata.json">client metadata</a> are that public
+        record for Bastion.
+      </p>
+      <ul>
+        <li>
+          When you connect a service, you sign in on that service's own page. Bastion asks for
+          access only for the connection you chose.
+        </li>
+        <li>
+          After you sign in, the service sends you to
+          <code>https://bastion.oddworks.space/oauth/callback</code>. That page only hands the
+          sign-in back to Bastion on the same computer. It does not keep or forward your code to
+          anyone else.
+        </li>
+        <li>
+          This site never receives your tokens or passwords. Bastion keeps its connections in the
+          secure storage of your computer.
+        </li>
+      </ul>
+
+      <h2>More</h2>
+      <ul>
+        <li><a href="https://github.com/luizbmendonca/openbot">Source code on GitHub</a></li>
+        <li>
+          <a href="https://github.com/luizbmendonca/openbot/blob/main/PRIVACY.md">Privacy policy</a>
+        </li>
+      </ul>
+    </main>
+  </body>
+</html>

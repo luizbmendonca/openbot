@@ -17,7 +17,7 @@ A backup carries every item of this table that is not marked "Not in a backup".
 
 | Item | What it holds |
 | --- | --- |
-| `bots.json` | Agents: name, role, instructions, model, avatar, workspace path, the provider thread id and a snapshot of each conversation. |
+| `bots.json` | Agents: name, role, instructions, model, avatar, workspace path, the provider thread id and a snapshot of each conversation; for a thread, the agent it follows and when that changed. |
 | `conversation-log.json` | The text of each agent's and thread's conversation, word for word: what you or your routines wrote, what the agent answered, and the messages between it and other agents, with their times and the names of attached files. It keeps the newest 2,000 messages of each, up to 4 million characters. Deleting an agent or a thread removes its part; what it wrote to other agents stays in theirs. |
 | `mailbox.json` | Inbox and queues: messages between you and agents, deliveries and their state, attachment indexes. |
 | `routines.json` | Routines: schedules, webhooks, missed runs. |
@@ -25,6 +25,8 @@ A backup carries every item of this table that is not marked "Not in a backup".
 | `research/` | Each research run's captures and its own copy of the research chat. |
 | `workflows.json` | Workflows, their versions and their runs, with each run's result. See [WORKFLOWS.md](WORKFLOWS.md). |
 | `workflows/` | The saved chat of each workflow step session. |
+| `groups.json` | Groups: who takes part, the parts of an agent's conversation you chose to share, what was said, the rounds, and the actions proposed. The shared parts are copies: deleting the agent does not remove them. |
+| `group-voices/` | An empty folder for each group whose voices have run: they run there. Not in a backup. |
 | `connections.json` | Connectors (MCP servers) the agents may use. Holds no secret values. |
 | `connection-secrets.json` | The access of servers connected directly: keys, sign-ins, secret values, and addresses that hold a secret. Each is encrypted by the OS keychain. It belongs to the connector, not to an agent: removing the connector removes it, deleting an agent does not. Not in a backup. |
 | `connection-origins.json` | Where Bastion found connectors: the program or file on this computer, and the path it reads there. No secret values. Deleting an agent does not change it. |

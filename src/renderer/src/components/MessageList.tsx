@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import type { EmailSend } from "../../../shared/email";
 import type { AttachmentSummary, MessageReaction } from "../../../shared/ipc";
 import { isThread, MESSAGE_REACTIONS, MORE_MESSAGE_REACTIONS } from "../../../shared/ipc";
@@ -6,6 +6,7 @@ import type { ResearchBoard } from "../../../shared/research";
 import type { BotMessage, BotProfile } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
 import { EmailSendStatus } from "./EmailSendStatus";
+import { MessageMarkdown } from "./MessageMarkdown";
 import { ResearchResultCard } from "./ResearchResult";
 
 /**
@@ -31,6 +32,10 @@ export interface MessageListProps {
   /** Email sends of this agent's replies, by reply message id. */
   emailSends?: Record<string, EmailSend>;
   onSendByEmail?: (messageId: string) => void;
+  /** A group's messages: who said it (name, origin, quoted message), shown above the bubble. */
+  speaker?: (message: BotMessage) => JSX.Element | null;
+  /** A group's messages: what follows the bubble (the action cards it proposed). */
+  footer?: (message: BotMessage) => JSX.Element | null;
 }
 
 export function MessageList(props: MessageListProps) {
@@ -133,6 +138,7 @@ export function MessageList(props: MessageListProps) {
                       "message-entry-bot": message.author === "bot",
                     }}
                   >
+                    <Show when={props.speaker}>{(render) => render()(message)}</Show>
                     <div class="message-shell">
                       <div
                         class={message.author === "you" ? "user-bubble" : "bot-bubble"}
@@ -212,6 +218,7 @@ export function MessageList(props: MessageListProps) {
                         </Show>
                       )}
                     </Show>
+                    <Show when={props.footer}>{(render) => render()(message)}</Show>
                   </article>
                 }
               >
@@ -524,14 +531,28 @@ function MessageBody(props: {
         when={props.message.itemType === "research-result" && props.message.researchRunId}
         fallback={
           <Show when={props.message.body}>
-            <p class="message-copy">
-              <RichMessageText
-                body={props.message.body}
-                bots={props.bots}
-                onSelectAgent={props.onSelectAgent}
-                onOpenLink={props.onOpenLink}
-              />
-            </p>
+            <Show
+              when={props.message.author === "bot"}
+              fallback={
+                <p class="message-copy">
+                  <RichMessageText
+                    body={props.message.body}
+                    bots={props.bots}
+                    onSelectAgent={props.onSelectAgent}
+                    onOpenLink={props.onOpenLink}
+                  />
+                </p>
+              }
+            >
+              <div class="message-copy message-markdown">
+                <AgentReplyText
+                  body={props.message.body}
+                  bots={props.bots}
+                  onSelectAgent={props.onSelectAgent}
+                  onOpenLink={props.onOpenLink}
+                />
+              </div>
+            </Show>
           </Show>
         }
       >
@@ -698,46 +719,89 @@ function RichMessageText(props: {
       {(part) => {
         if (part.url) {
           return (
-            <a
-              class="message-link"
-              href={part.url}
-              title={part.url}
-              onClick={(event) => {
-                event.preventDefault();
-                props.onOpenLink(part.url ?? "");
-              }}
-            >
-              <span class="message-link-icon" aria-hidden="true">
-                <LinkIcon />
-                <img
-                  src={faviconUrl(part.url)}
-                  alt=""
-                  loading="lazy"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  onError={(event) => event.currentTarget.remove()}
-                />
-              </span>
+            <MessageLink url={part.url} onOpenLink={props.onOpenLink}>
               {part.text}
-            </a>
+            </MessageLink>
           );
         }
-        if (part.bot) {
-          return (
-            <button
-              type="button"
-              class="message-agent-tag"
-              aria-label={`Open agent ${part.bot.name}`}
-              onClick={() => props.onSelectAgent(part.bot?.id ?? "")}
-            >
-              <AgentAvatar bot={part.bot} />
-              <span>{part.bot.name}</span>
-            </button>
-          );
-        }
+        if (part.bot) return <AgentTag bot={part.bot} onSelectAgent={props.onSelectAgent} />;
         return part.text;
       }}
     </For>
+  );
+}
+
+/** An agent's reply, rendered as Markdown. Links and "@agent" tags work as in plain messages. */
+function AgentReplyText(props: {
+  body: string;
+  bots: BotProfile[];
+  onSelectAgent: (botId: string) => void;
+  onOpenLink: (url: string) => void;
+}) {
+  const agents = createMemo(() => props.bots.filter((bot) => !isThread(bot)));
+  return (
+    <MessageMarkdown
+      body={props.body}
+      renderText={(text) =>
+        taggedMessageParts(text, agents()).map((part) =>
+          part.bot ? <AgentTag bot={part.bot} onSelectAgent={props.onSelectAgent} /> : part.text,
+        )
+      }
+      renderLink={(href, label, plainLabel) => {
+        const url = safeBrowserUrl(href);
+        if (!url) return plainLabel;
+        return (
+          <MessageLink url={url} onOpenLink={props.onOpenLink}>
+            {label}
+          </MessageLink>
+        );
+      }}
+    />
+  );
+}
+
+function MessageLink(props: {
+  url: string;
+  onOpenLink: (url: string) => void;
+  children: JSX.Element;
+}) {
+  return (
+    <a
+      class="message-link"
+      href={props.url}
+      title={props.url}
+      onClick={(event) => {
+        event.preventDefault();
+        props.onOpenLink(props.url);
+      }}
+    >
+      <span class="message-link-icon" aria-hidden="true">
+        <LinkIcon />
+        <img
+          src={faviconUrl(props.url)}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={(event) => event.currentTarget.remove()}
+        />
+      </span>
+      {props.children}
+    </a>
+  );
+}
+
+function AgentTag(props: { bot: BotProfile; onSelectAgent: (botId: string) => void }) {
+  return (
+    <button
+      type="button"
+      class="message-agent-tag"
+      aria-label={`Open agent ${props.bot.name}`}
+      onClick={() => props.onSelectAgent(props.bot.id)}
+    >
+      <AgentAvatar bot={props.bot} />
+      <span>{props.bot.name}</span>
+    </button>
   );
 }
 
@@ -781,7 +845,8 @@ function linkedMessageParts(body: string): RichMessagePart[] {
   return parts.length > 0 ? parts : [{ text: body }];
 }
 
-function safeBrowserUrl(value: string): string | null {
+/** An http(s) URL safe to open in the browser, or null. */
+export function safeBrowserUrl(value: string): string | null {
   try {
     const url = new URL(value);
     return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : null;
