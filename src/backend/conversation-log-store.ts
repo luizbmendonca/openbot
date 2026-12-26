@@ -3,7 +3,12 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { AgentProviderId } from "../shared/ipc";
 import { AGENT_PROVIDER_IDS } from "../shared/providers";
-import { isClaudeSessionMarker } from "./claude-session-markers";
+import {
+  isClaudeCompactionOutput,
+  isClaudeCompactionSummary,
+  isClaudeSessionMarker,
+  replyHolds,
+} from "./claude-session-markers";
 import { isRecord } from "./protocol";
 
 /** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
@@ -163,9 +168,11 @@ export class ConversationLogStore {
       for (const [botId, value] of Object.entries(parsed.bots)) {
         if (!isRecord(value)) continue;
         // A message this build cannot read is dropped, never fatal.
-        // Older builds logged Claude's stop markers as messages: those go too.
+        // Older builds logged what Claude Code wrote in its session as messages: that goes too.
         const entries = Array.isArray(value.entries)
-          ? value.entries.filter(isLogEntry).filter((entry) => !isLoggedClaudeMarker(entry))
+          ? withoutClaudeCompactions(
+              value.entries.filter(isLogEntry).filter((entry) => !isLoggedClaudeMarker(entry)),
+            )
           : [];
         const excludedIds = Array.isArray(value.excludedIds)
           ? value.excludedIds.filter((id): id is string => typeof id === "string")
@@ -238,6 +245,66 @@ export function byCreatedAt(left: { createdAt: string }, right: { createdAt: str
 /** The log has no model name: a real answer with exactly this text goes too, which is accepted. */
 function isLoggedClaudeMarker(entry: ConversationLogEntry): boolean {
   return entry.provider === "claude" && isClaudeSessionMarker(entry.author, entry.text);
+}
+
+/**
+ * Whether a reply Claude Code kept after a compaction's summary (`turnId`) is already logged under
+ * the turn it was said in.
+ */
+export function isLoggedClaudeReply(
+  entries: readonly ConversationLogEntry[],
+  text: string,
+  turnId: string | undefined,
+): boolean {
+  return entries.some(
+    (entry) =>
+      entry.provider === "claude" &&
+      entry.author === "assistant" &&
+      entry.turnId !== turnId &&
+      replyHolds(entry.text, text),
+  );
+}
+
+/**
+ * Drops what older builds logged from a compaction: its records, and the replies it kept that are
+ * logged elsewhere too (those come first: see `withoutCompactionRecords`). The log does not know
+ * who sent a message, so one a person pasted goes as well; the mailbox brings it back.
+ */
+function withoutClaudeCompactions(entries: ConversationLogEntry[]): ConversationLogEntry[] {
+  const isRecordOf = (entry: ConversationLogEntry, matches: (text: string) => boolean) =>
+    entry.provider === "claude" && entry.author === "user" && matches(entry.text);
+  const summaryTurns = new Set(
+    entries.flatMap((entry) =>
+      entry.turnId && isRecordOf(entry, isClaudeCompactionSummary) ? [entry.turnId] : [],
+    ),
+  );
+  // A reply logged live answers a message somebody sent, so it is never one the compaction kept.
+  const isKeptReply = (entry: ConversationLogEntry) =>
+    entry.provider === "claude" &&
+    entry.author === "assistant" &&
+    entry.turnId !== undefined &&
+    summaryTurns.has(entry.turnId) &&
+    entry.id !== `${entry.turnId}:assistant`;
+  // Two compactions may have kept the same reply: the first copy stays when it is the only one.
+  const remaining = entries.filter((entry) => !isKeptReply(entry));
+  const turnsWentOn = new Set<string | undefined>();
+  for (const entry of entries) {
+    if (!isKeptReply(entry)) continue;
+    if (
+      turnsWentOn.has(entry.turnId) ||
+      !isLoggedClaudeReply(remaining, entry.text, entry.turnId)
+    ) {
+      turnsWentOn.add(entry.turnId);
+      remaining.push(entry);
+    }
+  }
+  const kept = new Set(remaining);
+  return entries.filter(
+    (entry) =>
+      kept.has(entry) &&
+      !isRecordOf(entry, isClaudeCompactionSummary) &&
+      !isRecordOf(entry, isClaudeCompactionOutput),
+  );
 }
 
 function isLogEntry(value: unknown): value is ConversationLogEntry {

@@ -269,6 +269,57 @@ describe("ConversationLogStore", () => {
     ]);
   });
 
+  it("drops what Claude Code wrote at a compaction, with the replies it repeated", async () => {
+    const { root } = await store();
+    const summary =
+      "This session is being continued from a previous conversation that ran out of context. More.";
+    const output = "<local-command-stdout>Compacted </local-command-stdout>";
+    const claude = { provider: "claude" as const };
+    const reply = (id: string, turnId: string, text: string) =>
+      entry({ ...claude, id, turnId, text, author: "assistant" });
+    const entries = [
+      reply("turn-1:assistant", "turn-1", "Looking.\n\nDone."),
+      entry({ ...claude, id: "summary-1", turnId: "summary-1", text: summary }),
+      reply("repeated-part", "summary-1", "Done."),
+      reply("only-copy", "summary-1", "Said before the log"),
+      reply("piece", "summary-1", "Look"),
+      // Said after the compaction: a new reply, though an older one has the same text.
+      reply("repeated-later", "summary-1", "Done."),
+      entry({ ...claude, id: "output", turnId: "output", text: output }),
+      entry({ ...claude, id: "summary-2", turnId: "summary-2", text: summary }),
+      reply("second-copy", "summary-2", "Said before the log"),
+      reply("turn-2:assistant", "turn-2", "Done."),
+      // The person pasted a summary: the reply is a real one, said live.
+      entry({ ...claude, id: "pasted", turnId: "pasted", text: summary }),
+      reply("pasted:assistant", "pasted", "Done."),
+      entry({ ...claude, id: "quoted", text: `What is ${output}?` }),
+      entry({ ...claude, id: "usage", text: "<local-command-stdout>$0</local-command-stdout>" }),
+      entry({ id: "codex-summary", turnId: "codex", text: summary }),
+      entry({ id: "codex-reply", turnId: "codex", author: "assistant", text: "Done." }),
+      entry({ id: "codex-output", text: output }),
+    ];
+    await writeFile(
+      join(root, "conversation-log.json"),
+      JSON.stringify({ version: 1, bots: { chief: { entries } } }),
+    );
+    const log = new ConversationLogStore(root);
+    openLogs.push(log);
+    await log.initialize();
+    expect(log.entries("chief").map((item) => item.id)).toEqual([
+      "turn-1:assistant",
+      "only-copy",
+      "piece",
+      "repeated-later",
+      "turn-2:assistant",
+      "pasted:assistant",
+      "quoted",
+      "usage",
+      "codex-summary",
+      "codex-reply",
+      "codex-output",
+    ]);
+  });
+
   it("drops unreadable entries and refuses a newer version", async () => {
     const { root } = await store();
     const path = join(root, "conversation-log.json");

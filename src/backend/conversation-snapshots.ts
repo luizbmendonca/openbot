@@ -4,6 +4,8 @@ import {
   type ConversationMessage,
   type ConversationSnapshot,
 } from "../shared/ipc";
+import { isClaudeCompactionOutput, isClaudeCompactionSummary } from "./claude-session-markers";
+import { type ConversationLogEntry, isLoggedClaudeReply } from "./conversation-log-store";
 import type { DeliveryContext } from "./mailbox-store";
 import { stripTurnHead } from "./memory/turn-head";
 import type { ThreadItem, ThreadResponse } from "./protocol";
@@ -32,7 +34,7 @@ export function snapshotFromThread(
     const turnStartedAt = Number.isFinite(recordedStart)
       ? recordedStart
       : turn.startedAt
-        ? turn.startedAt * 1_000
+        ? Math.round(turn.startedAt * 1_000)
         : Number.NaN;
     const waitedThroughChange = agentChangeTimes.some((at) => {
       const time = Date.parse(at);
@@ -51,12 +53,7 @@ export function snapshotFromThread(
         // The provider holds the text as Bastion sent it, headed by the clock line and the blocks
         // that only the agent reads. A message shown from that copy, for want of its delivery,
         // loses them: the person never wrote them. An item that is nothing else is not shown.
-        const text = stripTurnHead(
-          (item.content ?? [])
-            .filter((part) => part.type === "text" && typeof part.text === "string")
-            .map((part) => part.text)
-            .join("\n"),
-        );
+        const text = stripTurnHead(userItemText(item));
         if (text) {
           messages.push({
             id: delivery?.delivery.id ?? item.id,
@@ -95,6 +92,48 @@ export function snapshotFromThread(
   }
   sortConversationMessages(messages);
   return { botId, threadId: thread.id, activeTurnId: null, revision: 0, messages };
+}
+
+/**
+ * A Claude session without what Claude Code wrote in it at a compaction. After the summary it also
+ * keeps the latest replies, without the messages they answer, and then goes on with the turn that was
+ * running. The log shows the kept ones in their own turn, so they go up to the first it does not
+ * hold: a later one is new, even when it repeats an old text.
+ */
+export function withoutCompactionRecords(
+  thread: ThreadResponse["thread"],
+  findDelivery: (deliveryId: string) => DeliveryContext | null,
+  logged: readonly ConversationLogEntry[],
+): ThreadResponse["thread"] {
+  const turns = thread.turns?.map((turn) => {
+    const [first, ...rest] = turn.items ?? [];
+    if (first?.type !== "userMessage" || (first.clientId && findDelivery(first.clientId))) {
+      return turn;
+    }
+    const text = userItemText(first);
+    if (isClaudeCompactionOutput(text)) return { ...turn, items: rest };
+    if (!isClaudeCompactionSummary(text)) return turn;
+    const firstNew = rest.findIndex(
+      (item) => !item.text || !isLoggedClaudeReply(logged, item.text, turn.id),
+    );
+    const items = firstNew < 0 ? [] : rest.slice(firstNew);
+    // Nothing tells when these were said: the time of the first read stays, or they would move to
+    // the end of the conversation at every read.
+    const loggedItem = logged.find((entry) => entry.id === items[0]?.id);
+    return {
+      ...turn,
+      items,
+      ...(loggedItem ? { startedAt: Date.parse(loggedItem.createdAt) / 1_000 } : {}),
+    };
+  });
+  return { ...thread, turns };
+}
+
+function userItemText(item: ThreadItem): string {
+  return (item.content ?? [])
+    .filter((part) => part.type === "text" && typeof part.text === "string")
+    .map((part) => part.text)
+    .join("\n");
 }
 
 export function mergeConversationSnapshots(

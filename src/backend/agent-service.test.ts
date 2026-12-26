@@ -6354,7 +6354,7 @@ describe.sequential("AgentService history across providers", () => {
       params: {
         threadId: claude.threadId,
         turnId,
-        item: { id: `${turnId}-reply`, type: "agentMessage", text: reply },
+        item: { id: `${turnId}:assistant`, type: "agentMessage", text: reply },
       },
     });
     claude.client?.emit("notification", {
@@ -6603,6 +6603,158 @@ describe.sequential("AgentService history across providers", () => {
     const sent = claudeTurnTexts(claude)[0] ?? "";
     expect(sent).toContain("Person: The purchase ceiling is R$ 35 thousand");
     expect(sent).toContain("Chief (Codex): Codex answer");
+  });
+
+  /** What Claude Code writes in its session at a compaction, as a read returns it. */
+  const COMPACT_SUMMARY =
+    "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nThey counted.";
+  const COMPACT_OUTPUT = "<local-command-stdout>Compacted </local-command-stdout>";
+  const sessionTurn = (id: string, text: string, ...replies: string[]) => ({
+    id,
+    status: "completed",
+    items: [
+      { id, type: "userMessage", clientId: id, content: [{ type: "text", text }] },
+      ...replies.map((reply, index) => ({
+        id: `${id}-${index}`,
+        type: "agentMessage",
+        text: reply,
+      })),
+    ],
+  });
+
+  /** "chief" on Claude, with "One", "Two" and "/compact" sent and the first two answered. */
+  async function compactedOnClaude() {
+    const { agents, claude } = await codexAndClaude();
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const ids: string[] = [];
+    for (const [text, reply] of [
+      ["One", "First answer"],
+      ["Two", "Let me look.\n\nSecond answer"],
+      ["/compact", ""],
+    ] as const) {
+      const sent = await agents.sendMessage({ botId: "chief", text });
+      ids.push(sent.deliveries[0]?.id as string);
+      await waitFor(() => claude.turns.length === ids.length);
+      await answerOnClaude(agents, claude, ids.at(-1), reply);
+    }
+    return { agents, claude, compactId: ids[2] as string };
+  }
+
+  it("shows nothing Claude Code writes at a compaction, and the kept reply once in its place", async () => {
+    const { agents, claude, compactId } = await compactedOnClaude();
+    const conversation = [
+      "One",
+      "First answer",
+      "Two",
+      "Let me look.\n\nSecond answer",
+      "/compact",
+    ];
+    claude.readTurns = [
+      sessionTurn("summary", COMPACT_SUMMARY, "Let me look.", "Second answer"),
+      sessionTurn(compactId, "<command-name>/compact</command-name>"),
+      sessionTurn("output", COMPACT_OUTPUT),
+    ];
+    expect(texts(await agents.readConversation("chief"))).toEqual(conversation);
+    // Nor does it reach the log, which would bring it back on any provider.
+    await agents.updateBot({ botId: "chief", model: "gpt-5.6-luna" });
+    expect(texts(await agents.readConversation("chief")).slice(0, -1)).toEqual(conversation);
+  });
+
+  it("keeps a reply after the summary that the log does not hold whole", async () => {
+    const { agents, claude } = await compactedOnClaude();
+    // "Second" is only a piece of a logged reply, not one of its parts.
+    claude.readTurns = [sessionTurn("summary", COMPACT_SUMMARY, "Not logged", "Second")];
+    for (let read = 0; read < 2; read += 1) {
+      const shown = texts(await agents.readConversation("chief"));
+      expect(shown).toEqual(expect.arrayContaining(["Not logged", "Second"]));
+      expect(shown).not.toContain(COMPACT_SUMMARY);
+    }
+  });
+
+  it("keeps what a turn said after a compaction in its middle, once and in its place", async () => {
+    const { agents, claude } = await codexAndClaude();
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const answer = async (text: string, reply: string) => {
+      const { deliveries } = await agents.sendMessage({ botId: "chief", text });
+      await waitFor(() => claude.turns.length === (text === "One" ? 1 : 2));
+      await answerOnClaude(agents, claude, deliveries[0]?.id, reply);
+    };
+    await answer("One", "Done.");
+    // The turn that was running is not in the log, as when Bastion died during it.
+    claude.readTurns = [sessionTurn("summary", COMPACT_SUMMARY, "Step B.", "Step C.", "Done.")];
+    const conversation = ["One", "Done.", "Step B.", "Step C.", "Done."];
+    const first = await agents.readConversation("chief");
+    expect(texts(first)).toEqual(conversation);
+
+    // Read again later, the replies keep their time, so what is said next stays after them.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await answer("Two", "Next answer");
+    const second = await agents.readConversation("chief");
+    expect(texts(second)).toEqual([...conversation, "Two", "Next answer"]);
+    expect(second.messages.slice(0, 5).map((message) => message.createdAt)).toEqual(
+      first.messages.map((message) => message.createdAt),
+    );
+  });
+
+  it("does not repeat a logged turn that a compaction cut in its middle", async () => {
+    const { agents, claude } = await codexAndClaude();
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const { deliveries } = await agents.sendMessage({ botId: "chief", text: "Go" });
+    await waitFor(() => claude.turns.length === 1);
+    const reply = "Step A.\n\nStep B.\n\nStep C.\n\nDone.";
+    await answerOnClaude(agents, claude, deliveries[0]?.id, reply);
+    claude.readTurns = [sessionTurn("summary", COMPACT_SUMMARY, "Step B.", "Step C.", "Done.")];
+    expect(texts(await agents.readConversation("chief"))).toEqual(["Go", reply]);
+  });
+
+  it("keeps the same texts when the person sent them, also after a restart", async () => {
+    const claude = fakeClaudeRuntime();
+    const { agents } = await codexAndClaude(claude);
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const pasted = [COMPACT_SUMMARY, COMPACT_OUTPUT];
+    for (const [index, text] of pasted.entries()) {
+      const id = (await agents.sendMessage({ botId: "chief", text })).deliveries[0]?.id as string;
+      await waitFor(() => claude.turns.length === index + 1);
+      await answerOnClaude(agents, claude, id, "Same answer");
+      claude.readTurns.push({
+        ...sessionTurn(id, text, "Same answer"),
+        id: `claude-turn-${index + 1}`,
+      });
+    }
+    const conversation = pasted.flatMap((text) => [text, "Same answer"]);
+    expect(texts(await agents.readConversation("chief"))).toEqual(conversation);
+    await agents.stop();
+
+    // The log drops them when it loads; the mailbox, which knows who sent them, brings them back.
+    claude.readTurns = [];
+    const reopened = await codexAndClaude(claude, stores());
+    expect(texts(await reopened.agents.readConversation("chief"))).toEqual(conversation);
+  });
+
+  it("leaves the same texts of another provider's session alone", async () => {
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    const agents = memoryOffService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "copilot",
+      copilot.options,
+    );
+    service = agents;
+    await agents.initialize();
+    await store.getOrCreate("chief");
+    await agents.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    await store.setThreadId("chief", "copilot-session-1");
+    (copilot.sdks[0] as FakeCopilotSdk).history = [
+      copilotEvent("user.message", { content: COMPACT_SUMMARY }),
+      copilotEvent("user.message", { content: COMPACT_OUTPUT }),
+    ];
+    expect(texts(await agents.readConversation("chief"))).toEqual(
+      expect.arrayContaining([COMPACT_SUMMARY, COMPACT_OUTPUT]),
+    );
   });
 
   it("starts a new session with the whole transcript when a restored one cannot resume", async () => {

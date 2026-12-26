@@ -29,7 +29,7 @@ import {
   reportOneShotUsage,
   tokenCount,
 } from "./agent-setup-drafter";
-import { isClaudeSessionMarker } from "./claude-session-markers";
+import { isClaudeSessionMarker, TEXT_SEPARATOR } from "./claude-session-markers";
 import type { ClaudeCliInfo } from "./cli";
 import { BASTION_MEMORY_NAMESPACE } from "./memory/memory-tools";
 import {
@@ -233,9 +233,6 @@ const HOOK_TEXT_PARTS = 2;
 const COMPACTION_LOST_MS = 30 * 60_000;
 /** Claude Code's background tasks in which no context is compacted on this computer. */
 const TASKS_WITHOUT_CONTEXT = new Set(["local_bash", "monitor_mcp", "monitor_ws", "remote_agent"]);
-
-/** Between text blocks and assistant messages of one turn, so they never run together. */
-const TEXT_SEPARATOR = "\n\n";
 
 interface ThreadRuntime {
   id: string;
