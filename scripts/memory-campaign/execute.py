@@ -9,7 +9,7 @@ import json
 
 from live import changes
 from port import run, short, inspect_short, settings, HAIKU, LUNA
-from pressure import config, pressure
+from pressure import adjusted_config, recalibrated
 from public import FORMAT, verified_script
 from rehearsal import jobs_for
 
@@ -19,7 +19,7 @@ RESERVE_SHA = "35f9fe701c0f64ab9851547a66a05e1f4392f1acfacacb4eff788291e5a30eec"
 def input_for(slug, arm, model, public_dir=None, private_script=None):
     cfg = settings()
     if slug in ("quadros-a", "quadros-b"):
-        return pressure(slug[-1], arm), config(arm)
+        return recalibrated(slug[-1], arm), adjusted_config(arm)
     if slug.startswith(("perda-", "troca-")) and slug[-1] in "ab":
         if model == HAIKU and slug.startswith("troca-"):
             raise ValueError("Troca começa no Codex")

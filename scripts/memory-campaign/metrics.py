@@ -294,6 +294,16 @@ def summarize(rows, score=None):
     ]
     notes, labels = work(upkeep, "notes"), work(upkeep, "labels")
     problems = check_totals(end, conversation, probes, notes, labels)
+    if "callsNotCompleted" in end and end["callsNotCompleted"] != sum(
+        c["status"] != "completed" for c in calls
+    ):
+        problems.append("callsNotCompleted")
+    if (
+        "callsWithoutUsage" in end
+        and end["callsWithoutUsage"]
+        != conversation["callsWithoutUsage"] + probes["callsWithoutUsage"]
+    ):
+        problems.append("callsWithoutUsage")
     changes, calibration = context_metrics(calls, end)
     memory = end.get("tokens", {}).get("memory", {})
     # Os blocos expostos e as leituras já contam na conversa. Só o trabalho

@@ -163,6 +163,14 @@ def run(code, root, name, events, arm, model, config, *, fake=True):
     ]
     start = time.time_ns() // 1000000
     rows, pos, interrupted = [], 0, False
+    # Interromper só a rodada com volume insuficiente, sem ocultar uma
+    # parada global por ferramenta alheia. O log e o rastro ficam preservados.
+    invalid_pressure = False
+    long_history = (
+        not fake
+        and sum(e.get("event") == "turn" and str(e.get("id", "")).startswith("q") for e in events)
+        >= 19
+    )
     with (work / "port.log").open("x") as log:
         proc = subprocess.Popen(
             command,
@@ -185,11 +193,30 @@ def run(code, root, name, events, arm, model, config, *, fake=True):
                             pos += len(line)
                             rows.append(row)
                             issue = check(row, allowed, fake, uses_claude)
+                            if long_history and row["kind"] in (
+                                "turn",
+                                "action",
+                                "compact-request",
+                            ):
+                                from pressure import additions
+
+                                if (
+                                    row.get("id") in ("q03", "q04")
+                                    and (additions(row) or 0) < 24000
+                                ):
+                                    invalid_pressure = True
+                                for mark in row.get("compactions", []):
+                                    if (
+                                        mark.get("before")
+                                        and mark.get("after") is not None
+                                        and mark["after"] * 2 > mark["before"]
+                                    ):
+                                        invalid_pressure = True
                             if issue:
                                 stop.write_text(f"{name} {row['n']} {issue}\n")
                 if exited:
                     break
-                if stop.exists() and not interrupted:
+                if (stop.exists() or invalid_pressure) and not interrupted:
                     proc.terminate()
                     interrupted = True
                 time.sleep(0.1)
@@ -205,6 +232,7 @@ def run(code, root, name, events, arm, model, config, *, fake=True):
                 exit=proc.returncode,
                 fake=fake,
                 sha256=digest,
+                invalidPressure=invalid_pressure,
             )
             (work / "run.json").write_text(json.dumps(meta))
     if (

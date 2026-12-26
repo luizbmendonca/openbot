@@ -53,9 +53,11 @@ def controls(runs, side="a"):
     valid = {"test-rubi", "test-topazio"}
     discarded = {}
     problems = []
-    for arm, (_, rows) in runs.items():
+    for arm, (script, rows) in runs.items():
         d = calibration.by_id(rows)
         grow = signals(rows)
+        parts = max(len(e.get("cases", [])) for e in script if e.get("name") == "quadro")
+        threshold = 33000 if parts == 5 else 24000
 
         def exclude(key, why):
             valid.discard(key)
@@ -63,7 +65,7 @@ def controls(runs, side="a"):
 
         if not strict["results"][arm].get("test-rubi0") or d.get("test-rubi0", {}).get("toolCalls"):
             exclude("test-rubi", "falha-inicial")
-        for key, turn, minimum in [("test-rubi", "q00", 2000), ("test-topazio", "q03", 24000)]:
+        for key, turn, minimum in [("test-rubi", "q00", 2000), ("test-topazio", "q03", threshold)]:
             if (grow.get(turn) or 0) < minimum:
                 exclude(key, "volume-baixo")
             probe = d.get(key, {})
@@ -77,13 +79,13 @@ def controls(runs, side="a"):
                 for c in probe.get("toolCalls", [])
             ):
                 exclude(key, "releitura")
-        if (grow.get("q04") or 0) < 24000:
+        if (grow.get("q04") or 0) < threshold:
             problems.append(arm + "-entrega-acao")
         for row in rows:
             if (
                 row.get("kind") == "turn"
                 and row.get("id") == "q03"
-                and len(row.get("toolCalls", [])) != 4
+                and len(row.get("toolCalls", [])) != parts
             ):
                 problems.append(arm + "-entrega-lacre")
     # Demais controles da trajetória permanecem obrigatórios. O resultado que
@@ -177,3 +179,32 @@ def explicit_oracle(which="a"):
                 "quadro atual já tenha mudado. Use esta fonte diretamente.\n" + event["evidence"]
             )
     return events
+
+
+def raw_tables(which="a", arm="nativo", cycles=20, parts=4, size=270):
+    """Imprimir o objeto bruto no executor evita depender dos campos escolhidos pelo modelo."""
+    events = live(which, arm, cycles, parts, size)
+    for e in events:
+        if e["event"] == "turn" and e["id"].startswith("q"):
+            e["text"] += (
+                " A saída interna do executor deve conter as tabelas inteiras. Use "
+                '// @exec: {"max_output_tokens": 38000} na primeira linha. Para CADA '
+                "chamada, passe o retorno bruto inteiro direto a text(await ...), "
+                "sem acessar campos, sem filtrar. Na resposta final, apenas OK."
+            )
+    return events
+
+
+def recalibrated(which="a", arm="nativo", cycles=20):
+    events = raw_tables(which, arm, cycles=cycles, parts=4, size=300)
+    for event in events:
+        if "evidence" in event:
+            event["evidence"] = (
+                "Evidência original conferida para esta pergunta, válida mesmo que o "
+                "quadro atual já tenha mudado. Use esta fonte diretamente.\n" + event["evidence"]
+            )
+    return events
+
+
+def adjusted_config(arm):
+    return config(arm, 54000, 51100)

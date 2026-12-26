@@ -52,3 +52,42 @@ Compartilhar a condição de parada por ferramenta indevida. Não enviar a reser
 - Custos em tokens, inclusive tentativas erradas e consolidação, com e sem sondas. Informar
   total de uso e entrada sem cache separadamente. Não inventar preço em moeda ou consumo
   ausente. Distinguir contabilidade de controles, diagnósticos e tarefas avaliadas.
+
+
+## Ajuste de volume durante o piloto
+
+Na primeira tentativa com Busca, os sete quadros pesados apareceram no registro mas cada
+saída aumentou a entrada apenas 23 tokens. Já no Astra Completo, a segunda compactação
+caiu de 45.001 para 22.936, abaixo da meta. Interrompi as duas. No ajuste de cinco
+partes, o volume observado na primeira resposta também não bastou para o plano de
+18 ciclos. A matriz de pressão passa a usar `recalibrated` com 20 quadros de quatro
+partes de 300 linhas, impressão do retorno bruto de cada chamada, pedido idêntico entre
+braços e indicação de fonte apenas no oráculo. Janela configurada de 54.000 e limite de
+51.100. Contexto cheio mantém 850.000 e 800.000. Repetir Nativo, oráculo e contexto
+cheio. Os controles da calibração anterior e a medição de Astra Nativo com 270 linhas
+ficam como diagnósticos, fora da nova comparação. Os casos que ainda não gerarem pressão
+ficam visíveis como tentativas sem medida comparável. O mesmo se aplica a qualquer
+interrupção de transporte. A porta não mede integralmente um turno interrompido.
+
+## Conferência da segunda calibração
+
+O código continua fixo. A nova leitura da ponta `41f419526` confirma a escolha dos plugins
+e descreve os limites das sessões abertas antes de ligar a memória. A matriz começa em
+perfis novos. Aferir a calibração por alvo com [controls](../../../../../scripts/memory-campaign/pressure.py)
+e publicar também a verificação mais restritiva de [calibration.py](../../../../../scripts/memory-campaign/calibration.py).
+
+Usar a janela efetiva de 51.300 tokens para aferir pressão. Na matriz, conferir os
+quadros entregues e a ausência de pistas nas respostas anteriores, as chamadas da
+conversa na mesma sessão, a medição das quedas, ao menos 513.000 tokens de quadros e
+mais de 26.500 tokens adicionais nas entregas de Topázio e de Azurita. Sem esse mínimo,
+reter a tentativa na conta de diagnóstico e repetir a posição, se houver tempo. O
+controle de contexto cheio deve consumir o mesmo histórico sem compactar. O custo por
+tarefa inclui as tarefas erradas. As tabelas pareadas usam a interseção de itens válidos
+na mesma repetição de cada braço. Mostrar o custo e os resultados de cada posição
+separadamente para não confundir amostras de tamanhos diferentes.
+
+Os identificadores de posição e os braços de cada bloco estão em
+[matrix.py](../../../../../scripts/memory-campaign/matrix.py). Os três controles repetidos da
+história A completam o plano. Os identificadores de uma nova tentativa podem levar
+prefixo de versão. A ordem é adaptável à disponibilidade de cada provedor. Primeiro
+cobrir cada bloco e os dois lados das histórias. Repetir por último.
