@@ -424,7 +424,10 @@ def by_block(runs):
 def by_arm(runs):
     groups = defaultdict(list)
     for run in runs.values():
-        groups[tuple(run[k] for k in ("fake", "block", "model", "arm"))].append(run)
+        block = run["block"]
+        if block == "vivo" and run["score"].get("referenceWindow"):
+            block += f" · {run['score']['referenceWindow']}"
+        groups[run["fake"], block, run["model"], run["arm"]].append(run)
     arms = []
     for (fake, block, model, arm), group in sorted(groups.items()):
         main = [c for r in group for c in r["routes"] if c["kind"] in ("turn", "action")]

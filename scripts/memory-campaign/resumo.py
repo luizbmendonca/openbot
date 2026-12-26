@@ -48,6 +48,8 @@ def cost(group):
                 sum(r["calibration"]["compactions"] for r in g),
                 sum(r["sessionsChanged"] for r in g),
                 sum(r["threadsLeft"] or 0 for r in g),
+                sum(r[k]["callsWithoutUsage"] for r in g for k in ("conversation", "probes")),
+                sum(w["estimatedRuns"] for w in work),
             ]
         )
     return data
@@ -74,7 +76,9 @@ def summary(runs, scores):
         "Os grupos se sobrepõem. Entrada, cache e saída incluem sondas. "
         "O trabalho em segundo plano (fundo) soma notas e rótulos. Seu cache não é discriminado. "
         "As rodadas interrompidas só têm os consumos observados. Sessões são mudanças entre "
-        "chamadas da conversa. Pendentes são threads não removidas segundo a porta."
+        "chamadas da conversa. Pendentes são threads não removidas segundo a porta. "
+        "Quando há chamadas sem medição, os totais são parciais. A última coluna indica "
+        "quantos pedidos de fundo entraram pelo valor estimado."
     )
     table(
         "Uso observado",
@@ -89,13 +93,65 @@ def summary(runs, scores):
             "Saída",
             "Entrada fundo",
             "Saída fundo",
-            "Total",
+            "Total registrado",
             "Compact.",
             "Sessões",
             "Pendentes",
+            "Chamadas sem medição",
+            "Estimativas de fundo",
         ],
         cost(groups),
     )
+    neutral = defaultdict(list)
+    for name, score in scores.items():
+        if "neutralOK" in score:
+            neutral[runs[name]["arm"]].append((runs[name], score))
+    if neutral:
+        print(
+            "\nDuas passagens em sentidos opostos. Cada perfil novo recebeu somente uma soma. "
+            "As entradas e saídas são medianas dos turnos. O cache pode atravessar perfis."
+        )
+        rows = []
+        for arm, samples in neutral.items():
+            rs, ns = zip(*samples)
+            rows.append(
+                [
+                    arm,
+                    len(ns),
+                    sum(n["neutralOK"] for n in ns),
+                    median(n["firstInput"] for n in ns),
+                    *(
+                        median(r["conversation"][k] for r in rs)
+                        for k in (
+                            "inputTokens",
+                            "cachedInputTokens",
+                            "uncachedInputTokens",
+                            "outputTokens",
+                        )
+                    ),
+                    sum(
+                        len(c[k])
+                        for r in rs
+                        for c in r["routes"]
+                        for k in ("toolCalls", "notebookToolCalls", "memoryToolCalls")
+                    ),
+                ]
+            )
+        table(
+            "Custo inicial no Astra",
+            [
+                "Braço",
+                "N",
+                "Certas",
+                "1ª entrada",
+                "Entrada",
+                "Cache",
+                "Sem cache",
+                "Saída",
+                "Ferramentas",
+            ],
+            rows,
+        )
     cells = select(runs, scores)
     compact, groups, quality = [], defaultdict(list), []
     by_pos = {s["posicao"]: s for s in scores.values() if s.get("posicao")}
@@ -223,6 +279,45 @@ def summary(runs, scores):
         "com esse código, incluindo sondas. Aviso inclui reconexões e outros diagnósticos."
     )
     table("Espera", ["Grupo", "429", "Sem aviso", "p50", "p95", "Com aviso", "p50", "p95"], timing)
+    evaluated = [
+        t for s in scores.values() if s.get("posicao") for t in s["items"] if t["ok"] is not None
+    ]
+    before = min(s["startedMs"] for s in scores.values())
+    after = max(s["endedMs"] for s in scores.values())
+    errors = [t for t in evaluated if not t["ok"]]
+    missing = sum(
+        r[k]["callsWithoutUsage"] for r in runs.values() for k in ("conversation", "probes")
+    )
+    print(
+        f"\nDo início da primeira curta até o encerramento final transcorreram {(after - before) / 60000:.2f} minutos. "
+        f"A porta não informou consumo em {missing} chamadas. "
+        f"Houve {sum(s['alerts429'] for s in scores.values())} registros com 429."
+    )
+    print(
+        f"\nA matriz soma {sum(not t['probe'] for t in evaluated)} tarefas e {sum(t['probe'] for t in evaluated)} sondas "
+        f"avaliáveis. São {len(errors)} erros. A localização da primeira falha é uma hipótese quando "
+        "o resumo, o aviso ou a transcrição não estão inteiros no rastro. R, E, U e X correspondem a "
+        "recuperação, exposição, uso e execução."
+    )
+    table(
+        "Primeira falha",
+        ["Etapa", "Com evidência direta", "Inferida", "Total"],
+        [
+            [
+                k,
+                sum(t["stage"] == k and not t.get("inferred") for t in errors),
+                sum(t["stage"] == k and bool(t.get("inferred")) for t in errors),
+                sum(t["stage"] == k for t in errors),
+            ]
+            for k in "REUX"
+        ],
+    )
+    live = [r for r in runs.values() if r["block"] == "vivo"]
+    print(
+        f"\n{sum(r['calibration']['compactions'] for r in live)} compactações nas conversas válidas de pressão. "
+        f"Outras {sum(r['calibration']['compactions'] for r in runs.values() if r['block'] != 'vivo')} "
+        "durante a preparação, tentativas interrompidas ou outros blocos."
+    )
     print(
         "\nClassificação por item nos dados de correção. O prefixo da posição identifica modelo, braço e repetição. "
         "A diferença para o plano inclui tentativas inelegíveis, se houver."

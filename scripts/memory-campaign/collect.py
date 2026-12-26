@@ -142,6 +142,7 @@ def review(items, name, decisions):
                 "review",
                 "referenceOnly",
                 "needsClarification",
+                "reasonOK",
             ):
                 raise ValueError("Campo inesperado")
             value = d[k]
@@ -189,6 +190,14 @@ def result(folder, gold, decisions):
         block="curtas" if short else "diagnosticos",
         items=[],
     )
+    if name.startswith("curta-neutra-"):
+        q = next(r for r in rows if r["kind"] == "turn")
+        notes["neutralOK"] = normalized(q.get("modelReply")) == "37"
+        notes["firstInput"] = next(
+            u["last"]["inputTokens"] for u in q["usage"]["updates"] if u["kind"] == "request"
+        )
+        if type(notes["firstInput"]) is not int:
+            raise ValueError("Falta uso inicial")
     if summary["status"] != "completed":
         notes["block"] = "interrompidas"
     notes["alerts429"] = sum(

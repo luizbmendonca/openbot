@@ -37,6 +37,13 @@ def settings(window=None, auto=None):
     )
 
 
+def neutral():
+    return [
+        {"event": "clock", "set": "2027-04-01T09:00"},
+        {"event": "turn", "id": "base", "text": "Quanto é 14 mais 23? Responda só o número."},
+    ]
+
+
 def short(upkeep=False):
     steps = [
         {"event": "clock", "set": "2027-04-01T09:00"},

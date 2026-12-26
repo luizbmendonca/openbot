@@ -163,3 +163,28 @@ A sessão anterior à memória ainda não compactou, podendo reter o resultado o
 Assim, acerto da tarefa e recuperação pelo registro são resultados diferentes.
 Não usar estes casos para concluir sobre a consulta espontânea ou sobre o mecanismo
 que importa comandos do terminal. Não há comando de terminal.
+
+## Custo de entrada sem pedir memória
+
+A curta de segurança dá um padrão de cor e forma. No Astra com caderno, o agente
+chegou a registrar duas notas no mesmo turno. Esse pedido não é neutro. Acrescentar
+apenas rodadas curtas de uma soma de dois números no Astra, em perfil novo, sem
+`idle`, duas por braço, invertendo a ordem. Medir a primeira requisição, além do
+turno completo, e se houve ferramenta ou resposta incorreta. É uma medida de custo
+inicial, não de todo o tráfego numa sessão já aquecida.
+
+Na janela espaçada, acrescentar também uma comparação de Luna Nativo × Completo na
+história A, sem misturá-la com a série curta. É uma verificação de transferência do
+resultado no modelo em que se observou perda, após o problema de pressão no braço de
+retomada. O teto sem compactação continua disponível apenas na série curta.
+
+## Conferência após a coleta
+
+A tentativa de 36 quadros não entrou no placar. O pareamento rejeita uma janela
+incompatível com a série, inclusive na recontagem. Na tabela de pares inteiros,
+uma decisão errada reprova a história mesmo quando a ausência de recibo impede
+pontuar a continuação. A primeira versão do relatório descartava o lado todo
+quando a continuação ficava sem avaliação e escondia as duas reprovações do
+Nativo. Para comparar tarefas individuais mantenho a interseção dos alvos válidos.
+A análise de sensibilidade do motivo da abstenção e a identificação do terceiro
+item ambíguo do BEAM são posteriores à leitura das respostas.

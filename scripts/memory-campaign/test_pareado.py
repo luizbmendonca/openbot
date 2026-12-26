@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from matrix import ARMS, MODELS
-from pareado import PLAN, histories, main, matched, select
+from pareado import PLAN, common, histories, main, matched, select
 
 
 def task(name, ok, probe=False):
@@ -37,6 +37,8 @@ def cell(pos, items, tokens=100, latency=300, cache=20):
         ),
     )
     score = dict(posicao=pos, block=PLAN[pos], items=items)
+    if score["block"] == "vivo":
+        score["referenceWindow"] = 133000 if slug.startswith("espacado-") else 51300
     return run, score
 
 
@@ -82,6 +84,20 @@ class Paired(unittest.TestCase):
         self.assertEqual((pair["ms"], pair["tokens"]), (600, 10))
         self.assertEqual((pair["cached"], pair["uncached"]), (-8, 8))
 
+    def test_common_scenarios_exclude_extra_jobs_and_later_repetitions(self):
+        ok = [task("test-familia", True)]
+        observations = [
+            cell(f"l-{arm}-1-job-{kind}-{side}", ok, tokens)
+            for arm, tokens in zip("bcj", [100, 120, 150])
+            for kind in ("ficha", "mosaico")
+            for side in "ab"
+        ]
+        self.assertEqual(list(common(select(*data(*observations[:-1])))), [])
+        observations.extend([cell("l-c-1-job-ditado", ok), cell("l-j-2-job-ficha-a", ok)])
+        rows = list(common(select(*data(*observations))))
+        self.assertEqual([r[2] for r in rows], ["4/4"] * 3)
+        self.assertEqual([r[-1] for r in rows], [None, "+80", "+120"])
+
     def test_cost_includes_incorrect_attempts_and_keeps_no_denominator_absent(self):
         bad, good = [task("q", False)], [task("q", True)]
         cells = select(
@@ -124,6 +140,21 @@ class Paired(unittest.TestCase):
         self.assertIsNone(result["allReps"])
         self.assertFalse(read(pairs + [cell("l-c-2-job-ficha-b", bad)])["allReps"])
         self.assertTrue(read(pairs + [cell("l-c-2-job-ficha-b", good)])["allReps"])
+
+    def test_no_receipt_keeps_failure_on_the_decision_and_excludes_continuation(self):
+        side_a = [task("action", False), task("continue", None)]
+        side_b = [task("action", True), task("continue", True)]
+        cells = select(*data(cell("l-n-1-quadros-a", side_a), cell("l-n-1-quadros-b", side_b)))
+        row = history(cells, "Quadros", "l", "n")
+        self.assertEqual((row["complete"], row["both"], row["firstN"], row["first"]), (1, 0, 1, 0))
+        cells["l-n-1-quadros-a"][1][False, "action"] = True
+        self.assertEqual(history(cells, "Quadros", "l", "n")["complete"], 0)
+
+    def test_reject_mixing_pressure_windows(self):
+        run, score = cell("a-c-1-quadros-a", [task("x", True)])
+        score["referenceWindow"] = 95000
+        with self.assertRaises(ValueError):
+            select(*data((run, score)))
 
     def test_single_planned_side_and_auxiliary_probes(self):
         good = [task("x", True), task("top", None, True)]

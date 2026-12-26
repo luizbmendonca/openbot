@@ -18,6 +18,7 @@ PLAN.update({f"l-{arm}-1-quadros-a": "vivo" for arm in "nof"})
 PLAN.update({f"a-{a}-1-espacado-{side}": "vivo" for a in "nbrcjo" for side in "ab"})
 PLAN.update({f"a-{a}-1-revisao-{side}": "retomada" for a in "rc" for side in "ab"})
 PLAN.update({f"a-{a}-1-importacao-{side}": "importacao" for a in "bc" for side in "ab"})
+PLAN.update({f"l-{a}-1-espacado-a": "vivo" for a in "nc"})
 MODEL = {"l": "Luna", "a": "Astra", "h": "Haiku"}
 EDGES = {
     "importacao": ("bc",),
@@ -87,6 +88,10 @@ def select(runs, scores):
             or run["model"] != chain
         ):
             raise ValueError("Posição incompatível com bloco, braço ou modelo")
+        if block == "vivo":
+            expected = 133000 if slug.startswith("espacado-") else 51300
+            if score.get("referenceWindow") != expected:
+                raise ValueError("Janela incompatível com a série de pressão")
         items = {}
         for task in score["items"]:
             key = (task["probe"], task["id"])
@@ -173,8 +178,18 @@ def matched(cells):
     return results
 
 
+def side_result(side, keys):
+    # Se a primeira ação falhou, a falta do recibo invalida a continuação,
+    # mas já sabemos que o lado não cumpriu todas as tarefas.
+    if any(side.get(k) is False for k in keys):
+        return False
+    if not keys or any(side.get(k) is None for k in keys):
+        return None
+    return True
+
+
 def histories(cells):
-    """Cada par exige as duas histórias com os mesmos itens, todos válidos."""
+    """Aprovar exige todos os itens. Um erro observado basta para reprovar."""
     result = []
     for family, (a, b) in STORIES.items():
         groups = defaultdict(set)
@@ -191,12 +206,7 @@ def histories(cells):
                 x, y = [cells[pos][1] if pos in cells else {} for pos in positions]
                 for probe, target in ((False, scores), (True, forks)):
                     keys = [k for k in x.keys() | y.keys() if k[0] == probe]
-                    pair = tuple(
-                        all(side[k] for k in keys)
-                        if keys and all(side.get(k) is not None for k in keys)
-                        else None
-                        for side in (x, y)
-                    )
+                    pair = tuple(side_result(side, keys) for side in (x, y))
                     target.append(pair)
             complete = sum(None not in pair for pair in scores)
             both = scores.count((True, True))
@@ -232,6 +242,48 @@ def score_pair(hits, count):
 
 def price(n):
     return f"{n:.1f}" if n is not None else "—"
+
+
+def common(cells):
+    """Primeira passagem inteira, para isolar o mesmo denominador entre três ou mais braços."""
+    for group, arms, slugs in (
+        ("Quadros", "nbfo", ["quadros-a", "quadros-b"]),
+        (
+            "Processos",
+            "bcj",
+            [f"job-{kind}-{side}" for kind in ("ficha", "mosaico") for side in "ab"],
+        ),
+    ):
+        if not all(f"l-{a}-1-{slug}" in cells for a in arms for slug in slugs):
+            continue
+        previous = None
+        for arm in arms:
+            runs, items = zip(*(cells[f"l-{arm}-1-{slug}"] for slug in slugs))
+            first = "test-az" if group == "Quadros" else "test-familia"
+            hits = [
+                v for row in items for (probe, _), v in row.items() if not probe and v is not None
+            ]
+            starts = [row.get((False, first)) for row in items]
+            probes = [
+                v for row in items for (probe, _), v in row.items() if probe and v is not None
+            ]
+            cost = total(r["totalTokens"] for r in runs)
+            if None in starts:
+                continue
+            yield [
+                group,
+                arm.upper(),
+                f"{sum(starts)}/{len(starts)}",
+                f"{sum(hits)}/{len(hits)}",
+                f"{sum(probes)}/{len(probes)}" if probes else None,
+                total(r["conversation"]["uncachedInputTokens"] for r in runs),
+                cost,
+                ratio(cost, sum(hits)),
+                signed(cost - previous)
+                if group == "Processos" and None not in (cost, previous)
+                else None,
+            ]
+            previous = cost
 
 
 def report(runs, scores):
@@ -284,6 +336,29 @@ def report(runs, scores):
         "principais comparáveis. O asterisco marca estimativa do consolidador. O traço indica dado ausente "
         "ou denominador zero. A troca começa no Luna e termina no Haiku."
     )
+    comparison = list(common(cells))
+    if comparison:
+        table(
+            "Primeira repetição do Luna nos mesmos roteiros",
+            [
+                "Grupo",
+                "Braço",
+                "Primeiro pedido",
+                "Todas as tarefas válidas",
+                "Sondas",
+                "Entrada sem cache",
+                "Tokens",
+                "Por acerto",
+                "Δ tokens de processos",
+            ],
+            comparison,
+        )
+        print(
+            "\nNos quadros, o primeiro pedido avaliado é a decisão. Nos processos, é o primeiro lote "
+            "de cada uma das duas fichas e dos dois mosaicos. Sem ditado, semanas ou outras repetições. "
+            "Nesta tabela a continuação excluída por falta do recibo afeta só o braço em que o recibo faltou. "
+            "Os totais de tokens excluem sondas. A última coluna compara os processos com a linha anterior."
+        )
     table(
         "Acerto nos dois lados de cada história",
         [
@@ -313,9 +388,10 @@ def report(runs, scores):
     )
     print(
         "\nA e B contam repetições com todas as tarefas principais certas em cada lado. "
-        "Nos conjuntos públicos, A é a história original e B é a variante. Uma repetição com "
-        "lado ausente, itens diferentes ou inválidos não fornece um par completo nesse canal. A coluna de "
-        "repetições exige pelo menos duas previstas e todas completas. As sondas têm contagem própria."
+        "Nos conjuntos públicos, A é a história original e B é a variante. Um erro já reprova o lado, "
+        "mesmo quando impede avaliar uma continuação. Sem erro conhecido, a falta de qualquer item "
+        "deixa o lado indeterminado. Para contar o par, os dois lados precisam ter desfecho. A coluna de "
+        "repetições exige pelo menos duas previstas e todas com desfecho. As sondas têm contagem própria."
     )
 
 

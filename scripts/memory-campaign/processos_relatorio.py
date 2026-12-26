@@ -216,7 +216,7 @@ def report(runs, scores):
         tokens = labels["totalTokens"]
         mean = f"{tokens / n:.1f}".replace(".", ",") if tokens is not None else "—"
         print(
-            f"\nO consolidador fez {n} pedidos de rótulo e aceitou {labels['accepted']} rótulos. "
+            f"\nO consolidador fez {n} {'pedido' if n == 1 else 'pedidos'} de rótulo e aceitou {labels['accepted']} rótulos. "
             f"Houve {labels['refusals']} recusas individuais e {labels['failed']} pedidos com falha. "
             f"Foram {fmt(labels['inputTokens'])} tokens de entrada e {fmt(labels['outputTokens'])} de "
             f"saída, com média de {mean} por pedido, incluindo tentativas sem sucesso. "

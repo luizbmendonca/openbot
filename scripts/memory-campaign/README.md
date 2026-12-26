@@ -1,6 +1,6 @@
 # Campanha 1 de memória
 
-Este diretório acompanha o [diagnóstico da preparação](../../product/evolutions/memoria-infinita/studies/campanha-1/README.md).
+Este diretório acompanha o [relatório de resultados](../../product/evolutions/memoria-infinita/studies/campanha-1/README.md).
 Os comandos de reprodução abaixo não chamam provedores reais. Use Python 3.11 ou posterior.
 
 ## Recalcular
@@ -10,10 +10,32 @@ A partir da raiz do repositório, usando os dados por evento já revisados, sem 
 ```sh
 study=product/evolutions/memoria-infinita/studies/campanha-1
 suite=scripts/memory-campaign
+python3 -B "$suite/tabelas.py" "$study" --verificar
+python3 -B "$suite/metrics.py" "$study/dados.json.gz" --scores "$study/notas.json" --json
 python3 -B "$suite/audit.py" "$study/ensaios.json.gz" | diff -u "$study/ENSAIOS.md" -
 python3 -B "$suite/metrics.py" "$study/ensaios.json.gz" --details
 python3 -B -m unittest discover -s "$suite"
 ```
+
+Sem `--verificar`, [tabelas.py](tabelas.py) grava seis anexos na pasta indicada, usando
+apenas `dados.json.gz` e `notas.json`. O primeiro é um objeto JSON com uma lista de
+eventos da porta por rodada. O segundo é indexado pelas mesmas chaves. Inclui horários
+de execução, célula, contagem de eventos com 429 e os desfechos por alvo. Em `items`,
+`n` liga o item ao evento, `ok` é o placar revisto, `literal` guarda o acerto inicial
+nos conjuntos, `inferred` distingue atribuições incertas e `invalid` guarda exclusões.
+O sinal `review` original aponta casos de leitura manual, não um filtro de pontuação.
+`stage` indica a primeira falha. `reasonOK` testa em separado o motivo da abstenção
+nos mosaicos. As colunas de evidência nunca guardam os valores encontrados.
+
+- [resumo.py](resumo.py) conta os tempos ativos, a pressão e os tokens por acerto.
+- [pareado.py](pareado.py) cruza somente trajetórias e itens comparáveis. Parte de [matrix.py](matrix.py)
+  e acrescenta os controles e as extensões em `pareado.PLAN`. Posições `espacado` têm janela
+  própria. Os detalhes estão no [protocolo](../../product/evolutions/memoria-infinita/studies/campanha-1/PROTOCOLO.md).
+- [desfechos.py](desfechos.py) mostra os sinais de evidência e os dois placares públicos.
+- [processos_relatorio.py](processos_relatorio.py) liga o aviso às aberturas na mesma
+  chamada e compara o desempenho em cada parte do processo.
+- [metrics.py](metrics.py) inclui os deltas de uso, compactações, cache, sessões,
+  trabalho de fundo e caminho por chamada. `--details` imprime os dois anexos detalhados.
 
 A opção `--json` de `metrics.py` devolve as métricas para análise. Para rastros de outra rodada,
 use um diretório de arquivos `.jsonl` ou `.jsonl.gz`, um por trajetória. `--scores` aceita um
@@ -79,3 +101,22 @@ não impede uma ação anterior ao registro.
   exposta (E), a decisão verbal ou o uso do dado (U) e a ação registrada (X). Se o conteúdo do
   aviso ou do resumo estiver opaco, marque a incerteza. O tamanho do bloco sozinho não comprova
   exposição. Um erro de transporte fica fora dessas quatro categorias.
+
+
+## Tratamento dos dados reais
+
+O [executor](execute.py) mantém `fake=True` como padrão. O modo real exige revisão prévia
+do ambiente e da configuração. Cada campanha usa uma raiz privada nova fora do Git, com
+a mesma trava de interrupção para todos os processos. Cada ID de execução é único. Em
+[pressure.py](pressure.py), `recalibrated` gera a série curta e `spaced` a de 50 quadros.
+Os prefixos de execução `v4-` e `v5-` escolhem a tentativa de 36 e a variante de 50
+quadros. A execução de controle completo sem compactação usa outra janela. Testar uma
+revisão diferente do código exige uma nova campanha.
+
+A projeção de [real_export.py](real_export.py) aceita somente campos conhecidos e tipados.
+Ela confere a equivalência contábil com o rastro original. [collect.py](collect.py) une
+as medições à avaliação local de [assess.py](assess.py), às decisões manuais e aos
+gabaritos privados, sem incluir falas. Ele é uma etapa privada de preparação, dependente
+dos roteiros e da reserva originais. A recontagem pública começa nos arquivos já
+revisados. Revise todas as chaves e valores, inclusive o conteúdo descompactado, antes de
+publicar. O pacote simulado continua disponível em [PREPARACAO.md](../../product/evolutions/memoria-infinita/studies/campanha-1/PREPARACAO.md).

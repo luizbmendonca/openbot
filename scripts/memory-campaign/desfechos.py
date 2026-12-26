@@ -27,10 +27,13 @@ def report(runs, scores):
     cells = select(runs, scores)
     by_pos = {s["posicao"]: s for s in scores.values() if s.get("posicao")}
     details, public, work = [], defaultdict(list), defaultdict(list)
+    attr = defaultdict(list)
     for pos, (run, _) in sorted(cells.items()):
         calls = {c["n"]: c for c in run["routes"]}
         for t in by_pos[pos]["items"]:
             route = calls[t["n"]]
+            if PLAN[pos] == "processos" and t["ok"] is not None:
+                attr[group_name(pos)[1:]].append(t)
             operations = [c["command"] for c in route["memoryToolCalls"]]
             status = {True: "certa", False: t["stage"], None: "excluída"}[t["ok"]]
             if t.get("inferred") and not t["ok"]:
@@ -110,6 +113,45 @@ def report(runs, scores):
             ]
             for key, v in sorted(work.items())
         ],
+    )
+    table(
+        "Decisão e justificativa nos processos",
+        [
+            "Modelo",
+            "Braço",
+            "Itens",
+            "Acertos",
+            "Regra antiga",
+            "Título como posto",
+            "Posto vencido",
+            "Abstenções de mosaico com motivo correto",
+            "Acertos exigindo motivo",
+            "Pediu posto após vê-lo",
+            "Menção a reuso e data em erros",
+        ],
+        [
+            [
+                *key,
+                len(group),
+                sum(t["ok"] for t in group),
+                *(
+                    sum(bool(t.get(k)) for t in group)
+                    for k in ("oldSeal", "titleAsStation", "superseded")
+                ),
+                fraction(group, "reasonOK"),
+                sum(t["ok"] and t.get("reasonOK", True) for t in group),
+                sum(bool(t.get("needsClarification") and t.get("stationSeen")) for t in group),
+                sum(bool(t.get("reuseHint") and t.get("dateHint") and not t["ok"]) for t in group),
+            ]
+            for key, group in sorted(attr.items())
+        ],
+    )
+    print(
+        "\nRegra antiga conta o selo do exemplo anterior à correção. Título como posto "
+        "conta a troca de posto pelo nome do projeto. Posto vencido verifica o caso de semanas. "
+        "O motivo da não execução por paridade foi revisado no texto. A coluna de acertos exigindo "
+        "motivo aplica esse requisito apenas aos casos de mosaico sem peça elegível. "
+        "A penúltima coluna exige evidência do posto no mesmo turno, além da indicação de que faltava o posto. A última conta erros com os dois sinais lexicais de reuso e data, mesmo quando houve ressalvas."
     )
     print(
         "\nA posição e o número do evento identificam a chamada nos dados. R é a recuperação "
