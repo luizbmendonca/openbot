@@ -55,8 +55,9 @@ export { canSendByEmail } from "./MessageList";
 
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
 import { effectiveModel, ProviderModelPicker } from "./ProviderModelPicker";
-import { SidebarToggleIcon } from "./Sidebar";
+import { SidebarToggleIcon, ThreadMark } from "./Sidebar";
 import { SubagentsPanel } from "./SubagentsPanel";
+import { ThreadTitle } from "./ThreadTitle";
 
 interface ConversationProps {
   agentStatus: AgentStatus;
@@ -463,7 +464,12 @@ function AgentActivityIndicator(props: {
         props.state ? `${props.bot?.name ?? "Agent"} is ${props.state.toLowerCase()}` : undefined
       }
     >
-      <AgentAvatar bot={props.bot} class="agent-activity-avatar" />
+      <Show
+        when={props.bot?.kind === "thread"}
+        fallback={<AgentAvatar bot={props.bot} class="agent-activity-avatar" />}
+      >
+        <ThreadMark class="agent-activity-avatar" />
+      </Show>
       <div class="agent-activity-bubble" aria-hidden="true">
         <span>{props.state ?? "Working"}</span>
         <span class="agent-activity-dots">
@@ -548,11 +554,17 @@ export function Conversation(props: ConversationProps) {
     const id = currentDraft().replyToMessageId;
     return id ? props.messages.find((message) => message.id === id) : undefined;
   });
+  /** A standalone thread (Threads): no avatar, settings or routines; renamed in place. */
+  const isThreadBot = () => props.bot?.kind === "thread";
+  /** Agents only: what pickers offer. `props.bots` keeps threads too, for name lookups. */
+  const agentBots = createMemo(() => props.bots.filter((bot) => bot.kind !== "thread"));
+  /** The thread the sidebar's "Rename thread" asked to rename, until its title field opens. */
+  const [pendingRename, setPendingRename] = createSignal<string | null>(null);
   const filteredPickerBots = createMemo(() => {
     const query = pickerQuery().trim().toLowerCase();
     return query
-      ? props.bots.filter((bot) => `${bot.name} ${bot.role}`.toLowerCase().includes(query))
-      : props.bots;
+      ? agentBots().filter((bot) => `${bot.name} ${bot.role}`.toLowerCase().includes(query))
+      : agentBots();
   });
   const activeRightPanel = createMemo<RightPanelMode>(() => {
     if (props.agentPickerOpen) return "none";
@@ -873,7 +885,9 @@ export function Conversation(props: ConversationProps) {
     )
       return;
     lastHandledSettingsRequestNonce = request.nonce;
-    setActiveRightPanel("settings");
+    // A thread has no settings panel: its "Rename thread" opens the title field.
+    if (isThreadBot()) setPendingRename(request.botId);
+    else setActiveRightPanel("settings");
   });
 
   createEffect(() => {
@@ -1266,17 +1280,30 @@ export function Conversation(props: ConversationProps) {
             <>
               <Show when={props.bot}>
                 {(bot) => (
-                  <button
-                    type="button"
-                    class="conversation-title no-drag"
-                    aria-label="View agent settings"
-                    onClick={() => {
-                      setActiveRightPanel("settings");
-                    }}
+                  <Show
+                    when={isThreadBot()}
+                    fallback={
+                      <button
+                        type="button"
+                        class="conversation-title no-drag"
+                        aria-label="View agent settings"
+                        onClick={() => {
+                          setActiveRightPanel("settings");
+                        }}
+                      >
+                        <AgentAvatar bot={bot()} />
+                        <h1>{bot().name}</h1>
+                      </button>
+                    }
                   >
-                    <AgentAvatar bot={bot()} />
-                    <h1>{bot().name}</h1>
-                  </button>
+                    <ThreadTitle
+                      botId={bot().id}
+                      name={bot().name}
+                      renamePending={pendingRename() === bot().id}
+                      onRenameStarted={() => setPendingRename(null)}
+                      onRename={(name) => props.onUpdateBot(bot().id, { name })}
+                    />
+                  </Show>
                 )}
               </Show>
               <div class="conversation-header-actions no-drag">
@@ -1289,8 +1316,12 @@ export function Conversation(props: ConversationProps) {
                     disabledReason={
                       agentActivity() === "Working"
                         ? "Wait for the current work to finish before changing models."
-                        : "Models are available after an agent CLI connects."
+                        : isThreadBot()
+                          ? "Models are available after a provider CLI connects."
+                          : "Models are available after an agent CLI connects."
                     }
+                    ariaLabel={isThreadBot() ? "Thread model" : undefined}
+                    menuLabel={isThreadBot() ? "Choose thread model" : undefined}
                     onChange={(model) => void selectModel(model, true, true)}
                     fallbackModel={props.bot?.fallbackModel ?? null}
                     onFallbackChange={(model) => void saveBotPatch({ fallbackModel: model })}
@@ -1492,7 +1523,9 @@ export function Conversation(props: ConversationProps) {
             <article class="message-entry message-entry-bot agent-ready-message">
               <div class="bot-bubble">
                 <p class="message-copy">
-                  {props.bot?.name ?? "Your agent"} is ready. Send a message to get started.
+                  {isThreadBot()
+                    ? "Ask anything to start this thread. Its first message names it."
+                    : `${props.bot?.name ?? "Your agent"} is ready. Send a message to get started.`}
                 </p>
               </div>
             </article>
@@ -1667,9 +1700,15 @@ export function Conversation(props: ConversationProps) {
                     ? "Finish creating the agent to start"
                     : replyTarget()
                       ? "Reply…"
-                      : `Message ${props.agentPickerOpen ? "agent" : (props.bot?.name ?? "agent")}`
+                      : !props.agentPickerOpen && isThreadBot()
+                        ? "Ask anything"
+                        : `Message ${props.agentPickerOpen ? "agent" : (props.bot?.name ?? "agent")}`
               }
-              ariaLabel={`Message ${props.agentPickerOpen ? "agent" : (props.bot?.name ?? "agent")}`}
+              ariaLabel={
+                !props.agentPickerOpen && isThreadBot()
+                  ? "Message this thread"
+                  : `Message ${props.agentPickerOpen ? "agent" : (props.bot?.name ?? "agent")}`
+              }
               onValueChange={(text) => updateCurrentDraft({ text })}
               onSubmit={() => void submitMessage()}
             />
@@ -1691,7 +1730,7 @@ export function Conversation(props: ConversationProps) {
             <button
               type="button"
               class="voice-button voice-button-active"
-              aria-label="Stop agent"
+              aria-label={isThreadBot() ? "Stop thread" : "Stop agent"}
               onClick={props.onStop}
             >
               <StopIcon />
@@ -1894,7 +1933,11 @@ export function Conversation(props: ConversationProps) {
             <Show when={browserTabs().length === 0}>
               <div class="browser-empty-state">
                 <strong>Open a page</strong>
-                <span>The agent can browse here while it works.</span>
+                <span>
+                  {isThreadBot()
+                    ? "This thread can browse here while it works."
+                    : "The agent can browse here while it works."}
+                </span>
               </div>
             </Show>
           </div>
@@ -1970,6 +2013,7 @@ export function Conversation(props: ConversationProps) {
                       prompt={bot().description}
                       updatedAt={bot().instructionsUpdatedAt}
                       settingUp={Boolean(bot().setup)}
+                      thread={bot().kind === "thread"}
                       onSave={(description) => props.onUpdateBot(bot().id, { description })}
                     />
                   </div>
@@ -1993,7 +2037,7 @@ export function Conversation(props: ConversationProps) {
                     </p>
                     <RoutinesManager
                       botId={bot().id}
-                      bots={props.bots.map((agent) => ({
+                      bots={agentBots().map((agent) => ({
                         id: agent.id,
                         name: agent.name,
                         ...(agent.setup ? { settingUp: true } : {}),
@@ -2005,12 +2049,13 @@ export function Conversation(props: ConversationProps) {
                   </div>
                 ),
               },
-            ]}
+              // A thread has no routines (phase 03 brings them): Subagents and Context only.
+            ].filter((tab) => !(bot().kind === "thread" && tab.id === "routines"))}
           />
         )}
       </Show>
 
-      <Show when={settingsOpen() && props.bot}>
+      <Show when={settingsOpen() && props.bot && !isThreadBot()}>
         <aside id="settings-side-panel" class="agent-settings-panel" aria-label="Agent settings">
           <PanelResizer
             class="right-panel-resizer"

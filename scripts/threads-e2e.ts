@@ -1,0 +1,766 @@
+// End-to-end check of standalone threads (phase 01 of the threads-soltas evolution) in the real
+// built Bastion app.
+//
+//   bun run test:threads-e2e          (builds, then runs this script)
+//
+// It launches out/main through Electron with a fresh userData folder and HOME, the scripted
+// stand-in for `codex app-server` (scripts/e2e/fake-codex.cjs) and a local HTTP server with four
+// fictitious supplier pages, then plays the owner's scenario in the visible UI: create the agent
+// Lia, which accepts research; open Threads and press "+"; ask for a comparison of three
+// suppliers (an ephemeral research child) and then "peça à Lia para pesquisar o quarto
+// fornecedor" (list_agents, then a research child on the "agent" route run by Lia); see both
+// children in the thread's Subagents panel and their results with sources in the thread; check
+// the Agents list did not change; write a Context "Thread prompt" and check the next turn's
+// developer instructions carry it; check the title came from the first message and rename it;
+// relaunch with the same profile and find the thread with its title, history and research;
+// delete it and check ~/OpenBot/Threads/<id> is gone.
+//
+// Needs Playwright. On a headless Linux host the script re-runs itself under `xvfb-run`. As
+// root, Electron runs as `nobody`. Screenshots go to OPENBOT_E2E_SCREENSHOTS, else
+// /tmp/threads-e2e-shots.
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  chownSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// --- Minimal Playwright surface used here (Playwright is not a project dependency). ---
+interface Locator {
+  click(options?: { timeout?: number; button?: "left" | "right" }): Promise<void>;
+  count(): Promise<number>;
+  first(): Locator;
+  last(): Locator;
+  nth(index: number): Locator;
+  filter(options: { hasText?: string | RegExp; has?: Locator }): Locator;
+  getByRole(role: string, options?: { name?: string | RegExp; exact?: boolean }): Locator;
+  getByTestId(id: string): Locator;
+  getByText(text: string | RegExp, options?: { exact?: boolean }): Locator;
+  getByLabel(text: string | RegExp, options?: { exact?: boolean }): Locator;
+  locator(selector: string): Locator;
+  innerText(): Promise<string>;
+  textContent(): Promise<string | null>;
+  getAttribute(name: string): Promise<string | null>;
+  isVisible(): Promise<boolean>;
+  scrollIntoViewIfNeeded(): Promise<void>;
+  selectOption(value: string): Promise<unknown>;
+  waitFor(options?: { state?: string; timeout?: number }): Promise<void>;
+  fill(value: string): Promise<void>;
+  evaluate(fn: (element: HTMLElement) => void): Promise<void>;
+}
+interface Page extends Locator {
+  url(): string;
+  evaluate<T, A = unknown>(fn: (arg: A) => T | Promise<T>, arg?: A): Promise<T>;
+  keyboard: {
+    type(text: string): Promise<void>;
+    press(key: string): Promise<void>;
+  };
+  screenshot(options: { path: string; fullPage?: boolean }): Promise<unknown>;
+  waitForTimeout(ms: number): Promise<void>;
+}
+interface ElectronApplication {
+  firstWindow(): Promise<Page>;
+  windows(): Page[];
+  close(): Promise<void>;
+  evaluate(fn: (electron: typeof import("electron")) => void): Promise<void>;
+  process(): import("node:child_process").ChildProcess;
+}
+interface ElectronLauncher {
+  launch(options: {
+    executablePath: string;
+    args: string[];
+    env: Record<string, string>;
+    timeout?: number;
+  }): Promise<ElectronApplication>;
+}
+
+// The parts of the app's state read through window.openbot for checks.
+interface RunView {
+  id: string;
+  status: string;
+  route: string;
+  executorBotId: string;
+  childThreadId: string | null;
+  childTurnId: string | null;
+  deliveredMessageId: string | null;
+  question: string;
+  pages: Array<{
+    url: string;
+    state: string;
+    origin: string;
+    capturePath?: string;
+  }>;
+  findings: Array<{
+    claim: string;
+    url: string;
+    quote: string;
+    verified: boolean;
+  }>;
+  pending: string[];
+}
+interface BoardView {
+  runs: RunView[];
+  revocations: Record<string, string[]>;
+}
+interface BotView {
+  id: string;
+  name: string;
+  kind?: string;
+  acceptsResearch?: boolean;
+  workspacePath: string;
+  description: string;
+}
+interface OpenbotWindow {
+  openbot: {
+    research: { board(): Promise<BoardView> };
+    agent: { listBots(): Promise<BotView[]> };
+  };
+}
+
+const scriptsRoot = dirname(fileURLToPath(import.meta.url));
+const projectRoot = dirname(scriptsRoot);
+const isRoot = process.getuid?.() === 0;
+const NOBODY = 65534;
+
+if (process.platform === "linux" && !process.env.DISPLAY && !process.env.OPENBOT_E2E_IN_XVFB) {
+  const result = spawnSync(
+    "xvfb-run",
+    [
+      "-a",
+      "-s",
+      "-ac -screen 0 1440x900x24",
+      process.execPath,
+      ...process.execArgv,
+      fileURLToPath(import.meta.url),
+    ],
+    { stdio: "inherit", env: { ...process.env, OPENBOT_E2E_IN_XVFB: "1" } },
+  );
+  if (result.error) {
+    process.stderr.write(`Could not start xvfb-run: ${result.error.message}\n`);
+    process.exit(1);
+  }
+  process.exit(result.status ?? 1);
+}
+
+const electron = loadPlaywright()._electron;
+const failures: string[] = [];
+const results: string[] = [];
+
+function loadPlaywright(): { _electron: ElectronLauncher } {
+  const require = createRequire(import.meta.url);
+  try {
+    return require("playwright");
+  } catch {
+    const globalRoot = spawnSync("npm", ["root", "-g"], {
+      encoding: "utf8",
+    }).stdout?.trim();
+    if (globalRoot) {
+      try {
+        return createRequire(join(globalRoot, "noop.js"))("playwright");
+      } catch {
+        // Reported below.
+      }
+    }
+  }
+  process.stderr.write("Playwright is required: npm i -g playwright (or a local install).\n");
+  process.exit(1);
+}
+
+function check(condition: unknown, message: string): void {
+  if (!condition) throw new Error(`FAILED: ${message}`);
+  results.push(`ok - ${message}`);
+  process.stdout.write(`ok - ${message}\n`);
+}
+
+async function waitUntil<T>(
+  label: string,
+  probe: () => Promise<T | undefined | null | false>,
+  timeoutMs = 20_000,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let last: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const value = await probe();
+      if (value) return value;
+    } catch (error) {
+      last = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  throw new Error(`Timed out waiting for ${label}${last ? ` (${String(last)})` : ""}`);
+}
+
+// --- Fixture server: four fictitious supplier pages; every request is logged. ---
+const fixtures: Record<string, string> = {};
+for (const name of ["fornecedor-a", "fornecedor-b", "fornecedor-c", "fornecedor-d"]) {
+  fixtures[`/${name}`] = readFileSync(join(scriptsRoot, "e2e", "fixtures", `${name}.html`), "utf8");
+}
+const requestLog: string[] = [];
+const server = createServer((request, response) => {
+  const path = request.url ?? "/";
+  requestLog.push(`${request.method} ${path}`);
+  const body = fixtures[path];
+  if (body === undefined) {
+    response.writeHead(404, { "content-type": "text/plain" });
+    response.end("not found");
+    return;
+  }
+  response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+  response.end(body);
+});
+await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+const address = server.address();
+if (!address || typeof address === "string") throw new Error("Fixture server did not start.");
+const origin = `http://127.0.0.1:${address.port}`;
+const PAGE_A = `${origin}/fornecedor-a`;
+const PAGE_B = `${origin}/fornecedor-b`;
+const PAGE_C = `${origin}/fornecedor-c`;
+const PAGE_D = `${origin}/fornecedor-d`;
+// --- Temporary folders: userData, HOME and the fake's control file. ---
+const root = mkdtempSync(join(tmpdir(), "bastion-threads-e2e-"));
+const userData = join(root, "user-data");
+const home = join(root, "home");
+const controlPath = join(root, "control.json");
+const codexLog = join(root, "codex.jsonl");
+mkdirSync(userData);
+mkdirSync(home);
+// Skips the provider choice screen: the app's own setup record, Codex chosen.
+writeFileSync(
+  join(userData, "openbot-setup-v2.json"),
+  `${JSON.stringify({ version: 2, preferredProvider: "codex", completedAt: new Date().toISOString() })}\n`,
+);
+setControl("script", "open");
+writeFileSync(codexLog, "");
+if (isRoot) {
+  chmodSync(root, 0o755);
+  for (const path of [
+    userData,
+    home,
+    controlPath,
+    codexLog,
+    join(userData, "openbot-setup-v2.json"),
+  ]) {
+    chownSync(path, NOBODY, NOBODY);
+  }
+}
+
+const screenshotDir = process.env.OPENBOT_E2E_SCREENSHOTS || join(tmpdir(), "threads-e2e-shots");
+mkdirSync(screenshotDir, { recursive: true });
+const screenshots: string[] = [];
+
+/** What the fake child does next: the full script or "hold"; a closed gate holds its submit. */
+function setControl(child: "script" | "hold", gate: "open" | "closed"): void {
+  writeFileSync(controlPath, JSON.stringify({ child, gate }));
+  if (isRoot) chownSync(controlPath, NOBODY, NOBODY);
+}
+
+function electronExecutable(): string {
+  const electronRoot = join(projectRoot, "node_modules", "electron");
+  const binary = join(electronRoot, "dist", readFileSync(join(electronRoot, "path.txt"), "utf8"));
+  if (!isRoot) return binary;
+  // Chromium's renderer does not start as root here: run the app as nobody.
+  const wrapper = join(root, "electron-as-nobody.sh");
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh\nexec setpriv --reuid=${NOBODY} --regid=${NOBODY} --clear-groups -- "${binary}" "$@"\n`,
+    { mode: 0o755 },
+  );
+  return wrapper;
+}
+
+async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
+  Object.assign(env, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XAUTHORITY: "",
+    NODE_EXTRA_CA_CERTS: "",
+    OPENBOT_USER_DATA_DIR: userData,
+    OPENBOT_CODEX_PATH: join(scriptsRoot, "e2e", "fake-codex.cjs"),
+    OPENBOT_CLAUDE_PATH: join(root, "no-claude-cli"),
+    OPENBOT_E2E_ORIGIN: origin,
+    OPENBOT_E2E_CONTROL: controlPath,
+    OPENBOT_E2E_CODEX_LOG: codexLog,
+  });
+  const args = [projectRoot, `--user-data-dir=${userData}`];
+  if (isRoot || process.platform === "linux") args.push("--no-sandbox");
+  const app = await electron.launch({
+    executablePath: electronExecutable(),
+    args,
+    env,
+    timeout: 60_000,
+  });
+  await app.firstWindow();
+  // The embedded browser's restored tabs are pages too: the app's window is the one not on the
+  // fixture origin.
+  const page = await waitUntil("the app window", async () =>
+    app.windows().find((candidate) => !candidate.url().startsWith(origin)),
+  );
+  // A larger window than the default so a screenshot holds the reply and the card's header.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1440, 900));
+  try {
+    await page.getByRole("button", { name: "Open account menu" }).waitFor({ timeout: 30_000 });
+  } catch (error) {
+    await page
+      .screenshot({ path: join(screenshotDir, "launch-failure.png") })
+      .catch(() => undefined);
+    const text = await page.evaluate(() => document.body.innerText).catch(() => "");
+    throw new Error(`The app did not open: ${String(error)}\nOn screen: ${text.slice(0, 600)}`);
+  }
+  return { app, page };
+}
+
+async function shot(page: Page, name: string): Promise<void> {
+  const path = join(screenshotDir, name);
+  await waitUntil("the layout to settle", () =>
+    page.evaluate(() =>
+      document.getAnimations().every((animation) => !(animation instanceof CSSTransition)),
+    ),
+  );
+  await page.screenshot({ path });
+  screenshots.push(path);
+  process.stdout.write(`screenshot ${path}\n`);
+}
+
+async function listBots(page: Page): Promise<BotView[]> {
+  return page.evaluate(() => (window as unknown as OpenbotWindow).openbot.agent.listBots());
+}
+
+async function board(page: Page): Promise<BoardView> {
+  return page.evaluate(() => (window as unknown as OpenbotWindow).openbot.research.board());
+}
+
+async function sendMessage(page: Page, text: string): Promise<void> {
+  const composer = page.getByRole("textbox", { name: /^Message / });
+  await composer.click();
+  await page.keyboard.type(text);
+  await page.getByRole("button", { name: "Send message" }).click();
+}
+
+function subagentsToggle(page: Page): Locator {
+  return page.getByTestId("subagents-toggle");
+}
+
+function subagentsPanel(page: Page): Locator {
+  return page.getByTestId("subagents-panel");
+}
+
+async function openSubagents(page: Page): Promise<Locator> {
+  const toggle = subagentsToggle(page);
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  const panel = subagentsPanel(page);
+  await panel.waitFor();
+  await panel.getByRole("tab", { name: "Subagents" }).click();
+  const back = panel.getByRole("button", { name: "Back to subagents" });
+  if (await back.count()) await back.click();
+  return panel;
+}
+
+async function closeSubagents(page: Page): Promise<void> {
+  const toggle = subagentsToggle(page);
+  if ((await toggle.getAttribute("aria-expanded")) === "true") await toggle.click();
+  await waitUntil(
+    "the Subagents panel to close",
+    async () => (await toggle.getAttribute("aria-expanded")) !== "true",
+  );
+}
+
+function runRow(page: Page, runId: string): Locator {
+  return subagentsPanel(page).locator(`[data-testid="subagent-row"][data-run-id="${runId}"]`);
+}
+
+// Result cards of the main conversation, not the copy inside a child chat in the sidebar.
+const MAIN = ':not([data-testid="subagents-panel"] *)';
+
+function cards(page: Page): Locator {
+  return page.locator(`[data-testid="research-result-card"]${MAIN}`);
+}
+
+function cardFor(page: Page, runId: string): Locator {
+  return page.locator(`[data-testid="research-result-card"][data-run-id="${runId}"]${MAIN}`);
+}
+
+async function newRun(page: Page, known: Set<string>, label: string): Promise<RunView> {
+  const run = await waitUntil(
+    label,
+    async () => (await board(page)).runs.find((candidate) => !known.has(candidate.id)),
+    30_000,
+  );
+  known.add(run.id);
+  return run;
+}
+
+function navButton(page: Page, label: string): Locator {
+  return page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", {
+    name: label,
+    exact: true,
+  });
+}
+
+/** Opens the Threads (or Agents) section of the sidebar. */
+async function openSection(page: Page, label: "Threads" | "Agents"): Promise<Locator> {
+  const button = navButton(page, label);
+  if ((await button.getAttribute("aria-current")) !== "page") await button.click();
+  const list = page.getByRole("navigation", {
+    name: label === "Threads" ? "Thread list" : "Bot list",
+  });
+  await list.waitFor();
+  return list;
+}
+
+function rowsOf(list: Locator): Locator {
+  return list.locator("button.bot-row");
+}
+
+async function rowNames(list: Locator): Promise<string[]> {
+  const rows = rowsOf(list);
+  const names: string[] = [];
+  for (let index = 0; index < (await rows.count()); index += 1) {
+    names.push(((await rows.nth(index).locator("strong").first().textContent()) ?? "").trim());
+  }
+  return names;
+}
+
+function codexMessages(): Array<{
+  method?: string;
+  params?: Record<string, unknown>;
+}> {
+  return readFileSync(codexLog, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          method?: string;
+          params?: Record<string, unknown>;
+        },
+    );
+}
+
+/** The app's own rule for a thread title (agent-service titleFromText). */
+function titleFromText(text: string): string {
+  const line =
+    text
+      .split(/\r?\n/)
+      .map((candidate) => candidate.replace(/\s+/g, " ").trim())
+      .find((candidate) => candidate.length > 0) ?? "";
+  const chars = [...line];
+  return chars.length > 60 ? `${chars.slice(0, 59).join("").trimEnd()}…` : line;
+}
+
+const FIRST = `Compare estes três fornecedores: ${PAGE_A} ${PAGE_B} ${PAGE_C}`;
+const ASK_LIA = "peça à Lia para pesquisar o quarto fornecedor";
+const THREAD_PROMPT = "responda sempre em tópicos";
+const AFTER_PROMPT = "Resuma a comparação para mim";
+const RENAMED = "Fornecedores CX-40";
+const knownRuns = new Set<string>();
+let app: ElectronApplication | null = null;
+
+try {
+  let launched = await launch();
+  app = launched.app;
+  let page = launched.page;
+
+  // --- 1: the agent Lia, which accepts research. ---
+  await page.getByRole("option", { name: "Create new agent" }).click();
+  const creation = page.getByRole("article", { name: "Create agent" });
+  await creation.getByRole("button", { name: /^Onboarding model/ }).click();
+  await page
+    .getByRole("dialog", { name: "Choose agent model" })
+    .getByRole("option", { name: /^Luna/ })
+    .click();
+  await creation.getByLabel("New agent name").fill("Lia");
+  await creation.getByLabel("What it's for").fill("Pesquisa de fornecedores");
+  await creation.getByRole("button", { name: "Continue" }).click();
+  await creation.getByRole("button", { name: "Write it myself" }).click();
+  await creation.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("article", { name: "Create agent" }).waitFor({ state: "detached" });
+  const lia = await waitUntil("the agent Lia", async () => {
+    const bots = await listBots(page);
+    return bots.length === 1 && bots[0].name === "Lia" ? bots[0] : undefined;
+  });
+  await page.getByRole("button", { name: "View agent settings" }).click();
+  const settings = page.getByRole("complementary", { name: "Agent settings" });
+  await settings.getByRole("switch", { name: "Accepts research from other agents" }).click();
+  await waitUntil("Lia to accept research", async () =>
+    (await listBots(page)).find((bot) => bot.id === lia.id && bot.acceptsResearch),
+  );
+  check(true, "Lia accepts research from other agents");
+  await settings.getByRole("button", { name: "Close details" }).click();
+  const agentsBefore = await rowNames(await openSection(page, "Agents"));
+  check(agentsBefore.join(",") === "Lia", `the Agents list holds Lia only (${agentsBefore})`);
+
+  // --- 2: Threads, "+", the comparison of three suppliers. ---
+  const threadList = await openSection(page, "Threads");
+  check(
+    (await navButton(page, "Threads").getAttribute("aria-current")) === "page",
+    "the Threads item of the navigation is open",
+  );
+  await page.getByRole("button", { name: "New thread" }).click();
+  const thread = await waitUntil("the new thread", async () =>
+    (await listBots(page)).find((bot) => bot.kind === "thread"),
+  );
+  await page.getByRole("button", { name: "Rename thread" }).waitFor();
+  await shot(page, "01-nova-thread.png");
+  await sendMessage(page, FIRST);
+  const first = await newRun(page, knownRuns, "the ephemeral research run");
+  await cardFor(page, first.id).waitFor({ timeout: 30_000 });
+  check(first.route === "ephemeral", "the comparison runs on the ephemeral route");
+  const expectedTitle = titleFromText(FIRST);
+  await waitUntil("the title from the first message", async () =>
+    (await listBots(page)).find((bot) => bot.id === thread.id && bot.name === expectedTitle),
+  );
+  check(
+    (await page.getByRole("button", { name: "Rename thread" }).innerText()).trim() ===
+      expectedTitle && (await rowNames(threadList)).includes(expectedTitle),
+    `the thread is titled from its first message ("${expectedTitle}")`,
+  );
+
+  // --- 3: "peça à Lia ...": list_agents, then the "agent" route run by Lia. ---
+  await sendMessage(page, ASK_LIA);
+  const second = await newRun(page, knownRuns, "the research run by Lia");
+  check(
+    second.route === "agent" && second.executorBotId === lia.id,
+    "the second research runs on the agent route, by Lia",
+  );
+  await cardFor(page, second.id).waitFor({ timeout: 30_000 });
+  const listed = codexMessages().some(
+    (message) =>
+      message.method === undefined &&
+      JSON.stringify(message).includes('\\"name\\":\\"Lia\\"') &&
+      JSON.stringify(message).includes("acceptsResearch"),
+  );
+  check(listed, "the thread listed the agents and saw Lia");
+  await page.getByText("The research result arrived.").nth(1).waitFor({ timeout: 20_000 });
+  check((await cards(page).count()) === 2, "two research result cards arrived in the thread");
+  const liaCard = cardFor(page, second.id);
+  const liaFinding = await liaCard.getByTestId("research-finding").first().innerText();
+  check(
+    liaFinding.includes(`Source: ${PAGE_D}`) &&
+      liaFinding.includes("A caixa modelo CX-40 custa R$ 4,20 por unidade na Delta"),
+    "Lia's result shows its source and quote",
+  );
+  const firstFinding = await cardFor(page, first.id)
+    .getByTestId("research-finding")
+    .filter({ hasText: "A caixa modelo CX-40 custa R$ 4,80" })
+    .first()
+    .innerText();
+  check(firstFinding.includes(`Source: ${PAGE_A}`), "the comparison result shows its sources");
+  await liaCard.scrollIntoViewIfNeeded();
+  await shot(page, "02-resultados-na-thread.png");
+
+  const panel = await openSubagents(page);
+  await runRow(page, second.id).waitFor();
+  const rows = panel.getByTestId("subagent-row");
+  check((await rows.count()) === 2, "the thread's Subagents panel lists two children");
+  const liaRow = await runRow(page, second.id).innerText();
+  const firstRow = await runRow(page, first.id).innerText();
+  check(liaRow.includes("Lia"), `one child is run by Lia (${liaRow.replace(/\s+/g, " ")})`);
+  check(!firstRow.includes("Lia"), "the other child is the temporary helper");
+  await shot(page, "03-subagentes-da-thread.png");
+
+  // --- 4: the Agents list did not change. ---
+  const agentsAfter = await rowNames(await openSection(page, "Agents"));
+  check(
+    agentsAfter.join(",") === agentsBefore.join(",") && !agentsAfter.includes(expectedTitle),
+    `the Agents list is unchanged, no thread in it (${agentsAfter})`,
+  );
+  await shot(page, "04-lista-de-agentes.png");
+  const backToThreads = await openSection(page, "Threads");
+  await rowsOf(backToThreads).filter({ hasText: expectedTitle }).first().click();
+  await page.getByRole("button", { name: "Rename thread" }).waitFor();
+
+  // --- 5: the Context "Thread prompt" reaches the next turn's developer instructions. ---
+  await openSubagents(page);
+  await subagentsPanel(page).getByRole("tab", { name: "Context" }).click();
+  const context = subagentsPanel(page).getByRole("region", { name: "Context" });
+  await context.waitFor();
+  check(
+    (await context.getByText("Thread prompt", { exact: true }).count()) === 1,
+    "the thread's Context shows the Thread prompt",
+  );
+  await context.getByRole("button", { name: "Edit" }).click();
+  await context.getByRole("textbox", { name: "Edit thread prompt" }).fill(THREAD_PROMPT);
+  await context.getByRole("button", { name: "Save" }).click();
+  await context.getByRole("button", { name: "Edit" }).waitFor();
+  await waitUntil("the thread prompt to be saved", async () =>
+    (await listBots(page)).find(
+      (bot) => bot.id === thread.id && bot.description.trim() === THREAD_PROMPT,
+    ),
+  );
+  await shot(page, "05-prompt-da-thread.png");
+  await closeSubagents(page);
+  const logBefore = codexMessages().length;
+  await sendMessage(page, AFTER_PROMPT);
+  await page.getByText("Answering in bullet points.").first().waitFor({ timeout: 20_000 });
+  const after = codexMessages().slice(logBefore);
+  const turn = after.find(
+    (message) =>
+      message.method === "turn/start" && JSON.stringify(message.params).includes(AFTER_PROMPT),
+  );
+  check(turn, "the next message started a turn");
+  const instructions = [...codexMessages()]
+    .filter(
+      (message) =>
+        (message.method === "thread/start" || message.method === "thread/resume") &&
+        String(message.params?.developerInstructions ?? "").includes("standalone conversation"),
+    )
+    .map((message) => String(message.params?.developerInstructions));
+  const latest = instructions.at(-1) ?? "";
+  check(
+    latest.includes(`<thread_prompt>\n${THREAD_PROMPT}\n</thread_prompt>`),
+    "the next turn's developer instructions carry the thread prompt",
+  );
+  check(
+    !codexMessages().some(
+      (message) =>
+        (message.method === "thread/start" || message.method === "thread/resume") &&
+        !String(message.params?.developerInstructions ?? "").includes("standalone conversation") &&
+        String(message.params?.developerInstructions ?? "").includes(THREAD_PROMPT),
+    ),
+    "the thread prompt reached no other conversation (Lia, the children)",
+  );
+  await shot(page, "06-resposta-em-topicos.png");
+
+  // --- 6: rename the thread. ---
+  await page.getByRole("button", { name: "Rename thread" }).click();
+  const titleField = page.getByRole("textbox", { name: "Thread title" });
+  await titleField.fill(RENAMED);
+  await page.keyboard.press("Enter");
+  await waitUntil("the rename to be saved", async () =>
+    (await listBots(page)).find((bot) => bot.id === thread.id && bot.name === RENAMED),
+  );
+  await waitUntil("the sidebar to show the new title", async () =>
+    (await rowNames(page.getByRole("navigation", { name: "Thread list" }))).includes(RENAMED),
+  );
+  check(true, "the thread was renamed in the header and the sidebar");
+
+  // --- 7: relaunch with the same profile. ---
+  const workspace = thread.workspacePath;
+  check(
+    workspace === join(home, "OpenBot", "Threads", thread.id) && existsSync(workspace),
+    `the thread's workspace is ~/OpenBot/Threads/<id> (${workspace})`,
+  );
+  const firstProcess = app.process();
+  await Promise.race([
+    app.close().catch(() => undefined),
+    new Promise((resolve) => setTimeout(resolve, 10_000)),
+  ]);
+  if (firstProcess.exitCode === null && firstProcess.signalCode === null) {
+    firstProcess.kill("SIGKILL");
+  }
+  app = null;
+  launched = await launch();
+  app = launched.app;
+  page = launched.page;
+  const relaunchedList = await openSection(page, "Threads");
+  const row = rowsOf(relaunchedList).filter({ hasText: RENAMED }).first();
+  await row.waitFor({ timeout: 20_000 });
+  await row.click();
+  await cardFor(page, second.id).waitFor({ timeout: 20_000 });
+  check(
+    (await page.getByRole("button", { name: "Rename thread" }).innerText()).trim() === RENAMED,
+    "after the relaunch the thread keeps its title",
+  );
+  const body = await page.evaluate(() => document.body.innerText);
+  check(
+    body.includes(ASK_LIA) && body.includes(AFTER_PROMPT) && body.includes(PAGE_A),
+    "after the relaunch the thread keeps its history",
+  );
+  check((await cards(page).count()) === 2, "after the relaunch both research results are there");
+  await openSubagents(page);
+  await runRow(page, second.id).waitFor();
+  check(
+    (await subagentsPanel(page).getByTestId("subagent-row").count()) === 2,
+    "after the relaunch the Subagents panel still lists both children",
+  );
+  check(
+    (await rowNames(await openSection(page, "Agents"))).join(",") === "Lia",
+    "after the relaunch the Agents list still holds Lia only",
+  );
+  await openSection(page, "Threads");
+  await rowsOf(page.getByRole("navigation", { name: "Thread list" }))
+    .filter({ hasText: RENAMED })
+    .first()
+    .click();
+  await page.getByRole("button", { name: "Rename thread" }).waitFor();
+  await shot(page, "07-apos-reinicio.png");
+
+  // --- 8: delete the thread. ---
+  await rowsOf(page.getByRole("navigation", { name: "Thread list" }))
+    .filter({ hasText: RENAMED })
+    .first()
+    .click({ button: "right" });
+  await page
+    .getByRole("menu", { name: "Thread actions" })
+    .getByRole("menuitem", {
+      name: "Delete thread",
+    })
+    .click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.waitFor();
+  check(
+    (await dialog.innerText()).includes(`Delete ${RENAMED}?`),
+    "deleting asks for confirmation",
+  );
+  await shot(page, "08-confirmar-exclusao.png");
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await dialog.waitFor({ state: "detached" });
+  await waitUntil("the thread to be gone", async () =>
+    (await listBots(page)).every((bot) => bot.id !== thread.id),
+  );
+  await waitUntil("the thread's folder to be removed", async () => !existsSync(workspace));
+  check(true, "the thread and ~/OpenBot/Threads/<id> are gone");
+  check(
+    (await rowNames(page.getByRole("navigation", { name: "Thread list" }))).length === 0,
+    "the Thread list is empty",
+  );
+  check(
+    (await listBots(page)).map((bot) => bot.name).join(",") === "Lia",
+    "Lia is untouched by the delete",
+  );
+  await shot(page, "09-thread-apagada.png");
+} catch (error) {
+  failures.push(error instanceof Error ? (error.stack ?? error.message) : String(error));
+} finally {
+  if (app) {
+    const appProcess = app.process();
+    try {
+      const page = app.windows().find((candidate) => !candidate.url().startsWith(origin));
+      await page?.screenshot({ path: join(screenshotDir, "failure.png") }).catch(() => undefined);
+    } catch {
+      // The window may be gone.
+    }
+    await Promise.race([
+      app.close().catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, 10_000)),
+    ]);
+    if (appProcess.exitCode === null && appProcess.signalCode === null) appProcess.kill("SIGKILL");
+  }
+  server.close();
+}
+
+if (failures.length) {
+  process.stderr.write(`\n${failures.join("\n")}\n`);
+  process.stderr.write(`Temporary files kept in ${root}\n`);
+  process.exit(1);
+}
+process.stdout.write(
+  `\n${results.length} checks passed. Screenshots in ${screenshotDir}: ${readdirSync(screenshotDir)
+    .filter((name) => /^\d\d-.*\.png$/.test(name))
+    .join(", ")}\n`,
+);
+rmSync(root, { recursive: true, force: true });

@@ -11,7 +11,8 @@
       "!.agents",
       "!.codex",
       "!.claude",
-      "!.shipflow"
+      "!.shipflow",
+      "!product/evolutions/*/studies/**/*.html"
     ]
   },
   "formatter": {

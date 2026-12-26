@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import type { EmailSend } from "../../../shared/email";
 import type { AttachmentSummary, MessageReaction } from "../../../shared/ipc";
-import { MESSAGE_REACTIONS, MORE_MESSAGE_REACTIONS } from "../../../shared/ipc";
+import { isThread, MESSAGE_REACTIONS, MORE_MESSAGE_REACTIONS } from "../../../shared/ipc";
 import type { ResearchBoard } from "../../../shared/research";
 import type { BotMessage, BotProfile } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
@@ -686,7 +686,13 @@ function RichMessageText(props: {
   onSelectAgent: (botId: string) => void;
   onOpenLink: (url: string) => void;
 }) {
-  const parts = createMemo(() => richMessageParts(props.body, props.bots));
+  // Only agents become "@name" tags: a thread is not an agent, even when its title is mentioned.
+  const parts = createMemo(() =>
+    richMessageParts(
+      props.body,
+      props.bots.filter((bot) => !isThread(bot)),
+    ),
+  );
   return (
     <For each={parts()}>
       {(part) => {

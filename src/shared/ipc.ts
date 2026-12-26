@@ -28,6 +28,8 @@ export const IPC_CHANNELS = {
   agentCreateBot: "agent:create-bot",
   agentUpdateBot: "agent:update-bot",
   agentDeleteBot: "agent:delete-bot",
+  agentCreateThread: "agent:create-thread",
+  agentDeleteThread: "agent:delete-thread",
   agentSaveSetupStep: "agent:save-setup-step",
   agentConfirmSetup: "agent:confirm-setup",
   agentDraftSetup: "agent:draft-setup",
@@ -321,6 +323,24 @@ export interface BotSummary {
    * first transcript carries the whole conversation, what was said on that provider included.
    */
   providerFreshSessions?: AgentProviderId[];
+  /**
+   * "thread": a standalone conversation the person opened without an agent (Threads). Absent: an
+   * agent. A thread is never offered as an agent: not to list_agents, send_message, research
+   * routes, workflow steps or routines.
+   */
+  kind?: "thread";
+  /** A thread still titled "New thread": its first message names it. A manual rename clears it. */
+  titlePending?: true;
+}
+
+/** True for a standalone thread (Threads), false for an agent. */
+export function isThread(bot: Pick<BotSummary, "kind">): boolean {
+  return bot.kind === "thread";
+}
+
+/** True for an agent: any record that is not a standalone thread. */
+export function isAgent(bot: Pick<BotSummary, "kind">): boolean {
+  return bot.kind !== "thread";
 }
 
 export interface ConversationBreak {
@@ -1070,6 +1090,10 @@ export interface AgentDesktopApi {
   createBot: () => Promise<BotSummary>;
   updateBot: (input: UpdateBotInput) => Promise<BotSummary>;
   deleteBot: (botId: string) => Promise<void>;
+  /** Opens an empty standalone thread with the default model (no guided setup). */
+  createThread: () => Promise<BotSummary>;
+  /** Deletes a thread: stops its work, removes its conversation, research and workspace folder. */
+  deleteThread: (botId: string) => Promise<void>;
   saveSetupStep: (input: SaveAgentSetupStepInput) => Promise<BotSummary>;
   confirmSetup: (input: ConfirmAgentSetupInput) => Promise<BotSummary>;
   draftSetup: (input: DraftAgentSetupInput) => Promise<DraftAgentSetupResult>;

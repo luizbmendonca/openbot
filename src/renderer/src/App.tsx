@@ -41,7 +41,7 @@ import { PanelResizer, readPanelWidth, savePanelWidth } from "./components/Panel
 import { ProvidersPanel } from "./components/ProvidersPanel";
 import { ResultsPanel } from "./components/ResultsPanel";
 import { RoutinesPanel } from "./components/RoutinesPanel";
-import { Sidebar, type SidebarAgentState } from "./components/Sidebar";
+import { Sidebar, type SidebarAgentState, type SidebarMode } from "./components/Sidebar";
 import { WorkflowSessionPane } from "./components/WorkflowSessionPane";
 import { WorkflowsPanel } from "./components/WorkflowsPanel";
 import {
@@ -125,6 +125,11 @@ export function App() {
   });
   const [agentPickerOpen, setAgentPickerOpen] = createSignal(false);
   const [creatingAgent, setCreatingAgent] = createSignal(false);
+  const [creatingThread, setCreatingThread] = createSignal(false);
+  /** Why "New thread" failed while no thread was open to show it in. */
+  const [threadCreateError, setThreadCreateError] = createSignal<string | null>(null);
+  /** The list the left sidebar shows: agents, or standalone threads (Threads in the rail). */
+  const [sidebarMode, setSidebarMode] = createSignal<SidebarMode>("agents");
   const [settingsRequest, setSettingsRequest] = createSignal<{
     botId: string;
     nonce: number;
@@ -204,9 +209,26 @@ export function App() {
   const conversationLoads = new Map<string, ConversationLoad>();
   let conversationFrame: number | undefined;
 
-  const activeBot = createMemo(
-    () => botList().find((bot) => bot.id === activeBotId()) ?? botList()[0],
+  /** Every agent: the records that are not standalone threads, in the stored order. */
+  const agents = createMemo(() => botList().filter((bot) => bot.kind !== "thread"));
+  /** The standalone threads, most recent first. */
+  const threads = createMemo(() =>
+    botList()
+      .filter((bot) => bot.kind === "thread")
+      .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "")),
   );
+  const activeBot = createMemo(
+    () => botList().find((bot) => bot.id === activeBotId()) ?? agents()[0],
+  );
+  // The conversation last open in each list, to come back to it when the list is shown again.
+  let lastAgentId = "";
+  let lastThreadId = "";
+  createEffect(() => {
+    const bot = activeBot();
+    if (!bot) return;
+    if (bot.kind === "thread") lastThreadId = bot.id;
+    else lastAgentId = bot.id;
+  });
   const activeEmailSends = createMemo(() => {
     const botId = activeBot()?.id;
     const sends: Record<string, EmailSend> = {};
@@ -344,6 +366,8 @@ export function App() {
    * read the next one waits CONVERSATION_RETRY_MS, so an error never re-triggers a read loop.
    */
   function loadConversation(botId: string) {
+    // A deleted agent or thread is never read again: the backend would bring it back.
+    if (!botList().some((bot) => bot.id === botId)) return;
     let load = conversationLoads.get(botId);
     if (!load) {
       load = { inFlight: false, again: false, failedAt: null };
@@ -371,11 +395,13 @@ export function App() {
     ])
       .then(([snapshot, queue]) => {
         current.failedAt = null;
+        if (!botList().some((bot) => bot.id === botId)) return;
         setQueues((queues) => ({ ...queues, [botId]: queue }));
         scheduleConversation(snapshot);
       })
       .catch((error) => {
         current.failedAt = Date.now();
+        if (!botList().some((bot) => bot.id === botId)) return;
         appendUiError(botId, error, "Load failed");
         // A first load that fails still shows its error card, and reads once more by itself
         // after the backoff, through the same one-in-flight and backoff rules.
@@ -481,22 +507,55 @@ export function App() {
   }
 
   function applyStoredBots(storedBots: BotSummary[]) {
-    let profiles: BotProfile[] = [];
-    setBotList((current) => {
-      const currentById = new Map(current.map((bot) => [bot.id, bot]));
-      profiles = storedBots.map((stored) => {
-        const next = toBotProfile(stored);
-        const existing = currentById.get(next.id);
-        if (!existing) return createMutable(next);
-        Object.assign(existing, next);
-        return existing;
-      });
-      return profiles;
+    const previous = botList();
+    const currentById = new Map(previous.map((bot) => [bot.id, bot]));
+    const profiles = storedBots.map((stored) => {
+      const next = toBotProfile(stored);
+      const existing = currentById.get(next.id);
+      if (!existing) return createMutable(next);
+      Object.assign(existing, next);
+      return existing;
     });
-    setActiveBotId((current) =>
-      profiles.some((bot) => bot.id === current) ? current : (profiles[0]?.id ?? ""),
+    const firstAgent = profiles.find((bot) => bot.kind !== "thread");
+    const activeId = activeBotId();
+    const activeKept = profiles.some((bot) => bot.id === activeId);
+    // A removed thread gives way to the next most recent thread, else to the agents.
+    const removedActive = activeKept ? undefined : currentById.get(activeId);
+    const next = removedActive ? nextAfterRemoval(removedActive, profiles) : firstAgent;
+    batch(() => {
+      setBotList(profiles);
+      for (const bot of previous) {
+        if (!profiles.some((profile) => profile.id === bot.id)) forgetConversationLoad(bot.id);
+      }
+      if (activeKept) return;
+      if (removedActive?.kind === "thread" && next?.kind !== "thread") setSidebarMode("agents");
+      setActiveBotId(next?.id ?? "");
+      if (!firstAgent) setAgentPickerOpen(true);
+    });
+  }
+
+  /**
+   * What opens once a record is gone from `remaining`: after a thread, the most recent other
+   * thread, else the agent last open (or the first one); after an agent, the first agent.
+   */
+  function nextAfterRemoval(removed: BotProfile, remaining: BotProfile[]) {
+    const remainingAgents = remaining.filter(
+      (bot) => bot.kind !== "thread" && bot.id !== removed.id,
     );
-    if (profiles.length === 0) setAgentPickerOpen(true);
+    if (removed.kind !== "thread") return remainingAgents[0];
+    const nextThread = remaining
+      .filter((bot) => bot.kind === "thread" && bot.id !== removed.id)
+      .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? ""))[0];
+    return (
+      nextThread ?? remainingAgents.find((bot) => bot.id === lastAgentId) ?? remainingAgents[0]
+    );
+  }
+
+  /** Stops reading a conversation that is gone, including a pending retry. */
+  function forgetConversationLoad(botId: string) {
+    const load = conversationLoads.get(botId);
+    if (load?.timer) clearTimeout(load.timer);
+    conversationLoads.delete(botId);
   }
 
   function scheduleConversation(snapshot: ConversationSnapshot) {
@@ -581,6 +640,7 @@ export function App() {
       setLiveMessages((current) => ({ ...current, [newAgent.id]: [] }));
       setConversationLoaded((current) => ({ ...current, [newAgent.id]: true }));
       setAgentPickerOpen(false);
+      setSidebarMode("agents");
       setActiveBotId(newAgent.id);
     } catch (error) {
       setAgentPickerOpen(false);
@@ -590,10 +650,39 @@ export function App() {
     }
   }
 
+  /** The thread list's "+": opens an empty thread on the default model, in the thread list. */
+  async function createThread() {
+    if (creatingThread()) return;
+    setCreatingThread(true);
+    setThreadCreateError(null);
+    try {
+      const stored = await window.openbot.agent.createThread();
+      const thread = createMutable(toBotProfile(stored));
+      setBotList((current) => [thread, ...current.filter((item) => item.id !== thread.id)]);
+      setLiveMessages((current) => ({ ...current, [thread.id]: [] }));
+      setConversationLoaded((current) => ({ ...current, [thread.id]: true }));
+      setAgentPickerOpen(false);
+      setSidebarMode("threads");
+      setActiveBotId(thread.id);
+    } catch (error) {
+      // Shown in the open thread; with none open, in the thread list, never in an agent's chat.
+      const open = activeBot();
+      if (open?.kind === "thread") appendUiError(open.id, error, "Create failed");
+      else setThreadCreateError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCreatingThread(false);
+    }
+  }
+
   function selectBot(botId: string) {
-    setAgentPickerOpen(false);
-    clearReplyIndicators(botId);
-    setActiveBotId(botId);
+    const target = botList().find((bot) => bot.id === botId);
+    batch(() => {
+      setAgentPickerOpen(false);
+      clearReplyIndicators(botId);
+      // The sidebar lists what is open: a thread opens in Threads, an agent in Agents.
+      if (target) setSidebarMode(target.kind === "thread" ? "threads" : "agents");
+      setActiveBotId(botId);
+    });
   }
 
   function closeWorkflows() {
@@ -689,28 +778,51 @@ export function App() {
   }
 
   async function deleteBot(botId: string) {
+    const removed = botList().find((bot) => bot.id === botId);
+    const thread = removed?.kind === "thread";
     try {
-      await window.openbot.agent.deleteBot(botId);
-      const remaining = botList().filter((bot) => bot.id !== botId);
-      setBotList(remaining);
-      setActiveBotId((current) => (current === botId ? (remaining[0]?.id ?? "") : current));
-      setSettingsRequest((current) => (current?.botId === botId ? null : current));
-      setLiveMessages((current) => withoutBot(current, botId));
-      setUiErrors((current) => withoutBot(current, botId));
-      setConversationLoaded((current) => withoutBot(current, botId));
-      setConversationRevisions((current) => withoutBot(current, botId));
-      setActiveTurns((current) => withoutBot(current, botId));
-      setUnreadReplies((current) => withoutBot(current, botId));
-      setRecentReplies((current) => withoutBot(current, botId));
-      setQueues((current) => withoutBot(current, botId));
-      setPendingPrompts((current) => withoutBot(current, botId));
-      const replyTimer = recentReplyTimers.get(botId);
-      if (replyTimer) clearTimeout(replyTimer);
-      recentReplyTimers.delete(botId);
+      // The backend may announce the new list before this call returns: applyStoredBots then
+      // already chose what opens next, by the same rule as here.
+      if (thread) await window.openbot.agent.deleteThread(botId);
+      else await window.openbot.agent.deleteBot(botId);
+      batch(() => forgetBot(botId, removed));
     } catch (error) {
       appendUiError(botId, error, "Delete failed");
       throw error;
     }
+  }
+
+  function forgetBot(botId: string, removed: BotProfile | undefined) {
+    const remaining = botList().filter((bot) => bot.id !== botId);
+    if (activeBotId() === botId) {
+      const next = removed
+        ? nextAfterRemoval(removed, remaining)
+        : remaining.find((bot) => bot.kind !== "thread");
+      if (removed?.kind === "thread" && next?.kind !== "thread") setSidebarMode("agents");
+      setActiveBotId(next?.id ?? "");
+    } else if (
+      removed?.kind === "thread" &&
+      sidebarMode() === "threads" &&
+      !remaining.some((bot) => bot.kind === "thread")
+    ) {
+      // The last thread is gone: the sidebar shows the agents again, with the one open.
+      setSidebarMode("agents");
+    }
+    setBotList(remaining);
+    forgetConversationLoad(botId);
+    setSettingsRequest((current) => (current?.botId === botId ? null : current));
+    setLiveMessages((current) => withoutBot(current, botId));
+    setUiErrors((current) => withoutBot(current, botId));
+    setConversationLoaded((current) => withoutBot(current, botId));
+    setConversationRevisions((current) => withoutBot(current, botId));
+    setActiveTurns((current) => withoutBot(current, botId));
+    setUnreadReplies((current) => withoutBot(current, botId));
+    setRecentReplies((current) => withoutBot(current, botId));
+    setQueues((current) => withoutBot(current, botId));
+    setPendingPrompts((current) => withoutBot(current, botId));
+    const replyTimer = recentReplyTimers.get(botId);
+    if (replyTimer) clearTimeout(replyTimer);
+    recentReplyTimers.delete(botId);
   }
 
   async function sendMessage(
@@ -973,7 +1085,8 @@ export function App() {
     // A saved step session belongs to the section it was opened from.
     const saved = savedStepSession();
     if (saved) return saved.fromResults ? "results" : "workflows";
-    return leftPanelCollapsed() ? null : "agents";
+    if (leftPanelCollapsed()) return null;
+    return sidebarMode() === "threads" ? "threads" : "agents";
   });
 
   /**
@@ -981,7 +1094,7 @@ export function App() {
    * routine (its "Use in workflow") or on a run (Results' "Open run").
    */
   function openSection(
-    section: Exclude<NavSection, "agents">,
+    section: Exclude<NavSection, "agents" | "threads">,
     workflowStart: { routineId?: string; runId?: string } = {},
   ) {
     batch(() => {
@@ -999,7 +1112,22 @@ export function App() {
 
   /** Closes any open panel and shows the agents; pressed again it hides or shows the sidebar. */
   function openAgents() {
-    const panelOpen = activeSection() !== null && activeSection() !== "agents";
+    openSidebarList("agents");
+  }
+
+  /** Closes any open panel and shows the threads; pressed again it hides or shows the sidebar. */
+  function openThreads() {
+    openSidebarList("threads");
+  }
+
+  /**
+   * Agents and Threads share the left sidebar. Pressing the item of the list on screen hides or
+   * shows the sidebar; pressing the other one switches the list and opens its last conversation.
+   */
+  function openSidebarList(mode: SidebarMode) {
+    const section = activeSection();
+    const panelOpen = section !== null && section !== "agents" && section !== "threads";
+    const switching = sidebarMode() !== mode;
     batch(() => {
       setWorkflowsOpen(false);
       setRoutinesOpen(false);
@@ -1011,8 +1139,23 @@ export function App() {
       setWorkflowRunId(null);
       setSavedStepSession(null);
     });
+    if (switching) {
+      setSidebarMode(mode);
+      showListConversation(mode);
+      if (leftPanelCollapsed()) setSidebarCollapsed(false);
+      return;
+    }
     if (leftPanelCollapsed()) setSidebarCollapsed(false);
     else if (!panelOpen) setSidebarCollapsed(true);
+  }
+
+  /** Shown with its list: the conversation last open there, else the list's first one. */
+  function showListConversation(mode: SidebarMode) {
+    const list = mode === "threads" ? threads() : agents();
+    if (list.some((bot) => bot.id === activeBot()?.id)) return;
+    const remembered = mode === "threads" ? lastThreadId : lastAgentId;
+    const next = list.find((bot) => bot.id === remembered) ?? list[0];
+    if (next) selectBot(next.id);
   }
 
   async function saveSetup(preferredProvider: AgentProviderId): Promise<void> {
@@ -1065,7 +1208,9 @@ export function App() {
           <NavRail
             active={activeSection()}
             onOpenAgents={openAgents}
-            agentsSidebarOpen={!leftPanelCollapsed()}
+            agentsSidebarOpen={!leftPanelCollapsed() && sidebarMode() === "agents"}
+            onOpenThreads={openThreads}
+            threadsSidebarOpen={!leftPanelCollapsed() && sidebarMode() === "threads"}
             onOpenWorkflows={() => openSection("workflows")}
             workflowsAttention={
               workflowBoard()?.workflows.filter((workflow) => workflow.review).length ?? 0
@@ -1081,7 +1226,8 @@ export function App() {
           />
           <Show when={!leftPanelCollapsed()}>
             <Sidebar
-              bots={botList()}
+              bots={sidebarMode() === "threads" ? threads() : agents()}
+              mode={sidebarMode()}
               activeBotId={activeBot()?.id ?? ""}
               appInfo={appInfo()}
               agentStatus={agentStatus()}
@@ -1089,7 +1235,10 @@ export function App() {
               updateStatus={updateStatus()}
               agentStates={sidebarAgentStates()}
               onSelectBot={selectBot}
-              onCreateBot={() => setAgentPickerOpen(true)}
+              onCreateBot={() =>
+                sidebarMode() === "threads" ? void createThread() : setAgentPickerOpen(true)
+              }
+              createError={sidebarMode() === "threads" ? threadCreateError() : null}
               onEditBot={editBot}
               onDeleteBot={deleteBot}
               onRefreshUsage={refreshAccountUsage}
@@ -1203,7 +1352,7 @@ export function App() {
           </Show>
           <Show when={routinesOpen()}>
             <RoutinesPanel
-              bots={botList().map((bot) => ({
+              bots={agents().map((bot) => ({
                 id: bot.id,
                 name: bot.name,
                 ...(bot.setup ? { settingUp: true } : {}),
@@ -1221,7 +1370,7 @@ export function App() {
           </Show>
           <Show when={workflowsOpen()}>
             <WorkflowsPanel
-              bots={botList().map((bot) => ({
+              bots={agents().map((bot) => ({
                 id: bot.id,
                 name: bot.name,
                 ...(bot.setup ? { settingUp: true } : {}),
@@ -1331,7 +1480,7 @@ function toBotProfile(stored: BotSummary): BotProfile {
     reasoningEffort: stored.reasoningEffort,
     threadId: stored.threadId,
     accent:
-      stored.name.toLowerCase() === "new agent"
+      stored.name.toLowerCase() === "new agent" || stored.kind === "thread"
         ? "neutral"
         : stored.avatarColor
           ? accentForAvatarColor(stored.avatarColor)
@@ -1342,6 +1491,10 @@ function toBotProfile(stored: BotSummary): BotProfile {
     fallbackModel: stored.fallbackModel ?? null,
     time: stored.updatedAt ? formatTime(stored.updatedAt) : "now",
     preview: cleanPreview(stored.preview),
+    updatedAt: stored.updatedAt,
+    // Always set, so a stored change (a rename clears titlePending) reaches the kept profile.
+    kind: stored.kind,
+    titlePending: stored.titlePending === true,
   };
 }
 

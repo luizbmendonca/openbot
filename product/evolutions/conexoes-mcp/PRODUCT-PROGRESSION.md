@@ -1,13 +1,15 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "in_development"
-updated_at: "2026-12-19T11:00:00Z"
+status: "ready_for_deploy"
+updated_at: "2026-12-26T11:10:00Z"
 ---
 
 # Product Progression — Conexões MCP de um operador
 
-> **Próximo alvo:** [Serviços com app próprio e catálogo de serviços conhecidos](progression/servicos-com-app-proprio-e-catalogo.md) (fase 02B)
+> **Próximo alvo:** [Conexões que se mantêm](progression/conexoes-que-se-mantem.md) (fase 03)
+>
+> Entre 19 e 26/12/2026 a fase 02B foi entregue: testes automatizados, validação independente com revalidação e o exercício no Mac do owner passaram (catálogo com exigências antes de começar, explicação da Figma, passo a passo do Google até o formulário de login com provedor e escopo de leitura preenchidos, Home Assistant explicando que a página pública ainda não responde, arquivos locais salvos com leitura de teste, e Linear pelo endereço só de leitura, Atlassian v2, Stripe e Slack chegando ao login certo nos servidores reais). Ficam com o owner, sem bloquear a entrega: o login real no Google com o app dele, o Slack com um app interno e o DNS e a publicação de `bastion.oddworks.space`. Em 19/12/2026 o owner confirmou que nesta versão cada pessoa cria o próprio app; o app oficial do Bastion fica para quando produtizar ([issue #68](https://github.com/luizbmendonca/openbot/issues/68)). Linha `ready_for_deploy`, fase 02B `delivered`.
 >
 > Em 19/12/2026 o owner pediu para continuar conexões. As fases 01, 02A, 02A2 e 02C continuam `delivered`; o Development começou a fase 02B: linha e fase 02B `in_development`.
 >
@@ -38,7 +40,7 @@ em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md). Ele não remapeia o produto
 | 01 | [Assistente de configuração e primeira ligação com o Codex](progression/assistente-e-primeira-ligacao-codex.md) | A pessoa pede numa conversa um MCP que já está no Codex, confirma a prévia, e qualquer agente lê um documento sintético por ele, sem novo login e sem nada copiado. Também traz todos os MCPs do Codex de uma vez, numa prévia única. | delivered |
 | 02A | [Qualquer endereço ou comando, direto no Bastion](progression/qualquer-endereco-ou-comando.md) | A pessoa cola um endereço ou um comando e o Bastion descobre o que o servidor exige: login no navegador, chave num campo seguro, nada, ou um comando local confirmado. A conexão aparece em "configurados direto" e qualquer agente a usa. | delivered |
 | 02A2 | [MCP interno ou caseiro](progression/mcp-interno-ou-caseiro.md) | A pessoa conecta um MCP que ela mesma fez, na própria máquina, na rede interna ou atrás de um login que ela controla, dizendo ela mesma como ele conecta: cabeçalhos, login com um cliente dela ou login informado à mão. | delivered |
-| 02B | [Serviços com app próprio e catálogo de serviços conhecidos](progression/servicos-com-app-proprio-e-catalogo.md) | A pessoa escolhe um serviço num catálogo e é conduzida até a conexão, inclusive nos serviços que exigem um app criado por ela, como Google e Slack. | in_development |
+| 02B | [Serviços com app próprio e catálogo de serviços conhecidos](progression/servicos-com-app-proprio-e-catalogo.md) | A pessoa escolhe um serviço num catálogo e é conduzida até a conexão, inclusive nos serviços que exigem um app criado por ela, como Google e Slack. | delivered |
 | 02C | [Qualquer origem, inclusive ferramenta corporativa e plugins](progression/qualquer-origem-e-ferramenta-corporativa.md) | Conexões vira o lugar central com três grupos. A pessoa liga um ou todos os MCPs de outro programa, de um plugin ou de uma ferramenta corporativa. | delivered |
 | 03 | [Conexões que se mantêm](progression/conexoes-que-se-mantem.md) | As conexões sobrevivem ao reinício, avisam quando um login vai vencer ou precisa ser refeito, ferramentas de mesmo nome mostram a origem, a pessoa remove uma ligação sem mexer na origem e vê, só para consulta, os MCPs configurados direto no Claude. | planned |
 

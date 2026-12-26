@@ -267,6 +267,10 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.agentDeleteBot, (botId: unknown) =>
     service.deleteBot(requireString(botId, "botId")),
   );
+  handleTrusted(IPC_CHANNELS.agentCreateThread, () => service.createThread());
+  handleTrusted(IPC_CHANNELS.agentDeleteThread, (botId: unknown) =>
+    service.deleteThread(requireString(botId, "botId")),
+  );
   handleTrusted(IPC_CHANNELS.agentReadConversation, (botId: unknown) =>
     service.readConversation(requireString(botId, "botId")),
   );
@@ -680,7 +684,8 @@ if (!hasSingleInstanceLock) {
       const mailbox = mailboxStore;
       const routineStore = new RoutineStore(app.getPath("userData"));
       await routineStore.load();
-      const botExists = (botId: string) => service.listBots().some((bot) => bot.id === botId);
+      // Only agents own routines and workflow steps: a standalone thread never does.
+      const botExists = (botId: string) => service.isAgent(botId);
       // Created below, once the publication service exists; nothing is delivered before start().
       let routineEmail: RoutineEmailBridge | null = null;
       let workflowObserver: WorkflowObserver | null = null;
