@@ -1,7 +1,7 @@
 import type { EmailSend } from "../shared/email";
 import {
+  actionSummary,
   GROUP_ACTION_KINDS,
-  GROUP_ACTION_LABELS,
   type GroupActionKind,
   type GroupActionRequest,
 } from "../shared/groups";
@@ -133,20 +133,7 @@ function requireId(value: unknown, field: string): string {
   return value.trim();
 }
 
-/** What the card says will happen, in one line (lists and the Threads preview). */
-export function actionSummary(request: GroupActionRequest, target: string | null): string {
-  const label = GROUP_ACTION_LABELS[request.kind];
-  switch (request.kind) {
-    case "send_email":
-      return `${label} to ${request.to.join(", ")}: ${request.subject}`;
-    case "connection_write":
-      return `${label}: ${request.tool} on ${target ?? request.connectionId}`;
-    case "run_workflow":
-      return `${label}: ${target ?? request.workflowId}`;
-    case "run_routine":
-      return `${label}: ${target ?? request.routineId}`;
-  }
-}
+export { actionSummary };
 
 /** How a confirmed action ended, or how it stands now. */
 export interface GroupActionOutcome {

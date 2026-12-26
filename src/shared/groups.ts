@@ -291,6 +291,21 @@ export function proposedToolLabel(kind: GroupActionKind): string {
   return `Proposed: ${GROUP_ACTION_LABELS[kind]}`;
 }
 
+/** What the card says will happen, in one line (lists and the Threads preview). */
+export function actionSummary(request: GroupActionRequest, target: string | null): string {
+  const label = GROUP_ACTION_LABELS[request.kind];
+  switch (request.kind) {
+    case "send_email":
+      return `${label} to ${request.to.join(", ")}: ${request.subject}`;
+    case "connection_write":
+      return `${label}: ${request.tool} on ${target ?? request.connectionId}`;
+    case "run_workflow":
+      return `${label}: ${target ?? request.workflowId}`;
+    case "run_routine":
+      return `${label}: ${target ?? request.routineId}`;
+  }
+}
+
 /** An action with effects a voice proposed; it runs only once the person confirms it. */
 export interface PendingAction {
   id: string;

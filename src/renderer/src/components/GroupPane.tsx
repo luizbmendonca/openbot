@@ -24,6 +24,7 @@ import { AgentAvatar } from "./AgentAvatar";
 import { ComposerEditor } from "./ComposerEditor";
 import { GroupActionCard } from "./GroupActionCard";
 import { MessageList } from "./MessageList";
+import { MessageMarkdown, markdownPlainText } from "./MessageMarkdown";
 import { GroupMark, groupStateLabel, SidebarToggleIcon } from "./Sidebar";
 
 interface GroupPaneProps {
@@ -56,10 +57,37 @@ function openRoundOf(group: Group | null): Round | null {
   return round && (round.state === "running" || round.state === "paused") ? round : null;
 }
 
-/** "This round: 3 messages · 2,560 tokens · cost unknown". */
-export function roundUsageText(round: Round): string {
+/**
+ * "This round: 6 replies · 1 passed · 1 discarded · 2,560 tokens · cost unknown". Replies are the
+ * ones shown in the conversation; the other turns are counted apart, and a zero is left out.
+ */
+export function roundUsageText(
+  round: Round,
+  group?: Pick<Group, "utterances" | "calls"> | null,
+): string {
   const usage = round.usage;
-  const parts = [`${usage.utterances} ${usage.utterances === 1 ? "reply" : "replies"}`];
+  const parts: string[] = [];
+  if (group) {
+    const replies = group.utterances.filter(
+      (item) =>
+        item.roundId === round.id &&
+        item.author.kind === "participant" &&
+        item.state === "published",
+    ).length;
+    const calls = group.calls.filter((call) => call.roundId === round.id);
+    const count = (state: (typeof calls)[number]["state"]) =>
+      calls.filter((call) => call.state === state).length;
+    const counted: Array<[number, string]> = [
+      [replies, replies === 1 ? "reply" : "replies"],
+      [count("passed"), "passed"],
+      [count("discarded"), "discarded"],
+      [count("failed"), "didn't respond"],
+      [count("skipped"), "skipped"],
+    ];
+    for (const [value, label] of counted) if (value > 0) parts.push(`${value} ${label}`);
+  } else if (usage.utterances > 0) {
+    parts.push(`${usage.utterances} ${usage.utterances === 1 ? "turn" : "turns"}`);
+  }
   const tokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
   if (usage.inputTokens === null && usage.outputTokens === null) parts.push("tokens unknown");
   else {
@@ -68,6 +96,27 @@ export function roundUsageText(round: Round): string {
   }
   parts.push(usage.costUsd === null ? "cost unknown" : `$${usage.costUsd.toFixed(2)}`);
   return `This round: ${parts.join(" · ")}`;
+}
+
+/** A quoted message on one line (a voice's without Markdown marks), cut at 90 characters. */
+function plainQuote(utterance: Utterance): string {
+  const plain =
+    utterance.author.kind === "person"
+      ? utterance.text.replace(/\s+/g, " ").trim()
+      : markdownPlainText(utterance.text);
+  return plain.length > 90 ? `${plain.slice(0, 90)}…` : plain;
+}
+
+const PROPOSED_PREFIX = "Proposed: ";
+
+/** Proposals listed apart from the tools a voice used: "Proposed: Send email". */
+export function splitToolsUsed(toolsUsed: string[]): { used: string[]; proposed: string[] } {
+  return {
+    used: toolsUsed.filter((tool) => !tool.startsWith(PROPOSED_PREFIX)),
+    proposed: toolsUsed
+      .filter((tool) => tool.startsWith(PROPOSED_PREFIX))
+      .map((tool) => tool.slice(PROPOSED_PREFIX.length)),
+  };
 }
 
 /** "Didn't respond: took too long", with the reason when there is one. */
@@ -239,6 +288,35 @@ export function GroupPane(props: GroupPaneProps) {
     ),
   );
 
+  /**
+   * Like an agent's conversation: the group opens at its latest message and follows new ones while
+   * the person is at the bottom; once they scroll up, nothing moves under them.
+   */
+  let body: HTMLDivElement | undefined;
+  let stickToLatest = true;
+  const scrollToLatest = () => {
+    requestAnimationFrame(() => {
+      if (body && stickToLatest) body.scrollTop = body.scrollHeight;
+    });
+  };
+  createEffect(
+    on(
+      () => props.groupId,
+      () => {
+        stickToLatest = true;
+      },
+    ),
+  );
+  createEffect(
+    on(
+      () =>
+        `${props.groupId}:${messages().length}:${props.group?.revision ?? ""}:${speaking()?.id ?? ""}`,
+      () => {
+        if (messages().length > 0) scrollToLatest();
+      },
+    ),
+  );
+
   function actionById(actionId: string): PendingAction | undefined {
     return props.group?.actions.find((action) => action.id === actionId);
   }
@@ -332,6 +410,7 @@ export function GroupPane(props: GroupPaneProps) {
           ? "You"
           : "";
     const failed = utterance.state === "no-response";
+    const tools = splitToolsUsed(utterance.toolsUsed);
     const retryable = failed && round()?.failedCallId === utterance.id;
     return (
       <div class="group-speaker">
@@ -346,13 +425,15 @@ export function GroupPane(props: GroupPaneProps) {
         <Show when={quoted}>
           {(item) => (
             <span class="group-speaker-quote">
-              Replying to {quotedName}: “{item().text.slice(0, 90)}
-              {item().text.length > 90 ? "…" : ""}”
+              Replying to {quotedName}: “{plainQuote(item())}”
             </span>
           )}
         </Show>
-        <Show when={utterance.toolsUsed.length > 0}>
-          <span class="group-speaker-tools">Used: {utterance.toolsUsed.join(", ")}</span>
+        <Show when={tools.used.length > 0}>
+          <span class="group-speaker-tools">Used: {tools.used.join(", ")}</span>
+        </Show>
+        <Show when={tools.proposed.length > 0}>
+          <span class="group-speaker-tools">Proposed: {tools.proposed.join(", ")}</span>
         </Show>
         <Show when={retryable}>
           <span class="group-speaker-actions">
@@ -518,7 +599,14 @@ export function GroupPane(props: GroupPaneProps) {
         </div>
       </header>
 
-      <div class="group-body">
+      <div
+        class="group-body"
+        ref={(element) => (body = element)}
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          stickToLatest = element.scrollHeight - element.scrollTop - element.clientHeight <= 80;
+        }}
+      >
         <Show when={props.error ?? actionError()}>
           {(message) => (
             <p class="group-error" role="alert">
@@ -722,7 +810,11 @@ export function GroupPane(props: GroupPaneProps) {
                                       ? "Question"
                                       : participation().identity.name}
                                   </small>
-                                  <p>{entry.text}</p>
+                                  <ExcerptEntryText
+                                    author={entry.author}
+                                    text={entry.text}
+                                    onOpenLink={props.onOpenLink}
+                                  />
                                 </li>
                               )}
                             </For>
@@ -759,6 +851,7 @@ export function GroupPane(props: GroupPaneProps) {
                         voiceModels={voiceModels()}
                         busy={busy()}
                         onChangeModel={(model) => changeModel(entry.participationId, model)}
+                        onOpenLink={props.onOpenLink}
                       />
                     )}
                   </For>
@@ -823,7 +916,7 @@ export function GroupPane(props: GroupPaneProps) {
         <Show when={lastRound()}>
           {(current) => (
             <p class="group-usage group-muted" role="note">
-              {roundUsageText(current())}
+              {roundUsageText(current(), props.group)}
             </p>
           )}
         </Show>
@@ -835,6 +928,10 @@ export function GroupPane(props: GroupPaneProps) {
           bots={candidates()}
           value={draft()}
           placeholder="Message the group. Type @ to ask someone."
+          mentionTag={(bot) => {
+            const participation = props.group?.participations.find((item) => item.id === bot.id);
+            return participation ? kindLabel(participation.kind) : "Agent";
+          }}
           ariaLabel="Message the group"
           disabled={busy() || active().length === 0}
           onValueChange={setDraft}
@@ -897,6 +994,7 @@ function PreviewRow(props: {
   voiceModels: AgentModelOption[];
   busy: boolean;
   onChangeModel: (model: AgentModelId | null) => void;
+  onOpenLink?: (url: string) => void;
 }) {
   const label = () =>
     props.entry.kind === "agent-conversation"
@@ -928,7 +1026,22 @@ function PreviewRow(props: {
                 when={excerpt().entries.length > 0}
                 fallback={<>Its identity; no finished reply from the conversation yet.</>}
               >
-                <span class="group-preview-excerpt">{excerpt().text}</span>
+                <div class="group-preview-excerpt">
+                  <For each={excerpt().entries}>
+                    {(entry) => (
+                      <div class="group-preview-excerpt-entry">
+                        <small>
+                          {entry.author === "question" ? "Question" : props.entry.identity.name}
+                        </small>
+                        <ExcerptEntryText
+                          author={entry.author}
+                          text={entry.text}
+                          onOpenLink={props.onOpenLink}
+                        />
+                      </div>
+                    )}
+                  </For>
+                </div>
               </Show>
             )}
           </Show>
@@ -979,5 +1092,55 @@ function PreviewRow(props: {
         </label>
       </Show>
     </li>
+  );
+}
+
+function safeLink(href: string): string | null {
+  try {
+    const url = new URL(href);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One entry of a shared excerpt: the person's question as plain text, the agent's reply rendered
+ * from Markdown like in its conversation (tokenized, never inserted as HTML).
+ */
+function ExcerptEntryText(props: {
+  author: "question" | "reply";
+  text: string;
+  onOpenLink?: (url: string) => void;
+}) {
+  return (
+    <Show
+      when={props.author === "reply"}
+      fallback={<p class="group-excerpt-plain">{props.text}</p>}
+    >
+      <div class="message-markdown group-excerpt-markdown">
+        <MessageMarkdown
+          body={props.text}
+          renderText={(text) => text}
+          renderLink={(href, label, plainLabel) => {
+            const url = safeLink(href);
+            if (!url) return plainLabel;
+            return (
+              <a
+                class="message-link"
+                href={url}
+                title={url}
+                onClick={(event) => {
+                  event.preventDefault();
+                  props.onOpenLink?.(url);
+                }}
+              >
+                {label}
+              </a>
+            );
+          }}
+        />
+      </div>
+    </Show>
   );
 }

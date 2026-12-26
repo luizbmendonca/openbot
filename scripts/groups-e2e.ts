@@ -105,6 +105,7 @@ interface UtteranceView {
   state: string;
   quoteUtteranceId: string | null;
   toolsUsed: string[];
+  roundId?: string | null;
   error?: string | null;
 }
 interface GroupView {
@@ -120,7 +121,7 @@ interface GroupView {
     decidedAt: string | null;
     resultRef: string | null;
   }>;
-  rounds: Array<{ state: string }>;
+  rounds: Array<{ id: string; state: string }>;
 }
 interface OpenbotWindow {
   openbot: {
@@ -861,6 +862,12 @@ try {
       shown(await api.group(page, groupId)).find((item) => item.text.includes("dá para atender"))
         ?.seq,
   );
+  const mentionText =
+    shown(await api.group(page, groupId)).find((item) => item.seq === mentionSeq)?.text ?? "";
+  check(
+    /^@\S.*[^ ], dá para atender\?$/.test(mentionText),
+    `the comma sits right after the mention (${JSON.stringify(mentionText)})`,
+  );
   group = await waitIdle(page, groupId, "the mention round to end");
   const mentionReplies = shown(group).filter((item) => item.seq > mentionSeq);
   check(
@@ -884,6 +891,22 @@ try {
     .first()
     .waitFor();
   check(true, "the utterance shows the web search it used");
+  await waitUntil("the stream to follow the latest message", () =>
+    page.evaluate(() => {
+      const body = document.querySelector(".group-body");
+      return Boolean(body && body.scrollHeight - body.scrollTop - body.clientHeight <= 80);
+    }),
+  );
+  check(true, "the group stream follows new messages to the bottom");
+  const lastRound = (await api.group(page, groupId)).rounds.at(-1);
+  const roundReplies = shown(await api.group(page, groupId)).filter(
+    (item) => item.author.kind === "participant" && item.roundId === lastRound?.id,
+  ).length;
+  const usageText = await pane.locator(".group-usage").innerText();
+  check(
+    usageText.startsWith(`This round: ${roundReplies} ${roundReplies === 1 ? "reply" : "replies"}`),
+    `the round's footer counts the replies shown (${usageText}; ${roundReplies} shown)`,
+  );
   await showLatest(page);
   await shot(page, "08-pesquisa-na-fala.png");
 
@@ -905,10 +928,13 @@ try {
     "Confirm stays closed while Gmail is not connected, with the reason",
   );
   await pane
-    .getByText(/Used: Proposed: Send email/)
+    .getByText(/^Proposed: Send email$/)
     .first()
     .waitFor();
-  check(true, "the utterance lists the proposal among the tools it used");
+  check(
+    (await pane.getByText(/Used: Proposed/).count()) === 0,
+    "the utterance lists the proposal apart from the tools it used",
+  );
   await showLatest(page, "section.group-action-card");
   await shot(page, "09-cartao-de-email.png");
   await card.getByRole("button", { name: "Refuse" }).click();

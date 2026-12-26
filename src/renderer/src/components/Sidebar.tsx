@@ -23,6 +23,7 @@ import { AGENT_PROVIDERS, isBetaProvider } from "../../../shared/providers";
 import type { BotProfile } from "../data";
 import { AgentAvatar } from "./AgentAvatar";
 import { BastionMark } from "./BastionMark";
+import { markdownPlainText } from "./MessageMarkdown";
 
 /** Which list the sidebar shows: the agents, or the standalone threads. */
 export type SidebarMode = "agents" | "threads";
@@ -209,7 +210,7 @@ function GroupRow(props: { group: GroupSummary; active: boolean; onSelect: () =>
             {groupStateLabel(props.group.state, props.group.roundCount ?? 0)}
           </span>
         </span>
-        <span class="bot-row-preview">{props.group.preview}</span>
+        <span class="bot-row-preview">{markdownPlainText(props.group.preview)}</span>
       </span>
       <span class="sr-only">Group</span>
     </button>

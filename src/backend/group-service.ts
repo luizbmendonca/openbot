@@ -1427,7 +1427,9 @@ export function roundTurns(group: Group, round: Round): RoundTurn[] {
 export function resolveMentions(text: string, group: Group): { text: string; mentions: string[] } {
   const active = new Set(activeIds(group));
   const mentions: string[] = [];
-  const clean = text.replace(MENTION_PATTERN, (_match, name: string, id: string) => {
+  // The composer's space after a mention never stays before punctuation: "@Caio, dá".
+  const tight = text.replace(/(@\[[^\]]+]\([^)]+\)) +(?=[,.;:!?)])/g, "$1");
+  const clean = tight.replace(MENTION_PATTERN, (_match, name: string, id: string) => {
     if (active.has(id) && !mentions.includes(id)) mentions.push(id);
     return `@${name}`;
   });

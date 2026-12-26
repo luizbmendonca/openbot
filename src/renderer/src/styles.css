@@ -8201,3 +8201,34 @@ textarea {
   flex: 1;
   min-width: 0;
 }
+
+/* The person's message in a group takes the same width as in an agent's conversation. */
+.group-messages .message-entry-user .message-shell {
+  width: 100%;
+}
+
+.group-excerpt-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.group-excerpt-controls {
+  column-gap: 14px;
+}
+
+.group-excerpt-plain {
+  margin: 0;
+}
+
+.group-preview-excerpt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.group-preview-excerpt-entry small {
+  display: block;
+  color: var(--openbot-dim);
+  font-size: 11px;
+}
