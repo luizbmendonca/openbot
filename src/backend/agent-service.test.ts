@@ -102,8 +102,9 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_RESEARCH_LATE_SUBMIT;
   delete process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING;
   delete process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS;
+  delete process.env.OPENBOT_FAKE_CODEX_CONFIG;
   delete process.env.OPENBOT_FAKE_MODEL_LIST;
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 describe.sequential("AgentService", () => {
@@ -4801,6 +4802,58 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     expect(copilot.sdks).toHaveLength(2);
   });
 
+  it("connects to Codex without plugin/list, which can hold the first message", async () => {
+    const { store, mailbox } = stores();
+    service = new AgentService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      () => ({ screenRecording: true, accessibility: true }),
+      1_000,
+    );
+    await service.initialize();
+    expect(service.getStatus().capabilities).toMatchObject({ chat: "ready", computerUse: "ready" });
+
+    await service.sendMessage({ botId: "chief", text: "First task" });
+    // The fake logs only the requests it handles, not those held behind plugin/list.
+    await waitFor(async () =>
+      (await protocolMessages()).some((message) => message.method === "turn/start"),
+    );
+    expect((await protocolMessages()).map((message) => message.method)).not.toContain(
+      "plugin/list",
+    );
+  });
+
+  it.each([
+    ["ready", "comes from another marketplace", { plugins: { "computer-use@other": {} } }],
+    ["unavailable", "is absent", { plugins: { "documents@openai-bundled": { enabled: true } } }],
+    [
+      "unavailable",
+      "is disabled",
+      { plugins: { "computer-use@openai-bundled": { enabled: false } } },
+    ],
+    [
+      "unavailable",
+      "is enabled but Codex loads no plugins",
+      {
+        plugins: { "computer-use@openai-bundled": { enabled: true } },
+        features: { plugins: false },
+      },
+    ],
+  ])("reports computer use as %s when its plugin %s", async (expected, _case, config) => {
+    process.env.OPENBOT_FAKE_CODEX_CONFIG = JSON.stringify(config);
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), () => ({
+      screenRecording: true,
+      accessibility: true,
+    }));
+    await service.initialize();
+    expect(service.getStatus().capabilities).toMatchObject({
+      chat: "ready",
+      computerUse: expected,
+    });
+  });
+
   it("drops computer use when Codex exits while another provider stays ready", async () => {
     const claude = fakeClaudeRuntime();
     const realCodex = process.env.OPENBOT_CODEX_PATH as string;
@@ -6368,9 +6421,18 @@ describe.sequential("AgentService history across providers", () => {
   it("sends the whole transcript to a replaced session also after a restart", async () => {
     const claude = fakeClaudeRuntime();
     const first = await codexAndClaude(claude);
+    const events: AgentEvent[] = [];
+    first.agents.on("event", (event) => events.push(event));
     await first.agents.updateBot({ botId: "chief", model: "claude-opus-5" });
     const onClaude = await first.agents.sendMessage({ botId: "chief", text: "Said on Claude" });
     await waitFor(() => claude.turns.length === 1);
+    // Bastion goes on recording the start of the turn after the provider took it, and clears the
+    // fresh mark there: the session is lost below only once that is over.
+    await waitFor(() =>
+      events.some(
+        (event) => event.type === "conversation" && event.snapshot.activeTurnId === "claude-turn-1",
+      ),
+    );
     await answerOnClaude(first.agents, claude, onClaude.deliveries[0]?.id, "Claude answer");
     // The session was found lost, and Bastion stopped before the new one got a message.
     await first.store.clearThreadId("chief");
@@ -6550,20 +6612,30 @@ describe.sequential("AgentService provider retry cooldown", () => {
     await unused.agents.stop();
 
     const used = failingCopilot({ cooldownMs });
+    const attempts: number[] = [];
+    const resolveCli = used.resolveCli.getMockImplementation();
+    used.resolveCli.mockImplementation(async (...args) => {
+      attempts.push(performance.now());
+      if (!resolveCli) throw new Error("Missing Copilot runtime.");
+      return resolveCli(...args);
+    });
     await used.store.getOrCreate("chief");
     await used.store.updateBot({ botId: "chief", model: "copilot:auto" });
     await used.agents.initialize();
-    expect(used.resolveCli).toHaveBeenCalledTimes(1);
     expect(copilotState(used.agents)).toBe("error");
-    // One automatic retry when the cooldown ends; a failed one waits a whole cooldown again.
-    await waitFor(() => used.resolveCli.mock.calls.length === 2);
-    await new Promise((resolve) => setTimeout(resolve, cooldownMs / 2));
-    expect(used.resolveCli).toHaveBeenCalledTimes(2);
+    // One automatic retry when the cooldown ends; a failed one waits a whole cooldown again. The
+    // time between attempts says so also when Codex takes longer than a cooldown to start.
+    await waitFor(() => attempts.length >= 2);
     used.control.failing = false;
     await waitFor(() => copilotState(used.agents) === "available");
-    expect(used.resolveCli).toHaveBeenCalledTimes(3);
+    const total = attempts.length;
+    expect(total).toBeGreaterThanOrEqual(3);
+    for (let index = 1; index < total; index += 1) {
+      // Timers may fire a moment early.
+      expect(attempts[index] - attempts[index - 1]).toBeGreaterThan(cooldownMs - 10);
+    }
     await new Promise((resolve) => setTimeout(resolve, cooldownMs + 100));
-    expect(used.resolveCli).toHaveBeenCalledTimes(3);
+    expect(attempts).toHaveLength(total);
   });
 
   it("does not retry a Copilot that needs sign-in by itself when its cooldown ends", async () => {
@@ -6901,6 +6973,7 @@ let threadCounter = 0;
 let injectCounter = 0;
 let refusedTurns = Number(process.env.OPENBOT_FAKE_REFUSED_TURNS || 0);
 let turnCounter = Number(process.env.OPENBOT_FAKE_TURN_OFFSET || 0);
+let heldByPluginList = false;
 const turns = new Map();
 let archivedThread = process.env.OPENBOT_FAKE_ARCHIVED_THREAD === "1";
 const startedThreads = new Set();
@@ -6940,7 +7013,7 @@ process.stdin.on("data", (chunk) => {
   while (newline >= 0) {
     const line = buffer.slice(0, newline);
     buffer = buffer.slice(newline + 1);
-    if (line) {
+    if (line && !heldByPluginList) {
       const message = JSON.parse(line);
       fs.appendFileSync(log, JSON.stringify(message) + "\\n");
       if (message.method === "initialize") write({ id: message.id, result: {} });
@@ -6953,7 +7026,8 @@ process.stdin.on("data", (chunk) => {
         { model: "gpt-5.6-terra", displayName: "GPT-5.6 Terra", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }] },
         { model: "gpt-5.6-sol", displayName: "GPT-5.6 Sol", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh" }] }
       ] } });
-      if (message.method === "plugin/list") write({ id: message.id, result: { marketplaces: [{ plugins: [{ id: "computer-use@openai-bundled", name: "computer-use", installed: true, enabled: true }] }] } });
+      // The worst case seen on a real account: later answers wait behind a slow plugin/list.
+      if (message.method === "plugin/list") heldByPluginList = true;
       if (message.method === "thread/start") {
         const threadId = "thread-" + (++threadCounter);
         startedThreads.add(threadId);
@@ -6967,7 +7041,8 @@ process.stdin.on("data", (chunk) => {
       }
       if (message.method === "config/read") {
         const declared = JSON.parse(process.env.OPENBOT_FAKE_MCP_SERVERS || "[]").filter((server) => !server.pluginId);
-        write({ id: message.id, result: { config: { mcp_servers: Object.fromEntries(declared.map((server) => [server.name, { command: "synthetic" }])) } } });
+        const config = JSON.parse(process.env.OPENBOT_FAKE_CODEX_CONFIG || '{"plugins":{"computer-use@openai-bundled":{"enabled":true}}}');
+        write({ id: message.id, result: { config: { mcp_servers: Object.fromEntries(declared.map((server) => [server.name, { command: "synthetic" }])), ...config } } });
       }
       if (message.method === "mcpServerStatus/list" && message.params.threadId) {
         write({ id: message.id, result: { data: JSON.parse(process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS || "[]"), nextCursor: null } });
