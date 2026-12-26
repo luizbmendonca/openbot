@@ -29,6 +29,8 @@ All notable changes to Bastion will be documented here. The project follows
 - Changing an agent's provider while it works no longer leaves its queue stuck: Bastion asks you to
   stop the current reply first. A message sent during the change goes to the new provider, and one
   cut off by a provider that stopped ends as interrupted instead of holding the next ones.
+- Stopping a Claude reply no longer leaves "[Request interrupted by user]" or "No response
+  requested." in the conversation as if someone had said it. Those already there are removed.
 
 ## [0.4.0] - 2026-12-19
 
