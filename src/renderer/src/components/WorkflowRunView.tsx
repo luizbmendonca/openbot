@@ -159,7 +159,7 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
               </p>
             </Show>
             <Show when={canCloseRound(run(), now())}>
-              <p class="connection-reason" role="status" data-testid="workflow-round-incomplete">
+              <p class="connections-note" role="status" data-testid="workflow-round-incomplete">
                 {incompleteRoundNote(run())}
               </p>
               <div class="routine-row-actions">
@@ -175,13 +175,13 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
               </div>
             </Show>
             <Show when={current().status === "archived"}>
-              <p class="connection-reason" role="status">
+              <p class="connections-note" role="status">
                 Archived as incomplete at {formatRunTime(current().closedAt)}, when the next round
                 opened. No step ran and no e-mail was sent.
               </p>
             </Show>
             <Show when={current().status === "closed"}>
-              <p class="connection-reason" role="status">
+              <p class="connections-note" role="status">
                 Closed without step at {formatRunTime(current().closedAt)}. {current().reason ?? ""}
               </p>
             </Show>
@@ -256,7 +256,21 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                 When the agent's turn started is not recorded. The last time is when this workflow
                 learned how the routine's turn ended.
               </p>
-              <Show when={input.afterDeadline && !input.afterRound}>
+              <Show
+                when={
+                  input.afterDeadline &&
+                  !input.afterRound &&
+                  input.state === "waiting" &&
+                  round()?.status === "open"
+                }
+              >
+                <p class="connections-note" data-testid="workflow-run-after-deadline-waiting">
+                  {input.rerun && !input.rerun.error
+                    ? "Run again after the deadline. The round is still waiting, so this reply will count, once."
+                    : "This run started after the deadline. The round is still waiting, so its reply will count, once."}
+                </p>
+              </Show>
+              <Show when={input.afterDeadline && !input.afterRound && input.state === "completed"}>
                 <p class="connections-note" data-testid="workflow-run-after-deadline">
                   This reply came after the deadline. The round was still waiting, so it counted,
                   once.
@@ -302,16 +316,13 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                 <button
                   type="button"
                   class="mac-permission-action"
-                  aria-label={
-                    run().inputs.length > 1
-                      ? `Open the reply of the routine “${input.routineName}”`
-                      : undefined
-                  }
                   disabled={!props.onOpenSourceReply || sourceReplyBlock(input) !== null}
                   title={sourceReplyBlock(input) ?? undefined}
                   onClick={() => props.onOpenSourceReply?.(run(), input)}
                 >
-                  Open source reply
+                  {run().inputs.length > 1
+                    ? `Open “${input.routineName}” reply`
+                    : "Open source reply"}
                 </button>
                 <Show
                   when={

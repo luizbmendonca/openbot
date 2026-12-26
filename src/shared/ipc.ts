@@ -482,16 +482,19 @@ export interface ConfirmAgentSetupInput {
   prompt: string;
 }
 
+/** Claude models Bastion offers. Codex models come from the Codex CLI's own catalog. */
 export const AGENT_MODELS = [
-  "gpt-5.6-luna",
-  "gpt-5.6-terra",
-  "gpt-5.6-sol",
   "claude-fable-5",
   "claude-opus-5",
   "claude-sonnet-5",
   "claude-haiku-4-5",
 ] as const;
 export type StaticAgentModelId = (typeof AGENT_MODELS)[number];
+/**
+ * A Codex model, as the Codex CLI's `model/list` names it (`gpt-6.3-astra`). Bastion offers the
+ * models that catalog lists, so a model the provider adds or retires needs no Bastion release.
+ */
+export type CodexModelId = `gpt-${string}`;
 /** A GitHub Copilot model, discovered at runtime: `copilot:<sdk model id>`. */
 export type CopilotModelId = `copilot:${string}`;
 /**
@@ -501,7 +504,13 @@ export type CopilotModelId = `copilot:${string}`;
 export type GeminiModelId = `gemini:${string}`;
 /** A Grok model, as Grok Build names it: `grok:<model id>` (`grok:auto` is the CLI's default). */
 export type GrokModelId = `grok:${string}`;
-export type AgentModelId = StaticAgentModelId | CopilotModelId | GeminiModelId | GrokModelId;
+export type AgentModelId =
+  | StaticAgentModelId
+  | CodexModelId
+  | CopilotModelId
+  | GeminiModelId
+  | GrokModelId;
+const CODEX_MODEL_ID_PATTERN = /^gpt-[A-Za-z0-9._-]{1,96}$/;
 /** Same shape as providers.ts checks; kept here so this file's imports stay as they are. */
 const GEMINI_MODEL_ID_PATTERN = /^gemini:[A-Za-z0-9._-]{1,100}$/;
 const GROK_MODEL_ID_PATTERN = /^grok:[A-Za-z0-9._-]{1,100}$/;
@@ -576,10 +585,15 @@ export type NamedBotAvatarColor = Exclude<BotAvatarColor, "auto">;
 export function isAgentModel(value: unknown): value is AgentModelId {
   return (
     (typeof value === "string" && AGENT_MODELS.includes(value as StaticAgentModelId)) ||
+    isCodexModelId(value) ||
     isCopilotModelId(value) ||
     (typeof value === "string" && GEMINI_MODEL_ID_PATTERN.test(value)) ||
     (typeof value === "string" && GROK_MODEL_ID_PATTERN.test(value))
   );
+}
+
+export function isCodexModelId(value: unknown): value is CodexModelId {
+  return typeof value === "string" && CODEX_MODEL_ID_PATTERN.test(value);
 }
 
 export function isClaudeModel(model: AgentModelId): boolean {

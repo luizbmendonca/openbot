@@ -7,7 +7,13 @@ import { join } from "node:path";
 import type { SessionConfig } from "@github/copilot-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { templatePrompt } from "../shared/agent-setup";
-import type { AgentEvent, ConnectionSetupSnapshot, ConversationSnapshot } from "../shared/ipc";
+import type {
+  AgentEvent,
+  AgentModelId,
+  ConnectionSetupSnapshot,
+  ConversationSnapshot,
+} from "../shared/ipc";
+import { providerOfModel } from "../shared/providers";
 import {
   type AgentProviderRuntime,
   AgentService,
@@ -69,6 +75,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS;
   delete process.env.OPENBOT_FAKE_THREAD_READ_DELAY;
   delete process.env.OPENBOT_FAKE_AUTO_COMPLETE;
+  delete process.env.OPENBOT_FAKE_COMPACTION_HANGS;
   delete process.env.OPENBOT_FAKE_TURN_STATUS;
   delete process.env.OPENBOT_FAKE_INJECT_ERROR;
   delete process.env.OPENBOT_FAKE_INJECT_DELAY;
@@ -95,6 +102,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_RESEARCH_LATE_SUBMIT;
   delete process.env.OPENBOT_FAKE_RESEARCH_EARLY_WARNING;
   delete process.env.OPENBOT_FAKE_THREAD_MCP_SERVERS;
+  delete process.env.OPENBOT_FAKE_MODEL_LIST;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -654,6 +662,26 @@ describe.sequential("AgentService", () => {
     expect(events.filter((event) => event.type === "turn-started")).toHaveLength(2);
   });
 
+  it("does not hold the queue for a compaction left behind by a provider change", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+    process.env.OPENBOT_FAKE_CONTEXT_USAGE = "82000";
+    process.env.OPENBOT_FAKE_COMPACTION_HANGS = "1";
+    const { store, mailbox } = stores();
+    const claude = fakeClaudeRuntime();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: { claude: claude.runtime },
+    });
+    await service.initialize();
+    await service.sendMessage({ botId: "chief", text: "Large task" });
+    await waitFor(async () =>
+      (await protocolMessages()).some((message) => message.method === "thread/compact/start"),
+    );
+
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await service.sendMessage({ botId: "chief", text: "On Claude" });
+    await waitFor(() => claude.turns.length === 1);
+  });
+
   it("does not compact context below the safety threshold", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
     process.env.OPENBOT_FAKE_CONTEXT_USAGE = "79000";
@@ -923,6 +951,160 @@ describe.sequential("AgentService", () => {
       ]),
     });
     expect((await store.getOrCreate("chief")).threadId).toBe(threadId);
+  });
+
+  it("offers the models Codex lists, in its order, and moves agents off retired ones", async () => {
+    const efforts = (...names: string[]) => names.map((reasoningEffort) => ({ reasoningEffort }));
+    const past = Math.floor(Date.now() / 1000) - 86_400;
+    const future = Math.floor(Date.now() / 1000) + 86_400;
+    process.env.OPENBOT_FAKE_MODEL_LIST = JSON.stringify([
+      {
+        id: "gpt-6.3-astra",
+        model: "gpt-6.3-astra",
+        displayName: "GPT-6.3-Astra",
+        description: "Our most capable and intuitive model.",
+        hidden: false,
+        isDefault: true,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: efforts(
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra",
+          "persistent",
+        ),
+      },
+      {
+        id: "gpt-6.2-sol",
+        model: "gpt-6.2-sol",
+        displayName: "GPT-6.2-Sol",
+        description: "Fast, go-to model.",
+        hidden: false,
+        defaultReasoningEffort: "low",
+        supportedReasoningEfforts: efforts("low", "medium", "high"),
+      },
+      {
+        id: "gpt-6.1-terra",
+        model: "gpt-6.1-terra",
+        displayName: "GPT-6.1 Terra",
+        hidden: false,
+        defaultReasoningEffort: "low",
+        supportedReasoningEfforts: efforts("low", "medium"),
+      },
+      {
+        id: "gpt-reserve",
+        model: "gpt-reserve",
+        displayName: "GPT-Reserve",
+        hidden: true,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: efforts("medium"),
+      },
+      {
+        id: "gpt-5.6-sol",
+        model: "gpt-5.6-sol",
+        displayName: "GPT-5.6-Sol",
+        hidden: true,
+        upgrade: "gpt-6.2-sol",
+        upgradeInfo: { migrationMarkdown: "GPT-5.6 Sol retires.", retirementAt: past },
+        defaultReasoningEffort: "low",
+        supportedReasoningEfforts: efforts("low", "medium", "high", "xhigh"),
+      },
+      {
+        id: "gpt-5.6-terra",
+        model: "gpt-5.6-terra",
+        displayName: "GPT-5.6-Terra",
+        hidden: true,
+        upgrade: "gpt-6.1-terra",
+        retirementAt: future,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: efforts("medium"),
+      },
+      {
+        id: "gpt-5.6-luna",
+        model: "gpt-5.6-luna",
+        displayName: "GPT-5.6-Luna",
+        description: "Legacy fast model for simpler tasks.",
+        hidden: false,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: efforts("low", "medium", "high", "xhigh", "max"),
+      },
+      {
+        id: "codex-auto-review",
+        model: "codex-auto-review",
+        displayName: "Codex Auto Review",
+        hidden: true,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: efforts("medium"),
+      },
+    ]);
+    const { store, mailbox } = stores();
+    await store.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "gpt-5.6-sol", reasoningEffort: "xhigh" });
+    await store.updateBot({ botId: "chief", fallbackModel: "gpt-6.2-sol" });
+    const sales = await store.createBot();
+    await store.updateBot({
+      botId: sales.id,
+      model: "gpt-5.6-terra",
+      fallbackModel: "gpt-5.6-sol",
+    });
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+
+    expect(
+      service
+        .listModels()
+        .filter((model) => providerOfModel(model.id) === "codex")
+        .map(({ id, name }) => [id, name]),
+    ).toEqual([
+      ["gpt-6.3-astra", "GPT-6.3-Astra"],
+      ["gpt-6.2-sol", "GPT-6.2-Sol"],
+      ["gpt-6.1-terra", "GPT-6.1 Terra"],
+      ["gpt-5.6-luna", "GPT-5.6-Luna"],
+    ]);
+    expect(service.listModels().find((model) => model.id === "gpt-6.3-astra")).toMatchObject({
+      description: "Our most capable and intuitive model.",
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+    });
+    expect(service.listModels().map((model) => model.id)).toContain("claude-opus-5");
+    // Retired yesterday: moves to the replacement, with an effort it supports, and drops a
+    // fallback that is now the same model.
+    expect(store.list().find((bot) => bot.id === "chief")).toMatchObject({
+      model: "gpt-6.2-sol",
+      reasoningEffort: "low",
+      fallbackModel: null,
+    });
+    // Retires tomorrow: stays; its retired fallback moves.
+    expect(store.list().find((bot) => bot.id === sales.id)).toMatchObject({
+      model: "gpt-5.6-terra",
+      fallbackModel: "gpt-6.2-sol",
+    });
+    const requests = await protocolMessages();
+    expect(requests).toContainEqual(
+      expect.objectContaining({
+        method: "model/list",
+        params: expect.objectContaining({ includeHidden: true }),
+      }),
+    );
+    // New agents keep Bastion's default while Codex still lists it.
+    const created = await service.createBot();
+    expect(created.model).toBe("gpt-5.6-luna");
+  });
+
+  it("offers the fallback Codex models when Codex cannot list them", async () => {
+    process.env.OPENBOT_FAKE_MODEL_LIST = "error";
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+
+    expect(
+      service
+        .listModels()
+        .filter((model) => providerOfModel(model.id) === "codex")
+        .map((model) => model.id),
+    ).toEqual(["gpt-5.6-luna"]);
   });
 
   it("unarchives a stored Codex thread and resumes the queued delivery", async () => {
@@ -5330,55 +5512,288 @@ describe.sequential("AgentService fallback model", () => {
     return { service, copilot, claude };
   }
 
-  it("carries deliveries queued, starting or running at a provider change to the new provider", async () => {
-    const { service, copilot, claude } = await twoProviders();
-    const status = (botId: string, id: string) =>
-      service.listQueue(botId).deliveries.find((delivery) => delivery.id === id)?.status;
-    const texts = (snapshot: ConversationSnapshot) =>
-      snapshot.messages.map((message) => message.text);
+  it("carries deliveries still queued at a provider change to the new provider", async () => {
+    const { service, copilot } = await twoProviders();
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await service.setQueuePaused("chief", true);
+    const queued = (await service.sendMessage({ botId: "chief", text: "Queued one" })).deliveries[0]
+      ?.id as string;
 
-    // Sales runs a Copilot turn.
-    await service.updateBot({ botId: "sales", model: "copilot:gpt-5.4" });
-    const running = (await service.sendMessage({ botId: "sales", text: "Running one" }))
-      .deliveries[0]?.id as string;
-    await waitFor(() => status("sales", running) === "running");
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+
+    const chief = service.listBots().find((bot) => bot.id === "chief");
+    expect(chief?.conversationBreaks?.at(-1)?.carriedDeliveryIds).toEqual([queued]);
+    // It was sent before the change, so it shows before its note.
+    const { messages } = await service.readConversation("chief");
+    expect(messages.map((message) => message.text)).toEqual([
+      "Queued one",
+      expect.stringMatching(/^Switched to .+ GitHub Copilot receives what it has not seen\.$/),
+    ]);
+    await service.setQueuePaused("chief", false);
     await waitFor(() => (copilot.sdks[0]?.sessions.at(-1)?.sent.length ?? 0) > 0);
+  });
 
-    // Chief's Claude turn is starting, and another message waits behind it.
+  it("refuses a provider change while a turn starts or runs, and nothing gets stuck", async () => {
+    const { service, copilot, claude } = await twoProviders();
+    const status = (id: string | undefined) =>
+      service.listQueue("chief").deliveries.find((delivery) => delivery.id === id)?.status;
+    const send = async (text: string) =>
+      (await service.sendMessage({ botId: "chief", text })).deliveries[0]?.id;
+    const modelOf = () => service.listBots().find((bot) => bot.id === "chief")?.model;
+    const toCopilot = () => service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    const refusal = "Stop the current reply before switching models.";
+
     let releaseStart: () => void = () => undefined;
     claude.turnStartGate = new Promise<void>((resolve) => {
       releaseStart = resolve;
     });
     await service.updateBot({ botId: "chief", model: "claude-opus-5" });
-    const starting = (await service.sendMessage({ botId: "chief", text: "Starting one" }))
-      .deliveries[0]?.id as string;
+    const first = await send("First");
     await waitFor(() => claude.turns.length === 1);
-    expect(status("chief", starting)).toBe("starting");
-    const queued = (await service.sendMessage({ botId: "chief", text: "Queued one" })).deliveries[0]
-      ?.id as string;
-    expect(status("chief", queued)).toBe("queued");
+    expect(status(first)).toBe("starting");
+    await expect(toCopilot()).rejects.toThrow(refusal);
 
-    await service.updateBot({ botId: "sales", model: "claude-opus-5" });
-    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
-
-    const breakOf = (botId: string) =>
-      service
-        .listBots()
-        .find((bot) => bot.id === botId)
-        ?.conversationBreaks?.at(-1);
-    expect(breakOf("sales")?.carriedDeliveryIds).toEqual([running]);
-    expect(breakOf("chief")?.carriedDeliveryIds).toEqual([starting, queued]);
-    // They were sent before the change, so they show before its note.
-    expect(texts(await service.readConversation("sales"))).toEqual([
-      "Running one",
-      expect.stringMatching(/^Switched to .+ Claude receives what it has not seen\.$/),
-    ]);
-    expect(texts(await service.readConversation("chief"))).toEqual([
-      "Starting one",
-      "Queued one",
-      expect.stringMatching(/^Switched to .+ GitHub Copilot receives what it has not seen\.$/),
-    ]);
     releaseStart();
+    await waitFor(() => status(first) === "running");
+    await expect(toCopilot()).rejects.toThrow(refusal);
+    expect(modelOf()).toBe("claude-opus-5");
+    // Another model of the same provider keeps the session: it stays allowed.
+    await service.updateBot({ botId: "chief", model: "claude-sonnet-5" });
+
+    // The turn still ends for its agent, and the next message runs.
+    const second = await send("Second");
+    claude.client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: "claude-turn-1", status: "completed" } },
+    });
+    await waitFor(() => status(first) === "completed" && status(second) === "running");
+    claude.client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: "claude-turn-2", status: "completed" } },
+    });
+    await waitFor(() => status(second) === "completed");
+    await toCopilot();
+    const third = await send("Third");
+    await waitFor(() => status(third) === "running");
+    expect(copilot.sdks[0]?.sessions.at(-1)?.sent.length).toBeGreaterThan(0);
+  });
+
+  it("sends a message that arrives during a provider change to the new provider", async () => {
+    const { copilot, gate, runtime } = slowCopilot();
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "claude", {
+      providers: { claude: claude.runtime, copilot: runtime },
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+
+    // Copilot is still connecting for the change when the message arrives.
+    gate.closed = true;
+    const change = service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    await waitFor(() => gate.asked > 0);
+    const id = (await service.sendMessage({ botId: "chief", text: "Meanwhile" })).deliveries[0]?.id;
+    const status = () => service?.listQueue("chief").deliveries.find((d) => d.id === id)?.status;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(status()).toBe("queued");
+    gate.open();
+    await change;
+    await waitFor(() => status() === "running");
+    expect(claude.turns).toEqual([]);
+    expect(copilot.sdks[0]?.sessions.at(-1)?.sent.length).toBe(1);
+  });
+
+  /** Copilot connects only when released; until then a change to it waits. */
+  function slowCopilot() {
+    const copilot = fakeCopilot();
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("Missing the Copilot runtime.");
+    const gate = { closed: false, asked: 0, failures: 0, open: (): void => undefined };
+    const opened = new Promise<void>((resolve) => {
+      gate.open = resolve;
+    });
+    const resolveCli: typeof runtime.resolveCli = async () => {
+      if (gate.failures > 0) {
+        gate.failures -= 1;
+        throw new Error("Copilot failed to start");
+      }
+      // The launch only looks for the CLI; a change is what waits.
+      if (gate.closed) {
+        gate.asked += 1;
+        await opened;
+      }
+      return runtime.resolveCli();
+    };
+    return { copilot, gate, runtime: { ...runtime, resolveCli } };
+  }
+
+  it("keeps the later choice when an earlier provider choice finishes connecting", async () => {
+    const { copilot, gate, runtime } = slowCopilot();
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "claude", {
+      providers: { claude: claude.runtime, copilot: runtime },
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+    const bot = () => service?.listBots().find((candidate) => candidate.id === "chief");
+    const deliveries = () => service?.listQueue("chief").deliveries ?? [];
+    // The agent is on Copilot, which failed to start.
+    await store.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    gate.failures = 1;
+    await service.ensureProvider("copilot").catch(() => undefined);
+    expect(service.getStatus().providers?.find(({ id }) => id === "copilot")?.state).toBe("error");
+
+    // Copilot is chosen again and connects slowly; the person gives up and works on Claude.
+    gate.closed = true;
+    const retry = service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    await waitFor(() => gate.asked > 0);
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await service.sendMessage({ botId: "chief", text: "On Claude" });
+    await waitFor(() => deliveries()[0]?.status === "running");
+    gate.open();
+    await retry;
+
+    expect(bot()?.model).toBe("claude-opus-5");
+    expect((await service.readConversation("chief")).activeTurnId).toBe("claude-turn-1");
+    claude.client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: "claude-turn-1", status: "completed" } },
+    });
+    await waitFor(() => deliveries()[0]?.status === "completed");
+    expect(copilot.sdks[0]?.sessions ?? []).toHaveLength(0);
+  });
+
+  it("applies only the latest of several model choices", async () => {
+    const { copilot, gate, runtime } = slowCopilot();
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "claude", {
+      providers: { claude: claude.runtime, copilot: runtime },
+    });
+    const agents = service;
+    await agents.initialize();
+    for (const botId of ["chief", "sales", "scout"]) {
+      await store.getOrCreate(botId);
+      await agents.updateBot({ botId, model: "claude-opus-5" });
+    }
+    const bot = (id: string) => agents.listBots().find((candidate) => candidate.id === id);
+    gate.closed = true;
+    const choose = (botId: string, model: AgentModelId) => agents.updateBot({ botId, model });
+
+    // Two models of the provider that is connecting; one model twice; and back to the start.
+    const choices = [
+      choose("chief", "copilot:gpt-5.4"),
+      choose("chief", "copilot:claude-sonnet-4.6"),
+      choose("scout", "copilot:gpt-5.4"),
+      choose("scout", "copilot:gpt-5.4"),
+      choose("sales", "copilot:gpt-5.4"),
+      choose("sales", "claude-opus-5"),
+    ];
+    await waitFor(() => gate.asked > 0);
+    // Back on Claude, the replaced choice no longer holds the queue.
+    await agents.sendMessage({ botId: "sales", text: "Still on Claude" });
+    await waitFor(() => claude.turns.length === 1);
+    await agents.sendMessage({ botId: "scout", text: "On Copilot" });
+    gate.open();
+    await Promise.all(choices);
+
+    expect(bot("chief")?.model).toBe("copilot:claude-sonnet-4.6");
+    expect(bot("chief")?.conversationBreaks ?? []).toHaveLength(0);
+    expect(bot("sales")?.model).toBe("claude-opus-5");
+    expect((await agents.readConversation("sales")).activeTurnId).toBe("claude-turn-1");
+    expect(bot("scout")?.model).toBe("copilot:gpt-5.4");
+    expect(bot("scout")?.conversationBreaks).toHaveLength(1);
+    await waitFor(() => agents.listQueue("scout").deliveries[0]?.status === "running");
+    expect((await agents.readConversation("scout")).activeTurnId).toEqual(expect.any(String));
+    expect(copilot.sdks[0]?.sessions.at(-1)?.sent).toHaveLength(1);
+  });
+
+  it("ends a delivery restored at launch when the agent moves before it is reconciled", async () => {
+    const { copilot, gate, runtime } = slowCopilot();
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    await store.initialize();
+    await mailbox.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const restored = await mailbox.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: ["chief"],
+      text: "Before the restart",
+    });
+    const id = restored.deliveries[0]?.id as string;
+    await mailbox.markStarting(id);
+    await mailbox.markRunning(id, "old-turn");
+    // Claude connects but is still reading its models: nothing is reconciled yet.
+    const claudeRuntime = claude.runtime;
+    if (!claudeRuntime) throw new Error("Missing the Claude runtime.");
+    let releaseModels: () => void = () => undefined;
+    const models = new Promise<void>((resolve) => {
+      releaseModels = resolve;
+    });
+    let readingModels = false;
+    const again = stores();
+    const agents = new AgentService(
+      again.store,
+      again.mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "copilot",
+      {
+        providers: {
+          copilot: runtime,
+          claude: {
+            ...claudeRuntime,
+            createClient: (...args: Parameters<typeof claudeRuntime.createClient>) => {
+              const client = claudeRuntime.createClient(...args);
+              const request = client.request.bind(client);
+              client.request = (async (method: string, params?: unknown) => {
+                if (method === "model/list") {
+                  readingModels = true;
+                  await models;
+                }
+                return request(method, params);
+              }) as typeof client.request;
+              return client;
+            },
+          },
+        },
+      },
+    );
+    service = agents;
+    const starting = agents.initialize();
+    await waitFor(() => readingModels && agents.getStatus().phase === "ready");
+    const status = () => agents.listQueue("chief").deliveries.find((d) => d.id === id)?.status;
+    expect(status()).toBe("running");
+
+    await agents.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    expect(status()).toBe("interrupted");
+    releaseModels();
+    await starting;
+    await agents.sendMessage({ botId: "chief", text: "Next" });
+    await waitFor(() => (copilot.sdks[0]?.sessions.at(-1)?.sent.length ?? 0) === 1);
+    expect(claude.turns).toEqual([]);
+    expect(gate.asked).toBe(0);
+  });
+
+  it("ends what a stopped provider cut off when the agent moves away before it restarts", async () => {
+    const { service, claude } = await twoProviders();
+    const deliveries = () => service.listQueue("chief").deliveries;
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await service.sendMessage({ botId: "chief", text: "Cut off" });
+    await waitFor(() => deliveries()[0]?.status === "running");
+    claude.client?.emit("exit", new Error("Claude exited"));
+    expect(deliveries()[0]).toMatchObject({ status: "running", awaitingRecovery: true });
+
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    expect(deliveries()[0]?.status).toBe("interrupted");
+    await service.sendMessage({ botId: "chief", text: "Next" });
+    await waitFor(() => deliveries().some((d) => d.text === "Next" && d.status === "running"));
+    // The cut-off message was never sent again.
+    expect(claude.turns).toHaveLength(1);
   });
 
   it("keeps the conversation when a read of the old thread finishes after the change", async () => {
@@ -5487,6 +5902,24 @@ describe.sequential("AgentService fallback model", () => {
         toolCalls: [{ tool: "send_message", label: "Message to Scout" }],
       },
     });
+  });
+
+  it("keeps the fallback offer when another model is chosen during its switch", async () => {
+    const { service } = await failCopilotReply();
+    const offer = service.listQueue("chief").fallbackOffer;
+    expect(offer?.kind).toBe("switch");
+    const update = service.updateBot.bind(service);
+    let later: Promise<unknown> | null = null;
+    service.updateBot = (input) => {
+      const switching = update(input);
+      later = update({ botId: "chief", model: "copilot:gpt-5.4" });
+      return switching;
+    };
+    const bot = await service.switchToFallback("chief");
+    await later;
+    expect(bot.model).toBe("copilot:gpt-5.4");
+    // Nothing moved, so the offer is still the switch, not a resend on the provider that failed.
+    expect(service.listQueue("chief").fallbackOffer).toEqual(offer);
   });
 
   it("offers no switch when a reply fails for a reason other than the provider", async () => {
@@ -6447,7 +6880,9 @@ process.stdin.on("data", (chunk) => {
       if (message.method === "initialize") write({ id: message.id, result: {} });
       if (message.method === "account/read") write({ id: message.id, result: { account: { type: "chatgpt", email: "codex@example.com" } } });
       if (message.method === "account/rateLimits/read") write({ id: message.id, result: { rateLimits: { limitId: "codex", primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1786563600 }, secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 1787040000 } }, rateLimitsByLimitId: null } });
-      if (message.method === "model/list") write({ id: message.id, result: { data: [
+      if (message.method === "model/list" && process.env.OPENBOT_FAKE_MODEL_LIST === "error") write({ id: message.id, error: { code: -32601, message: "Method not found: model/list" } });
+      else if (message.method === "model/list" && process.env.OPENBOT_FAKE_MODEL_LIST) write({ id: message.id, result: { data: JSON.parse(process.env.OPENBOT_FAKE_MODEL_LIST), nextCursor: null } });
+      else if (message.method === "model/list") write({ id: message.id, result: { data: [
         { model: "gpt-5.6-luna", displayName: "GPT-5.6 Luna", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }] },
         { model: "gpt-5.6-terra", displayName: "GPT-5.6 Terra", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }] },
         { model: "gpt-5.6-sol", displayName: "GPT-5.6 Sol", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh" }] }
@@ -6627,8 +7062,10 @@ process.stdin.on("data", (chunk) => {
         write({ id: message.id, result: {} });
         write({ method: "turn/started", params: { threadId: message.params.threadId, turn: { id: turnId } } });
         write({ method: "item/started", params: { threadId: message.params.threadId, turnId, item } });
-        write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
-        write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status: "completed" } } });
+        if (process.env.OPENBOT_FAKE_COMPACTION_HANGS !== "1") {
+          write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
+          write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status: "completed" } } });
+        }
       }
       if (message.method === "turn/interrupt") {
         write({ id: message.id, result: {} });

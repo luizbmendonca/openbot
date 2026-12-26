@@ -6186,6 +6186,7 @@ textarea {
 
 .workflow-round p {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .workflow-round-progress {

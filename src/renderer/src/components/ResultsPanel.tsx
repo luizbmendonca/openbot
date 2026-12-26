@@ -183,11 +183,6 @@ export function ResultsPanel(props: ResultsPanelProps) {
                         <button
                           type="button"
                           class="mac-permission-action"
-                          aria-label={
-                            run.inputs.length > 1
-                              ? `Open the reply of the routine “${input.routineName}”`
-                              : undefined
-                          }
                           disabled={
                             !props.onOpenSourceReply ||
                             !input.replyMessageId ||
@@ -202,7 +197,9 @@ export function ResultsPanel(props: ResultsPanelProps) {
                           }
                           onClick={() => props.onOpenSourceReply?.(run, input)}
                         >
-                          Open source reply
+                          {run.inputs.length > 1
+                            ? `Open “${input.routineName}” reply`
+                            : "Open source reply"}
                         </button>
                       )}
                     </For>

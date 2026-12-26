@@ -923,12 +923,13 @@ describe("WorkflowsPanel runs", () => {
     const inputs = within(view).getAllByTestId("workflow-run-input");
     expect(inputs.map((input) => input.dataset.state)).toEqual(["completed", "waiting"]);
     expect(inputs[1]).toHaveTextContent("Input · routine “Inbox”");
-    expect(
-      within(view).getByRole("button", { name: "Open the reply of the routine “Inbox”" }),
-    ).toBeDisabled();
-    await fireEvent.click(
-      within(view).getByRole("button", { name: "Open the reply of the routine “Daily survey”" }),
-    );
+    // Each source reply is named by its routine, in the visible text and the accessible name.
+    const inbox = within(view).getByRole("button", { name: "Open “Inbox” reply" });
+    expect(inbox).toHaveTextContent("Open “Inbox” reply");
+    expect(inbox).not.toHaveAttribute("aria-label");
+    expect(inbox).toBeDisabled();
+    expect(within(view).queryByRole("button", { name: "Open source reply" })).toBeNull();
+    await fireEvent.click(within(view).getByRole("button", { name: "Open “Daily survey” reply" }));
     expect(onOpenSourceReply).toHaveBeenCalledWith(
       expect.objectContaining({ id: "run-1" }),
       expect.objectContaining({ routineId: "routine-1", replyMessageId: "reply-1" }),
@@ -1662,6 +1663,82 @@ describe("WorkflowsPanel rounds", () => {
     expect(within(view).queryByTestId("workflow-run-after-deadline")).toBeNull();
     expect(within(view).getByTestId("workflow-run-step")).toHaveTextContent("Not started");
     expect(within(view).queryByRole("button", { name: /again for this round/ })).toBeNull();
+  });
+
+  it("says a reply after the deadline will count while it waits, and that it counted once it came", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    const rerun = { requestId: "11111111-2222-4333-8444-555555555555", at: iso(-HOUR / 4) };
+    const waiting = round();
+    waiting.inputs[1] = {
+      ...waiting.inputs[1],
+      occurrenceId: "occurrence-2",
+      trigger: "manual",
+      state: "waiting",
+      rerun,
+      afterDeadline: true,
+    };
+    runs = [waiting];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    let view = await openRound();
+    expect(within(view).getByTestId("workflow-run-after-deadline-waiting")).toHaveTextContent(
+      "Run again after the deadline. The round is still waiting, so this reply will count, once.",
+    );
+    expect(within(view).queryByTestId("workflow-run-after-deadline")).toBeNull();
+    cleanupRender();
+
+    const counted = round({ patch: { step: { ...waiting.step, state: "queued" } } });
+    counted.round = { ...(counted.round as NonNullable<WorkflowRun["round"]>), status: "ready" };
+    counted.inputs[1] = {
+      ...waiting.inputs[1],
+      state: "completed",
+      endedAt: iso(0),
+      replyMessageId: "reply-2",
+      text: "Late but counted.",
+    };
+    runs = [counted];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    view = await openRound();
+    expect(within(view).getByTestId("workflow-run-after-deadline")).toHaveTextContent(
+      "This reply came after the deadline. The round was still waiting, so it counted, once.",
+    );
+    expect(within(view).queryByTestId("workflow-run-after-deadline-waiting")).toBeNull();
+    cleanupRender();
+
+    // A re-run that failed claims neither.
+    const failed = round();
+    failed.inputs[1] = {
+      ...waiting.inputs[1],
+      state: "failed",
+      endedAt: iso(0),
+      reason: "The routine's turn failed.",
+    };
+    runs = [failed];
+    renderPanel({ routineBoard: routineBoard("skip") });
+    view = await openRound();
+    expect(within(view).queryByTestId("workflow-run-after-deadline")).toBeNull();
+    expect(within(view).queryByTestId("workflow-run-after-deadline-waiting")).toBeNull();
+  });
+
+  it("does not call a late run that was not run again a Run again", async () => {
+    stored = [workflow({ active: { ...TWO, number: 1, activatedAt: STAMP } })];
+    // A missed slot run late by the routine's own schedule, past the round's deadline.
+    const late = round();
+    late.inputs[1] = {
+      ...late.inputs[1],
+      occurrenceId: "occurrence-2",
+      trigger: "schedule",
+      state: "waiting",
+      afterDeadline: true,
+    };
+    runs = [late];
+    renderPanel({ routineBoard: routineBoard("latest") });
+    const view = await openRound();
+    const note = within(view).getByTestId("workflow-run-after-deadline-waiting");
+    expect(note).toHaveTextContent(
+      "This run started after the deadline. The round is still waiting, so its reply will count, once.",
+    );
+    expect(note).not.toHaveTextContent("Run again after the deadline");
+    expect(view).not.toHaveTextContent("Run again after the deadline");
   });
 
   it("words a round's waiting step for several routines", async () => {
