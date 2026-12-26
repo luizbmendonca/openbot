@@ -208,7 +208,13 @@ export function createGroupActionPort(deps: GroupActionDependencies): GroupActio
     const workflow = deps.workflows.get(workflowId);
     if (!workflow) throw new Error(`Unknown workflow: ${workflowId}.`);
     if (!workflow.active) throw new Error(`The workflow ${workflow.name} was never activated.`);
-    return { workflow, routineId: workflow.active.input.routineId };
+    const [only, ...others] = workflow.active.inputs;
+    if (!only || others.length) {
+      throw new Error(
+        `The workflow ${workflow.name} waits for several routines; run them from Workflows.`,
+      );
+    }
+    return { workflow, routineId: only.routineId };
   };
   /** Why a workflow card can't run: its routine changed since it was proposed. */
   const changedRoutine = (
@@ -375,7 +381,7 @@ export function createGroupActionPort(deps: GroupActionDependencies): GroupActio
             request.kind === "run_routine"
               ? request.routineId
               : (request.routineId ??
-                deps.workflows.get(request.workflowId)?.active?.input.routineId);
+                deps.workflows.get(request.workflowId)?.active?.inputs[0]?.routineId);
           const identity = `manual.${input.actionId.toLowerCase()}`;
           const occurrence = deps.routines
             .board()

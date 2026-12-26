@@ -850,7 +850,7 @@ describe("OpenBot connected desktop shell", () => {
       revision: 0,
     };
     const definition = {
-      input: { kind: "routine-result" as const, routineId: routine.id },
+      inputs: [{ kind: "routine-result" as const, routineId: routine.id }],
       step: { kind: "ask-agent" as const, botId: "missing", request: "Summarize" },
       emailResult: false,
     };
@@ -915,7 +915,7 @@ describe("OpenBot connected desktop shell", () => {
   it("opens a workflow run's source reply and its step session beside the agent, live", async () => {
     const stamp = "2026-12-14T12:00:00.000Z";
     const definition = {
-      input: { kind: "routine-result" as const, routineId: "routine-1" },
+      inputs: [{ kind: "routine-result" as const, routineId: "routine-1" }],
       step: { kind: "ask-agent" as const, botId: "chief", request: "Summarize" },
       emailResult: false,
     };
@@ -951,18 +951,20 @@ describe("OpenBot connected desktop shell", () => {
           workflowName: "After the survey",
           version,
           sourceKey: "routine.routine-1.occurrence-1",
-          input: {
-            routineId: "routine-1",
-            routineName: "Daily survey",
-            occurrenceId: "occurrence-1",
-            trigger: "manual",
-            botId: "chief",
-            state: "completed" as const,
-            openedAt: stamp,
-            endedAt: stamp,
-            replyMessageId: "reply-1",
-            text: "The survey.",
-          },
+          inputs: [
+            {
+              routineId: "routine-1",
+              routineName: "Daily survey",
+              occurrenceId: "occurrence-1",
+              trigger: "manual",
+              botId: "chief",
+              state: "completed" as const,
+              openedAt: stamp,
+              endedAt: stamp,
+              replyMessageId: "reply-1",
+              text: "The survey.",
+            },
+          ],
           step: {
             botId: "chief",
             state: "running" as const,
@@ -1059,7 +1061,7 @@ describe("OpenBot connected desktop shell", () => {
   it("opens Results from the navigation rail, with the e-mail of a result, and goes to its run", async () => {
     const stamp = "2026-12-14T12:00:00.000Z";
     const version = {
-      input: { kind: "routine-result" as const, routineId: "routine-1" },
+      inputs: [{ kind: "routine-result" as const, routineId: "routine-1" }],
       step: { kind: "ask-agent" as const, botId: "chief", request: "Summarize" },
       emailResult: true,
       number: 1,
@@ -1086,18 +1088,20 @@ describe("OpenBot connected desktop shell", () => {
           workflowName: "After the survey",
           version,
           sourceKey: "routine.routine-1.occurrence-1",
-          input: {
-            routineId: "routine-1",
-            routineName: "Daily survey",
-            occurrenceId: "occurrence-1",
-            trigger: "manual",
-            botId: "chief",
-            state: "completed" as const,
-            openedAt: stamp,
-            endedAt: stamp,
-            replyMessageId: "reply-1",
-            text: "The survey.",
-          },
+          inputs: [
+            {
+              routineId: "routine-1",
+              routineName: "Daily survey",
+              occurrenceId: "occurrence-1",
+              trigger: "manual",
+              botId: "chief",
+              state: "completed" as const,
+              openedAt: stamp,
+              endedAt: stamp,
+              replyMessageId: "reply-1",
+              text: "The survey.",
+            },
+          ],
           step: {
             botId: "chief",
             state: "completed" as const,
@@ -1200,25 +1204,27 @@ describe("OpenBot connected desktop shell", () => {
           workflowId: "w1",
           workflowName: "After the survey",
           version: {
-            input: { kind: "routine-result" as const, routineId: "routine-1" },
+            inputs: [{ kind: "routine-result" as const, routineId: "routine-1" }],
             step: { kind: "ask-agent" as const, botId: "gone", request: "Summarize" },
             emailResult: false,
             number: 1,
             activatedAt: stamp,
           },
           sourceKey: "routine.routine-1.occurrence-1",
-          input: {
-            routineId: "routine-1",
-            routineName: "Daily survey",
-            occurrenceId: "occurrence-1",
-            trigger: "manual",
-            botId: "chief",
-            state: "completed" as const,
-            openedAt: stamp,
-            endedAt: stamp,
-            replyMessageId: "reply-1",
-            text: "The survey.",
-          },
+          inputs: [
+            {
+              routineId: "routine-1",
+              routineName: "Daily survey",
+              occurrenceId: "occurrence-1",
+              trigger: "manual",
+              botId: "chief",
+              state: "completed" as const,
+              openedAt: stamp,
+              endedAt: stamp,
+              replyMessageId: "reply-1",
+              text: "The survey.",
+            },
+          ],
           step: {
             botId: "gone",
             state: "completed" as const,
@@ -3990,7 +3996,7 @@ describe("OpenBot connected desktop shell", () => {
       },
     });
     expect(
-      await screen.findByText("LUNA AFTER SWITCH OK", { selector: ".message-copy" }),
+      await screen.findByText("LUNA AFTER SWITCH OK", { selector: ".message-markdown p" }),
     ).toBeInTheDocument();
     expect(screen.getByText(note.text).closest(".message-entry")).toHaveClass(
       "message-entry-notice",

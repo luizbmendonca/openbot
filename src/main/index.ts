@@ -21,10 +21,12 @@ import electronUpdater from "electron-updater";
 import { AgentService } from "../backend/agent-service";
 import { BotStore, workspaceRootFor } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
+import { CATALOG_ANSWER_REFUSED } from "../backend/connections/connections-service";
 import {
   type ManualRequestLike,
   manualRedirectFetch,
 } from "../backend/connections/manual-redirect-fetch";
+import { redactText } from "../backend/connections/redact";
 import { fanOut } from "../backend/fan-out";
 import { GmailSmtp, gmailEndpoints, ImapSentMailbox } from "../backend/gmail-transport";
 import { createGroupActionPort, GROUP_DYNAMIC_TOOLS } from "../backend/group-actions";
@@ -388,6 +390,14 @@ function registerIpcHandlers(
   handleTrusted(IPC_CHANNELS.connectionsDirectStart, (target: unknown) =>
     service.startDirectConnection(requireString(target, "target")),
   );
+  // Only catalog ids and a non-secret answer (an https address, a folder) cross from the renderer.
+  handleTrusted(
+    IPC_CHANNELS.connectionsDirectStartCatalog,
+    (entryId: unknown, serverId: unknown, answer: unknown) => {
+      const parsed = parseCatalogStart(entryId, serverId, answer);
+      return service.startCatalogConnection(parsed.entryId, parsed.serverId, parsed.answer);
+    },
+  );
   handleTrusted(IPC_CHANNELS.connectionsDirectSubmitSecret, (flowId: unknown, input: unknown) =>
     service.submitDirectSecret(requireString(flowId, "flowId"), parseDirectSecretInput(input)),
   );
@@ -400,8 +410,8 @@ function registerIpcHandlers(
       parseDirectConfigureInput(input),
     ),
   );
-  handleTrusted(IPC_CHANNELS.connectionsDirectConfirm, (flowId: unknown) =>
-    service.confirmDirectConnection(requireString(flowId, "flowId")),
+  handleTrusted(IPC_CHANNELS.connectionsDirectConfirm, (flowId: unknown, acceptRisk: unknown) =>
+    service.confirmDirectConnection(requireString(flowId, "flowId"), acceptRisk === true),
   );
   handleTrusted(IPC_CHANNELS.connectionsDirectCancel, (flowId: unknown) =>
     service.cancelDirectConnection(requireString(flowId, "flowId")),
@@ -757,6 +767,13 @@ if (!hasSingleInstanceLock) {
       workflowService = new WorkflowService(workflowStore, {
         routineExists: (routineId) =>
           routineStore.state.routines.some((routine) => routine.id === routineId),
+        routineOf: (routineId) =>
+          routineStore.state.routines.find((routine) => routine.id === routineId) ?? null,
+        // Only the person's "Run again" on a round fires a routine from a workflow.
+        routines: {
+          board: () => routines.board(),
+          fire: (routineId, requestId) => routines.fire(routineId, requestId),
+        },
         botExists,
         steps: service.attachWorkflowSteps(stepSessions),
         forgetSessions: (sessionIds) => stepSessions.forget(sessionIds),
@@ -1469,6 +1486,36 @@ function parseDirectConfigureInput(value: unknown): DirectConfigureInput {
     ...(authorizationServer !== undefined ? { authorizationServer } : {}),
     ...(scopes !== undefined ? { scopes } : {}),
   };
+}
+
+const CATALOG_ID = /^[a-z0-9-]{1,64}$/;
+
+/**
+ * A catalog start: entry and server ids, and the answer the server asks for (an https address or
+ * a folder). The answer is never a secret: one that looks like a credential is refused.
+ */
+function parseCatalogStart(
+  entryId: unknown,
+  serverId: unknown,
+  answer: unknown,
+): { entryId: string; serverId: string; answer?: string } {
+  if (typeof entryId !== "string" || !CATALOG_ID.test(entryId)) {
+    throw new Error("Invalid catalog entry.");
+  }
+  if (typeof serverId !== "string" || !CATALOG_ID.test(serverId)) {
+    throw new Error("Invalid catalog server.");
+  }
+  if (answer === undefined || answer === null || answer === "") return { entryId, serverId };
+  if (
+    typeof answer !== "string" ||
+    answer.length > 1_000 ||
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are refused.
+    /[\u0000-\u001f\u007f]/.test(answer)
+  ) {
+    throw new Error("Invalid answer.");
+  }
+  if (redactText(answer) !== answer) throw new Error(CATALOG_ANSWER_REFUSED);
+  return { entryId, serverId, answer };
 }
 
 /** The secure field's input for a direct connection; values are never logged or echoed. */

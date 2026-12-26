@@ -7,14 +7,24 @@ import type {
   Workflow,
   WorkflowDefinition,
   WorkflowReviewReason,
+  WorkflowRound,
+  WorkflowRoundArrival,
   WorkflowRun,
+  WorkflowRunAttempt,
+  WorkflowRunInput,
   WorkflowStepSession,
   WorkflowVersion,
 } from "../shared/workflows";
 import { isRecord } from "./protocol";
 
-/** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
-export const WORKFLOW_STATE_VERSION = 1;
+/**
+ * Highest state file version this build reads and writes; listed in src/main/profile-compat.ts.
+ * Version 2 holds a list of inputs on definitions and runs (`inputs`), where version 1 held one
+ * (`input`), so a workflow can wait for several routines. A version 1 file is read as the same
+ * workflows with one input each and is written as version 2 from the first change on. An older
+ * build refuses a version 2 file instead of running a multi-input workflow as a single-input one.
+ */
+export const WORKFLOW_STATE_VERSION = 2;
 
 export interface WorkflowStoreState {
   version: typeof WORKFLOW_STATE_VERSION;
@@ -35,7 +45,21 @@ export const STEP_RESTART_REASON = "The app restarted while this step was workin
 /** Who acts on a step that did not complete. */
 export const STEP_RETRY_WHO = "You: retry the step. The routine does not run again.";
 
-const INPUT_STATES: readonly InputState[] = ["waiting", "completed", "failed", "needs-review"];
+const INPUT_STATES: readonly InputState[] = [
+  "expected",
+  "waiting",
+  "completed",
+  "failed",
+  "needs-review",
+];
+const ROUND_STATUSES: readonly WorkflowRound["status"][] = ["open", "ready", "closed", "archived"];
+const ARRIVAL_REASONS: readonly WorkflowRoundArrival["why"][] = [
+  "source-filled",
+  "ready",
+  "closed",
+  "archived",
+  "other-slot",
+];
 const STEP_STATES: readonly StepState[] = [
   "pending",
   "queued",
@@ -51,10 +75,15 @@ const SESSION_STATUSES: readonly WorkflowStepSession["status"][] = [
   "failed",
   "interrupted",
 ];
-const REVIEW_REASONS: readonly WorkflowReviewReason[] = ["routine-deleted", "agent-deleted"];
+const REVIEW_REASONS: readonly WorkflowReviewReason[] = [
+  "routine-deleted",
+  "agent-deleted",
+  "routine-ineligible",
+  "rounds-blocked",
+];
 
 function emptyState(): WorkflowStoreState {
-  return { version: 1, workflows: [], runs: [] };
+  return { version: WORKFLOW_STATE_VERSION, workflows: [], runs: [] };
 }
 
 /**
@@ -129,7 +158,7 @@ export class WorkflowStore {
 
   async #readState(): Promise<WorkflowStoreState> {
     try {
-      const parsed: unknown = JSON.parse(await readFile(this.#statePath, "utf8"));
+      const parsed = fromVersion1(JSON.parse(await readFile(this.#statePath, "utf8")));
       if (!isStoredState(parsed)) {
         throw new Error(
           "Workflow state is corrupt or from a newer version; refusing to overwrite it.",
@@ -148,6 +177,38 @@ export class WorkflowStore {
     await writeFile(temporaryPath, serialized, { encoding: "utf8", mode: 0o600 });
     await rename(temporaryPath, this.#statePath);
   }
+}
+
+/**
+ * A version 1 file as version 2: the single `input` of each definition, version and run becomes
+ * the only entry of `inputs`. A holder that already has `inputs` keeps them and loses a stray
+ * `input`, in either version. Anything else is returned as it is, for isStoredState to judge; a
+ * version 1 file that is corrupt stays corrupt.
+ */
+function fromVersion1(value: unknown): unknown {
+  if (!isRecord(value) || (value.version !== 1 && value.version !== WORKFLOW_STATE_VERSION)) {
+    return value;
+  }
+  const version1 = value.version === 1;
+  const toInputs = (holder: unknown): unknown => {
+    if (!isRecord(holder) || !("input" in holder)) return holder;
+    const { input, ...rest } = holder;
+    if ("inputs" in holder) return rest;
+    return version1 ? { ...rest, inputs: [input] } : holder;
+  };
+  const workflows = Array.isArray(value.workflows)
+    ? value.workflows.map((workflow) =>
+        isRecord(workflow)
+          ? { ...workflow, draft: toInputs(workflow.draft), active: toInputs(workflow.active) }
+          : workflow,
+      )
+    : value.workflows;
+  const runs = Array.isArray(value.runs)
+    ? value.runs.map((run) =>
+        isRecord(run) ? { ...(toInputs(run) as object), version: toInputs(run.version) } : run,
+      )
+    : value.runs;
+  return { ...value, version: WORKFLOW_STATE_VERSION, workflows, runs };
 }
 
 function isStoredState(value: unknown): value is WorkflowStoreState {
@@ -174,12 +235,20 @@ function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
+function isInputDefinition(value: unknown): boolean {
+  return isRecord(value) && value.kind === "routine-result" && typeof value.routineId === "string";
+}
+
 function isDefinition(value: unknown): value is WorkflowDefinition {
   return (
     isRecord(value) &&
-    isRecord(value.input) &&
-    value.input.kind === "routine-result" &&
-    typeof value.input.routineId === "string" &&
+    Array.isArray(value.inputs) &&
+    value.inputs.length > 0 &&
+    value.inputs.every(isInputDefinition) &&
+    (value.round === undefined ||
+      (isRecord(value.round) &&
+        typeof value.round.zone === "string" &&
+        typeof value.round.deadline === "string")) &&
     isRecord(value.step) &&
     value.step.kind === "ask-agent" &&
     typeof value.step.botId === "string" &&
@@ -232,19 +301,32 @@ function isStoredSession(value: unknown): value is WorkflowStepSession {
   );
 }
 
-function isStoredRun(value: unknown): value is WorkflowRun {
-  if (!isRecord(value) || !isRecord(value.input) || !isRecord(value.step)) return false;
-  const { input, step, result } = value;
+function optionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === "boolean";
+}
+
+function isStoredAttempt(value: unknown): value is WorkflowRunAttempt {
   return (
-    typeof value.id === "string" &&
-    typeof value.workflowId === "string" &&
-    typeof value.workflowName === "string" &&
-    isVersion(value.version) &&
-    typeof value.sourceKey === "string" &&
+    isRecord(value) &&
+    typeof value.occurrenceId === "string" &&
+    optionalString(value.trigger) &&
+    INPUT_STATES.includes(value.state as InputState) &&
+    optionalString(value.reason) &&
+    optionalString(value.endedAt) &&
+    optionalString(value.replyMessageId) &&
+    optionalString(value.requestId)
+  );
+}
+
+function isStoredRunInput(input: unknown): input is WorkflowRunInput {
+  return (
+    isRecord(input) &&
     typeof input.routineId === "string" &&
     typeof input.routineName === "string" &&
-    typeof input.occurrenceId === "string" &&
-    typeof input.trigger === "string" &&
+    nullableString(input.occurrenceId) &&
+    // Only a source of a round waits for its occurrence; every other input has one.
+    (input.occurrenceId !== null || input.state === "expected") &&
+    optionalString(input.trigger) &&
     typeof input.botId === "string" &&
     INPUT_STATES.includes(input.state as InputState) &&
     optionalString(input.reason) &&
@@ -256,6 +338,75 @@ function isStoredRun(value: unknown): value is WorkflowRun {
     optionalString(input.turnId) &&
     optionalString(input.replyMessageId) &&
     optionalString(input.text) &&
+    (input.slot === undefined ||
+      (isRecord(input.slot) &&
+        typeof input.slot.identity === "string" &&
+        typeof input.slot.at === "string")) &&
+    (input.rerun === undefined ||
+      (isRecord(input.rerun) &&
+        typeof input.rerun.requestId === "string" &&
+        typeof input.rerun.at === "string" &&
+        optionalString(input.rerun.error))) &&
+    (input.previous === undefined ||
+      (Array.isArray(input.previous) && input.previous.every(isStoredAttempt))) &&
+    optionalBoolean(input.afterDeadline) &&
+    (input.afterRound === undefined ||
+      input.afterRound === "closed" ||
+      input.afterRound === "archived")
+  );
+}
+
+function isStoredArrival(value: unknown): value is WorkflowRoundArrival {
+  return (
+    isRecord(value) &&
+    typeof value.routineId === "string" &&
+    typeof value.occurrenceId === "string" &&
+    typeof value.identity === "string" &&
+    typeof value.trigger === "string" &&
+    typeof value.at === "string" &&
+    ARRIVAL_REASONS.includes(value.why as WorkflowRoundArrival["why"])
+  );
+}
+
+function isStoredRound(value: unknown): value is WorkflowRound {
+  return (
+    isRecord(value) &&
+    typeof value.date === "string" &&
+    typeof value.zone === "string" &&
+    typeof value.opensAt === "string" &&
+    typeof value.deadlineAt === "string" &&
+    nullableString(value.cutAt) &&
+    ROUND_STATUSES.includes(value.status as WorkflowRound["status"]) &&
+    optionalString(value.closedAt) &&
+    optionalString(value.reason) &&
+    (value.gapDates === undefined ||
+      (Array.isArray(value.gapDates) &&
+        value.gapDates.every((date) => typeof date === "string"))) &&
+    Array.isArray(value.extra) &&
+    value.extra.every(isStoredArrival)
+  );
+}
+
+function isStoredRun(value: unknown): value is WorkflowRun {
+  if (!isRecord(value) || !Array.isArray(value.inputs) || !isRecord(value.step)) return false;
+  const { inputs, step, result } = value;
+  return (
+    typeof value.id === "string" &&
+    typeof value.workflowId === "string" &&
+    typeof value.workflowName === "string" &&
+    isVersion(value.version) &&
+    typeof value.sourceKey === "string" &&
+    inputs.length > 0 &&
+    inputs.every(isStoredRunInput) &&
+    // A run waits for the routines of its version, in the same order.
+    inputs.length === value.version.inputs.length &&
+    value.version.inputs.every(
+      (input, index) => input.routineId === (inputs[index] as WorkflowRunInput).routineId,
+    ) &&
+    // Only a round has a source still expected.
+    (value.round === undefined
+      ? inputs.every((input) => input.state !== "expected")
+      : isStoredRound(value.round)) &&
     typeof step.botId === "string" &&
     STEP_STATES.includes(step.state as StepState) &&
     isCount(step.attempt) &&

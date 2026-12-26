@@ -4351,6 +4351,165 @@ textarea {
   white-space: pre-line;
 }
 
+/* Agent replies rendered from Markdown. Spacing stays compact to fit a chat bubble. */
+.message-markdown {
+  white-space: normal;
+}
+
+.message-markdown > :first-child {
+  margin-top: 0;
+}
+
+.message-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.message-markdown p,
+.message-markdown ul,
+.message-markdown ol,
+.message-markdown blockquote,
+.message-markdown pre,
+.message-markdown .md-table-scroll {
+  margin: 0 0 8px;
+}
+
+.message-markdown .md-heading {
+  margin: 12px 0 6px;
+  font-weight: 650;
+  letter-spacing: -0.2px;
+}
+
+.message-markdown h1.md-heading {
+  font-size: 18px;
+  line-height: 24px;
+}
+
+.message-markdown h2.md-heading {
+  font-size: 16px;
+  line-height: 22px;
+}
+
+.message-markdown h3.md-heading {
+  font-size: 15px;
+  line-height: 21px;
+}
+
+.message-markdown h4.md-heading,
+.message-markdown h5.md-heading,
+.message-markdown h6.md-heading {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.message-markdown ul,
+.message-markdown ol {
+  padding-left: 20px;
+}
+
+.message-markdown ul {
+  list-style: disc;
+}
+
+.message-markdown ol {
+  list-style: decimal;
+}
+
+.message-markdown li {
+  margin-top: 2px;
+}
+
+.message-markdown li > p,
+.message-markdown .md-task-body > p {
+  margin: 0;
+}
+
+.message-markdown .md-raw {
+  white-space: pre-wrap;
+}
+
+.message-markdown li > ul,
+.message-markdown li > ol {
+  margin: 2px 0 0;
+}
+
+.message-markdown li.md-task {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  margin-left: -18px;
+  list-style: none;
+}
+
+.message-markdown li.md-task input {
+  margin: 0;
+  accent-color: currentColor;
+}
+
+.message-markdown strong {
+  font-weight: 650;
+}
+
+.message-markdown blockquote {
+  border-left: 2px solid rgba(255, 255, 255, 0.28);
+  padding-left: 10px;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.message-markdown hr {
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.message-markdown .md-code {
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.28);
+  padding: 1px 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+
+.message-markdown .md-code-block {
+  overflow-x: auto;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.32);
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 18px;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.message-markdown .md-code-block code {
+  background: none;
+  padding: 0;
+}
+
+.message-markdown .md-table-scroll {
+  overflow-x: auto;
+}
+
+.message-markdown table {
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.message-markdown th,
+.message-markdown td {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  padding: 4px 8px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+
+.message-markdown th {
+  background: rgba(255, 255, 255, 0.06);
+  font-weight: 620;
+}
+
 .message-link {
   border-radius: 3px;
   color: inherit;
@@ -5930,6 +6089,29 @@ textarea {
   margin: 0;
 }
 
+/* "+ Add routine" between the routines and "Wait for all". */
+.workflow-block-add {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.workflow-block-add p {
+  margin: 0;
+}
+
+.workflow-wait-all .workflow-next-round {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.workflow-input-issue {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .workflow-plan ol {
   display: flex;
   flex-direction: column;
@@ -5975,6 +6157,23 @@ textarea {
 .workflow-run-header small {
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.workflow-round {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.workflow-round p {
+  margin: 0;
+}
+
+.workflow-round-progress {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .workflow-run-lines {
@@ -7108,6 +7307,12 @@ textarea {
   animation: account-update-spin 800ms linear infinite;
 }
 
+.direct-add-queue {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .direct-add-warning {
   margin: 0 0 8px;
   border: 1px solid rgba(230, 170, 60, 0.45);
@@ -7208,6 +7413,152 @@ textarea {
   font-size: 11px;
 }
 
+/* The catalog of known services in the add dialog. */
+.catalog-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.catalog-group-title {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.catalog-results {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.catalog-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  border: 1px solid var(--openbot-line);
+  border-radius: 9px;
+  padding: 7px 10px;
+  background: #0a0a0a;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.catalog-result:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.catalog-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.catalog-badge {
+  border-radius: 999px;
+  padding: 1px 7px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.catalog-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.catalog-details h3,
+.catalog-guide h4 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.catalog-details p {
+  margin: 0;
+}
+
+.catalog-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 10px;
+  border: 1px solid var(--openbot-line);
+  border-radius: 9px;
+  padding: 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.catalog-guide ol,
+.catalog-codes {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.5;
+}
+
+/* Tailwind's preflight removes list markers: the guide's steps are numbered, its lists bulleted. */
+.catalog-guide ol {
+  list-style: decimal;
+}
+
+.catalog-codes {
+  list-style: disc;
+}
+
+.catalog-guide li + li {
+  margin-top: 2px;
+}
+
+.catalog-codes code {
+  overflow-wrap: anywhere;
+}
+
+.catalog-servers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  border: 1px solid var(--openbot-line);
+  border-radius: 9px;
+  padding: 10px;
+}
+
+.catalog-servers legend {
+  padding: 0 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.direct-add .catalog-server,
+.direct-add .direct-add-risk {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.direct-add .direct-add-risk {
+  margin: 8px 0;
+  color: #e0b25c;
+}
+
 /* Results: what the workflow runs produced. */
 .results-filter {
   display: flex;
@@ -7248,6 +7599,12 @@ textarea {
   border-radius: 10px;
 }
 
+/* "Add a connection" under the intro, so a long list need not be scrolled to add one. */
+.connections-add-top {
+  display: flex;
+  margin-top: 12px;
+}
+
 /* "Available at origins": one card per origin app, with "Link all" and a row per offered MCP. */
 .connections-group-header {
   display: flex;
@@ -7284,6 +7641,49 @@ textarea {
   border: 0;
   border-top: 1px solid var(--openbot-line);
   border-radius: 0;
+}
+
+/* Catalog filters (All, Work, Personal) and each service's group tags. */
+.catalog-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.catalog-filter {
+  border: 1px solid var(--openbot-line);
+  border-radius: 999px;
+  padding: 2px 10px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.catalog-filter:hover {
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.catalog-filter[aria-pressed="true"] {
+  border-color: rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
+}
+
+.catalog-result-groups {
+  display: inline-flex;
+  gap: 4px;
+  margin-right: auto;
+}
+
+.catalog-group-tag {
+  color: var(--text-muted);
+  font-size: 11px;
 }
 
 /* Threads: a standalone conversation shows a speech bubble where an agent shows its avatar. */

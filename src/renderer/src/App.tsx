@@ -27,7 +27,7 @@ import { DEFAULT_AVATAR_SHAPE, normalizeAvatarShape } from "../../shared/ipc";
 import { AGENT_PROVIDER_IDS, providerOfModel } from "../../shared/providers";
 import type { ResearchBoard } from "../../shared/research";
 import type { RoutineBoard } from "../../shared/routines";
-import type { WorkflowBoard, WorkflowRun } from "../../shared/workflows";
+import type { WorkflowBoard, WorkflowRun, WorkflowRunInput } from "../../shared/workflows";
 import { AddToGroupDialog } from "./components/AddToGroupDialog";
 import type { AgentWritingMode } from "./components/AgentSetupFlow";
 import { ConnectionsPanel } from "./components/ConnectionsPanel";
@@ -159,6 +159,8 @@ export function App() {
   // The connection preview the screen or the assistant opened; it works with the chat closed.
   const [connectionPreview, setConnectionPreview] = createSignal<ConnectionPreview | null>(null);
   const [directFlow, setDirectFlow] = createSignal<DirectAddSnapshot | null>(null);
+  // The catalog entry the setup assistant asked to open in the add dialog (catalog-open).
+  const [catalogEntry, setCatalogEntry] = createSignal<string | null>(null);
   const [routinesOpen, setRoutinesOpen] = createSignal(false);
   const [routineBoard, setRoutineBoard] = createSignal<RoutineBoard | null>(null);
   // The missed runs whose notice was dismissed: kept here, since the notice unmounts while the
@@ -482,6 +484,10 @@ export function App() {
       case "direct-add":
         setDirectFlow(event.flow);
         return;
+      case "catalog-open":
+        setCatalogEntry(event.entryId);
+        setConnectionsOpen(true);
+        return;
       case "routines-changed":
         applyRoutineBoard(event.board);
         return;
@@ -703,12 +709,12 @@ export function App() {
     setResultsOpen(false);
   }
 
-  /** A run's "Open source reply": the routine agent's conversation, at that reply when shown. */
-  function openWorkflowSourceReply(run: WorkflowRun) {
-    if (!botList().some((bot) => bot.id === run.input.botId)) return;
+  /** A run input's "Open source reply": the routine agent's conversation, at that reply. */
+  function openWorkflowSourceReply(_run: WorkflowRun, input: WorkflowRunInput) {
+    if (!botList().some((bot) => bot.id === input.botId)) return;
     closeWorkflows();
-    selectBot(run.input.botId);
-    if (run.input.replyMessageId) revealMessage(run.input.replyMessageId);
+    selectBot(input.botId);
+    if (input.replyMessageId) revealMessage(input.replyMessageId);
   }
 
   /** A run's "Open step session": the step agent's Subagents tab, on that session. */
@@ -1410,7 +1416,12 @@ export function App() {
               onSetupChange={setConnectionSetup}
               directFlow={directFlow()}
               onDirectFlowChange={setDirectFlow}
-              onClose={() => setConnectionsOpen(false)}
+              catalogEntry={catalogEntry()}
+              onCatalogEntryChange={setCatalogEntry}
+              onClose={() => {
+                setCatalogEntry(null);
+                setConnectionsOpen(false);
+              }}
             />
           </Show>
           <Show when={routinesOpen()}>
@@ -1439,6 +1450,7 @@ export function App() {
                 ...(bot.setup ? { settingUp: true } : {}),
               }))}
               routines={routineBoard()?.routines ?? null}
+              routineBoard={routineBoard()}
               board={workflowBoard()}
               onBoardChange={setWorkflowBoard}
               emailAccount={emailBoard()?.connector?.account ?? null}

@@ -570,7 +570,7 @@ describe("createGroupActionPort", () => {
                 name: "Weekly report",
                 paused: false,
                 review: null,
-                active: { input: { routineId: active.id } },
+                active: { inputs: [{ kind: "routine-result", routineId: active.id }] },
               } as never)
             : null,
       },

@@ -135,12 +135,15 @@ const openbotApi: OpenBotDesktopApi = {
     reviewOrigin: (connectionId) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsReviewOrigin, connectionId),
     startDirect: (target) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectStart, target),
+    startDirectCatalog: (entryId, serverId, answer) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectStartCatalog, entryId, serverId, answer),
     submitDirectSecret: (flowId, input) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectSubmitSecret, flowId, input),
     loginDirect: (flowId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectLogin, flowId),
     configureDirect: (flowId, input) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectConfigure, flowId, input),
-    confirmDirect: (flowId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectConfirm, flowId),
+    confirmDirect: (flowId, acceptRisk) =>
+      ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectConfirm, flowId, acceptRisk),
     cancelDirect: (flowId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsDirectCancel, flowId),
     reconnect: (connectionId) =>
       ipcRenderer.invoke(IPC_CHANNELS.connectionsReconnect, connectionId),
@@ -207,6 +210,9 @@ const openbotApi: OpenBotDesktopApi = {
     remove: (id) => ipcRenderer.invoke(IPC_CHANNELS.workflowsRemove, id),
     retryStep: (runId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsRetryStep, runId),
     stopStep: (runId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsStopStep, runId),
+    closeRound: (runId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsCloseRound, runId),
+    rerunSource: (runId, routineId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.workflowsRerunSource, runId, routineId),
     session: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsSession, sessionId),
   },
   email: {
