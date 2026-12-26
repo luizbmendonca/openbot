@@ -4677,6 +4677,7 @@ textarea {
 
 .message-status {
   margin-top: 8px;
+  overflow-wrap: anywhere;
 }
 
 .user-bubble .message-status {

@@ -572,6 +572,7 @@ function MessageBody(props: {
         <div class="message-status">
           <span />
           {props.message.status}
+          <Show when={props.message.failureReason}>{(reason) => <>: {reason()}</>}</Show>
         </div>
       </Show>
       <Show when={props.message.attachments?.length}>

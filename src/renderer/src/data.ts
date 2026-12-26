@@ -34,6 +34,8 @@ export interface BotMessage {
   itemType?: string;
   kind?: MessageKind;
   status?: string;
+  /** Why the message failed, shown after its "Failed" status. */
+  failureReason?: string;
   senderBotId?: string;
   replyToMessageId?: string | null;
   attachments?: AttachmentSummary[];
@@ -142,6 +144,7 @@ export function toBotMessage(message: ConversationMessage): BotMessage {
             : message.status === "interrupted"
               ? "Stopped"
               : undefined,
+    failureReason: message.exchange ? undefined : message.delivery?.error,
   };
 }
 
