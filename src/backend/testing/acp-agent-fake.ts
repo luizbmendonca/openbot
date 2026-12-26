@@ -7,6 +7,9 @@ import {
   RequestError,
   type SessionUpdate,
   type StopReason,
+  type ToolCall,
+  type ToolCallContent,
+  type ToolCallUpdate,
 } from "@agentclientprotocol/sdk";
 import type { AcpTransport } from "../acp-rpc";
 
@@ -49,6 +52,10 @@ export class FakeAcpAgent {
   missingSession: { code: number; message: string; data?: unknown } | null = null;
   /** How authenticate answers; null accepts it. */
   authenticateError: { code: number; message: string } | null = null;
+  /** When set, session/load replays and answers only once this settles. */
+  loadGate: Promise<void> | null = null;
+  /** Runs before session/set_model is answered (to have the agent die there). */
+  onSetModel: () => void = () => undefined;
   readonly sessions = new Map<string, FakeSession>();
   readonly requests: Array<{ method: string; params: unknown }> = [];
   readonly cancels: string[] = [];
@@ -158,6 +165,7 @@ export class FakeAcpAgent {
             this.missingSession?.data,
           );
         }
+        if (this.loadGate) await this.loadGate;
         session.mcpServers = params.mcpServers;
         session.cwd = params.cwd;
         for (const update of session.history) {
@@ -166,6 +174,15 @@ export class FakeAcpAgent {
             update,
           });
         }
+        return this.models ? ({ models: structuredClone(this.models) } as object) : {};
+      })
+      .onRequest(methods.agent.session.resume, ({ params }) => {
+        this.#record("session/resume", params);
+        const session = this.sessions.get(params.sessionId);
+        if (!session) throw new RequestError(-32602, `Session not found: ${params.sessionId}`);
+        session.mcpServers = params.mcpServers ?? [];
+        session.cwd = params.cwd;
+        // No replay: that is what sets it apart from session/load.
         return this.models ? ({ models: structuredClone(this.models) } as object) : {};
       })
       .onRequest(methods.agent.session.close, ({ params }) => {
@@ -196,7 +213,8 @@ export class FakeAcpAgent {
           update: async (update) => {
             if (
               update.sessionUpdate === "agent_message_chunk" ||
-              update.sessionUpdate === "tool_call"
+              update.sessionUpdate === "tool_call" ||
+              update.sessionUpdate === "tool_call_update"
             ) {
               session.history.push(update);
             }
@@ -228,6 +246,7 @@ export class FakeAcpAgent {
       .onRequest("*", ({ method, params }) => {
         this.#record(method, params);
         if (method === "session/set_model" && isObject(params)) {
+          this.onSetModel();
           const session = this.sessions.get(String(params.sessionId));
           if (session) session.model = String(params.modelId);
           return {};
@@ -247,6 +266,32 @@ export function userChunk(text: string): SessionUpdate {
 
 export function toolCallUpdate(id: string): SessionUpdate {
   return { sessionUpdate: "tool_call", toolCallId: id, title: "tool", status: "completed" };
+}
+
+/** The agent announces one of its tool calls (`tool_call`), as running unless told otherwise. */
+export function toolCallStarted(id: string, fields: Partial<ToolCall> = {}): SessionUpdate {
+  return {
+    sessionUpdate: "tool_call",
+    toolCallId: id,
+    title: "tool",
+    status: "in_progress",
+    ...fields,
+  };
+}
+
+/** What changed in a tool call (`tool_call_update`): only the fields given. */
+export function toolCallChanged(id: string, fields: Partial<ToolCallUpdate> = {}): SessionUpdate {
+  return { sessionUpdate: "tool_call_update", ...fields, toolCallId: id };
+}
+
+/** Text as the content of a tool call. */
+export function toolCallText(text: string): ToolCallContent {
+  return { type: "content", content: { type: "text", text } };
+}
+
+/** The tokens in the session's context after a model call (`usage_update`). */
+export function contextUse(used: number, size = 1_048_576): SessionUpdate {
+  return { sessionUpdate: "usage_update", used, size };
 }
 
 /** Speaks MCP Streamable HTTP to the session's bridge, as an agent's MCP client does. */

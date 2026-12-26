@@ -484,6 +484,33 @@ describe("BotStore", () => {
     expect(cleared.providerSeenUntil).not.toHaveProperty("claude");
   });
 
+  it("marks a session its provider replaced as one that has seen nothing, across a restart", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const store = new BotStore(join(root, "user-data"), join(root, "home"));
+    await store.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "gemini:auto" });
+    await store.setThreadId("chief", "gemini-thread");
+    await store.setProviderSeenUntil("chief", "gemini", "2026-12-24T10:00:00.000Z");
+    await store.setProviderSeenUntil("chief", "codex", "2026-12-24T09:00:00.000Z");
+    await store.markFreshSession("chief", "gemini");
+    await store.markFreshSession("chief", "gemini");
+
+    const reopened = new BotStore(join(root, "user-data"), join(root, "home"));
+    await reopened.initialize();
+    // The thread keeps its id: only what the provider saw is forgotten.
+    expect(reopened.find("chief")).toMatchObject({
+      threadId: "gemini-thread",
+      providerThreads: { gemini: "gemini-thread" },
+      providerFreshSessions: ["gemini"],
+      providerSeenUntil: { codex: "2026-12-24T09:00:00.000Z" },
+    });
+    expect(reopened.find("chief")?.providerSeenUntil).not.toHaveProperty("gemini");
+    await reopened.clearFreshSession("chief", "gemini");
+    expect(reopened.find("chief")).not.toHaveProperty("providerFreshSessions");
+  });
+
   it("keeps the session and records nothing on a model change within the provider", async () => {
     const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
     temporaryRoots.push(root);
@@ -495,6 +522,76 @@ describe("BotStore", () => {
     expect(sol.threadId).toBe("codex-thread");
     expect(sol.providerThreads).toEqual({ codex: "codex-thread" });
     expect(sol).not.toHaveProperty("providerSeenUntil");
+  });
+
+  it("keeps which sessions were started with the memory tools, while they are a provider's", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    await store.getOrCreate("chief");
+    await store.setThreadId("chief", "codex-old");
+    expect(store.find("chief")).not.toHaveProperty("memoryToolThreads");
+    await store.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await store.setThreadId("chief", "claude-thread", { memoryTools: true });
+    await store.updateBot({ botId: "chief", model: "gpt-5.6-sol" });
+    await store.clearThreadId("chief");
+    await store.setThreadId("chief", "codex-new", { memoryTools: true });
+    expect(store.find("chief")?.memoryToolThreads).toEqual(["claude-thread", "codex-new"]);
+    await store.flush();
+
+    const reopened = new BotStore(userData, join(root, "home"));
+    await reopened.initialize();
+    expect(reopened.find("chief")?.memoryToolThreads).toEqual(["claude-thread", "codex-new"]);
+    // A session that is lost, or replaced by one without the tools, is dropped.
+    expect((await reopened.clearThreadId("chief")).memoryToolThreads).toEqual(["claude-thread"]);
+    await reopened.setThreadId("chief", "codex-third");
+    expect(reopened.find("chief")?.memoryToolThreads).toEqual(["claude-thread"]);
+    await reopened.flush();
+
+    // Malformed or stale: what is not a session of the agent goes, and nothing is refused.
+    const statePath = join(userData, "bots.json");
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    for (const [stored, read] of [
+      [["codex-third", "codex-third", "gone", 7], ["codex-third"]],
+      ["codex-third", undefined],
+      [[null], undefined],
+    ]) {
+      state.bots[0].memoryToolThreads = stored;
+      await writeFile(statePath, JSON.stringify(state));
+      const next = new BotStore(userData, join(root, "home"));
+      await next.initialize();
+      expect(next.find("chief")?.memoryToolThreads).toEqual(read);
+    }
+  });
+
+  it("keeps the sessions started with the notebook tools apart from those with the memory tools", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openbot-store-"));
+    temporaryRoots.push(root);
+    const userData = join(root, "user-data");
+    const store = new BotStore(userData, join(root, "home"));
+    await store.initialize();
+    await store.getOrCreate("chief");
+    await store.setThreadId("chief", "codex-old", { memoryTools: true });
+    expect(store.find("chief")).not.toHaveProperty("notebookToolThreads");
+    await store.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await store.setThreadId("chief", "claude-thread", { memoryTools: true, notebookTools: true });
+    await store.flush();
+    const statePath = join(userData, "bots.json");
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    state.bots[0].notebookToolThreads.push("gone", 7);
+    await writeFile(statePath, JSON.stringify(state));
+
+    const reopened = new BotStore(userData, join(root, "home"));
+    await reopened.initialize();
+    expect(reopened.find("chief")).toMatchObject({
+      memoryToolThreads: ["codex-old", "claude-thread"],
+      notebookToolThreads: ["claude-thread"],
+    });
+    const cleared = await reopened.clearThreadId("chief");
+    expect(cleared.memoryToolThreads).toEqual(["codex-old"]);
+    expect(cleared).not.toHaveProperty("notebookToolThreads");
   });
 
   it("reads per-provider sessions of older and malformed state without refusing it", async () => {

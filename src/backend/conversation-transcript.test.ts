@@ -5,12 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  type ConversationMessage,
+  type ConversationSnapshot,
+  MEMORY_LOOKUP_ITEM_TYPE,
+} from "../shared/ipc";
+import {
   CONVERSATION_LOG_MAX_CHARS,
   CONVERSATION_LOG_MAX_ENTRIES,
   type ConversationLogEntry,
   ConversationLogStore,
 } from "./conversation-log-store";
-import { buildTranscript } from "./conversation-transcript";
+import { buildTranscript, logInputsFromSnapshot } from "./conversation-transcript";
+import { memoryLookupMessage } from "./memory/lookup-mark";
 
 const roots: string[] = [];
 
@@ -233,5 +239,78 @@ describe("ConversationLogStore", () => {
     await writeFile(path, JSON.stringify({ version: 2, bots: {} }));
     await expect(new ConversationLogStore(root).initialize()).rejects.toThrow(/newer/);
     expect(JSON.parse(await readFile(path, "utf8")).version).toBe(2);
+  });
+});
+
+describe("logInputsFromSnapshot", () => {
+  function message(id: string, fields: Partial<ConversationMessage> = {}): ConversationMessage {
+    return {
+      id,
+      turnId: "turn-1",
+      author: "assistant",
+      text: `Text of ${id}`,
+      createdAt: "2026-12-14T15:30:00.000Z",
+      status: "completed",
+      itemType: "agentMessage",
+      ...fields,
+    };
+  }
+
+  function snapshot(messages: ConversationMessage[]): ConversationSnapshot {
+    return { botId: "chief", threadId: "thread-1", activeTurnId: null, revision: 1, messages };
+  }
+
+  const logged = (messages: ConversationMessage[]) =>
+    logInputsFromSnapshot(snapshot(messages), "codex", [], options.nameOf);
+
+  it("never logs the line that says memory was consulted, so no transcript carries it", () => {
+    const mark = memoryLookupMessage("turn-1", 2, Date.parse("2026-12-14T15:30:05.000Z"));
+    if (!mark) throw new Error("The turn made a lookup: it has a line.");
+    expect(mark.text).toBe("Consulted memory (2 lookups)");
+    const inputs = logged([
+      message("question", { author: "user", source: "user", itemType: undefined }),
+      mark,
+      message("answer", { createdAt: "2026-12-14T15:30:09.000Z" }),
+    ]);
+    expect(inputs.map((input) => [input.id, input.author])).toEqual([
+      ["question", "user"],
+      ["answer", "assistant"],
+    ]);
+    const transcript = buildTranscript(
+      inputs.map((input) => ({ ...input, loggedAt: "2026-12-14T15:31:00.000Z" })),
+      options,
+    );
+    expect(transcript.text).toContain(
+      "<transcript>\n[2026-12-14 15:30 UTC] Person: Text of question\n[2026-12-14 15:30 UTC] Chief (Codex): Text of answer\n</transcript>",
+    );
+    expect(transcript.text).not.toContain("Consulted memory");
+  });
+
+  it("knows the line by its type, whoever is named as its author", () => {
+    // Nothing the agent said has this type: an assistant item that carries it is Bastion's line.
+    const asAssistant = message("memory-lookup-turn-1", {
+      itemType: MEMORY_LOOKUP_ITEM_TYPE,
+      text: "Consulted memory",
+    });
+    expect(logged([asAssistant])).toEqual([]);
+    // The same message under an answer's type is logged: the type is what keeps the line out.
+    expect(logged([{ ...asAssistant, itemType: "agentMessage" }])).toEqual([
+      {
+        id: "memory-lookup-turn-1",
+        text: "Consulted memory",
+        createdAt: "2026-12-14T15:30:00.000Z",
+        provider: "codex",
+        turnId: "turn-1",
+        author: "assistant",
+      },
+    ]);
+    // Bastion's other lines stay out as before.
+    expect(
+      logged([
+        message("instructions-1", { itemType: "instructionsUpdated" }),
+        message("step", { itemType: "tool" }),
+        message("warning", { itemType: "notice" }),
+      ]),
+    ).toEqual([]);
   });
 });

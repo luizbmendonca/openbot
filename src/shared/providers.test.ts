@@ -21,6 +21,7 @@ import {
 describe("agent providers", () => {
   it("routes every model to its provider without renaming existing ids", () => {
     expect(providerOfModel("gpt-5.6-luna")).toBe("codex");
+    expect(providerOfModel("gpt-6.3-astra")).toBe("codex");
     expect(providerOfModel("claude-opus-5")).toBe("claude");
     expect(providerOfModel("copilot:gpt-5.4")).toBe("copilot");
     expect(providerOfModel("copilot:claude-sonnet-4.6")).toBe("copilot");
@@ -78,6 +79,7 @@ describe("agent providers", () => {
     expect(isCopilotModelId(`copilot:${"a".repeat(101)}`)).toBe(false);
     expect(isAgentModel("copilot:gpt-5.4")).toBe(true);
     expect(isAgentModel("gpt-5.6-sol")).toBe(true);
+    expect(isAgentModel("gpt-6.3-astra")).toBe(true);
     expect(isAgentModel("gpt-4")).toBe(false);
   });
 

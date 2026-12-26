@@ -49,6 +49,8 @@ export const IPC_CHANNELS = {
   agentResendAfterFallback: "agent:resend-after-fallback",
   agentDismissFallbackOffer: "agent:dismiss-fallback-offer",
   agentRetryProvider: "agent:retry-provider",
+  agentGetMemoryUpkeep: "agent:get-memory-upkeep",
+  agentUpdateMemoryUpkeep: "agent:update-memory-upkeep",
   agentEvent: "agent:event",
   connectionsList: "connections:list",
   connectionsTest: "connections:test",
@@ -313,6 +315,14 @@ export interface BotSummary {
    */
   providerThreads?: Partial<Record<AgentProviderId, string>>;
   /**
+   * The sessions among `providerThreads` that were started with the memory tools. Codex keeps the
+   * tools a session was started with, so one that is not here gets them another way each time it is
+   * resumed. Absent: none was, as for every agent saved before those tools existed.
+   */
+  memoryToolThreads?: string[];
+  /** The same for the notebook tools, which came later: a session may have only the memory ones. */
+  notebookToolThreads?: string[];
+  /**
    * Per provider: until when (ISO) it has seen this agent's conversation. What other providers
    * said after it goes to it as a transcript with its next message.
    */
@@ -361,6 +371,8 @@ export const AGENT_INSTRUCTIONS_MAX_LENGTH = 8_000;
 export const AGENT_INSTRUCTION_UPDATES_MAX = 50;
 /** `itemType` of the conversation line added when the person edits the prompt. */
 export const INSTRUCTIONS_UPDATED_ITEM_TYPE = "instructionsUpdated";
+/** `itemType` of the conversation line that says the agent looked into its memory in a turn. */
+export const MEMORY_LOOKUP_ITEM_TYPE = "memoryLookup";
 
 export const AGENT_SETUP_STAGES = ["model", "identity", "questions", "review"] as const;
 export type AgentSetupStage = (typeof AGENT_SETUP_STAGES)[number];
@@ -417,6 +429,7 @@ export const AGENT_MODELS = [
   "gpt-5.6-luna",
   "gpt-5.6-terra",
   "gpt-5.6-sol",
+  "gpt-6.3-astra",
   "claude-fable-5",
   "claude-opus-5",
   "claude-sonnet-5",
@@ -787,10 +800,61 @@ export interface RespondToPromptInput {
   answers: Record<string, string[]>;
 }
 
+/**
+ * Why a request of memory upkeep waits: Codex still has a tool server on for it, Codex did not say
+ * that they are off, or the empty folder it runs in could not be made.
+ */
+export type MemoryUpkeepHold = "codex_servers" | "codex_unanswered" | "codex_folder";
+
+/** Memory upkeep: what the person set, and what it used today, in tokens, input plus output. */
+export interface MemoryUpkeepView {
+  /**
+   * False: today's use cannot be read or kept, so nothing runs. `enabled` and `dailyLimitTokens`
+   * are then still what the person set when that could be read; the use says nothing.
+   */
+  usable: boolean;
+  /** For all agents and threads. */
+  enabled: boolean;
+  dailyLimitTokens: number;
+  /** The values `dailyLimitTokens` can take, lowest first. */
+  limits: number[];
+  /** Of all agents and threads, deleted ones included. */
+  usedTokens: number;
+  /** Some of `usedTokens` is an estimate: a provider did not tell its use. */
+  estimated: boolean;
+  /** The part of it of the agent or thread asked about; 0 when none was named. */
+  agentTokens: number;
+  agentEstimated: boolean;
+  /**
+   * The last request for notes did not fit in what is left of today: the next run is tomorrow's.
+   */
+  limitReached: boolean;
+  /** Whose notes are being kept up to date at this moment. */
+  working: { botId: string; name: string } | null;
+  /**
+   * Why nothing is asked of the provider of the agent or thread asked about; absent when nothing
+   * stands in the way. `codex_version`: below `minimum` upkeep never asks Codex, and what is said
+   * then is not sent later. With any other reason it tries again, and nothing is lost.
+   */
+  blocked?:
+    | { reason: "codex_version"; version: string | null; minimum: string }
+    | { reason: MemoryUpkeepHold };
+}
+
+export interface UpdateMemoryUpkeepInput {
+  enabled?: boolean;
+  /** One of `MemoryUpkeepView.limits`. */
+  dailyLimitTokens?: number;
+  /** The agent or thread `agentTokens` of the answer is about. It limits the change to nobody. */
+  botId?: string;
+}
+
 export type AgentEvent =
   | { type: "status"; status: AgentStatus }
   | { type: "usage-changed"; usage: AccountUsage }
   | { type: "bots-changed"; bots: BotSummary[] }
+  /** Something of MemoryUpkeepView changed: whoever shows it reads it again. */
+  | { type: "memory-upkeep-changed" }
   | { type: "conversation"; snapshot: ConversationSnapshot }
   | {
       type: "conversation-delta";
@@ -1113,6 +1177,9 @@ export interface AgentDesktopApi {
   dismissFallbackOffer: (botId: string) => Promise<void>;
   /** The person asked to retry a failed provider now, even within its retry cooldown. */
   retryProvider: (provider: AgentProviderId) => Promise<AgentProviderStatus>;
+  getMemoryUpkeep: (botId: string) => Promise<MemoryUpkeepView>;
+  /** Rejects when the change could not be kept; nothing changed then. */
+  updateMemoryUpkeep: (input: UpdateMemoryUpkeepInput) => Promise<MemoryUpkeepView>;
   onEvent: (listener: (event: AgentEvent) => void) => () => void;
 }
 

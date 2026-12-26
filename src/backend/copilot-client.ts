@@ -18,7 +18,24 @@ import { APP_NAME } from "../shared/branding";
 import type { AccountUsageLimit } from "../shared/ipc";
 import { providerUpdateCommand, qualifyCopilotModel, unqualifyModel } from "../shared/providers";
 import type { AgentProvider } from "./agent-client";
+import {
+  type OneShotRequest,
+  type OneShotUsage,
+  reportOneShotUsage,
+  tokenCount,
+} from "./agent-setup-drafter";
 import { CodexCliError, type CopilotCliInfo, copilotSpawnEnv } from "./cli";
+import {
+  copilotNativeToolCall,
+  copilotNativeToolResult,
+  type NativeToolItem,
+} from "./memory/native-tools";
+import type {
+  StoredTool,
+  StoredToolsClient,
+  StoredToolsReading,
+  StoredTurn,
+} from "./memory/recovered-tools";
 import {
   type AppServerNotification,
   type AppServerRequest,
@@ -79,6 +96,8 @@ export interface CopilotGenerateOnceRequest {
   prompt: string;
   cwd: string;
   signal?: AbortSignal;
+  /** Told the sum of the generation's model calls, also when it fails after some of them. */
+  onUsage?: OneShotRequest["onUsage"];
 }
 
 export type CopilotClientFactory = (cli: CopilotCliInfo) => CopilotSdkClient;
@@ -146,6 +165,8 @@ interface ActiveTurn {
   started: boolean;
   /** Errors naming a message before send() returned this turn's message id. */
   unmatchedErrors: Array<Extract<SessionEvent, { type: "session.error" }>>;
+  /** Copilot's own tool calls reported for this turn and still running: their names, by call id. */
+  nativeTools: Map<string, string>;
 }
 
 interface ThreadRuntime {
@@ -154,6 +175,10 @@ interface ThreadRuntime {
   config: ThreadConfig | null;
   session: CopilotSdkSession;
   activeTurn: ActiveTurn | null;
+  /** The names Bastion's tools have in the session; a call to one is not Copilot's own tool. */
+  ownTools: Set<string>;
+  /** The last compaction attempt that failed, so it reported nothing. */
+  failedCompactionId?: string;
 }
 
 interface PendingServerRequest {
@@ -168,6 +193,22 @@ interface ToolRoute {
 
 /** Between assistant messages of one turn, so they never run together. */
 const TEXT_SEPARATOR = "\n\n";
+/** Copilot's question tool. Bastion answers it (onUserInputRequest), like one of its own tools. */
+const ASK_USER_TOOL = "ask_user";
+/**
+ * The namespaces of the tools Bastion gives its sessions. A stored session does not say which of
+ * its tools those were, and has no routes until it is opened with a config. A test holds the list
+ * against the tools themselves.
+ */
+export const COPILOT_OWN_NAMESPACES = [
+  "openbot",
+  "openbot_browser",
+  "openbot_research",
+  "bastion_connections",
+  "bastion_memory",
+  "bastion_notebook",
+  "bastion_setup",
+] as const;
 const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 15_000;
 const SUPPORTED_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 /** Copilot's own model routing; every plan, Copilot Free included, offers it. */
@@ -218,7 +259,7 @@ export const defaultCopilotClientFactory: CopilotClientFactory = (cli) => {
  * Adapts the GitHub Copilot SDK to the App Server contract AgentService speaks. Sessions are the
  * provider's own: Bastion keeps only the session id, and Copilot Memory stays off.
  */
-export class CopilotAgentClient extends EventEmitter<ClientEvents> {
+export class CopilotAgentClient extends EventEmitter<ClientEvents> implements StoredToolsClient {
   readonly provider: AgentProvider = "copilot";
   #cli: CopilotCliInfo;
   readonly #replaceIncompatibleCli: CopilotAgentClientOptions["replaceIncompatibleCli"];
@@ -231,6 +272,8 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
   /** The model catalog was read; until then no model is known to be unavailable. */
   #catalogRead = false;
   #sdk: CopilotSdkClient | null = null;
+  /** The runtime that died, as opposed to one that was stopped. */
+  #failedSdk: CopilotSdkClient | null = null;
   #healthCheck: NodeJS.Timeout | null = null;
   #running = false;
 
@@ -285,6 +328,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
     const sdk = this.#requireSdk();
     const sessionId = randomUUID();
     const texts = new Map<string, string>();
+    let usage: OneShotUsage | null = null;
     let settle: { resolve: () => void; reject: (error: Error) => void } | null = null;
     const answered = new Promise<void>((resolve, reject) => {
       settle = { resolve, reject };
@@ -293,6 +337,11 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
     // is still being created); it is still raised there, so this only silences the early warning.
     answered.catch(() => {});
     const onEvent = (event: SessionEvent) => {
+      // Every model call of the session was spent on this generation, whoever made it.
+      if (event.type === "assistant.usage") {
+        usage = addUsage(usage, event.data);
+        return;
+      }
       if ("agentId" in event && event.agentId) return;
       if (event.type === "assistant.message" && !event.data.parentToolCallId) {
         if (event.data.content) {
@@ -340,6 +389,8 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         },
         onEvent,
       });
+      // Stopped while the session was being opened: the prompt would be paid for and thrown away.
+      if (request.signal?.aborted) throw new Error("Copilot generation was stopped.");
       await session.send({ prompt: request.prompt });
       await answered;
       return [...texts.values()].join(TEXT_SEPARATOR);
@@ -349,6 +400,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         if (request.signal?.aborted) await session.abort().catch(() => undefined);
         await session.disconnect().catch(() => undefined);
       }
+      reportOneShotUsage(request.onUsage, usage);
       await sdk.deleteSession?.(sessionId).catch(() => undefined);
     }
   }
@@ -359,6 +411,37 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       return (await this.#dispatch(method, params)) as T;
     } catch (error) {
       if (isConnectionClosed(error)) this.#fail(asError(error));
+      throw error;
+    }
+  }
+
+  /**
+   * The tool calls and results a stored session holds, for the agent's memory. Only a session that
+   * is open already, for a turn or for the screen, is read. None is opened for this: the SDK opens
+   * a session one at a time, so a turn would wait for it. Nor is one closed.
+   */
+  async readStoredTools(threadId: string): Promise<StoredToolsReading> {
+    const sdk = this.#sdk;
+    if (!this.#running || !sdk || sdk === this.#failedSdk) return { state: "later" };
+    const runtime = this.#threads.get(threadId);
+    if (!runtime) return { state: "later" };
+    try {
+      const running = [runtime.activeTurn?.id];
+      const events = await runtime.session.getEvents();
+      running.push(runtime.activeTurn?.id);
+      const turns = copilotStoredTurns(events).map((turn) => ({
+        ...turn,
+        running: running.includes(turn.turnId),
+      }));
+      return { state: "read", turns };
+    } catch (error) {
+      // Its session was opened again or the client was stopped, which ends a read under way: that
+      // the runtime then knows no such session says nothing about the stored one. A runtime that
+      // died is an error, so that a session that kills it is not read again for ever.
+      const isTaken = this.#threads.get(threadId) !== runtime;
+      if (this.#failedSdk !== sdk && (isTaken || this.#sdk !== sdk)) return { state: "later" };
+      if (isConnectionClosed(error)) this.#fail(asError(error));
+      if (isMissingCopilotSession(error, threadId)) return { state: "gone" };
       throw error;
     }
   }
@@ -537,8 +620,17 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
     config: ThreadConfig | null,
     resume: boolean,
   ): Promise<ThreadRuntime> {
-    const pending = this.#threadOpenings.get(threadId);
-    if (pending) await pending.catch(() => undefined);
+    // One at a time, also when several waited for the same one.
+    for (
+      let pending = this.#threadOpenings.get(threadId);
+      pending;
+      pending = this.#threadOpenings.get(threadId)
+    ) {
+      await pending.catch(() => undefined);
+      const opened = this.#threads.get(threadId);
+      // To read a thread that was opened meanwhile, it must not lose its tools to another opening.
+      if (!config && opened && !this.#threadOpenings.has(threadId)) return opened;
+    }
     const opening = this.#openSession(threadId, config, resume);
     this.#threadOpenings.set(threadId, opening);
     try {
@@ -560,6 +652,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       // Replaced below, before any event can reference it.
       session: null as unknown as CopilotSdkSession,
       activeTurn: null,
+      ownTools: new Set(),
     };
     const onPermissionRequest: PermissionHandler = (request) =>
       request.managedApprovalRequired === true
@@ -609,7 +702,8 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
           ...(config ? {} : { suppressResumeEvent: true }),
         })
       : await sdk.createSession({ ...base, sessionId: threadId, trustWorkingDirectory: "session" });
-    this.#threads.set(threadId, runtime);
+    // One that comes late, only to be read, does not take the place of the one with tools.
+    if (config || !this.#threads.get(threadId)?.config) this.#threads.set(threadId, runtime);
     return runtime;
   }
 
@@ -665,6 +759,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       messageId: null,
       started: false,
       unmatchedErrors: [],
+      nativeTools: new Map(),
     };
     const turn = runtime.activeTurn;
     this.emit("notification", {
@@ -771,9 +866,109 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
       case "session.quota_observation":
         this.#emitUsageChanged();
         return;
+      case "session.compaction_complete":
+        if (event.data?.success === true) {
+          this.#emitCompaction(runtime, event.id, {
+            usedTokens: event.data.preCompactionTokens,
+            postTokens: event.data.postCompactionTokens,
+            trigger: compactionTrigger(event.data.trigger),
+          });
+        } else runtime.failedCompactionId = event.data?.compactionAttemptId;
+        return;
+      case "session.truncation": {
+        // What Copilot does when its own summary failed: it drops the oldest messages.
+        if (!((tokenCount(event.data?.messagesRemovedDuringTruncation) ?? 0) > 0)) return;
+        // Part of a compaction, which reports itself unless it failed.
+        const attempt = event.data.compactionAttemptId;
+        if (attempt && attempt !== runtime.failedCompactionId) return;
+        this.#emitCompaction(runtime, event.id, {
+          usedTokens: event.data.preTruncationTokensInMessages,
+          postTokens: event.data.postTruncationTokensInMessages,
+          trigger: "auto",
+        });
+        return;
+      }
+      case "tool.execution_start": {
+        const turn = this.#nativeToolTurn(runtime);
+        // What a sub-agent or a program calls is an internal of the tool that runs it.
+        if (!turn || event.data.parentToolCallId || event.data.programToolCallId) return;
+        // Bastion's own tools and questions to the person are recorded where Bastion answers them.
+        const name = event.data.toolName;
+        if (runtime.ownTools.has(name) || name === ASK_USER_TOOL) return;
+        const call = copilotNativeToolCall(event.data);
+        // A start told again while the call runs is the same call.
+        if (!call || turn.nativeTools.has(call.id)) return;
+        turn.nativeTools.set(call.id, call.name);
+        this.#emitNativeTool(runtime, turn, call);
+        return;
+      }
+      case "tool.execution_complete": {
+        const turn = this.#nativeToolTurn(runtime);
+        // The end of a sub-agent's call is not that of a call here, whatever id it has.
+        if (!turn || event.data.parentToolCallId) return;
+        // Only the result of a call reported in this turn: the event itself names no tool.
+        const name = turn.nativeTools.get(event.data.toolCallId);
+        if (name === undefined) return;
+        turn.nativeTools.delete(event.data.toolCallId);
+        const result = copilotNativeToolResult(event.data, name);
+        if (result) this.#emitNativeTool(runtime, turn, result);
+        return;
+      }
       default:
         return;
     }
+  }
+
+  /**
+   * Copilot compacted the context of a person's agent, or cut its oldest messages: reported in
+   * the shape Codex uses, so that the agent's memory marks it. It compacts in the background, so
+   * this can come after the turn in which it began. The event's summary and paths stay here.
+   */
+  #emitCompaction(
+    runtime: ThreadRuntime,
+    eventId: string,
+    told: { usedTokens: unknown; postTokens: unknown; trigger: "auto" | "manual" | null },
+  ): void {
+    if (!isPersonAgent(runtime.config)) return;
+    const id = eventId || randomUUID();
+    const usedTokens = tokenCount(told.usedTokens);
+    const postTokens = tokenCount(told.postTokens);
+    const { trigger } = told;
+    this.emit("notification", {
+      method: "item/completed",
+      params: {
+        threadId: runtime.id,
+        turnId: runtime.activeTurn?.id ?? `between:${id}`,
+        item: {
+          type: "contextCompaction",
+          id,
+          ...(usedTokens !== undefined ? { usedTokens } : {}),
+          ...(postTokens !== undefined ? { postTokens } : {}),
+          ...(trigger ? { trigger } : {}),
+        },
+      },
+    });
+  }
+
+  /**
+   * The turn that Copilot's own tool calls are reported for: only in a person's agent, never in
+   * a research child, a workflow step or a session read for its history, and only once the
+   * turn's prompt runs, so a late event of an earlier turn is not taken for this one's.
+   */
+  #nativeToolTurn(runtime: ThreadRuntime): ActiveTurn | null {
+    if (!isPersonAgent(runtime.config)) return null;
+    return runtime.activeTurn?.started ? runtime.activeTurn : null;
+  }
+
+  /**
+   * Reports one of Copilot's own tool calls, or its result, for the agent's memory. An
+   * interrupted turn leaves a call without a result.
+   */
+  #emitNativeTool(runtime: ThreadRuntime, turn: ActiveTurn, item: NativeToolItem): void {
+    this.emit("notification", {
+      method: "item/completed",
+      params: { threadId: runtime.id, turnId: turn.id, item },
+    });
   }
 
   #emitUsageChanged(): void {
@@ -915,6 +1110,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
         add(null, descriptor);
       }
     }
+    runtime.ownTools = new Set(routes.keys());
     return tools;
   }
 
@@ -1015,6 +1211,7 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
   #fail(error: Error): void {
     if (!this.#running) return;
     this.#running = false;
+    this.#failedSdk = this.#sdk;
     this.#stopHealthCheck();
     // Turns in flight stay unresolved: after the restart AgentService reads the session history
     // and settles each one without repeating it.
@@ -1026,6 +1223,121 @@ export class CopilotAgentClient extends EventEmitter<ClientEvents> {
     if (!runtime) throw new Error(`Unknown Copilot thread: ${threadId}`);
     return runtime;
   }
+}
+
+/**
+ * A person's agent in its own conversation; not a research child, a workflow step, a one-off
+ * session or a session opened only to read its history (which has no config).
+ */
+function isPersonAgent(config: ThreadConfig | null): boolean {
+  return config?.toolProfile === "agent" && !config.ephemeral;
+}
+
+/**
+ * The turns of a stored session with its tool calls and results, by the rules live capture has
+ * (`#handleEvent`): nothing of a sub-agent or a program, and a result only of a call of its turn.
+ */
+function copilotStoredTurns(events: readonly SessionEvent[]): StoredTurn[] {
+  const turns = new Map<string, StoredTurn>();
+  let current = null as StoredTurn | null;
+  /** The calls of the current turn that have not ended, by call id. */
+  const open = new Map<string, Pick<StoredTool, "own"> & { name: string }>();
+  for (const event of events) {
+    if ("agentId" in event && event.agentId) continue;
+    const at = eventTime(event.timestamp);
+    if (event.type === "user.message") {
+      if (event.data.isAutopilotContinuation) continue;
+      const { clientTurnId, source } = event.data;
+      // What a skill, a sub-agent or the system says in a turn is a part of it: Bastion opens each
+      // of its turns with an id of its own.
+      if (!clientTurnId && current && source && source !== "user") continue;
+      const turnId = clientTurnId ?? event.id;
+      if (current?.turnId === turnId) continue;
+      open.clear();
+      current = turns.get(turnId) ?? { turnId, at, running: false, tools: [] };
+      turns.set(turnId, current);
+    } else if (event.type === "tool.execution_start") {
+      if (!current || event.data.parentToolCallId || event.data.programToolCallId) continue;
+      const call = copilotNativeToolCall(event.data);
+      if (!call || open.has(call.id)) continue;
+      const own = ownCopilotTool(call.name);
+      open.set(call.id, { name: call.name, ...own });
+      current.tools.push({ item: call, ...own, at });
+    } else if (event.type === "tool.execution_complete") {
+      if (!current || event.data.parentToolCallId) continue;
+      const called = open.get(event.data.toolCallId);
+      if (!called) continue;
+      open.delete(event.data.toolCallId);
+      const { name, ...own } = called;
+      const result = copilotNativeToolResult(event.data, name);
+      if (result) current.tools.push({ item: result, ...own, at });
+    }
+  }
+  return [...turns.values()];
+}
+
+/** The tool of Bastion's that has this name in a session; nothing for one of Copilot's. */
+function ownCopilotTool(name: string): Pick<StoredTool, "own"> {
+  if (name === ASK_USER_TOOL) return { own: { namespace: null, tool: name } };
+  for (const namespace of COPILOT_OWN_NAMESPACES) {
+    const prefix = copilotToolName(namespace, "");
+    if (name.length > prefix.length && name.startsWith(prefix)) {
+      return { own: { namespace, tool: name.slice(prefix.length) } };
+    }
+  }
+  return {};
+}
+
+function eventTime(timestamp: unknown): number | null {
+  const at = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
+  return Number.isFinite(at) ? at : null;
+}
+
+/**
+ * Whether the runtime says that it no longer has the session: the sentences `isMissingSession`
+ * knows for Copilot. That one lives in ./agent-service, which imports this file; a test keeps the
+ * two equal.
+ */
+export function isMissingCopilotSession(error: unknown, threadId: string): boolean {
+  const said =
+    /^(?:Request session\.[\w.]+ failed with message: )?(?:Failed to load session events: )?Session not found(?:(?: for sessionId)?: (.+)|\.?)$/s.exec(
+      asError(error).message,
+    );
+  if (!said) return false;
+  const [, named] = said;
+  return (
+    named === undefined ||
+    (named.startsWith(threadId) && !/^[\w-]/.test(named.slice(threadId.length)))
+  );
+}
+
+/** Everything but the person's own request is automatic; a reason this version does not know is not told. */
+function compactionTrigger(trigger: unknown): "auto" | "manual" | null {
+  switch (trigger) {
+    case "manual":
+      return "manual";
+    case "threshold":
+    case "context_limit_retry":
+    case "memory_pressure":
+    case "model_switch":
+      return "auto";
+    default:
+      return null;
+  }
+}
+
+/** Adds one model call; Copilot counts cached input inside inputTokens. A call without counts adds nothing. */
+function addUsage(
+  total: OneShotUsage | null,
+  call: { inputTokens?: unknown; outputTokens?: unknown } | undefined,
+): OneShotUsage | null {
+  const inputTokens = tokenCount(call?.inputTokens);
+  const outputTokens = tokenCount(call?.outputTokens);
+  if (inputTokens === undefined && outputTokens === undefined) return total;
+  return {
+    inputTokens: (total?.inputTokens ?? 0) + (inputTokens ?? 0),
+    outputTokens: (total?.outputTokens ?? 0) + (outputTokens ?? 0),
+  };
 }
 
 /** Why the Copilot service refused a signed-in account. */

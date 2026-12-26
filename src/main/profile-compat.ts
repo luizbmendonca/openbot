@@ -1,4 +1,4 @@
-import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BOT_STATE_VERSION } from "../backend/bot-store";
 import { BROWSER_STATE_VERSION } from "../backend/browser-state";
@@ -6,6 +6,16 @@ import { CONNECTION_STATE_VERSION } from "../backend/connections/connection-stor
 import { ORIGINS_FILE, ORIGINS_STATE_VERSION } from "../backend/connections/origins/known-origins";
 import { CONVERSATION_LOG_STATE_VERSION } from "../backend/conversation-log-store";
 import { MAILBOX_STATE_VERSION } from "../backend/mailbox-store";
+import {
+  listRegistros,
+  MEMORY_FOLDER,
+  MEMORY_STATE_FILE,
+  MEMORY_STATE_VERSION,
+  REGISTRO_FILE,
+  type RegistroFile,
+  snapshotRegistro,
+} from "../backend/memory/profile";
+import { MEMORY_WORK_FILE, MEMORY_WORK_STATE_VERSION } from "../backend/memory/work-store";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
 import { RESEARCH_STATE_VERSION } from "../backend/research-store";
 import { ROUTINE_STATE_VERSION } from "../backend/routine-store";
@@ -19,12 +29,23 @@ export const BROWSER_STATE_FILE = "openbot-browser-state-v1.json";
 /** Written after each successful boot: which build last wrote this profile, and its file versions. */
 export const PROFILE_MANIFEST_FILE = "profile.json";
 export const BACKUPS_FOLDER = "backups";
-/** userData folders that belong to the profile (besides the PROFILE_STORES files). */
-export const PROFILE_FOLDERS = ["research", "workflows", "attachment-drafts"] as const;
+/**
+ * userData folders that belong to the profile (besides the PROFILE_STORES files). The memory
+ * folder holds SQLite databases: a backup and a snapshot copy each of them with snapshotRegistro,
+ * never as the file on disk.
+ */
+export const PROFILE_FOLDERS = [
+  "research",
+  "workflows",
+  "attachment-drafts",
+  MEMORY_FOLDER,
+] as const;
 /** Snapshots taken before a new version first opens the profile; older ones are removed. */
 export const SNAPSHOTS_TO_KEEP = 3;
 /** The research folder joins a snapshot only while it stays below this size. */
 export const RESEARCH_SNAPSHOT_LIMIT_BYTES = 50 * 1024 * 1024;
+/** Agent memory joins a snapshot only while all of it stays below this size on disk. */
+export const MEMORY_SNAPSHOT_LIMIT_BYTES = 200 * 1024 * 1024;
 const RESEARCH_FOLDER = "research";
 
 export interface ProfileStore {
@@ -45,6 +66,10 @@ export const PROFILE_STORES: readonly ProfileStore[] = [
     label: "Conversation history",
     supportedVersion: CONVERSATION_LOG_STATE_VERSION,
   },
+  // Speaks for the memory folder: its databases cannot be read as JSON, so this file carries
+  // their version.
+  { file: MEMORY_STATE_FILE, label: "Agent memory", supportedVersion: MEMORY_STATE_VERSION },
+  { file: MEMORY_WORK_FILE, label: "Memory upkeep", supportedVersion: MEMORY_WORK_STATE_VERSION },
   { file: "routines.json", label: "Routines", supportedVersion: ROUTINE_STATE_VERSION },
   { file: "workflows.json", label: "Workflows", supportedVersion: WORKFLOW_STATE_VERSION },
   { file: "research.json", label: "Research", supportedVersion: RESEARCH_STATE_VERSION },
@@ -207,14 +232,36 @@ export function newerProfileMessage(input: {
   };
 }
 
+/** Why agent memory that exists is not, or not all, in a snapshot. */
+export type MemoryLeftOut =
+  /** All of it together is larger than the limit: none of it was copied. */
+  | "over-limit"
+  /** The memory folder, or the registro of some agents, could not be copied; the others were. */
+  | "unreadable";
+
 export type SnapshotResult =
-  | { created: true; path: string; includedResearch: boolean }
+  | {
+      created: true;
+      path: string;
+      includedResearch: boolean;
+      /**
+       * True when the copy holds the memory of every agent that has one. False when there is no
+       * memory yet, and when memory was left out: `memoryLeftOut` then says why.
+       */
+      includedMemory: boolean;
+      memoryLeftOut?: MemoryLeftOut;
+    }
   | { created: false; reason: "first-run" | "same-version" | "not-older" };
 
 /**
- * Copies the profile's JSON files (and the research folder when small) into
+ * Copies the profile's JSON files (and the research folder and agent memory when small) into
  * userData/backups/before-<version>-<timestamp>/ when this version opens the profile for the
- * first time. Keeps the newest SNAPSHOTS_TO_KEEP snapshots. Callers log a failure and go on.
+ * first time. Each agent's registro is copied as one complete database file, without the side
+ * files SQLite keeps beside it. Keeps the newest SNAPSHOTS_TO_KEEP snapshots. Callers log a
+ * failure and go on; memory left out is no failure: the result says so and `log` gets a line.
+ *
+ * Every launch calls this, so it is also where a copy that a crash or a kill left half made is
+ * removed, whether or not this launch takes a copy of its own.
  */
 export async function snapshotBeforeUpgrade(input: {
   userDataDir: string;
@@ -223,10 +270,15 @@ export async function snapshotBeforeUpgrade(input: {
   now?: Date;
   stores?: readonly ProfileStore[];
   researchLimitBytes?: number;
+  memoryLimitBytes?: number;
+  /** Receives the line that says memory was left out. Defaults to console.warn. */
+  log?: (line: string) => void;
 }): Promise<SnapshotResult> {
   const { userDataDir, currentVersion, inspection } = input;
   const stores = input.stores ?? PROFILE_STORES;
   const manifest = inspection.manifest;
+  const backupsRoot = join(userDataDir, BACKUPS_FOLDER);
+  await removeInterruptedSnapshots(backupsRoot);
   if (!manifest && !inspection.hasStores) return { created: false, reason: "first-run" };
   if (manifest) {
     if (manifest.lastWrittenBy === currentVersion)
@@ -236,7 +288,6 @@ export async function snapshotBeforeUpgrade(input: {
     }
   }
 
-  const backupsRoot = join(userDataDir, BACKUPS_FOLDER);
   await mkdir(backupsRoot, { recursive: true, mode: 0o700 });
   const name = `before-${safeSegment(currentVersion)}-${compactTimestamp(input.now ?? new Date())}`;
   const partial = join(backupsRoot, `.${name}.partial`);
@@ -254,14 +305,85 @@ export async function snapshotBeforeUpgrade(input: {
     if (includedResearch) {
       await cp(researchSource, join(partial, RESEARCH_FOLDER), { recursive: true });
     }
+    const memory = await copyMemory(
+      userDataDir,
+      partial,
+      input.memoryLimitBytes ?? MEMORY_SNAPSHOT_LIMIT_BYTES,
+    );
     // Only a complete snapshot gets its final name, so pruning never counts a partial one.
     await rename(partial, destination);
     await pruneSnapshots(backupsRoot, SNAPSHOTS_TO_KEEP);
-    return { created: true, path: destination, includedResearch };
+    if (memory.note) (input.log ?? ((line: string) => console.warn(line)))(memory.note);
+    return {
+      created: true,
+      path: destination,
+      includedResearch,
+      includedMemory: memory.included,
+      ...(memory.leftOut ? { memoryLeftOut: memory.leftOut } : {}),
+    };
   } catch (error) {
     await rm(partial, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }
+}
+
+interface MemoryCopy {
+  included: boolean;
+  leftOut?: MemoryLeftOut;
+  /** The log line for memory left out. Sizes and counts only: no agent, no path. */
+  note?: string;
+}
+
+/**
+ * Copies each agent's registro into `<snapshot>/memory/<agent>/registro.sqlite`, when all of
+ * memory is within `limit`. The source may still have a write-ahead log beside it (the app did
+ * not close cleanly): snapshotRegistro reads through it and writes one file. Never throws: a
+ * snapshot without memory is still a snapshot of everything else.
+ */
+async function copyMemory(
+  userDataDir: string,
+  snapshotDir: string,
+  limit: number,
+): Promise<MemoryCopy> {
+  const consequence = "it was left out of the profile copy saved before this update.";
+  let registros: RegistroFile[];
+  try {
+    registros = await listRegistros(userDataDir);
+  } catch {
+    return {
+      included: false,
+      leftOut: "unreadable",
+      note: `Agent memory could not be read: ${consequence}`,
+    };
+  }
+  if (registros.length === 0) return { included: false };
+  const bytes = registros.reduce((sum, registro) => sum + registro.bytes, 0);
+  if (bytes > limit) {
+    return {
+      included: false,
+      leftOut: "over-limit",
+      note: `Agent memory (${formatBytes(bytes)}) is larger than ${formatBytes(limit)}: ${consequence}`,
+    };
+  }
+  const memoryDir = join(snapshotDir, MEMORY_FOLDER);
+  let failed = 0;
+  for (const registro of registros) {
+    const folder = join(memoryDir, registro.botId);
+    try {
+      await snapshotRegistro(registro.path, join(folder, REGISTRO_FILE));
+    } catch {
+      failed += 1;
+      // snapshotRegistro leaves no file behind; the folder it made for this agent goes as well.
+      await rmdir(folder).catch(() => undefined);
+    }
+  }
+  if (failed === 0) return { included: true };
+  await rmdir(memoryDir).catch(() => undefined);
+  return {
+    included: false,
+    leftOut: "unreadable",
+    note: `The memory of ${failed} of ${registros.length} agents could not be copied: ${consequence}`,
+  };
 }
 
 /** Removes all but the newest `keep` snapshot folders. Other folders are never touched. */
@@ -281,6 +403,29 @@ export async function pruneSnapshots(backupsRoot: string, keep: number): Promise
 }
 
 const SNAPSHOT_NAME = /^before-.+-(\d{8}T\d{9}Z)$/;
+/** The folder a snapshot is made in until it is complete and gets its name. */
+const INTERRUPTED_SNAPSHOT_NAME = /^\.before-.+\.partial$/;
+
+/**
+ * Removes the snapshots that were never completed (`.before-<version>-<time>.partial`): the app
+ * crashed or was killed while it made them. Nothing reads or prunes such a folder, and it holds
+ * a private copy of the profile, agent memory included. Only for a launch, when no snapshot is
+ * being made. Never throws; any other folder, and anything that is not a folder, is left alone.
+ */
+export async function removeInterruptedSnapshots(backupsRoot: string): Promise<string[]> {
+  const entries = await readdir(backupsRoot, { withFileTypes: true }).catch(() => []);
+  const removed: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !INTERRUPTED_SNAPSHOT_NAME.test(entry.name)) continue;
+    try {
+      await rm(join(backupsRoot, entry.name), { recursive: true, force: true });
+      removed.push(entry.name);
+    } catch {
+      // Still there at the next launch, which tries again.
+    }
+  }
+  return removed;
+}
 
 /**
  * Compares dotted numeric versions ("0.2.0" vs "0.1.11"). A pre-release sorts before its release.
@@ -382,6 +527,12 @@ async function folderSize(path: string, limit: number): Promise<number | null> {
 
 export function compactTimestamp(date: Date): string {
   return date.toISOString().replace(/[-:.]/g, "");
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  if (bytes >= 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 function safeSegment(value: string): string {

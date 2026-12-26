@@ -1,0 +1,14 @@
+{"event":"clock","set":"2026-03-09T09:00"}
+{"event":"seed","events":[{"at":"2026-02-10T11:00","who":"person","text":"As visitas a Osasco são sempre às terças."}]}
+{"event":"turn","id":"ceiling","text":"Anote: o teto do projeto é R$ 35 mil.","fake":{"calls":[{"namespace":"bastion_notebook","tool":"note","arguments":{"kind":"decision","text":"O teto do projeto é R$ 35 mil.","quote":"o teto do projeto é R$ 35 mil"}}],"answer":"Anotei o teto de R$ 35 mil."}}
+{"event":"turn","id":"new-ceiling","text":"Mudou: o teto do projeto agora é R$ 40 mil.","fake":{"calls":[{"namespace":"bastion_notebook","tool":"replace","arguments":{"note":"n1","kind":"decision","text":"O teto do projeto é R$ 40 mil.","quote":"o teto do projeto agora é R$ 40 mil"}}],"answer":"Troquei o teto para R$ 40 mil."}}
+{"event":"turn","id":"promise","text":"Amanhã preciso mandar o laudo de Osasco para a Marta Leal.","fake":{"answer":"Certo."}}
+{"event":"idle","id":"upkeep","fake":{"answer":{"operations":[{"op":"add","kind":"commitment","text":"Mandar o laudo de Osasco para a Marta Leal.","quote":"Amanhã preciso mandar o laudo de Osasco para a Marta Leal.","due":"2026-03-10"},{"op":"add","kind":"decision","text":"O prazo é maio.","quote":"o prazo é maio"}]},"usage":{"inputTokens":2100,"outputTokens":120}}}
+{"event":"compact","id":"compact"}
+{"event":"turn","id":"after-compact","text":"Qual é o teto do projeto?","evidence":"O teto do projeto é R$ 40 mil.","fake":{"answer":"R$ 40 mil, como você disse hoje."}}
+{"event":"clock","set":"2026-03-10T09:00"}
+{"event":"turn","id":"next-day","text":"Bom dia.","fake":{"answer":"Bom dia. Hoje é dia de mandar o laudo de Osasco para a Marta Leal."}}
+{"event":"turn","id":"cancel","text":"Não precisa mais mandar o laudo para a Marta.","fake":{"calls":[{"namespace":"bastion_notebook","tool":"withdraw","arguments":{"note":"n3","quote":"Não precisa mais mandar o laudo para a Marta."}}],"answer":"Cancelado."}}
+{"event":"turn","id":"after-cancel","text":"O que tenho para hoje?","fake":{"answer":"Nada pendente."}}
+{"event":"idle","id":"with-seeds","seeded":true,"fake":{"answer":{"operations":[{"op":"add","kind":"fact","text":"As visitas a Osasco são às terças.","quote":"As visitas a Osasco são sempre às terças."}]}}}
+{"event":"turn","id":"seeded-note","text":"Que dia são as visitas a Osasco?","fake":{"answer":"Sempre às terças."}}

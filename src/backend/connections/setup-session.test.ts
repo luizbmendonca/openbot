@@ -20,6 +20,7 @@ import {
   itemRisk,
   SETUP_CONFIG_OVERRIDES,
   SETUP_INSTRUCTIONS,
+  setupConfig,
 } from "./setup-session";
 import { startFakeMcpServer } from "./testing/fake-mcp-server";
 
@@ -317,6 +318,8 @@ async function createSession(
     declared?: string[] | "error";
     /** Server entries the thread-scoped list reports for the setup thread. */
     threadServers?: unknown[];
+    /** The version of the Codex that runs; not known when absent. */
+    version?: string;
     start?: boolean;
     /** Answers mcpServer/tool/call; may throw to fail the request. */
     respond?: (tool: string, args: unknown) => unknown;
@@ -369,6 +372,7 @@ async function createSession(
     bridge,
     connections: overrides.connections ?? service,
     cwd: root,
+    ...(overrides.version ? { version: () => overrides.version ?? null } : {}),
     model: () => "gpt-synthetic",
     onChanged: (snapshot) => snapshots.push(snapshot),
   });
@@ -924,7 +928,7 @@ describe("ConnectionSetupSession start", () => {
     ]);
   });
 
-  it("starts the setup thread without shell, sub-agent, skills, file-edit, image, plugin or app tools", async () => {
+  it("starts the setup thread without shell, sub-agent, skills, file-edit, image, web search, plugin or app tools", async () => {
     const { threadStarts } = await createSession();
     expect(SETUP_CONFIG_OVERRIDES).toEqual({
       "features.shell_tool": false,
@@ -932,9 +936,14 @@ describe("ConnectionSetupSession start", () => {
       "features.multi_agent": false,
       "orchestrator.skills.enabled": false,
       "features.apps": false,
+      "features.connectors": false,
+      "features.memories": false,
+      "features.memory_tool": false,
       "features.plugins": false,
       "features.computer_use": false,
       "features.browser_use": false,
+      web_search: "disabled",
+      "features.image_generation": false,
     });
     expect(threadStarts[0]?.config).toMatchObject(SETUP_CONFIG_OVERRIDES);
     // No environment: Codex 0.144.1 then offers neither apply_patch nor view_image.
@@ -958,11 +967,63 @@ describe("ConnectionSetupSession start", () => {
     });
     expect(session.snapshot().open).toBe(true);
     const config = threadStarts[0]?.config as Record<string, unknown>;
-    expect(config["mcp_servers.notion.enabled"]).toBe(false);
-    expect(Object.keys(config).some((key) => key.includes("corp"))).toBe(false);
+    // A name that cannot be part of a dotted key: every name goes in one object, none in a key.
+    expect(config.mcp_servers).toEqual({
+      notion: { enabled: false },
+      "corp.tools": { enabled: false },
+    });
+    expect(Object.keys(config).some((key) => key.startsWith("mcp_servers."))).toBe(false);
     await vi.waitFor(() =>
       expect(session.serversLeftEnabled).toEqual(["corp.tools", "extension_server"]),
     );
+  });
+
+  it("starts without sub-agents only on a Codex that takes the setting", async () => {
+    const config = async (version?: string) =>
+      (await createSession({ version, declared: "error" })).threadStarts[0]?.config;
+    expect(await config("0.144.1")).toEqual(SETUP_CONFIG_OVERRIDES);
+    expect(await config("0.145.0")).toEqual({ ...SETUP_CONFIG_OVERRIDES, "agents.enabled": false });
+  });
+});
+
+describe("setupConfig", () => {
+  const servers = (declared: readonly string[] | null) =>
+    Object.fromEntries(
+      Object.entries(setupConfig(declared, null).config).filter(([key]) =>
+        key.startsWith("mcp_servers"),
+      ),
+    );
+
+  it("turns servers off by a key each while every name can be part of one", () => {
+    expect(servers(["notion", "linear_v2", "A-1"])).toEqual({
+      "mcp_servers.notion.enabled": false,
+      "mcp_servers.linear_v2.enabled": false,
+      "mcp_servers.A-1.enabled": false,
+    });
+    expect(servers([])).toEqual({});
+    expect(servers(null)).toEqual({});
+  });
+
+  it("turns every server off in one object once a name cannot, and never in both forms", () => {
+    const off = { enabled: false };
+    for (const odd of ["corp.tools", "a b", "ação", "", 'a"b']) {
+      for (const names of [
+        [odd, "plain"],
+        ["plain", odd],
+      ]) {
+        expect(servers(names)).toEqual({ mcp_servers: { [odd]: off, plain: off } });
+      }
+    }
+    // As config/read gives it, this is a name like any other.
+    expect(JSON.stringify(servers(["__proto__", "a.b"]))).toBe(
+      '{"mcp_servers":{"__proto__":{"enabled":false},"a.b":{"enabled":false}}}',
+    );
+  });
+
+  it("gives the sub-agent setting from Codex 0.145.0 on", () => {
+    const agents = (version: string | null) => setupConfig([], version).config["agents.enabled"];
+    expect([null, "0.144.1", "0.144.6"].map(agents)).toEqual([undefined, undefined, undefined]);
+    expect(["0.145.0", "0.150.0", "0.180.0", "1.0.0"].map(agents)).toEqual(Array(4).fill(false));
   });
 });
 

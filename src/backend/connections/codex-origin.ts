@@ -176,6 +176,54 @@ export class CodexOriginBridge {
     });
   }
 
+  /**
+   * Every MCP server Codex lists for a thread, and what it says each is doing: `disabled` for one
+   * that is off, in lower case and without separators; null when it does not say (before Codex
+   * 0.150.0). For who must know that all are off: every page is read, and an answer that is not a
+   * list, a list that does not end and `timeoutMs` without the whole of it reject. A server that
+   * is on and slow to start holds the answer.
+   */
+  async serversOnThread(
+    threadId: string,
+    timeoutMs: number,
+  ): Promise<{ name: string; runtimeStatus: string | null }[]> {
+    const end = performance.now() + timeoutMs;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("Codex did not list its MCP servers in time.")),
+        timeoutMs,
+      );
+    });
+    const read = async () => {
+      const client = await this.#resolveClient();
+      const servers: { name: string; runtimeStatus: string | null }[] = [];
+      let cursor: string | null = null;
+      for (let page = 0; page < 50; page += 1) {
+        const response: unknown = await client.request(
+          "mcpServerStatus/list",
+          { detail: "toolsAndAuthOnly", threadId, ...(cursor ? { cursor } : {}) },
+          Math.max(1, Math.ceil(end - performance.now())),
+        );
+        if (!isRecord(response) || !Array.isArray(response.data)) break;
+        for (const entry of response.data) {
+          servers.push({
+            name: getString(entry, "name") ?? "",
+            runtimeStatus: normalizeEnum(getString(entry, "runtimeStatus")),
+          });
+        }
+        cursor = getString(response, "nextCursor");
+        if (!cursor) return servers;
+      }
+      throw new Error("Codex did not list all its MCP servers.");
+    };
+    try {
+      return await Promise.race([read(), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async callTool(server: string, tool: string, args: unknown): Promise<McpCallResult> {
     const client = await this.#resolveClient();
     const call = async (threadId: string) =>

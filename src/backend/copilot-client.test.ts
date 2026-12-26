@@ -3,10 +3,20 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CopilotClient, RuntimeConnection, type SessionConfig } from "@github/copilot-sdk";
+import {
+  CopilotClient,
+  RuntimeConnection,
+  type SessionConfig,
+  type SessionEvent,
+} from "@github/copilot-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import { providerUpdateCommand } from "../shared/providers";
+import { isMissingSession } from "./agent-service";
+import { OPENBOT_BROWSER_NAMESPACE } from "./browser-tools";
+import { BASTION_CONNECTIONS_NAMESPACE } from "./connections/connections-service";
+import { BASTION_SETUP_NAMESPACE } from "./connections/setup-session";
 import {
+  COPILOT_OWN_NAMESPACES,
   COPILOT_RESEARCH_CHILD_EXCLUDED_TOOLS,
   CopilotAccessError,
   CopilotAgentClient,
@@ -16,12 +26,22 @@ import {
   copilotUsage,
   isConnectionClosed,
   isCopilotNoAccess,
+  isMissingCopilotSession,
 } from "./copilot-client";
+import { BASTION_MEMORY_NAMESPACE } from "./memory/memory-tools";
+import { BASTION_NOTEBOOK_NAMESPACE } from "./memory/notebook-tools";
+import { recoveredEvents, type StoredTurn } from "./memory/recovered-tools";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
+import { OPENBOT_RESEARCH_NAMESPACE } from "./research-bridge";
 import {
+  copilotCompaction as compaction,
   copilotEvent as event,
   FakeCopilotSdk as FakeSdk,
   type FakeCopilotSession as FakeSession,
+  copilotModelCall as modelCall,
+  copilotToolComplete as toolComplete,
+  copilotToolStart as toolStart,
+  copilotTruncation as truncation,
 } from "./testing/copilot-sdk-fake";
 
 /** The protocol version the bundled SDK speaks; the fake runtime below reports it. */
@@ -971,6 +991,300 @@ function rpcError(code: number, message: string): Error {
   return Object.assign(new Error(message), { code });
 }
 
+describe("CopilotAgentClient native tools", () => {
+  it("reports one of Copilot's own tool calls and its result as two linked items", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    session().emit(toolStart("call_1", "bash", { command: "ls -la", description: "List files" }));
+    session().emit(toolComplete("call_1", { content: "file-a\nfile-b" }));
+    // Its end told twice is reported once.
+    session().emit(toolComplete("call_1", { content: "file-a\nfile-b" }));
+    session().emit(event("assistant.message", { messageId: "m1", content: "Two files." }));
+    session().emit(event("session.idle", {}));
+
+    // In the order they happened: the call, its result, then the answer.
+    expect(completedItems(notifications)).toEqual([
+      {
+        threadId,
+        turnId: "t1",
+        item: {
+          type: "toolCall",
+          id: "call_1",
+          name: "bash",
+          input: { command: "ls -la", description: "List files" },
+        },
+      },
+      {
+        threadId,
+        turnId: "t1",
+        item: {
+          type: "toolResult",
+          id: "call_1:result",
+          callId: "call_1",
+          name: "bash",
+          output: "file-a\nfile-b",
+          isError: false,
+        },
+      },
+      {
+        threadId,
+        turnId: "t1",
+        item: { id: "t1:assistant", type: "agentMessage", text: "Two files." },
+      },
+    ]);
+    expect(turnStatuses(notifications)).toEqual([["t1", "completed"]]);
+  });
+
+  it("links each result to its call when tools run at the same time", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    session().emit(toolStart("call_1", "view", { path: "/work/agent/a.md" }));
+    session().emit(toolStart("call_2", "grep", { pattern: "TODO" }));
+    session().emit(toolComplete("call_2", { content: "a.md:3: TODO" }));
+    session().emit(toolComplete("call_1", { content: "# A" }));
+    expect(toolItems(notifications)).toEqual([
+      { type: "toolCall", id: "call_1", name: "view", input: { path: "/work/agent/a.md" } },
+      { type: "toolCall", id: "call_2", name: "grep", input: { pattern: "TODO" } },
+      {
+        type: "toolResult",
+        id: "call_2:result",
+        callId: "call_2",
+        name: "grep",
+        output: "a.md:3: TODO",
+        isError: false,
+      },
+      {
+        type: "toolResult",
+        id: "call_1:result",
+        callId: "call_1",
+        name: "view",
+        output: "# A",
+        isError: false,
+      },
+    ]);
+  });
+
+  it("reports a failing tool as an error result with its error text", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    session().emit(toolStart("call_1", "view", { path: "/work/agent/missing.md" }));
+    session().emit(toolComplete("call_1", { error: "Path does not exist: missing.md" }));
+    expect(toolItems(notifications)).toEqual([
+      { type: "toolCall", id: "call_1", name: "view", input: { path: "/work/agent/missing.md" } },
+      {
+        type: "toolResult",
+        id: "call_1:result",
+        callId: "call_1",
+        name: "view",
+        output: "Path does not exist: missing.md",
+        isError: true,
+      },
+    ]);
+  });
+
+  it("passes a 300,000-character output through in full", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    const output = `${"a line of the log with words\n".repeat(11_000)}last line`;
+    expect(output.length).toBeGreaterThan(300_000);
+    session().emit(toolStart("call_1", "bash", { command: "cat build.log" }));
+    session().emit(toolComplete("call_1", { content: output }));
+    const result = toolItems(notifications)[1] as { output: string; isError: boolean };
+    expect(result.output).toBe(output);
+    expect(result.isError).toBe(false);
+  });
+
+  it("keeps an image a tool returns as a placeholder, never as its data", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ".repeat(60);
+    session().emit(toolStart("call_1", "screenshot", {}));
+    session().emit(
+      toolComplete(
+        "call_1",
+        { content: "Screenshot taken." },
+        {
+          result: {
+            content: "Screenshot taken.",
+            binaryResultsForLlm: [{ type: "image", mimeType: "image/png", data }],
+          },
+        },
+      ),
+    );
+    expect(toolItems(notifications)[1]).toMatchObject({
+      output: "Screenshot taken.\n[image image/png]",
+      isError: false,
+    });
+    expect(JSON.stringify(notifications)).not.toContain(data.slice(0, 40));
+  });
+
+  it("does not report Bastion's own tools or questions to the person", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    // They are recorded where Bastion answers them (item/tool/call and the prompt).
+    session().emit(toolStart("call_1", "openbot__send_message", { text: "hi" }));
+    session().emit(toolComplete("call_1", { content: "Sent." }));
+    session().emit(toolStart("call_2", "bastion_connections__list_connections", {}));
+    session().emit(toolComplete("call_2", { error: "No connections" }));
+    session().emit(toolStart("call_3", "ask_user", { question: "Which branch?" }));
+    session().emit(toolComplete("call_3", { content: "dev" }));
+    // A tool of its own between them is still reported.
+    session().emit(toolStart("call_4", "bash", { command: "git status" }));
+    session().emit(toolComplete("call_4", { content: "clean" }));
+    session().emit(event("session.idle", {}));
+    expect(toolItems(notifications).map((item) => item.id)).toEqual(["call_4", "call_4:result"]);
+  });
+
+  it("records the whole text of a tool when the one for the model was cut short", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    const whole = `${"a line of the document\n".repeat(4_000)}protocol 2026/001.234-5`;
+    const content = `${whole.slice(0, 2_000)}\n[truncated]`;
+    session().emit(toolStart("call_1", "view", { path: "/work/agent/notice.md" }));
+    session().emit(
+      toolComplete("call_1", { content }, { result: { content, detailedContent: whole } }),
+    );
+    expect(toolItems(notifications)[1]?.output).toBe(whole);
+  });
+
+  it("reports a start told twice once, and never ends a call with a sub-agent's end", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    session().emit(toolStart("call_1", "bash", { command: "ls" }));
+    session().emit(toolStart("call_1", "bash", { command: "ls" }));
+    session().emit(toolComplete("call_1", { content: "child" }, { parentToolCallId: "task-1" }));
+    session().emit(toolComplete("call_1", { content: "file-a" }));
+    // The id used again after its call ended is another call.
+    session().emit(toolStart("call_1", "bash", { command: "pwd" }));
+    session().emit(toolComplete("call_1", { content: "/work/agent" }));
+    expect(toolItems(notifications).map((item) => item.output ?? item.input)).toEqual([
+      { command: "ls" },
+      "file-a",
+      { command: "pwd" },
+      "/work/agent",
+    ]);
+  });
+
+  it("reports nothing for a research child or a workflow step, one-turn session or not", async () => {
+    for (const profile of [
+      { toolProfile: "research-child" },
+      { toolProfile: "workflow-step" },
+      { toolProfile: "research-child", ephemeral: true },
+      { toolProfile: "workflow-step", ephemeral: true },
+      { ephemeral: true },
+    ]) {
+      const { client, sdk, notifications } = await createHarness();
+      await client.request("model/list", {});
+      const { thread } = await client.request<{ thread: { id: string } }>("thread/start", {
+        cwd: "/work/agent",
+        model: "copilot:gpt-5.4",
+        developerInstructions: "",
+        ...profile,
+        dynamicTools: DYNAMIC_TOOLS,
+      });
+      await client.request("turn/start", {
+        threadId: thread.id,
+        clientUserMessageId: "t1",
+        input: [],
+      });
+      const session = sdk.sessions[0] as FakeSession;
+      session.emit(toolStart("call_1", "bash", { command: "ls" }));
+      session.emit(toolComplete("call_1", { content: "file-a" }));
+      session.emit(event("assistant.message", { messageId: "m1", content: "Done." }));
+      session.emit(event("session.idle", {}));
+      expect(completedItems(notifications)).toEqual([
+        {
+          threadId: thread.id,
+          turnId: "t1",
+          item: { id: "t1:assistant", type: "agentMessage", text: "Done." },
+        },
+      ]);
+    }
+  });
+
+  it("leaves the call without a result when the turn is interrupted", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    session().emit(toolStart("call_1", "bash", { command: "sleep 600" }));
+    await client.request("turn/interrupt", { threadId, turnId: "t1" });
+    session().emit(event("abort", { reason: "user_initiated" }));
+    session().emit(event("session.idle", { aborted: true }));
+    expect(turnStatuses(notifications)).toEqual([["t1", "interrupted"]]);
+    expect(completedItems(notifications).map((params) => params.item)).toEqual([
+      { type: "toolCall", id: "call_1", name: "bash", input: { command: "sleep 600" } },
+      { id: "t1:assistant", type: "agentMessage", text: "" },
+    ]);
+
+    // Its end arrives late, after the turn or during the next one: it belongs to neither.
+    session().emit(toolComplete("call_1", { error: "The operation was aborted." }));
+    await client.request("turn/start", { threadId, clientUserMessageId: "t2", input: [] });
+    session().emit(toolComplete("call_1", { error: "The operation was aborted." }));
+    session().emit(event("session.idle", {}));
+    expect(toolItems(notifications)).toHaveLength(1);
+  });
+
+  it("leaves out what a sub-agent or a program calls, and anything outside a running turn", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    // No turn yet.
+    session().emit(toolStart("call_0", "bash", { command: "ls" }));
+    session().emit(toolComplete("call_0", { content: "file-a" }));
+
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    // A sub-agent's own calls, by its agent id or (older events) by the call that started it.
+    session().emit(
+      event("tool.execution_start", { toolCallId: "c1", toolName: "bash" }, "agent-1"),
+    );
+    session().emit(
+      event("tool.execution_complete", { toolCallId: "c1", success: true }, "agent-1"),
+    );
+    session().emit(toolStart("c2", "bash", { command: "ls" }, { parentToolCallId: "task-1" }));
+    session().emit(toolComplete("c2", { content: "file-a" }, { parentToolCallId: "task-1" }));
+    // What a program calls is the program's input, not the model's.
+    session().emit(toolStart("c3", "view", { path: "a" }, { programToolCallId: "program-1" }));
+    session().emit(toolComplete("c3", { content: "# A" }, { programToolCallId: "program-1" }));
+    // A result without a call, and events that are not what the SDK documents.
+    session().emit(toolComplete("c4", { content: "orphan" }));
+    session().emit(event("tool.execution_start", {}));
+    session().emit(event("tool.execution_complete", {}));
+    session().emit(event("session.idle", {}));
+    expect(toolItems(notifications)).toEqual([]);
+    expect(turnStatuses(notifications)).toEqual([["t1", "completed"]]);
+  });
+
+  it("waits for the turn's prompt to run before taking a tool call as the turn's", async () => {
+    const { client, notifications, session, threadId } = await startedThread();
+    session().consumeOnSend = false;
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    // Still an earlier turn's tool.
+    session().emit(toolStart("call_old", "bash", { command: "ls" }));
+    session().emit(event("user.message", { content: "", messageId: "message-1" }));
+    session().emit(toolStart("call_1", "bash", { command: "pwd" }));
+    session().emit(toolComplete("call_old", { content: "file-a" }));
+    session().emit(toolComplete("call_1", { content: "/work/agent" }));
+    expect(toolItems(notifications).map((item) => item.id)).toEqual(["call_1", "call_1:result"]);
+  });
+
+  it("reports them in a resumed session too", async () => {
+    const { client, sdk, notifications } = await createHarness();
+    await client.request("thread/resume", {
+      threadId: "session-1",
+      cwd: "/work/agent",
+      dynamicTools: DYNAMIC_TOOLS,
+    });
+    await client.request("turn/start", {
+      threadId: "session-1",
+      clientUserMessageId: "t1",
+      input: [],
+    });
+    const session = sdk.sessions[0] as FakeSession;
+    session.emit(toolStart("call_1", "bash", { command: "ls" }));
+    session.emit(toolComplete("call_1", { content: "file-a" }));
+    session.emit(toolStart("call_2", "openbot__send_message", { text: "hi" }));
+    session.emit(toolComplete("call_2", { content: "Sent." }));
+    expect(toolItems(notifications).map((item) => item.id)).toEqual(["call_1", "call_1:result"]);
+  });
+});
+
 describe("CopilotAgentClient generateOnce", () => {
   it("answers once in a tool-less session and deletes it", async () => {
     const { client, sdk, notifications } = await createHarness();
@@ -1036,6 +1350,33 @@ describe("CopilotAgentClient generateOnce", () => {
     expect(sdk.deleted).toHaveLength(2);
   });
 
+  it("sends nothing when it is aborted while its session opens", async () => {
+    const { client, sdk } = await createHarness();
+    const controller = new AbortController();
+    const createSession = sdk.createSession.bind(sdk);
+    sdk.createSession = async (config) => {
+      const session = await createSession(config);
+      controller.abort();
+      return session;
+    };
+    const used: unknown[] = [];
+    await expect(
+      client.generateOnce({
+        model: "copilot:auto",
+        system: "s",
+        prompt: "p",
+        cwd: "/",
+        signal: controller.signal,
+        onUsage: (usage) => used.push(usage),
+      }),
+    ).rejects.toThrow("Copilot generation was stopped.");
+    const session = sdk.sessions[0] as FakeSession;
+    expect(session.sent).toEqual([]);
+    expect(session.disconnected).toBe(true);
+    expect(sdk.deleted).toHaveLength(1);
+    expect(used).toEqual([]);
+  });
+
   it("rejects an already aborted request without an unhandled rejection", async () => {
     const { client, sdk } = await createHarness();
     const unhandled: unknown[] = [];
@@ -1066,6 +1407,758 @@ describe("CopilotAgentClient generateOnce", () => {
   });
 });
 
+describe("CopilotAgentClient one-shot use", () => {
+  async function generate(end: (session: FakeSession, stop: () => void) => void) {
+    const { client, sdk } = await createHarness();
+    const used: unknown[] = [];
+    const controller = new AbortController();
+    const answer = client.generateOnce({
+      model: "copilot:auto",
+      system: "s",
+      prompt: "p",
+      cwd: "/",
+      signal: controller.signal,
+      onUsage: (usage) => used.push(usage),
+    });
+    await waitFor(() => sdk.sessions[0]?.sent.length === 1);
+    end(sdk.sessions[0] as FakeSession, () => controller.abort());
+    return { used, outcome: await answer.catch((error: Error) => error) };
+  }
+
+  it("tells the sum of the model calls once", async () => {
+    const { used, outcome } = await generate((session) => {
+      session.emit(modelCall(1_000, 7));
+      session.emit(event("assistant.message", { messageId: "m1", content: "ok" }));
+      session.emit(modelCall(500, 3));
+      // A call that says nothing usable changes nothing.
+      session.emit(modelCall("many", Number.NaN));
+      session.emit(event("session.idle", {}));
+    });
+    expect(outcome).toBe("ok");
+    expect(used).toEqual([{ inputTokens: 1_500, outputTokens: 10 }]);
+  });
+
+  it("tells the use of a generation that failed or was stopped after a model call", async () => {
+    const failed = await generate((session) => {
+      session.emit(modelCall(1_000, 7));
+      session.emit(event("session.error", { message: "Rate limited", errorType: "quota" }));
+    });
+    expect(failed.outcome).toMatchObject({ message: "Rate limited" });
+    expect(failed.used).toEqual([{ inputTokens: 1_000, outputTokens: 7 }]);
+    const stopped = await generate((session, stop) => {
+      session.emit(modelCall(1_000, 7));
+      stop();
+    });
+    expect(stopped.outcome).toBeInstanceOf(Error);
+    expect(stopped.used).toEqual([{ inputTokens: 1_000, outputTokens: 7 }]);
+  });
+
+  it("tells nothing when Copilot told nothing", async () => {
+    const { used, outcome } = await generate((session) =>
+      session.emit(event("session.error", { message: "400 bad", errorType: "query" })),
+    );
+    expect(outcome).toMatchObject({ message: "400 bad" });
+    expect(used).toEqual([]);
+  });
+});
+
+describe("CopilotAgentClient compaction", () => {
+  const compactions = (notifications: AppServerNotification[]) =>
+    completedItems(notifications).filter(({ item }) => item.type === "contextCompaction");
+  const send = (client: CopilotAgentClient, threadId: string, id: string) =>
+    client.request("turn/start", {
+      threadId,
+      clientUserMessageId: id,
+      input: [{ type: "text", text: "Go" }],
+    });
+
+  it("reports a successful compaction in its turn, with its numbers and nothing of its summary", async () => {
+    const { client, notifications, threadId, session } = await startedThread();
+    await send(client, threadId, "turn-1");
+    const done = compaction();
+    session().emit(done);
+    expect(compactions(notifications)).toEqual([
+      {
+        threadId,
+        turnId: "turn-1",
+        item: {
+          type: "contextCompaction",
+          id: done.id,
+          usedTokens: 124_454,
+          postTokens: 14_011,
+          trigger: "auto",
+        },
+      },
+    ]);
+    expect(notifications.map(({ method }) => method)).not.toContain("thread/tokenUsage/updated");
+  });
+
+  it("reports one that ends in the background after the turn", async () => {
+    const { client, notifications, threadId, session } = await startedThread();
+    await send(client, threadId, "turn-1");
+    session().emit(event("session.idle", {}));
+    expect(turnStatuses(notifications)).toEqual([["turn-1", "completed"]]);
+    const done = compaction({ trigger: "manual" });
+    session().emit(done);
+    expect(compactions(notifications)).toEqual([
+      {
+        threadId,
+        turnId: `between:${done.id}`,
+        item: expect.objectContaining({ id: done.id, trigger: "manual" }),
+      },
+    ]);
+  });
+
+  it("reports none that failed, none of a sub-agent and none after the client stopped", async () => {
+    const { client, notifications, threadId, session } = await startedThread();
+    await send(client, threadId, "turn-1");
+    session().emit(compaction({ success: false }));
+    session().emit(compaction({ success: "true" }));
+    session().emit(compaction({}, "sub-agent-1"));
+    session().emit({ ...compaction(), data: undefined } as never);
+    session().emit(event("session.compaction_start", { trigger: "threshold" }));
+    const open = session();
+    await client.stop();
+    open.emit(compaction());
+    expect(compactions(notifications)).toEqual([]);
+  });
+
+  it("leaves out numbers that are not numbers and a trigger it does not know", async () => {
+    const { notifications, session } = await startedThread();
+    const done = compaction({
+      preCompactionTokens: "many",
+      postCompactionTokens: Number.POSITIVE_INFINITY,
+      trigger: "a later reason",
+    });
+    session().emit(done);
+    expect(compactions(notifications).map(({ item }) => item)).toEqual([
+      { type: "contextCompaction", id: done.id },
+    ]);
+  });
+
+  it("reports older messages it dropped without a summary like a compaction", async () => {
+    const { client, notifications, threadId, session } = await startedThread();
+    await send(client, threadId, "turn-1");
+    session().emit(compaction({ success: false, compactionAttemptId: "attempt-1" }));
+    const during = truncation();
+    session().emit(during);
+    session().emit(event("session.idle", {}));
+    const after = truncation({
+      preTruncationTokensInMessages: "many",
+      postTruncationTokensInMessages: undefined,
+    });
+    session().emit(after);
+    expect(compactions(notifications)).toEqual([
+      {
+        threadId,
+        turnId: "turn-1",
+        item: {
+          type: "contextCompaction",
+          id: during.id,
+          usedTokens: 164_303,
+          postTokens: 87_881,
+          trigger: "auto",
+        },
+      },
+      {
+        threadId,
+        turnId: `between:${after.id}`,
+        item: { type: "contextCompaction", id: after.id, trigger: "auto" },
+      },
+    ]);
+  });
+
+  it("reports a compaction and the truncation that belongs to it once", async () => {
+    const { client, notifications, threadId, session } = await startedThread();
+    await send(client, threadId, "turn-1");
+    const done = compaction({ compactionAttemptId: "attempt-1" });
+    session().emit(done);
+    session().emit(truncation({ compactionAttemptId: "attempt-1" }));
+    // Also when the truncation is told first.
+    session().emit(truncation({ compactionAttemptId: "attempt-2" }));
+    expect(compactions(notifications).map(({ item }) => item.id)).toEqual([done.id]);
+
+    // An attempt that failed gives no item of its own.
+    session().emit(compaction({ success: false, compactionAttemptId: "attempt-3" }));
+    const cut = truncation({ compactionAttemptId: "attempt-3" });
+    session().emit(cut);
+    expect(compactions(notifications).map(({ item }) => item.id)).toEqual([done.id, cut.id]);
+  });
+
+  it("reports no truncation that removed nothing, of a sub-agent or after the client stopped", async () => {
+    const { client, notifications, threadId, session } = await startedThread();
+    await send(client, threadId, "turn-1");
+    for (const removed of [0, -1, "7", undefined, Number.NaN]) {
+      session().emit(truncation({ messagesRemovedDuringTruncation: removed }));
+    }
+    session().emit({ ...truncation(), data: undefined } as never);
+    session().emit(truncation({}, "sub-agent-1"));
+    const open = session();
+    await client.stop();
+    open.emit(truncation());
+    expect(compactions(notifications)).toEqual([]);
+  });
+
+  it("reports none for a child, a step, a one-off session or a session opened to be read", async () => {
+    const { client, sdk, notifications } = await createHarness();
+    for (const params of [
+      { toolProfile: "research-child" },
+      { toolProfile: "workflow-step" },
+      { ephemeral: true },
+    ]) {
+      await client.request("thread/start", { cwd: "/work", dynamicTools: [], ...params });
+    }
+    await client.request("thread/read", { threadId: "an-old-thread", includeTurns: true });
+    expect(sdk.sessions).toHaveLength(4);
+    for (const session of sdk.sessions) {
+      session.emit(compaction());
+      session.emit(truncation());
+    }
+    const answer = client.generateOnce({
+      model: "copilot:auto",
+      system: "s",
+      prompt: "p",
+      cwd: "/",
+    });
+    await waitFor(() => sdk.sessions[4]?.sent.length === 1);
+    sdk.sessions[4]?.emit(compaction());
+    sdk.sessions[4]?.emit(truncation());
+    sdk.sessions[4]?.emit(event("session.idle", {}));
+    await answer;
+    expect(compactions(notifications)).toEqual([]);
+  });
+});
+
+/** An event as a stored session has it, with its time. */
+function storedAt(at: number, stored: SessionEvent): SessionEvent {
+  return { ...stored, timestamp: new Date(at).toISOString() };
+}
+
+const T0 = Date.UTC(2026, 10, 3, 12, 0, 0);
+
+describe("CopilotAgentClient stored tools", () => {
+  it("reads the calls and results of a stored session with their turn and time", async () => {
+    const { client, sdk } = await createHarness();
+    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ".repeat(60);
+    sdk.history = [
+      event("session.start", {}),
+      storedAt(T0, event("user.message", { content: "First", clientTurnId: "d1" })),
+      storedAt(T0 + 1, toolStart("c1", "bash", { command: "git status" })),
+      storedAt(T0 + 2, toolStart("c2", "bastion_connections__list_connections", {})),
+      storedAt(
+        T0 + 3,
+        toolComplete(
+          "c2",
+          { content: "" },
+          {
+            result: {
+              content: "None.",
+              binaryResultsForLlm: [{ type: "image", mimeType: "image/png", data }],
+            },
+          },
+        ),
+      ),
+      storedAt(T0 + 4, toolComplete("c1", { error: "not a repository" })),
+      storedAt(T0 + 5, event("user.message", { content: "Second", clientTurnId: "d2" })),
+      event("assistant.message", { messageId: "m", content: "Nothing to do." }),
+      storedAt(T0 + 6, event("user.message", { content: "Third", clientTurnId: "d3" })),
+      { ...toolStart("c3", "ask_user", { question: "Which?" }), timestamp: "not a time" },
+    ] as SessionEvent[];
+
+    const own = { namespace: "bastion_connections", tool: "list_connections" };
+    const name = "bastion_connections__list_connections";
+    await client.request("thread/read", { threadId: "old" });
+    const reading = await client.readStoredTools("old");
+    expect(reading).toEqual({
+      state: "read",
+      turns: [
+        {
+          turnId: "d1",
+          at: T0,
+          running: false,
+          tools: [
+            {
+              at: T0 + 1,
+              item: { type: "toolCall", id: "c1", name: "bash", input: { command: "git status" } },
+            },
+            { at: T0 + 2, own, item: { type: "toolCall", id: "c2", name, input: {} } },
+            {
+              at: T0 + 3,
+              own,
+              item: {
+                type: "toolResult",
+                id: "c2:result",
+                callId: "c2",
+                name,
+                output: "None.\n[image image/png]",
+                isError: false,
+              },
+            },
+            {
+              at: T0 + 4,
+              item: {
+                type: "toolResult",
+                id: "c1:result",
+                callId: "c1",
+                name: "bash",
+                output: "not a repository",
+                isError: true,
+              },
+            },
+          ],
+        },
+        { turnId: "d2", at: T0 + 5, running: false, tools: [] },
+        {
+          turnId: "d3",
+          at: T0 + 6,
+          running: false,
+          // Interrupted: only the call.
+          tools: [
+            {
+              at: null,
+              own: { namespace: null, tool: "ask_user" },
+              item: {
+                type: "toolCall",
+                id: "c3",
+                name: "ask_user",
+                input: { question: "Which?" },
+              },
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("gives Copilot's own tools the turn and the items live capture gave them", async () => {
+    const { client, sdk, notifications, session, threadId } = await startedThread();
+    await client.request("turn/start", { threadId, clientUserMessageId: "t1", input: [] });
+    const events = [
+      toolStart("late", "bash", { command: "sleep 9" }),
+      toolStart("late", "bash", { command: "sleep 9" }),
+      // A skill or a sub-agent that speaks does not end the turn.
+      event("user.message", { content: "How to", source: "skill-pdf" }),
+      event("user.message", { content: "Go on", isAutopilotContinuation: true }),
+      toolStart("task", "task", { prompt: "look" }),
+      toolStart("child", "bash", {}, { parentToolCallId: "task" }),
+      toolComplete("task", { content: "a child's end" }, { parentToolCallId: "task" }),
+      event("tool.execution_start", { toolCallId: "agent", toolName: "bash" }, "sub-1"),
+      event("tool.execution_complete", { toolCallId: "late", success: true }, "sub-1"),
+      toolStart("program", "bash", {}, { programToolCallId: "late" }),
+      toolComplete("program", { content: "for the program" }),
+      toolComplete("child", { content: "for the task" }, { parentToolCallId: "task" }),
+      toolComplete("task", { content: "Looked." }),
+      toolComplete("task", { content: "Told twice." }),
+      toolComplete("never-started", { content: "whose?" }),
+    ];
+    for (const one of events) session().emit(one);
+    session().emit(event("session.idle", {}));
+    await client.request("turn/start", { threadId, clientUserMessageId: "t2", input: [] });
+    // The end of a call of the turn before.
+    session().emit(toolComplete("late", { content: "too late" }));
+    session().emit(event("session.idle", {}));
+
+    sdk.history = [
+      event("user.message", { content: "", clientTurnId: "t1" }),
+      ...events,
+      event("user.message", { content: "", clientTurnId: "t2" }),
+      toolComplete("late", { content: "too late" }),
+    ];
+    const live = completedItems(notifications)
+      .filter(({ item }) => item.type === "toolCall" || item.type === "toolResult")
+      .map(({ turnId, item }) => ({ turnId, item }));
+    expect(live.map(({ item }) => item.id)).toEqual(["late", "task", "task:result"]);
+    const turns = await storedTurns(client, threadId);
+    expect(
+      turns.flatMap(({ turnId, tools }) => tools.map(({ item }) => ({ turnId, item }))),
+    ).toEqual(live);
+  });
+
+  it("opens a turn for a message sent outside Bastion, as the conversation does", async () => {
+    const { client, sdk } = await createHarness();
+    sdk.history = [
+      toolStart("c0", "bash", {}),
+      event("user.message", { content: "First", clientTurnId: "d1" }),
+      event("user.message", { content: "In a terminal", source: "user" }),
+      toolStart("c1", "bash", {}),
+      event("user.message", { content: "Older runtime" }),
+      toolStart("c2", "bash", {}),
+    ];
+    const turns = await storedTurns(client, "old");
+    const { thread } = await client.request<{ thread: { turns: Array<{ id: string }> } }>(
+      "thread/read",
+      { threadId: "old" },
+    );
+    expect(turns.map(({ turnId }) => turnId)).toEqual(thread.turns.map(({ id }) => id));
+    expect(turns.map(({ tools }) => tools.map(({ item }) => item.id))).toEqual([
+      [],
+      ["c1"],
+      ["c2"],
+    ]);
+  });
+
+  it("gives what the record needs: Bastion's names, no lookups, no answer it cannot judge", async () => {
+    const { client, sdk } = await createHarness();
+    sdk.history = [
+      storedAt(T0, event("user.message", { content: "First", clientTurnId: "d1" })),
+      storedAt(T0 + 1, toolStart("c1", "openbot_browser__open", { url: "https://a.example" })),
+      storedAt(T0 + 2, toolComplete("c1", { content: "Opened." })),
+      storedAt(T0 + 3, toolStart("c2", "bastion_memory__search", { query: "x" })),
+      storedAt(T0 + 4, toolComplete("c2", { content: "found" })),
+      storedAt(T0 + 5, toolStart("c3", "ask_user", { question: "Which?", choices: ["a", "b"] })),
+      storedAt(T0 + 6, toolComplete("c3", { content: "User selected: a" })),
+      storedAt(T0 + 7, toolStart("c4", "ask_user", { message: "Key?", requestedSchema: {} })),
+      storedAt(T0 + 8, toolComplete("c4", { content: "hunter2" })),
+      storedAt(T0 + 9, toolStart("c5", "bash", { command: "date" })),
+      storedAt(T0 + 10, toolComplete("c5", { content: "Tuesday" })),
+    ];
+    const events = recoveredEvents(await storedTurns(client, "old"), {
+      provider: client.provider,
+      recorded: [],
+      now: T0 + 1_000,
+      firstLiveAt: null,
+    });
+    expect(events.map(({ key, at, tool, text }) => [key, at - T0, tool, text])).toEqual([
+      ["tc:d1:c1", 1, "openbot_browser.open", '{"url":"https://a.example"}'],
+      ["tr:d1:c1", 2, "openbot_browser.open", "Opened."],
+      ["tc:d1:c3", 5, "ask_user", expect.stringContaining('"question":"Which?"')],
+      ["tr:d1:c3", 6, "ask_user", "User selected: a"],
+      ["tc:d1:c4", 7, "ask_user", expect.stringContaining("Key?")],
+      ["tr:d1:c4", 8, "ask_user", "[secret]"],
+      ["tc:d1:c5", 9, "bash", '{"command":"date"}'],
+      ["tr:d1:c5", 10, "bash", "Tuesday"],
+    ]);
+  });
+
+  it("never opens a session that is not open, and leaves an open one as it is", async () => {
+    const { client, sdk, notifications, requests } = await createHarness();
+    sdk.history = [
+      event("user.message", { content: "First", clientTurnId: "d1" }),
+      toolStart("c1", "bash", {}),
+      toolComplete("c1", { content: "out" }),
+      event("assistant.message", { messageId: "m1", content: "Done" }),
+    ];
+    const screen = await client.request("thread/read", { threadId: "other" });
+    await expect(client.readStoredTools("old")).resolves.toEqual({ state: "later" });
+    expect(sdk.resumed.map(({ id }) => id)).toEqual(["other"]);
+    expect(sdk.sessions[0]?.disconnected).toBe(false);
+
+    // Opened for the screen, it is read, and neither opened again nor closed.
+    const reading = await client.readStoredTools("other");
+    if (reading.state !== "read") throw new Error("The session was not read.");
+    expect(reading.turns[0]?.tools).toHaveLength(2);
+    expect(await client.request("thread/read", { threadId: "other" })).toEqual(screen);
+    expect(sdk.resumed).toHaveLength(1);
+    expect(sdk.sessions[0]?.disconnected).toBe(false);
+    expect(sdk.sessions.flatMap(({ sent }) => sent)).toEqual([]);
+    expect(sdk.created).toEqual([]);
+    expect(sdk.deleted).toEqual([]);
+    expect([...notifications, ...requests]).toEqual([]);
+  });
+
+  it("never opens the agent's current session, nor waits for its opening", async () => {
+    const { client, sdk } = await createHarness();
+    const later = { state: "later" };
+    await expect(client.readStoredTools("now")).resolves.toEqual(later);
+    expect(sdk.resumed).toEqual([]);
+
+    const opening = deferred<void>();
+    const resume = sdk.resumeSession.bind(sdk);
+    sdk.resumeSession = async (id, config) => {
+      await opening.promise;
+      return resume(id, config);
+    };
+    const resumed = client.request("thread/resume", { threadId: "now", cwd: "/w" });
+    await expect(client.readStoredTools("now")).resolves.toEqual(later);
+    opening.resolve();
+    await resumed;
+
+    await expect(client.readStoredTools("now")).resolves.toMatchObject({
+      state: "read",
+    });
+    expect(sdk.resumed).toHaveLength(1);
+    // The session was not opened by the read: it stays open.
+    await client.request("turn/start", { threadId: "now", clientUserMessageId: "t1", input: [] });
+    expect(sdk.sessions[0]?.disconnected).toBe(false);
+    sdk.history = [
+      event("user.message", { content: "", clientTurnId: "t0" }),
+      event("user.message", { content: "", clientTurnId: "t1" }),
+      toolStart("c1", "bash", {}),
+    ];
+    const turns = await storedTurns(client, "now");
+    expect(turns.map(({ running }) => running)).toEqual([false, true]);
+  });
+
+  it("says a session is gone only when the runtime says so, and passes on any other error", async () => {
+    const { client, sdk } = await createHarness();
+    await client.request("thread/read", { threadId: "old" });
+    const refuse = (message: string) => {
+      const [session] = sdk.sessions;
+      if (!session) throw new Error("The session is not open.");
+      session.getEvents = async () => {
+        throw new Error(message);
+      };
+      return client.readStoredTools("old");
+    };
+    const prefix = "Request session.getMessages failed with message: ";
+    await expect(refuse(`${prefix}Session not found: old`)).resolves.toEqual({ state: "gone" });
+    await expect(refuse(`${prefix}MCP server: Session not found`)).rejects.toThrow("MCP server");
+    expect(client.running).toBe(true);
+  });
+
+  it("knows a missing session by the sentences the service knows", () => {
+    const id = "0b6f9a52-7c1e-4d0c-9b61-3f1d2c5e8a47";
+    const verdicts = [
+      "Session not found",
+      "Session not found.",
+      `Session not found: ${id}`,
+      `Session not found: ${id}. Try again`,
+      `Session not found: ${id}-2`,
+      "Session not found: another",
+      `Request session.getMessages failed with message: Session not found: ${id}`,
+      `Request session.send failed with message: Session not found for sessionId: ${id}`,
+      `Request session.resume failed with message: Failed to load session events: Session not found: ${id}`,
+      `MCP server: Session not found: ${id}`,
+      "Session not found on the server",
+      "Session file is corrupted or incompatible",
+      "Connection is closed.",
+    ].map((message) => {
+      const isMissing = isMissingCopilotSession(new Error(message), id);
+      expect(isMissing, message).toBe(isMissingSession("copilot", new Error(message), id));
+      return isMissing;
+    });
+    expect(verdicts.filter(Boolean)).toHaveLength(7);
+  });
+
+  it("fails when the runtime dies during the read, and the client exits", async () => {
+    const { client, sdk } = await createHarness();
+    const exits: Error[] = [];
+    client.on("exit", (error) => exits.push(error));
+    await client.request("thread/read", { threadId: "old" });
+    const read = heldRead(sdk);
+    const reading = client.readStoredTools("old");
+    reading.catch(() => undefined);
+    await read.started;
+    read.reject(rpcError(-32097, "Pending response rejected since connection got disposed"));
+    await expect(reading).rejects.toThrow("disposed");
+    expect(exits).toHaveLength(1);
+    // Until it runs again there is nothing to read from.
+    await expect(client.readStoredTools("old")).resolves.toEqual({ state: "later" });
+  });
+
+  it("fails too when the death was reported, and the client stopped, before the read ended", async () => {
+    const { client, sdk } = await createHarness();
+    await client.request("thread/read", { threadId: "old" });
+    const read = heldRead(sdk);
+    const reading = client.readStoredTools("old");
+    reading.catch(() => undefined);
+    await read.started;
+    sdk.exit();
+    await client.stop();
+    read.reject(new Error("Connection is disposed."));
+    // Not "later": a session that kills the runtime would be read again at every connection.
+    await expect(reading).rejects.toThrow("disposed");
+  });
+
+  it("is told later when the client stops or the session is opened again during the read", async () => {
+    for (const interrupt of [
+      (client: CopilotAgentClient) => client.stop(),
+      (client: CopilotAgentClient) =>
+        client.request("thread/resume", { threadId: "old", cwd: "/w" }),
+    ]) {
+      const { client, sdk } = await createHarness();
+      await client.request("thread/read", { threadId: "old" });
+      const read = heldRead(sdk);
+      const reading = client.readStoredTools("old");
+      await read.started;
+      await interrupt(client);
+      read.reject(
+        new Error("Request session.getMessages failed with message: Session not found: old"),
+      );
+      await expect(reading).resolves.toEqual({ state: "later" });
+      // The session that took its place is not closed.
+      expect(sdk.sessions[1]?.disconnected ?? false).toBe(false);
+    }
+  });
+
+  // The screen and the turn both wait for an opening for the screen, which ends well or not.
+  it.each(
+    ["opened", "refused"].flatMap((end) =>
+      ["turn", "screen"].flatMap((first) =>
+        ["turn", "screen"].map((slower) => ({ end, first, slower })),
+      ),
+    ),
+  )(
+    "opens one at a time, and the turn has its tools: being $end, $first first, $slower slower",
+    async ({ end, first, slower }) => {
+      const h = await createHarness();
+      const { client, sdk } = h;
+      const resume = sdk.resumeSession.bind(sdk);
+      if (end === "refused") {
+        sdk.resumeSession = async () => {
+          throw new Error("Not now.");
+        };
+      }
+      const { letThrough } = holdOpenings(sdk, 1);
+      const reading = client.request("thread/read", { threadId: "old" });
+      const isRead = reading.then(
+        () => true,
+        () => false,
+      );
+      await goOn();
+      const opened: string[] = [];
+      let underWay = 0;
+      let mostUnderWay = 0;
+      sdk.resumeSession = async (id, config) => {
+        underWay += 1;
+        mostUnderWay = Math.max(mostUnderWay, underWay);
+        const kind = config.tools ? "turn" : "screen";
+        opened.push(kind);
+        // Were both under way, the slower one would end last.
+        for (let step = kind === slower ? 10 : 2; step > 0; step -= 1) await goOn();
+        underWay -= 1;
+        return resume(id, config);
+      };
+      const asks = [
+        () => client.request("thread/resume", RESUME),
+        () => client.request("thread/read", { threadId: "old" }),
+      ];
+      if (first === "screen") asks.reverse();
+      const answers = asks.map((ask) => ask());
+      await goOn();
+      expect(opened).toEqual([]);
+      letThrough(0);
+      await Promise.all(answers);
+      expect(await isRead).toBe(end === "opened");
+      expect(mostUnderWay).toBe(1);
+      // The screen reads a session that is open, whoever opened it: another opening would take the
+      // tools away.
+      expect(opened).toEqual(
+        end === "refused" && first === "screen" ? ["screen", "turn"] : ["turn"],
+      );
+      await expectTurnWithTools(h);
+    },
+  );
+
+  it("does not let a session that comes late, only to be read, replace the turn's", async () => {
+    const h = await createHarness();
+    const { client, sdk } = h;
+    const { letThrough } = holdOpenings(sdk, 1);
+    const reading = client.request("thread/read", { threadId: "old" });
+    await goOn();
+    // The client is stopped and started again: nothing waits for that opening any more.
+    await client.stop();
+    client.start();
+    await client.request("initialize", {});
+    await client.request("thread/resume", RESUME);
+    expect(sdk.sessions).toHaveLength(1);
+    letThrough(0);
+    await reading;
+    expect(sdk.sessions).toHaveLength(2);
+    await expectTurnWithTools(h);
+  });
+
+  it("knows every namespace of Bastion's tools", () => {
+    expect([...COPILOT_OWN_NAMESPACES].sort()).toEqual(
+      [
+        "openbot",
+        OPENBOT_BROWSER_NAMESPACE,
+        OPENBOT_RESEARCH_NAMESPACE,
+        BASTION_CONNECTIONS_NAMESPACE,
+        BASTION_MEMORY_NAMESPACE,
+        BASTION_NOTEBOOK_NAMESPACE,
+        BASTION_SETUP_NAMESPACE,
+      ].sort(),
+    );
+  });
+});
+
+/** The tools of a session that the screen's reading opened. */
+async function storedTurns(client: CopilotAgentClient, threadId: string): Promise<StoredTurn[]> {
+  await client.request("thread/read", { threadId });
+  const reading = await client.readStoredTools(threadId);
+  if (reading.state !== "read") throw new Error(`The session was not read: ${reading.state}`);
+  return reading.turns;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
+
+/**
+ * Lets everything go on as far as it can: the fake SDK has no disk, network or timers, so what has
+ * not happened after this waits for the test.
+ */
+function goOn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+/** Holds the next openings of a session, each until the test lets it through. */
+function holdOpenings(sdk: FakeSdk, count: number) {
+  const gates = Array.from({ length: count }, () => deferred<void>());
+  const asked: string[] = [];
+  const resume = sdk.resumeSession.bind(sdk);
+  sdk.resumeSession = async (id, config) => {
+    asked.push(id);
+    await gates[asked.length - 1]?.promise;
+    return resume(id, config);
+  };
+  return { asked, letThrough: (index: number) => gates[index]?.resolve() };
+}
+
+const RESUME = {
+  threadId: "old",
+  cwd: "/w",
+  developerInstructions: "Be brief.",
+  dynamicTools: DYNAMIC_TOOLS,
+};
+
+/** Runs a turn, and expects it on a session with Bastion's tools, instructions and capture. */
+async function expectTurnWithTools({
+  client,
+  sdk,
+  notifications,
+}: Awaited<ReturnType<typeof createHarness>>): Promise<void> {
+  await client.request("turn/start", { threadId: "old", clientUserMessageId: "t9", input: [] });
+  const used = sdk.sessions.findIndex(({ sent }) => sent.length > 0);
+  const config = sdk.resumed[used]?.config;
+  expect(config?.tools?.map(({ name }) => name)).toContain("openbot__send_message");
+  expect(config?.systemMessage?.content).toContain("Be brief.");
+  expect(sdk.sessions[used]?.disconnected).toBe(false);
+  sdk.sessions[used]?.emit(toolStart("call_9", "bash", { command: "ls" }));
+  expect(toolItems(notifications)).toMatchObject([{ id: "call_9" }]);
+}
+
+/** Holds the next read of a session's history until the test settles it. */
+function heldRead(sdk: FakeSdk) {
+  const started = deferred<void>();
+  const answer = deferred<SessionEvent[]>();
+  let isHeld = false;
+  const hold = (session: FakeSession) => {
+    const getEvents = session.getEvents.bind(session);
+    session.getEvents = () => {
+      if (isHeld) return getEvents();
+      isHeld = true;
+      started.resolve();
+      return answer.promise;
+    };
+  };
+  for (const session of sdk.sessions) hold(session);
+  const resume = sdk.resumeSession.bind(sdk);
+  sdk.resumeSession = async (id, config) => {
+    const session = await resume(id, config);
+    hold(session as FakeSession);
+    return session;
+  };
+  return { started: started.promise, resolve: answer.resolve, reject: answer.reject };
+}
+
 async function createHarness() {
   const sdk = new FakeSdk();
   const client = new CopilotAgentClient(CLI, () => sdk, { healthCheckIntervalMs: 0 });
@@ -1090,6 +2183,25 @@ async function startedThread() {
     dynamicTools: DYNAMIC_TOOLS,
   });
   return { ...harness, threadId: thread.id, session: () => harness.sdk.sessions[0] as FakeSession };
+}
+
+/** What every item/completed notification carried, in order. */
+function completedItems(
+  notifications: AppServerNotification[],
+): Array<{ threadId: string; turnId: string; item: Record<string, unknown> }> {
+  return notifications
+    .filter((notification) => notification.method === "item/completed")
+    .map(
+      (notification) =>
+        notification.params as { threadId: string; turnId: string; item: Record<string, unknown> },
+    );
+}
+
+/** The native tool calls and results reported, in order. */
+function toolItems(notifications: AppServerNotification[]): Array<Record<string, unknown>> {
+  return completedItems(notifications)
+    .map((params) => params.item)
+    .filter((item) => item.type === "toolCall" || item.type === "toolResult");
 }
 
 function turnStatuses(notifications: AppServerNotification[]): Array<[string, string]> {

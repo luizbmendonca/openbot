@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import type {
   AuthMethod,
@@ -33,7 +33,24 @@ import {
   RESOURCE_NOT_FOUND,
 } from "./acp-rpc";
 import type { AgentProvider } from "./agent-client";
+import { tokenCount } from "./agent-setup-drafter";
 import { type AcpCliInfo, CodexCliError } from "./cli";
+import {
+  type AcpToolCallState,
+  acpNativeToolCall,
+  acpNativeToolResult,
+  isAcpToolCallFinished,
+  isAcpToolCallRunning,
+  isOwnAcpToolCall,
+  mergeAcpToolCall,
+  type NativeToolItem,
+} from "./memory/native-tools";
+import type {
+  StoredTool,
+  StoredToolsClient,
+  StoredToolsReading,
+  StoredTurn,
+} from "./memory/recovered-tools";
 import {
   type AppServerNotification,
   type AppServerRequest,
@@ -127,8 +144,11 @@ export interface AcpAgentProfile {
    * memory), in the person's words; null to answer it as usual.
    */
   refusePermission?: (toolCall: Record<string, unknown>) => string | null;
-  /** Added to the instructions of every session, such as what the agent must not use. */
-  sessionInstructions?: string;
+  /**
+   * Added to the instructions of every session, such as what the agent must not use. `memory` is
+   * how the session's memory is described: with Bastion's memory tools only where it has them.
+   */
+  sessionInstructions?: (memory: string) => string;
 }
 
 export interface AcpAgentClientOptions {
@@ -175,6 +195,19 @@ interface ActiveTurn {
   paragraphBreak: boolean;
   messageId: string | null;
   transcript: TranscriptTurn;
+  /** The agent's own tool calls of the turn, by call id; followed only for a person's agent. */
+  toolCalls: Map<string, NativeToolCall>;
+}
+
+/** What the agent has said about one of its own tool calls, and what was reported of it. */
+interface NativeToolCall {
+  state: AcpToolCallState;
+  /** A session update told of it. A permission request alone does not say that it ran. */
+  announced: boolean;
+  /** The call was reported. */
+  reported: boolean;
+  /** Nothing more to report: its result was, or it is one of Bastion's own tools. */
+  closed: boolean;
 }
 
 interface TranscriptTurn {
@@ -195,6 +228,38 @@ interface SessionModels {
   mode: "unstable" | "config" | null;
   configId: string | null;
   current: string | null;
+  /** The model the agent last said it runs, when it changed it by itself. */
+  announced?: string;
+}
+
+/** The tool calls and results a session/load replays, for the agent's record. */
+interface ReplayedTools {
+  turns: Map<TranscriptTurn, StoredTool[]>;
+  /** The latest call of each id, with the tools of the turn that made it. */
+  calls: Map<string, ReplayedCall>;
+}
+
+interface ReplayedCall {
+  state: AcpToolCallState;
+  tools: StoredTool[];
+  /** The call as it was kept; null while it neither ran nor ended. */
+  kept: StoredTool | null;
+  own: StoredTool["own"];
+  ended: boolean;
+}
+
+/** The tools of a replayed session, until they are read or their time is over. */
+interface HeldTools {
+  turns: StoredTurn[];
+  timer: NodeJS.Timeout;
+}
+
+/** The context use an agent reported since its context last fell or changed its measure. */
+interface ContextReadings {
+  /** The highest number of tokens in the context. */
+  highest: number;
+  /** The context window it was read against; another size is another measure. */
+  size: number;
 }
 
 interface ThreadRuntime {
@@ -209,12 +274,32 @@ interface ThreadRuntime {
   transcript: TranscriptTurn[];
   /** Collects a replayed history while session/load runs. */
   replaying: boolean;
+  /** The tools of the history being replayed, beside the transcript and never in it. */
+  replayedTools: ReplayedTools | null;
   models: SessionModels;
   /** The name of Bastion's MCP server in this session (another one when the person's took it). */
   mcpServerName: string;
   /** A tool-less one-shot session: every permission is refused. */
   oneShot: boolean;
   oneShotText: string[];
+  /** The ids of the tool calls of earlier turns, oldest first; a late update of one is not news. */
+  earlierToolCalls: Set<string>;
+  /**
+   * What tells a compaction by the agent, which ACP agents do not announce. Null until a first
+   * reading: every session starts without one, also one that was loaded or replaced.
+   */
+  context: ContextReadings | null;
+}
+
+/**
+ * The part of the answer to `thread/resume` that says the agent had lost the thread's session: the
+ * thread keeps its id and goes on in a new session, which has seen nothing.
+ */
+export interface AcpSessionReplaced {
+  /** The new session of the agent. */
+  sessionId: string;
+  /** The session it replaced. */
+  previousSessionId: string;
 }
 
 interface LedgerTurn {
@@ -236,6 +321,11 @@ interface LedgerTurn {
 interface Ledger {
   /** The session that replaced a lost one; absent while the thread's own session serves it. */
   sessionId?: string;
+  /**
+   * The lost session, while no answer to `thread/resume` has said yet that another one replaced
+   * it: the agent may stop between the replacement and the answer.
+   */
+  unreportedSessionId?: string;
   /** The session's working folder, so its history can be read before the agent is resumed. */
   cwd?: string;
   instructions: string | null;
@@ -263,6 +353,26 @@ export interface AcpGenerateOnceRequest {
 
 const TEXT_SEPARATOR = "\n\n";
 const LEDGER_HEAD_LENGTH = 256;
+const MAX_EARLIER_TOOL_CALLS = 1_000;
+/** A context that held fewer tokens than this is not taken for a compacted one when it falls. */
+const COMPACTION_MIN_TOKENS = 8_000;
+/** A reading below this part of the highest one is a compaction. */
+const COMPACTION_FALL = 0.6;
+/** How long the tools of a replayed session are kept for whoever may read them. */
+const REPLAYED_TOOLS_KEPT_MS = 10 * 60_000;
+/**
+ * The namespaces of Bastion's own tools. A stored session is read without its tools being served,
+ * so there are no routes to tell them by.
+ */
+const OWN_NAMESPACES = [
+  "openbot",
+  "openbot_browser",
+  "openbot_research",
+  "bastion_connections",
+  "bastion_memory",
+  "bastion_notebook",
+  "bastion_setup",
+];
 const INSTRUCTIONS_OPEN = "<bastion-instructions>";
 const INSTRUCTIONS_CLOSE = "</bastion-instructions>";
 const ASK_USER_TOOL = "ask_user";
@@ -274,7 +384,7 @@ const ASK_USER_TOOL = "ask_user";
  * Bastion's tools reach the agent as a per-session loopback MCP server, and every call goes
  * through item/tool/call like the other providers.
  */
-export class AcpAgentClient extends EventEmitter<ClientEvents> {
+export class AcpAgentClient extends EventEmitter<ClientEvents> implements StoredToolsClient {
   readonly provider: AgentProvider;
   readonly #cli: AcpCliInfo;
   readonly #profile: AcpAgentProfile;
@@ -284,6 +394,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
   readonly #stateDirectory: string | null;
   readonly #threads = new Map<string, ThreadRuntime>();
   readonly #threadOpenings = new Map<string, Promise<ThreadRuntime>>();
+  /** The tools of the sessions replayed lately, by thread. */
+  readonly #heldTools = new Map<string, HeldTools>();
   readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
   readonly #ledgers = new Map<string, Ledger>();
   readonly #routes = new WeakMap<ThreadRuntime, Map<string, ToolRoute>>();
@@ -344,6 +456,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     for (const runtime of this.#threads.values()) runtime.bridge?.dispose();
     this.#threads.clear();
     this.#threadOpenings.clear();
+    for (const threadId of [...this.#heldTools.keys()]) this.#takeHeldTools(threadId);
     for (const pending of this.#pendingServerRequests.values()) {
       pending.reject(new Error(`${this.#profile.label} session stopped.`));
     }
@@ -355,6 +468,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     peer?.close();
     if (transport) await transport.close().catch(() => undefined);
     if (this.#ownsBridge) await this.#bridge.close().catch(() => undefined);
+    // The end of a turn is announced before it is saved: whoever starts next must find it.
+    if (this.#stateDirectory) await ledgersSettled(this.#stateDirectory);
   }
 
   async request<T>(method: string, params: unknown): Promise<T> {
@@ -386,6 +501,38 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
   }
 
   /**
+   * The tool calls and results of a stored session, from the history session/load replayed when the
+   * session was opened for a turn or for the screen. ACP gives them no times. They are given once,
+   * while they are kept, and otherwise the answer is `later`. No session is loaded for this: ACP
+   * does not say which load an update belongs to, so a late one would mix with the conversation.
+   * An agent that replays nothing gives `later`: nothing says then that the session holds no tools.
+   */
+  async readStoredTools(threadId: string): Promise<StoredToolsReading> {
+    const held = this.#takeHeldTools(threadId);
+    return held ? { state: "read", turns: held } : { state: "later" };
+  }
+
+  /** Keeps the tools an opening replayed until they are read, or for ten minutes. */
+  #holdReplayedTools(runtime: ThreadRuntime): void {
+    const { replayedTools, transcript } = runtime;
+    runtime.replayedTools = null;
+    if (!replayedTools || !transcript.length) return;
+    this.#takeHeldTools(runtime.id);
+    const timer = setTimeout(() => this.#heldTools.delete(runtime.id), REPLAYED_TOOLS_KEPT_MS);
+    timer.unref();
+    this.#heldTools.set(runtime.id, { turns: storedTurns(transcript, replayedTools), timer });
+  }
+
+  /** The tools kept of a thread, which are let go. */
+  #takeHeldTools(threadId: string): StoredTurn[] | null {
+    const held = this.#heldTools.get(threadId);
+    if (!held) return null;
+    clearTimeout(held.timer);
+    this.#heldTools.delete(threadId);
+    return held.turns;
+  }
+
+  /**
    * Answers one prompt in a session of its own with no Bastion tools; the agent's own tools are
    * refused permission. Used by the guided creation of an agent.
    */
@@ -407,6 +554,10 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     try {
       this.#readModels(runtime, response);
       await this.#applyModel(runtime, request.model);
+      // Stopped while the session was being opened: the prompt would be paid for and thrown away.
+      if (request.signal?.aborted) {
+        throw new Error(`${this.#profile.label} generation was stopped.`);
+      }
       const result = await peer.request("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: wrapInstructions(request.system, request.prompt) }],
@@ -445,7 +596,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       case "thread/resume": {
         const threadId = requiredString(params, "threadId");
         await this.#openThread(threadId, readThreadConfig(params));
-        return { thread: { id: threadId } };
+        const sessionReplaced = await this.#reportReplacement(threadId);
+        return { thread: { id: threadId }, ...(sessionReplaced ? { sessionReplaced } : {}) };
       }
       case "thread/read":
         return this.#readThread(requiredString(params, "threadId"));
@@ -615,10 +767,13 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       activeTurn: null,
       transcript: [],
       replaying: false,
+      replayedTools: null,
       models: { mode: null, configId: null, current: null },
       mcpServerName: MCP_BRIDGE_SERVER_NAME,
       oneShot: false,
       oneShotText: [],
+      earlierToolCalls: new Set(),
+      context: null,
     };
   }
 
@@ -635,19 +790,27 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       });
       const sessionId = getString(response, "sessionId");
       if (!sessionId) throw new Error(`${this.#profile.label} did not open a session.`);
+      const replaced = keepThreadId ? this.#ledgers.get(keepThreadId) : undefined;
       runtime.id = keepThreadId ?? sessionId;
       runtime.sessionId = sessionId;
       runtime.bridge = bridge;
       this.#threads.get(runtime.id)?.bridge?.dispose();
       this.#threads.set(runtime.id, runtime);
       this.#ledgers.set(runtime.id, {
-        ...(keepThreadId ? { sessionId } : {}),
+        ...(keepThreadId
+          ? {
+              sessionId,
+              // Lost again before it was said: what was last known is still the first one.
+              unreportedSessionId:
+                replaced?.unreportedSessionId ?? replaced?.sessionId ?? keepThreadId,
+            }
+          : {}),
         cwd: config.cwd,
         instructions: this.#nativeSystemPrompt()
           ? digest(this.#instructions(runtime, config))
           : null,
         // A replaced session keeps the ids of the turns sent before, for nothing but the record.
-        turns: keepThreadId ? (this.#ledgers.get(keepThreadId)?.turns ?? []) : [],
+        turns: replaced?.turns ?? [],
       });
       await this.#saveLedger(runtime.id);
       this.#warnUnreachable(runtime, config);
@@ -660,6 +823,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     }
   }
 
+  /** Opens the thread's session, or a new one when the agent no longer has it. */
   async #openThread(threadId: string, config: ThreadConfig): Promise<void> {
     const existing = this.#threads.get(threadId);
     if (existing?.config && existing.bridge) {
@@ -674,29 +838,47 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       await this.#loadRuntime(threadId, config);
     } catch (error) {
       if (!isMissingSession(error, this.#profile, config.cwd)) throw error;
-      await this.#replaceLostSession(threadId, config);
+      // Its first turn failed before anything was saved, or its files were removed: the thread
+      // continues in a new session, which has none of the earlier history: AgentService sends what
+      // was said so far with its next message (`#reportReplacement` tells it and the person).
+      await this.#startSession(config, threadId);
     }
   }
 
   /**
-   * The agent no longer has the thread's session (its first turn failed before anything was
-   * saved, or its files were removed): the thread continues in a new session, without the earlier
-   * history, and says so.
+   * What the answer to `thread/resume` says, once, when a new session replaced a lost one: in this
+   * resume, or in an earlier one that failed before it could answer. Null when there is nothing
+   * to say.
    */
-  async #replaceLostSession(threadId: string, config: ThreadConfig): Promise<void> {
-    await this.#startSession(config, threadId);
+  async #reportReplacement(threadId: string): Promise<AcpSessionReplaced | null> {
+    const ledger = this.#ledgers.get(threadId);
+    const previousSessionId = ledger?.unreportedSessionId;
+    if (!ledger?.sessionId || !previousSessionId) return null;
+    const { sessionId } = ledger;
+    delete ledger.unreportedSessionId;
+    await this.#saveLedger(threadId);
     this.emit("notification", {
       method: "warning",
       params: {
         threadId,
-        message: `${this.#profile.label} no longer had this conversation; it continues in a new session without the earlier history.`,
+        message: `${this.#profile.label} no longer had this conversation; it continues in a new session, which gets what was said so far from Bastion.`,
       },
     });
+    return { sessionId, previousSessionId };
   }
 
   async #loadRuntime(threadId: string, config: ThreadConfig | null): Promise<ThreadRuntime> {
-    const pending = this.#threadOpenings.get(threadId);
-    if (pending) await pending.catch(() => undefined);
+    // One at a time, also when several waited for the same one.
+    for (
+      let pending = this.#threadOpenings.get(threadId);
+      pending;
+      pending = this.#threadOpenings.get(threadId)
+    ) {
+      await pending.catch(() => undefined);
+      const opened = this.#threads.get(threadId);
+      // To read a thread that was opened meanwhile, it must not lose its tools to another load.
+      if (!config && opened && !this.#threadOpenings.has(threadId)) return opened;
+    }
     const opening = this.#loadSession(threadId, config);
     this.#threadOpenings.set(threadId, opening);
     try {
@@ -731,6 +913,8 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       let response: unknown;
       if (canLoad) {
         runtime.replaying = true;
+        // Live capture follows a person's agent only, and so does what is recovered.
+        if (!config || isPersonAgent(config)) runtime.replayedTools = newReplayedTools();
         response = await peer.request("session/load", {
           sessionId: runtime.sessionId,
           cwd,
@@ -739,6 +923,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
         });
         runtime.replaying = false;
         this.#mapReplay(runtime);
+        this.#holdReplayedTools(runtime);
       } else {
         response = await peer.request("session/resume", {
           sessionId: runtime.sessionId,
@@ -748,6 +933,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
         });
         // A resumed session does not replay; only turns seen in this run are known.
         runtime.transcript = previous?.transcript ?? [];
+        rememberToolCalls(runtime, previous?.earlierToolCalls ?? []);
       }
       if (config) this.#warnUnreachable(runtime, config);
       this.#readModels(runtime, response);
@@ -810,7 +996,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       unreachable.length
         ? `Only your workspace (${[config.cwd, ...this.#includeDirectories].join(", ")}) is reachable in this session; ${unreachable.join(", ")} cannot be opened here.`
         : "",
-      this.#profile.sessionInstructions ?? "",
+      this.#profile.sessionInstructions?.(sessionMemory(config)) ?? "",
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -884,6 +1070,10 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       model = this.#profile.autoModel.id;
     }
     if (runtime.models.current === model) return;
+    // Another model counts the same context differently. The readings are let go before the
+    // request, for one that comes while it is answered, and again once the model changed.
+    const readings = runtime.context;
+    runtime.context = null;
     try {
       if (runtime.models.mode === "unstable") {
         await this.#requirePeer().request("session/set_model", {
@@ -898,7 +1088,11 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
         });
       }
       runtime.models.current = model;
+      runtime.models.announced = undefined;
+      runtime.context = null;
     } catch (error) {
+      // The agent kept its model, so what it had said still counts.
+      runtime.context ??= readings;
       if (error instanceof AcpConnectionClosedError) throw error;
       this.emit("notification", {
         method: "warning",
@@ -958,6 +1152,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       paragraphBreak: false,
       messageId: null,
       transcript,
+      toolCalls: new Map(),
     };
     const turn = runtime.activeTurn;
     // Recorded before the prompt is sent, so a reload after a crash still finds this turn.
@@ -1013,6 +1208,13 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     const turn = runtime.activeTurn;
     if (!turn) return;
     turn.transcript.status = status;
+    // A call the agent announced and never reported as running or ended is still what it asked.
+    for (const call of turn.toolCalls.values()) {
+      if (!call.announced || call.reported || call.closed) continue;
+      call.reported = true;
+      this.#recordSafely(() => this.#emitNativeTool(runtime, turn, acpNativeToolCall(call.state)));
+    }
+    rememberToolCalls(runtime, turn.toolCalls.keys());
     this.emit("notification", {
       method: "item/completed",
       params: {
@@ -1066,6 +1268,19 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       this.#replayUpdate(runtime, update);
       return;
     }
+    // The context can also be compacted, or the model changed, with no turn running.
+    if (kind === "usage_update") {
+      this.#readContextUse(runtime, update);
+      return;
+    }
+    if (kind === "config_option_update") {
+      const model = announcedModel(update);
+      if (model !== null && model !== (runtime.models.announced ?? runtime.models.current)) {
+        runtime.models.announced = model;
+        runtime.context = null;
+      }
+      return;
+    }
     const turn = runtime.activeTurn;
     if (!turn) return;
     switch (kind) {
@@ -1091,11 +1306,13 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       case "tool_call":
         turn.paragraphBreak = true;
         turn.transcript.endedWithAnswer = false;
+        this.#recordSafely(() => this.#followToolCall(runtime, update, true));
         return;
-      case "usage_update":
-        // The session's context use (`used` of `size` tokens) after each model call. It has no
-        // App Server equivalent: thread/tokenUsage/updated would start Bastion's own context
-        // compaction, which the agent does itself, and account usage is the account's quota.
+      case "tool_call_update":
+        this.#recordSafely(() => this.#followToolCall(runtime, update, true));
+        return;
+      case "plan":
+        this.#emitPlan(runtime, turn, update);
         return;
       case "notice": {
         const text =
@@ -1113,10 +1330,143 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     }
   }
 
+  /**
+   * The session's context use (`used` of `size` tokens) after each model call. It is not passed
+   * on: thread/tokenUsage/updated would start Bastion's own context compaction, which the agent
+   * does itself, and account usage is the account's quota. A person's agent's readings only tell
+   * a compaction: the agent announces none, but a context that held much and suddenly holds
+   * little was probably compacted. It is reported in the shape Codex uses, as inferred.
+   */
+  #readContextUse(runtime: ThreadRuntime, update: Record<string, unknown>): void {
+    if (!isPersonAgent(runtime.config)) return;
+    const used = tokenCount(update.used);
+    const size = tokenCount(update.size);
+    // A session in use is never empty: 0 is a counter that was reset or is not known yet.
+    if (!used || size === undefined) return;
+    const known = runtime.context;
+    if (!known || known.size !== size) {
+      runtime.context = { highest: used, size };
+      return;
+    }
+    if (known.highest < COMPACTION_MIN_TOKENS || used >= known.highest * COMPACTION_FALL) {
+      known.highest = Math.max(known.highest, used);
+      return;
+    }
+    const usedTokens = known.highest;
+    known.highest = used;
+    const id = randomUUID();
+    this.emit("notification", {
+      method: "item/completed",
+      params: {
+        threadId: runtime.id,
+        turnId: runtime.activeTurn?.id ?? `between:${id}`,
+        item: { type: "contextCompaction", id, usedTokens, postTokens: used, inferred: true },
+      },
+    });
+  }
+
+  /**
+   * The agent's plan, whole each time, as Codex tells its own. Only in a turn of a person's agent,
+   * like its tool calls. An entry without a text or a known status is left out.
+   */
+  #emitPlan(runtime: ThreadRuntime, turn: ActiveTurn, update: Record<string, unknown>): void {
+    if (!isPersonAgent(runtime.config) || !Array.isArray(update.entries)) return;
+    const plan = update.entries.flatMap((entry) => {
+      const step = getString(entry, "content");
+      const status = planStatus(getString(entry, "status"));
+      return step && status ? [{ step, status }] : [];
+    });
+    // Nothing readable in it is not the same as a plan the agent emptied.
+    if (update.entries.length && !plan.length) return;
+    this.emit("notification", {
+      method: "turn/plan/updated",
+      params: { threadId: runtime.id, turnId: turn.id, plan },
+    });
+  }
+
+  /**
+   * Follows one of the agent's own tool calls for the agent's memory. The call is reported once
+   * the agent says it runs (its input is complete by then) or how it ended, and its result when
+   * it ends; a call still waiting when the turn ends is reported then. Only in a turn of a
+   * person's agent: never for a research child or a workflow step, and never for Bastion's own
+   * tools, which are recorded where Bastion answers them. What session/load replays never gets
+   * here: it only rebuilds the transcript. An update that is not what ACP documents reports
+   * nothing, nor does a change to a call this turn does not know: the late end of an earlier
+   * turn's call, or one that does not say what was asked.
+   */
+  #followToolCall(runtime: ThreadRuntime, update: unknown, announced: boolean): void {
+    const turn = runtime.activeTurn;
+    if (!turn || !isPersonAgent(runtime.config)) return;
+    const callId = getString(update, "toolCallId") ?? "";
+    const known = turn.toolCalls.get(callId);
+    if (known?.closed) return;
+    if (!known && getString(update, "sessionUpdate") === "tool_call_update") {
+      if (runtime.earlierToolCalls.has(callId) || !describesToolCall(update)) return;
+    }
+    const state = mergeAcpToolCall(known?.state, update);
+    if (!state) return;
+    const call = known ?? { state, announced: false, reported: false, closed: false };
+    call.state = state;
+    call.announced ||= announced;
+    turn.toolCalls.set(state.toolCallId, call);
+    // A permission request only adds what it knows (often the title) to a later update.
+    if (!call.announced) return;
+    const close = () => {
+      call.closed = true;
+      // Nothing more is read from it: what it carried (a long output) is let go.
+      call.state = { toolCallId: state.toolCallId };
+    };
+    // A call that was reported stays the agent's own, whatever its later title mentions.
+    if (!call.reported && this.#isOwnTool(runtime, state)) {
+      close();
+      return;
+    }
+    if (!call.reported && (isAcpToolCallRunning(state) || isAcpToolCallFinished(state))) {
+      call.reported = true;
+      this.#emitNativeTool(runtime, turn, acpNativeToolCall(state));
+    }
+    const result = acpNativeToolResult(state);
+    if (!result) return;
+    close();
+    this.#emitNativeTool(runtime, turn, result);
+  }
+
+  /** The agent's memory must never fail what it watches: an update, a permission, a turn's end. */
+  #recordSafely(record: () => void): void {
+    try {
+      record();
+    } catch {
+      this.emit("diagnostic", `A ${this.#profile.label} tool call could not be recorded.`);
+    }
+  }
+
+  /** Whether the call is to a tool Bastion serves in the session (its MCP server, `ask_user`). */
+  #isOwnTool(runtime: ThreadRuntime, state: AcpToolCallState): boolean {
+    const server = runtime.mcpServerName;
+    return isOwnAcpToolCall(state, {
+      names: [...(this.#routes.get(runtime)?.keys() ?? []), ASK_USER_TOOL],
+      server,
+      // How this agent's model sees a tool of the server, and how other agents write one.
+      prefixes: [this.#profile.mcpToolName?.(server, "") ?? "", `${server}__`, `mcp__${server}__`],
+    });
+  }
+
+  #emitNativeTool(runtime: ThreadRuntime, turn: ActiveTurn, item: NativeToolItem): void {
+    this.emit("notification", {
+      method: "item/completed",
+      params: { threadId: runtime.id, turnId: turn.id, item },
+    });
+  }
+
   /** Builds the transcript from the updates session/load replays. */
   #replayUpdate(runtime: ThreadRuntime, update: Record<string, unknown>): void {
     const kind = update.sessionUpdate;
     const last = runtime.transcript.at(-1);
+    if (kind === "tool_call" || kind === "tool_call_update") {
+      const callId = getString(update, "toolCallId");
+      if (callId) rememberToolCalls(runtime, [callId]);
+      this.#recordSafely(() => this.#keepReplayedTool(runtime, update));
+    }
     if (kind === "user_message_chunk") {
       const text = contentText(update.content);
       if (!text) return;
@@ -1156,6 +1506,49 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       last.paragraphBreak = true;
       last.endedWithAnswer = false;
     }
+  }
+
+  /**
+   * Keeps a replayed tool call for `readStoredTools`, in the shape and by the rules live capture
+   * has: the call once it ran or ended, the result when it ended, and neither for an update that
+   * does not say what was asked. Each is made into its text at once, so an image is never kept.
+   * Unlike live, the late end of an earlier turn's call is kept, with the call it belongs to.
+   */
+  #keepReplayedTool(runtime: ThreadRuntime, update: Record<string, unknown>): void {
+    const turn = runtime.transcript.at(-1);
+    const replayed = runtime.replayedTools;
+    if (!turn || !replayed) return;
+    let tools = replayed.turns.get(turn);
+    if (!tools) {
+      tools = [];
+      replayed.turns.set(turn, tools);
+    }
+    const callId = getString(update, "toolCallId") ?? "";
+    let known = replayed.calls.get(callId);
+    if (update.sessionUpdate === "tool_call") {
+      // An id used again in another turn is another call.
+      if (known && known.tools !== tools) {
+        keepReplayedCall(known);
+        known = undefined;
+      }
+    } else if (!known && !describesToolCall(update)) return;
+    if (known?.ended) return;
+    const state = mergeAcpToolCall(known?.state, update);
+    if (!state) return;
+    const call = known ?? { state, tools, kept: null, own: undefined, ended: false };
+    call.state = state;
+    replayed.calls.set(state.toolCallId, call);
+    // Asked until the end: an agent may name its tool only then, and the answer to a question
+    // must not be kept as the result of any other tool.
+    call.own ??= ownStoredTool(state, this.#profile);
+    if (call.kept && call.own) call.kept.own = call.own;
+    if (isAcpToolCallRunning(state) || isAcpToolCallFinished(state)) keepReplayedCall(call);
+    const result = acpNativeToolResult(state);
+    if (!result) return;
+    call.tools.push(storedTool(result, call.own));
+    call.ended = true;
+    // Nothing more is read from it: what it carried is let go.
+    call.state = { toolCallId: state.toolCallId };
   }
 
   /**
@@ -1235,6 +1628,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     };
     if (!runtime || runtime.oneShot) return reject();
     const toolCall = isRecord(params) && isRecord(params.toolCall) ? params.toolCall : {};
+    this.#recordSafely(() => this.#followToolCall(runtime, toolCall, false));
     const refusal = this.#profile.refusePermission?.(toolCall);
     if (refusal) {
       this.emit("diagnostic", refusal);
@@ -1425,11 +1819,16 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     const path = this.#ledgerPath(sessionId);
     if (!path) return;
     try {
+      // A client whose agent just exited may still be saving it.
+      await ledgerWork.get(path);
       const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
       if (!isRecord(parsed) || !Array.isArray(parsed.turns)) return;
       this.#ledgers.set(sessionId, {
         ...(typeof parsed.cwd === "string" ? { cwd: parsed.cwd } : {}),
         ...(typeof parsed.sessionId === "string" ? { sessionId: parsed.sessionId } : {}),
+        ...(typeof parsed.unreportedSessionId === "string"
+          ? { unreportedSessionId: parsed.unreportedSessionId }
+          : {}),
         instructions: typeof parsed.instructions === "string" ? parsed.instructions : null,
         turns: parsed.turns.filter(
           (turn): turn is LedgerTurn =>
@@ -1441,21 +1840,28 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     }
   }
 
+  /** Saves the ledger as it is when its turn to be written comes, whole or not at all. */
   async #saveLedger(sessionId: string): Promise<void> {
-    const path = this.#ledgerPath(sessionId);
-    const ledger = this.#ledgers.get(sessionId);
-    if (!path || !ledger || !this.#stateDirectory) return;
-    try {
-      await mkdir(this.#stateDirectory, { recursive: true, mode: 0o700 });
-      await writeFile(path, JSON.stringify(ledger), { mode: 0o600 });
-    } catch {
-      this.emit("diagnostic", `${this.#profile.label} turn ledger could not be saved.`);
-    }
+    const directory = this.#stateDirectory;
+    if (!directory) return;
+    const path = acpLedgerPath(directory, sessionId);
+    await queueLedgerWork(path, async () => {
+      const ledger = this.#ledgers.get(sessionId);
+      if (!ledger) return;
+      const temporaryPath = ledgerTemporaryPath(path);
+      try {
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        await writeFile(temporaryPath, JSON.stringify(ledger), { mode: 0o600 });
+        await rename(temporaryPath, path);
+      } catch {
+        await rm(temporaryPath, { force: true }).catch(() => undefined);
+        this.emit("diagnostic", `${this.#profile.label} turn ledger could not be saved.`);
+      }
+    });
   }
 
   async #removeLedger(sessionId: string): Promise<void> {
-    const path = this.#ledgerPath(sessionId);
-    if (path) await rm(path, { force: true }).catch(() => undefined);
+    if (this.#stateDirectory) await removeAcpLedger(this.#stateDirectory, sessionId);
   }
 
   /** The thread's agent was deleted: Bastion forgets its session and removes its ledger. */
@@ -1465,6 +1871,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
       this.#threads.delete(threadId);
       runtime.bridge?.dispose();
     }
+    this.#takeHeldTools(threadId);
     this.#ledgers.delete(threadId);
     await this.#removeLedger(threadId);
   }
@@ -1538,13 +1945,83 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
   }
 }
 
+/**
+ * A person's agent in its own conversation; not a research child, a workflow step, or a session
+ * loaded only to read its history (which has no config).
+ */
+function isPersonAgent(config: ThreadConfig | null): boolean {
+  return config?.toolProfile === "agent" && !config.ephemeral;
+}
+
+/**
+ * The first sentence about an agent's memory. It names only the namespaces the session is offered:
+ * an agent's notebook may be off, and a research child, a workflow step and an agent whose memory
+ * is off have neither.
+ */
+function sessionMemory(config: ThreadConfig): string {
+  const offered = ["bastion_memory", "bastion_notebook"].filter((name) =>
+    config.dynamicTools.some((entry) => isRecord(entry) && entry.name === name),
+  );
+  return offered.length
+    ? `Your memory is this conversation and Bastion's own ${offered.join(" and ")} tools.`
+    : "Your memory is this conversation.";
+}
+
+/** ACP's plan entry status as Codex writes it; null for one ACP does not define. */
+function planStatus(status: string | null): "pending" | "inProgress" | "completed" | null {
+  if (status === "in_progress") return "inProgress";
+  return status === "pending" || status === "completed" ? status : null;
+}
+
+/** The model a `config_option_update` says the session runs; null when it names none. */
+function announcedModel(update: Record<string, unknown>): string | null {
+  const options = Array.isArray(update.configOptions) ? update.configOptions.filter(isRecord) : [];
+  const option = options.find((entry) => entry.category === "model" && entry.type === "select");
+  return getString(option, "currentValue");
+}
+
 function acpLedgerPath(stateDirectory: string, threadId: string): string {
   return join(stateDirectory, `${threadId.replace(/[^A-Za-z0-9._-]/g, "_")}.json`);
 }
 
 /** Removes a thread's turn ledger without a running client (its agent was deleted). */
 export async function removeAcpLedger(stateDirectory: string, threadId: string): Promise<void> {
-  await rm(acpLedgerPath(stateDirectory, threadId), { force: true }).catch(() => undefined);
+  const path = acpLedgerPath(stateDirectory, threadId);
+  // After a write in progress, which would put the file back.
+  await queueLedgerWork(path, async () => {
+    for (const file of [path, ledgerTemporaryPath(path)]) {
+      await rm(file, { force: true }).catch(() => undefined);
+    }
+  });
+}
+
+/** One name per ledger, so what an interrupted write leaves is replaced by the next one. */
+function ledgerTemporaryPath(path: string): string {
+  return `${path}.tmp`;
+}
+
+/**
+ * The last write or removal asked for each ledger file, while it is not done. Shared by every
+ * client of the process: one that takes over from another works on the same files.
+ */
+const ledgerWork = new Map<string, Promise<void>>();
+
+/** Runs `work` once everything asked before for the same file is done, however it ended. */
+function queueLedgerWork(path: string, work: () => Promise<void>): Promise<void> {
+  const before = ledgerWork.get(path) ?? Promise.resolve();
+  const queued = before.then(work, work).finally(() => {
+    if (ledgerWork.get(path) === queued) ledgerWork.delete(path);
+  });
+  ledgerWork.set(path, queued);
+  return queued;
+}
+
+/** Waits for what was asked so far for the ledgers of a folder. */
+async function ledgersSettled(stateDirectory: string): Promise<void> {
+  const folder = join(stateDirectory, sep);
+  await Promise.allSettled(
+    [...ledgerWork].map(([path, work]) => (path.startsWith(folder) ? work : null)),
+  );
 }
 
 /** The agent refused the signed-in account; params `{ provider, message, signInRequired }`. */
@@ -1581,6 +2058,94 @@ export class AcpSignInError extends CodexCliError {
     );
     this.name = "AcpSignInError";
   }
+}
+
+/** Keeps the ids of the calls of a turn that is over; the oldest go first. */
+function rememberToolCalls(runtime: ThreadRuntime, callIds: Iterable<string>): void {
+  const known = runtime.earlierToolCalls;
+  for (const callId of callIds) {
+    known.delete(callId);
+    known.add(callId);
+  }
+  for (const oldest of known) {
+    if (known.size <= MAX_EARLIER_TOOL_CALLS) break;
+    known.delete(oldest);
+  }
+}
+
+function newReplayedTools(): ReplayedTools {
+  return { turns: new Map(), calls: new Map() };
+}
+
+function storedTool(item: NativeToolItem, own: StoredTool["own"]): StoredTool {
+  return { item, ...(own ? { own } : {}), at: null };
+}
+
+function keepReplayedCall(call: ReplayedCall): void {
+  if (call.kept) return;
+  call.kept = storedTool(acpNativeToolCall(call.state), call.own);
+  call.tools.push(call.kept);
+}
+
+/** The turns of a replayed history with their tools; those without any mark the order. */
+function storedTurns(transcript: readonly TranscriptTurn[], replayed: ReplayedTools): StoredTurn[] {
+  // As at the end of a live turn: a call that never ran is still what the agent asked.
+  for (const call of replayed.calls.values()) keepReplayedCall(call);
+  return transcript.map((turn) => ({
+    turnId: turn.id,
+    at: null,
+    // A replay is what was already said: a turn sent since is not in it.
+    running: false,
+    tools: replayed.turns.get(turn) ?? [],
+  }));
+}
+
+const OWN_TOOL_NAME = new RegExp(`(${OWN_NAMESPACES.join("|")})__([A-Za-z0-9_]+)`, "g");
+/** The names Bastion's MCP server may have had in the session; see `#mcpServerName`. */
+const OWN_SERVER_NAME = new RegExp(`${MCP_BRIDGE_SERVER_NAME}-app(?:-\\d+)?`, "g");
+const OWN_SERVER_TITLE = new RegExp(
+  `^(\\S+) \\(${MCP_BRIDGE_SERVER_NAME}(?:-app(?:-\\d+)?)? MCP Server\\)$`,
+);
+
+/**
+ * Which of Bastion's tools a stored call is to, if any. `isOwnAcpToolCall` decides, for each name
+ * the call holds in one of Bastion's namespaces, and for the question tool.
+ */
+function ownStoredTool(state: AcpToolCallState, profile: AcpAgentProfile): StoredTool["own"] {
+  // Gemini's `<tool> (<server> MCP Server)` tells the tool too: read here, because it would
+  // count for any name.
+  const title = state.title?.trim().replace(OWN_SERVER_TITLE, "$1");
+  const said = [state.name, state.toolCallId, title].filter(Boolean).join("\n");
+  const servers = [MCP_BRIDGE_SERVER_NAME, ...(said.match(OWN_SERVER_NAME) ?? [])];
+  const isCallTo = (name: string) =>
+    isOwnAcpToolCall(
+      { ...state, title },
+      {
+        names: [name],
+        server: "",
+        prefixes: servers.flatMap((server) => [
+          profile.mcpToolName?.(server, "") ?? "",
+          `${server}__`,
+          `mcp__${server}__`,
+        ]),
+      },
+    );
+  if (isCallTo(ASK_USER_TOOL)) return { namespace: null, tool: ASK_USER_TOOL };
+  for (const [name, namespace, tool] of said.matchAll(OWN_TOOL_NAME)) {
+    if (isCallTo(name)) return { namespace, tool };
+  }
+  return undefined;
+}
+
+/** Whether an update says anything of what was asked, not only how it goes. */
+function describesToolCall(update: unknown): boolean {
+  if (!isRecord(update)) return false;
+  const { name, title, kind, rawInput, locations } = update;
+  return (
+    [name, title, kind].some((value) => typeof value === "string" && value !== "") ||
+    (rawInput !== undefined && rawInput !== null && rawInput !== "") ||
+    (Array.isArray(locations) && locations.length > 0)
+  );
 }
 
 export function acpToolName(namespace: string | null, tool: string): string {

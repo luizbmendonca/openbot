@@ -1,6 +1,7 @@
 import { createEffect, createSignal, on, Show } from "solid-js";
 import { AGENT_INSTRUCTIONS_MAX_LENGTH } from "../../../shared/ipc";
 import { errorMessage } from "../errors";
+import { MemoryUpkeep } from "./MemoryUpkeep";
 
 /** The agent's initial prompt: read it, see when it last changed, and edit it. */
 export function ContextTab(props: {
@@ -11,6 +12,8 @@ export function ContextTab(props: {
   settingUp?: boolean;
   /** A standalone thread's Context: its prompt, for this thread only. Default an agent's. */
   thread?: boolean;
+  /** Counts the changes of memory upkeep, which its section below the prompt reads again. */
+  memoryUpkeepRevision?: number;
   onSave: (prompt: string) => Promise<void>;
 }) {
   const [editing, setEditing] = createSignal(false);
@@ -145,6 +148,13 @@ export function ContextTab(props: {
           ? "Sent with every message of this thread only. Changes apply from the next message."
           : "Sent to the agent with every message. Changes apply from the next message."}
       </p>
+      <Show when={!props.settingUp}>
+        <MemoryUpkeep
+          botId={props.botId}
+          thread={props.thread}
+          revision={props.memoryUpkeepRevision}
+        />
+      </Show>
     </section>
   );
 }

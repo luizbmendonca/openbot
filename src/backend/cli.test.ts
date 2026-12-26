@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  CODEX_AGENTS_SETTING_VERSION,
+  CODEX_UPKEEP_VERSION,
   CodexCliError,
+  codexIsAtLeast,
   copilotSpawnEnv,
   grokHome,
   isSpawnableCopilotCandidate,
@@ -48,6 +51,26 @@ describe("Codex CLI version parsing", () => {
 
   it("fails closed on an unknown format", () => {
     expect(() => parseCodexVersion("Codex development build")).toThrow(CodexCliError);
+  });
+});
+
+describe("codexIsAtLeast", () => {
+  it.each([
+    ["0.149.9", CODEX_UPKEEP_VERSION, false],
+    ["0.150.0", CODEX_UPKEEP_VERSION, true],
+    ["0.150.1", CODEX_UPKEEP_VERSION, true],
+    ["1.0.0", CODEX_UPKEEP_VERSION, true],
+    ["0.99.0", CODEX_UPKEEP_VERSION, false],
+    ["0.144.6", CODEX_AGENTS_SETTING_VERSION, false],
+    ["0.145.0", CODEX_AGENTS_SETTING_VERSION, true],
+  ])("%s against %s: %s", (version, minimum, expected) => {
+    expect(codexIsAtLeast(version, minimum)).toBe(expected);
+  });
+
+  it("is false for a version nobody knows", () => {
+    for (const version of [null, "", "fake", "0.180", "0.180.x"]) {
+      expect(codexIsAtLeast(version, "0.0.1")).toBe(false);
+    }
   });
 });
 

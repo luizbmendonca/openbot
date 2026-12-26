@@ -208,8 +208,8 @@ export const GEMINI_ACP_PROFILE: AcpAgentProfile = {
   configuredMcpServerNames: (cwd) => readAntigravityMcpServerNames(cwd),
   mcpToolName: geminiMcpToolName,
   refusePermission: (toolCall) => geminiMemoryRefusal(toolCall),
-  sessionInstructions:
-    "Your memory is this conversation. Do not save memories elsewhere: do not edit GEMINI.md, knowledge or settings files in Antigravity's own folder (~/.gemini); such changes are refused.",
+  sessionInstructions: (memory) =>
+    `${memory} Do not save memories elsewhere: do not edit GEMINI.md, knowledge or settings files in Antigravity's own folder (~/.gemini); such changes are refused.`,
 };
 
 function isInside(directory: string, target: string): boolean {

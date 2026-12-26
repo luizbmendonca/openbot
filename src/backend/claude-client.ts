@@ -6,21 +6,50 @@ import {
   type CanUseTool,
   createSdkMcpServer,
   getSessionMessages,
+  type HookCallback,
+  type McpSdkServerConfigWithInstance,
+  type Options,
   type PermissionResult,
   type Query,
   query,
+  type SDKAssistantMessage,
+  type SDKCompactBoundaryMessage,
   type SDKMessage,
   type SDKUserMessage,
+  type SessionMessage,
   tool,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { APP_NAME } from "../shared/branding";
 import type { AgentProvider } from "./agent-client";
+import {
+  type OneShotRequest,
+  type OneShotUsage,
+  reportOneShotUsage,
+  tokenCount,
+} from "./agent-setup-drafter";
 import type { ClaudeCliInfo } from "./cli";
+import { BASTION_MEMORY_NAMESPACE } from "./memory/memory-tools";
+import {
+  claudeMcpToolName,
+  claudeNativeToolCalls,
+  claudeNativeToolResults,
+  claudeNonExecutionKinds,
+  isClaudeMcpToolOf,
+  type NativeToolItem,
+} from "./memory/native-tools";
+import { BASTION_NOTEBOOK_NAMESPACE } from "./memory/notebook-tools";
+import type {
+  StoredTool,
+  StoredToolsClient,
+  StoredToolsReading,
+  StoredTurn,
+} from "./memory/recovered-tools";
 import {
   type AppServerNotification,
   type AppServerRequest,
+  getRecord,
   getString,
   isRecord,
   type RequestId,
@@ -43,7 +72,8 @@ interface ClientEvents {
 }
 
 /**
- * "agent": a person's agent with the OpenBot servers and Claude Code's own tools.
+ * "agent": a person's agent with the OpenBot servers and Claude Code's own tools; in its own
+ * conversation, also a server for each other namespace the service passes (`bastion_memory`).
  * "research-child": a delegated research child: the agent's tools and settings plus the
  * `openbot_research` server, without the `openbot` server and without sub-agents (depth 1).
  * "workflow-step": a workflow step session: like a research child (no `openbot` server, no
@@ -62,11 +92,52 @@ export function isResearchChildRefusedTool(toolName: string): boolean {
   );
 }
 
+/** Claude Code's question to the person; Bastion answers it through its own prompt. */
+const ASK_USER_TOOL = "AskUserQuestion";
+
+/** The namespaces this adapter has servers of its own for (`#createOpenBotServers`). */
+const OWN_SERVER_NAMESPACES: ReadonlySet<string> = new Set([
+  "openbot_browser",
+  "openbot",
+  "bastion_connections",
+]);
+
+/**
+ * The namespaces of Bastion's own tools in a stored session, which may not be open: only an open
+ * one can say which servers it has.
+ */
+const STORED_OWN_NAMESPACES: ReadonlySet<string> = new Set([
+  ...OWN_SERVER_NAMESPACES,
+  OPENBOT_RESEARCH_NAMESPACE,
+  BASTION_MEMORY_NAMESPACE,
+  BASTION_NOTEBOOK_NAMESPACE,
+]);
+
+/** A namespace of the thread's dynamicTools, as the service declared it. */
+interface DynamicNamespace {
+  name: string;
+  tools: DynamicTool[];
+}
+
+interface DynamicTool {
+  name: string;
+  description: string;
+  /** The JSON Schema of the arguments, as declared. */
+  inputSchema: unknown;
+}
+
 interface ThreadConfig {
   cwd: string;
   toolProfile: ClaudeToolProfile;
+  /** A one-off session that is no agent's conversation (a setup assistant, a child, a step). */
+  ephemeral: boolean;
   /** The parent's `openbot.research` tool is attached (it is in the thread's dynamicTools). */
   research: boolean;
+  /**
+   * The namespaces of the thread's dynamicTools that the adapter has no server of its own for
+   * (`bastion_memory`). Only a person's agent gets them; any other session has none.
+   */
+  dynamicNamespaces: DynamicNamespace[];
   model?: string;
   effort?: string;
   developerInstructions: string;
@@ -80,7 +151,41 @@ interface ActiveTurn {
   assistantMessages: Map<string, string>;
   /** Set when a new text block started after earlier text; its first delta gets a separator. */
   pendingSeparator?: boolean;
+  /**
+   * Claude's own tool calls reported in this turn for the agent's memory, by call id: the name
+   * (a result block carries none) and whether the result was reported too.
+   */
+  nativeTools: Map<string, { name: string; answered: boolean }>;
+  /**
+   * How many requests to stop the turn Claude Code did not refuse. With one or more, an error may
+   * be its notice; a refused request takes back only itself.
+   */
+  stopRequests: number;
+  /** Claude Code sent something of the turn's own: it has the session, or had it. */
+  worked?: boolean;
 }
+
+/** How Claude Code marks its notice for a tool that a stop cut short or kept from running. */
+const STOPPED_TOOL_KINDS = new Set(["user-rejected", "interrupted"]);
+/** What Claude Code writes in the session after the tools that a stop cut short. */
+const STOPPED_TOOLS_MARKER = "[Request interrupted by user for tool use]";
+/** How the notice for a stopped tool begins: a stored session is read without the mark of it. */
+const STOPPED_TOOL_NOTICES = [
+  "The user doesn't want to proceed with this tool use",
+  "The user doesn't want to take this action right now",
+  "[Request interrupted by user",
+];
+
+/** How long Claude Code waits for what the agent is given after a compaction in a turn. */
+const AFTER_COMPACTION_MS = 1_000;
+/** A hook's text longer than this goes to a file, and the model sees the start of it. */
+const HOOK_TEXT_CHARS = 10_000;
+/** The clock line and the three blocks have fewer than 12,500 characters together. */
+const HOOK_TEXT_PARTS = 2;
+/** A compaction that has not ended after this long failed, and Claude Code told of it to nobody. */
+const COMPACTION_LOST_MS = 30 * 60_000;
+/** Claude Code's background tasks in which no context is compacted on this computer. */
+const TASKS_WITHOUT_CONTEXT = new Set(["local_bash", "monitor_mcp", "monitor_ws", "remote_agent"]);
 
 /** Between text blocks and assistant messages of one turn, so they never run together. */
 const TEXT_SEPARATOR = "\n\n";
@@ -88,6 +193,8 @@ const TEXT_SEPARATOR = "\n\n";
 interface ThreadRuntime {
   id: string;
   config: ThreadConfig;
+  /** The MCP servers Bastion runs in this session; Claude calls their tools `mcp__<server>__*`. */
+  ownServers: string[];
   input: AsyncMessageQueue;
   query: Query;
   activeTurn: ActiveTurn | null;
@@ -103,6 +210,46 @@ interface ThreadRuntime {
    * then fails only this thread (it can be resumed again), not the whole client.
    */
   restarted?: boolean;
+  /** Compactions that began and did not end yet, the agent's or a sub-agent's: see `beginCompaction`. */
+  begun: BegunCompaction[];
+  /** The sub-agents at work, by the id of their task: of a hook or the stream, whichever tells first. */
+  subAgents: Set<string>;
+  /** The type of every task that the stream told of when it began, by its id. */
+  tasks: Map<string, string | undefined>;
+  /** A task that was never told of was seen at work, so nobody can tell when all are over. */
+  untold: boolean;
+  /** The agent's own compaction, while Claude Code tells that it is compacting. */
+  compaction?: OwnCompaction;
+}
+
+/** A compaction as its `PreCompact` told of it, which does not tell whose it is. */
+interface BegunCompaction {
+  at: number;
+  /** Claude Code began it by itself. */
+  auto: boolean;
+  /** The sub-agents that were at work then and still may be compacting. */
+  subAgents: Set<string>;
+  /** They are all gone: it is over, or it is the agent's own. */
+  orphan?: boolean;
+}
+
+interface OwnCompaction {
+  /** Its entry in `begun`; absent until its `PreCompact` came. */
+  entry?: BegunCompaction;
+  /** A sub-agent may compact meanwhile: the hooks cannot tell which of the two they are for. */
+  shared: boolean;
+  /** How many `SessionStart` came since it began, its own among them. */
+  starts: number;
+  /** What its hooks answer, and those that did. */
+  parts?: Promise<string[]>;
+  answered: Set<number>;
+}
+
+/** What an agent is given after a compaction in its turn. */
+export interface AfterCompaction {
+  text: string;
+  /** To be called when it was given to Claude Code in time. */
+  given: () => void;
 }
 
 /** A one-shot, tool-less generation that leaves no session behind. */
@@ -113,6 +260,8 @@ export interface ClaudeGenerateOnceRequest {
   prompt: string;
   cwd: string;
   signal?: AbortSignal;
+  /** Told the tokens of the generation's result, also of a failed one. */
+  onUsage?: OneShotRequest["onUsage"];
 }
 
 interface PendingServerRequest {
@@ -122,16 +271,26 @@ interface PendingServerRequest {
 
 type QueryFactory = (params: Parameters<typeof query>[0]) => Query;
 
-export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
+export class ClaudeAgentClient extends EventEmitter<ClientEvents> implements StoredToolsClient {
   readonly provider: AgentProvider = "claude";
   readonly #cli: ClaudeCliInfo;
   readonly #createQuery: QueryFactory;
   readonly #threads = new Map<string, ThreadRuntime>();
-  /** Threads whose restarted runtime failed; the next turn resumes them with this config. */
+  /**
+   * Threads whose restarted runtime failed, or whose session Claude Code does not have and no turn
+   * has told yet; the next turn resumes them with this config.
+   */
   readonly #failedThreads = new Map<string, ThreadConfig>();
   readonly #pendingServerRequests = new Map<RequestId, PendingServerRequest>();
   /** Kept across stop/start, so a resumed thread keeps the profile it started with. */
   readonly #toolProfiles = new Map<string, ClaudeToolProfile>();
+  /** Kept the same way: a thread started as a one-off session stays one when it is resumed. */
+  readonly #ephemeralThreads = new Set<string>();
+  /**
+   * Asked for what a person's agent is given right after Claude Code compacted its context by
+   * itself, before it goes on: null when there is nothing. The service sets it.
+   */
+  afterCompaction?: (threadId: string) => Promise<AfterCompaction | null>;
   #running = false;
 
   constructor(cli: ClaudeCliInfo, createQuery: QueryFactory = query) {
@@ -184,13 +343,19 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         const threadId = randomUUID();
         const config = readThreadConfig(params);
         this.#toolProfiles.set(threadId, config.toolProfile);
+        if (config.ephemeral) this.#ephemeralThreads.add(threadId);
         this.#startThread(threadId, config, false);
         return { thread: { id: threadId } } as T;
       }
       case "thread/resume": {
         const threadId = requiredString(params, "threadId");
-        const config = readThreadConfig(params, this.#toolProfiles.get(threadId));
+        const config = readThreadConfig(
+          params,
+          this.#toolProfiles.get(threadId),
+          this.#ephemeralThreads.has(threadId),
+        );
         this.#toolProfiles.set(threadId, config.toolProfile);
+        if (config.ephemeral) this.#ephemeralThreads.add(threadId);
         // A resume that arrives while the runtime is being replaced waits for the new one, so it
         // never starts a second query for the same session.
         let runtime = this.#threads.get(threadId);
@@ -202,12 +367,13 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           this.#failedThreads.delete(threadId);
           this.#startThread(threadId, config, true);
         } else if (standingConfigChanged(runtime.config, config)) {
-          // The system prompt is fixed when a Claude query starts, so new instructions need a new
-          // query that resumes the same session: the conversation is kept.
+          // The system prompt and the servers are fixed when a Claude query starts, so new
+          // instructions or another set of tools need a new query that resumes the same session:
+          // the conversation is kept.
           if (runtime.activeTurn) runtime.pendingConfig = config;
           else await this.#restartThread(runtime, config);
         } else {
-          // Back to the instructions the running query already has: nothing to apply.
+          // Back to the instructions and tools the running query already has: nothing to apply.
           runtime.pendingConfig = undefined;
         }
         return { thread: { id: threadId } } as T;
@@ -218,7 +384,16 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         return (await this.#startTurn(params)) as T;
       case "turn/interrupt": {
         const runtime = this.#requireThread(requiredString(params, "threadId"));
-        await runtime.query.interrupt();
+        // Before the request: Claude Code answers the tools it stops while this is awaited.
+        const turn = runtime.activeTurn;
+        if (turn) turn.stopRequests += 1;
+        try {
+          await runtime.query.interrupt();
+        } catch (error) {
+          // The turn goes on, and so do its tools, unless another request to stop it holds.
+          if (turn) turn.stopRequests -= 1;
+          throw error;
+        }
         return {} as T;
       }
       case "thread/compact/start":
@@ -313,6 +488,15 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           if (text) texts.push(text);
         }
         if (message.type === "result") {
+          reportOneShotUsage(request.onUsage, resultUsage(message));
+          // Claude Code can still answer after the abort: nobody waits for that answer any more.
+          if (abortController.signal.aborted) throw new Error("Claude generation was stopped.");
+          // A request the API refused ends as a "success" whose text is the error's.
+          if (message.subtype === "success" && message.is_error) {
+            throw new Error(
+              message.result || texts.join(TEXT_SEPARATOR) || "Claude could not answer.",
+            );
+          }
           if (message.subtype !== "success") {
             throw new Error(
               "errors" in message && message.errors.length
@@ -324,7 +508,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         }
       }
       if (abortController.signal.aborted) throw new Error("Claude generation was stopped.");
-      return texts.join(TEXT_SEPARATOR);
+      // No result came: what was gathered may be half an answer, or the text of an error.
+      throw new Error("Claude could not answer.");
     } finally {
       request.signal?.removeEventListener("abort", abort);
       claudeQuery.close();
@@ -336,7 +521,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const step = config.toolProfile === "workflow-step";
     const child = step || config.toolProfile === "research-child";
     const canUseTool: CanUseTool = async (toolName, toolInput, options) => {
-      if (child && (isResearchChildRefusedTool(toolName) || toolName === "AskUserQuestion")) {
+      if (child && (isResearchChildRefusedTool(toolName) || toolName === ASK_USER_TOOL)) {
         // Defense in depth: depth 1, and the child does not talk to the person.
         return {
           behavior: "deny",
@@ -345,17 +530,22 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
             : "A research session cannot delegate, message agents or ask the person.",
         };
       }
-      if (toolName !== "AskUserQuestion") {
+      if (toolName !== ASK_USER_TOOL) {
         return { behavior: "allow", updatedInput: toolInput } satisfies PermissionResult;
       }
       return this.#requestUserInput(threadId, toolInput, options.toolUseID ?? randomUUID());
     };
-    const mcpServers = child
+    const mcpServers: Record<string, McpSdkServerConfigWithInstance> = child
       ? {
           ...this.#createOpenBotServers(threadId, false, false),
           ...(step ? {} : this.#createResearchChildServers(threadId)),
         }
       : this.#createOpenBotServers(threadId, config.research);
+    const dynamicServers = this.#createDynamicServers(threadId, config.dynamicNamespaces);
+    for (const [name, server] of Object.entries(dynamicServers)) {
+      // Beside the adapter's own servers, never in place of one.
+      mcpServers[name] ??= server;
+    }
     const claudeQuery = this.#createQuery({
       prompt: input,
       options: {
@@ -380,15 +570,21 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         additionalDirectories: config.additionalDirectories,
         canUseTool,
         mcpServers,
+        ...(isPersonAgent(config) ? { hooks: this.#compactionHooks(threadId) } : {}),
         env: { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: "openbot/0.1.0" },
       },
     });
     const runtime: ThreadRuntime = {
       id: threadId,
       config,
+      ownServers: Object.keys(mcpServers),
       input,
       query: claudeQuery,
       activeTurn: null,
+      begun: [],
+      subAgents: new Set(),
+      tasks: new Map(),
+      untold: false,
       consume: Promise.resolve(),
     };
     // Never leave two queries for one session: whatever the map still holds is closed first.
@@ -397,6 +593,89 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     runtime.consume = this.#consume(runtime);
     this.#threads.set(threadId, runtime);
     return runtime;
+  }
+
+  /**
+   * Claude Code runs these beside the person's own hooks. A compaction it does by itself comes in
+   * the middle of a turn: `PreCompact` tells it from a `/compact`, and what `SessionStart` returns
+   * is in the next request to the model. Its boundary message comes only after them.
+   *
+   * They run for a sub-agent's compaction too, and only a new Claude Code says so (`agent_id`). On
+   * the others the agent's own is told by the stream alone, which says that the session is
+   * compacting (see `ownCompaction`), never for a sub-agent.
+   *
+   * `SubagentStart` tells of a sub-agent before its first request, also of an "observer" that calls
+   * no tool, which is in no message of the stream. Neither tells of a person's own hook of type
+   * "agent", a context of its own that compacts too: inside a background sub-agent it is covered
+   * while that one is at work. A background shell or a monitor has no context, and no hook comes.
+   *
+   * It shows the model a hook's text up to a length, and of a longer one only the start. So the
+   * text goes in as many hooks as the longest needs, which it puts together again with line breaks,
+   * in the order they answer.
+   */
+  #compactionHooks(threadId: string): Options["hooks"] {
+    const before: HookCallback = async (input) => {
+      const runtime = this.#threads.get(threadId);
+      if (runtime && input.hook_event_name === "PreCompact" && !input.agent_id) {
+        beginCompaction(runtime, input.trigger === "auto");
+      }
+      return {};
+    };
+    const begins: HookCallback = async (input) => {
+      // The agents of a workflow count as the workflow's one task, which alone the stream ends. The
+      // name alone decides it: a person's agent that is called so is left out too.
+      if (input.hook_event_name === "SubagentStart" && input.agent_type !== "workflow-subagent") {
+        this.#threads.get(threadId)?.subAgents.add(input.agent_id);
+      }
+      return {};
+    };
+    const after = (part: number): HookCallback => {
+      return async (input) => {
+        const runtime = this.#threads.get(threadId);
+        if (input.hook_event_name !== "SessionStart" || input.source !== "compact") return {};
+        if (!runtime || input.agent_id) return {};
+        const own = runtime.compaction;
+        // It ends one of those that began; the other parts run for the same one. While the agent
+        // itself compacts, whose it is shows only when that is over.
+        if (part === 0) {
+          if (own) own.starts += 1;
+          else endOldest(runtime, 1);
+        }
+        if (!own?.entry?.auto || own.shared || own.answered.has(part) || !runtime.activeTurn)
+          return {};
+        own.answered.add(part);
+        own.parts ??= this.#compactionParts(threadId);
+        const text = (await own.parts)[part];
+        return text
+          ? { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } }
+          : {};
+      };
+    };
+    return {
+      SubagentStart: [{ hooks: [begins] }],
+      PreCompact: [{ hooks: [before] }],
+      SessionStart: [{ hooks: Array.from({ length: HOOK_TEXT_PARTS }, (_, part) => after(part)) }],
+    };
+  }
+
+  /** What `afterCompaction` gives in time, for the hooks. Never rejects. */
+  async #compactionParts(threadId: string): Promise<string[]> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const late = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), AFTER_COMPACTION_MS);
+      });
+      const answer = await Promise.race([this.afterCompaction?.(threadId) ?? null, late]);
+      if (!answer) return [];
+      const parts = hookTexts(answer.text);
+      answer.given();
+      return parts;
+    } catch {
+      // The turn goes on without it, and the next one is told.
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   #closeRuntime(runtime: ThreadRuntime): void {
@@ -450,7 +729,21 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     for (;;) {
       const runtime = await this.#readyThread(threadId);
       if (runtime.activeTurn) throw new Error("The Claude thread already has an active turn.");
-      await this.#applyTurnSettings(runtime, params);
+      try {
+        await this.#applyTurnSettings(runtime, params);
+      } catch (error) {
+        // The session turned out to be lost meanwhile: its next runtime starts with these settings
+        // and the turn fails there, as that of any lost session does.
+        const lost = runtime.closing ? this.#failedThreads.get(threadId) : undefined;
+        if (!lost) {
+          // Resumed again, or replaced, before this was seen: the turn goes to the new runtime.
+          if (runtime.closing && this.#threads.has(threadId)) continue;
+          throw error;
+        }
+        lost.model = getString(params, "model") ?? lost.model;
+        lost.effort = getString(params, "effort") ?? lost.effort;
+        continue;
+      }
       // The runtime may have been replaced while the settings were applied: never push into a
       // closed input, use the runtime that now owns the session instead.
       if (runtime.closing || runtime.restarting || this.#threads.get(threadId) !== runtime) {
@@ -479,11 +772,13 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const clientId = getString(params, "clientUserMessageId");
     const turnId = clientId && isUuid(clientId) ? clientId : randomUUID();
     const text = readInputText(params);
-    const activeTurn = {
+    const activeTurn: ActiveTurn = {
       id: turnId,
       itemId: `${turnId}:assistant`,
       text: "",
       assistantMessages: new Map<string, string>(),
+      nativeTools: new Map(),
+      stopRequests: 0,
     };
     runtime.activeTurn = activeTurn;
     this.emit("notification", {
@@ -509,6 +804,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       else this.#fail(error);
     } catch (error) {
       if (!this.#running || runtime.closing) return;
+      if (isMissingSession(error, runtime.id)) {
+        this.#loseThread(runtime, error);
+        return;
+      }
       const activeTurn = runtime.activeTurn;
       if (activeTurn) this.#completeTurn(runtime, "failed", error);
       const failure = error instanceof Error ? error : new Error(String(error));
@@ -536,6 +835,30 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     }
   }
 
+  /**
+   * Claude Code does not have the session this runtime was to resume: it says so before any model
+   * call, then its process ends. Only this thread fails, and the person is told once: by the turn
+   * that needed the session. With no turn running nothing is said yet; the next one resumes the
+   * session again and fails the same way, so the thread's settings are kept for it. Once a turn
+   * told the loss nothing is kept: the service gives the session up, and only a resume, which
+   * brings its own settings, could name it again. The service keeps a session whose turn had
+   * already done something, so its settings stay too.
+   */
+  #loseThread(runtime: ThreadRuntime, error: unknown): void {
+    this.#closeRuntime(runtime);
+    // Before the turn's end is told: a resume that answers it gets a new runtime.
+    if (this.#threads.get(runtime.id) === runtime) {
+      this.#threads.delete(runtime.id);
+      if (!runtime.activeTurn || runtime.activeTurn.worked) {
+        this.#failedThreads.set(runtime.id, runtime.pendingConfig ?? runtime.config);
+      } else {
+        this.#toolProfiles.delete(runtime.id);
+        this.#ephemeralThreads.delete(runtime.id);
+      }
+    }
+    this.#completeTurn(runtime, "failed", errorMessage(error));
+  }
+
   #fail(error: Error): void {
     if (!this.#running) return;
     this.#running = false;
@@ -543,6 +866,12 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   }
 
   #handleMessage(runtime: ThreadRuntime, message: SDKMessage): void {
+    if (
+      runtime.activeTurn &&
+      (message.type === "stream_event" || message.type === "assistant" || message.type === "user")
+    ) {
+      runtime.activeTurn.worked = true;
+    }
     if (message.type === "stream_event" && message.parent_tool_use_id === null) {
       const event = message.event as unknown;
       const delta = isRecord(event) ? event.delta : null;
@@ -576,7 +905,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     if (message.type === "assistant") {
       if (message.parent_tool_use_id !== null) return;
       const turn = runtime.activeTurn;
-      if (turn) this.#emitToolUses(runtime, turn.id, message.message);
+      if (turn) this.#emitToolUses(runtime, turn, message);
       const text = messageText(message.message);
       if (!turn || !text) return;
       turn.assistantMessages.set(message.uuid, text);
@@ -584,6 +913,23 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       if (completeText.startsWith(turn.text)) {
         this.#appendDelta(runtime, completeText.slice(turn.text.length));
       }
+      return;
+    }
+
+    if (message.type === "user") {
+      // What the tools returned to the model; the person's own message is not read from here.
+      this.#emitToolResults(runtime, message);
+      return;
+    }
+
+    if (message.type === "system") {
+      if (message.subtype === "compact_boundary") this.#emitCompaction(runtime, message);
+      if (message.subtype === "status") {
+        if (message.status === "compacting") ownCompaction(runtime);
+        // The same message with no status also tells of a new permission mode.
+        else if (message.status === null && !message.permissionMode) endOwnCompaction(runtime);
+      }
+      followSubAgents(runtime, message);
       return;
     }
 
@@ -605,19 +951,78 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         ? "completed"
         : "failed";
     if (status === "completed") runtime.restarted = false;
-    this.#completeTurn(runtime, status, "errors" in message ? message.errors.join("\n") : null);
+    const error = "errors" in message ? message.errors.join("\n") : null;
+    if (
+      status === "failed" &&
+      !runtime.closing &&
+      !turn?.worked &&
+      isMissingSession(error, runtime.id)
+    ) {
+      this.#loseThread(runtime, error);
+      return;
+    }
+    this.#completeTurn(runtime, status, error);
   }
 
-  /** Each tool_use block as an item/completed {type: "toolCall"}; agents' snapshots ignore it. */
-  #emitToolUses(runtime: ThreadRuntime, turnId: string, message: unknown): void {
-    const content = isRecord(message) && Array.isArray(message.content) ? message.content : [];
+  /**
+   * Claude Code compacted the context of a person's agent, by itself or because the person sent
+   * `/compact`: reported in the shape Codex uses, so that the agent's memory marks it. The
+   * boundary can also come with no turn running.
+   */
+  #emitCompaction(runtime: ThreadRuntime, message: SDKCompactBoundaryMessage): void {
+    if (!this.#running || !isPersonAgent(runtime.config)) return;
+    // The SDK types no parent here; one would mean the context of a sub-agent, not this one.
+    if (getString(message, "parent_tool_use_id")) return;
+    const id = getString(message, "uuid") || randomUUID();
+    const metadata = getRecord(message, "compact_metadata");
+    const usedTokens = tokenCount(metadata?.pre_tokens);
+    const postTokens = tokenCount(metadata?.post_tokens);
+    const trigger = metadata?.trigger;
+    this.emit("notification", {
+      method: "item/completed",
+      params: {
+        threadId: runtime.id,
+        turnId: runtime.activeTurn?.id ?? `between:${id}`,
+        item: {
+          type: "contextCompaction",
+          id,
+          ...(usedTokens !== undefined ? { usedTokens } : {}),
+          ...(postTokens !== undefined ? { postTokens } : {}),
+          ...(trigger === "auto" || trigger === "manual" ? { trigger } : {}),
+        },
+      },
+    });
+  }
+
+  /**
+   * Each tool_use block of a top-level assistant message as an item/completed {type: "toolCall"}.
+   *
+   * In a person's agent the item is the call half of the pair the agent's memory records (see
+   * memory/native-tools), so it is reported once and only for Claude's own tools: Bastion's tools
+   * and the question to the person are recorded where Bastion answers them. An agent's
+   * conversation shows no tool step, so nothing changes on screen.
+   *
+   * Any other session (a research child, a workflow step, a one-off session) reports every block
+   * as it always did: their chats show each one as a tool step.
+   */
+  #emitToolUses(runtime: ThreadRuntime, turn: ActiveTurn, message: SDKAssistantMessage): void {
+    if (isPersonAgent(runtime.config)) {
+      for (const call of claudeNativeToolCalls(message)) {
+        if (turn.nativeTools.has(call.id) || this.#isOwnTool(runtime, call.name)) continue;
+        turn.nativeTools.set(call.id, { name: call.name, answered: false });
+        this.#emitNativeTool(runtime, turn, call);
+      }
+      return;
+    }
+    const inner: unknown = message.message;
+    const content = isRecord(inner) && Array.isArray(inner.content) ? inner.content : [];
     for (const block of content) {
       if (!isRecord(block) || block.type !== "tool_use" || typeof block.id !== "string") continue;
       this.emit("notification", {
         method: "item/completed",
         params: {
           threadId: runtime.id,
-          turnId,
+          turnId: turn.id,
           item: {
             id: block.id,
             type: "toolCall",
@@ -627,6 +1032,46 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         },
       });
     }
+  }
+
+  /**
+   * The result half of the pair: each tool_result block that answers a call reported in this
+   * turn, once, with the text the model was given. A session that reports no call has none to
+   * answer; a sub-agent's results and the messages a resumed session replays are not read; and a
+   * result that comes after its turn ended belongs to no turn.
+   *
+   * A tool that was running when the person stopped the turn returned nothing: Claude Code
+   * answers it with a notice of its own ("The user doesn't want to proceed with this tool
+   * use…"), which is not a result: an interrupted call stays without one. Claude Code marks the
+   * notice; an older one does not, so an error that comes after the request to stop is taken for
+   * it. A tool that did end keeps its result, whenever it comes.
+   */
+  #emitToolResults(runtime: ThreadRuntime, message: SDKMessage): void {
+    const turn = runtime.activeTurn;
+    if (!turn?.nativeTools.size) return;
+    const notRun = claudeNonExecutionKinds(message);
+    const nameOf = (callId: string) => turn.nativeTools.get(callId)?.name;
+    for (const result of claudeNativeToolResults(message, nameOf)) {
+      const call = turn.nativeTools.get(result.callId);
+      if (!call || call.answered) continue;
+      const kind = notRun.get(result.callId);
+      if (kind !== undefined && STOPPED_TOOL_KINDS.has(kind)) continue;
+      if (turn.stopRequests > 0 && (kind !== undefined || result.isError)) continue;
+      call.answered = true;
+      this.#emitNativeTool(runtime, turn, result);
+    }
+  }
+
+  /** Whether Bastion answers the tool itself: one of its servers in the session, or a question. */
+  #isOwnTool(runtime: ThreadRuntime, name: string): boolean {
+    return name === ASK_USER_TOOL || isClaudeMcpToolOf(name, runtime.ownServers);
+  }
+
+  #emitNativeTool(runtime: ThreadRuntime, turn: ActiveTurn, item: NativeToolItem): void {
+    this.emit("notification", {
+      method: "item/completed",
+      params: { threadId: runtime.id, turnId: turn.id, item },
+    });
   }
 
   #appendDelta(runtime: ThreadRuntime, delta: string): void {
@@ -666,6 +1111,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       params: { threadId: runtime.id, turn: { id: turn.id, status } },
     });
     runtime.activeTurn = null;
+    // One that was cut off with the turn may end without a word.
+    endOwnCompaction(runtime);
   }
 
   async #readThread(threadId: string): Promise<ThreadResponse> {
@@ -702,6 +1149,27 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       }
     }
     return { thread: { id: threadId, turns } };
+  }
+
+  /**
+   * The tools of a stored session, for the agent's memory; the screen reads `thread/read`. It only
+   * reads the session's file, so the session the agent is on now is read like any other.
+   */
+  async readStoredTools(threadId: string): Promise<StoredToolsReading> {
+    const before = this.#threads.get(threadId)?.activeTurn;
+    // Without a folder: the agent's may have changed since, and an id is in one project only.
+    const messages = await getSessionMessages(threadId);
+    if (!messages.length) return { state: "gone" };
+    const turns = storedTurns(messages);
+    // A turn that ran at any time meanwhile may be in the file only in part.
+    for (const active of [before, this.#threads.get(threadId)?.activeTurn]) {
+      if (!active) continue;
+      const first = turns.findIndex(({ turnId }) => turnId === active.id);
+      // Not written yet, or left behind by a compaction: nobody can tell which turns are its own.
+      if (first < 0) return { state: "later" };
+      for (const turn of turns.slice(first)) turn.running = true;
+    }
+    return { state: "read", turns };
   }
 
   #createResearchChildServers(threadId: string) {
@@ -832,6 +1300,52 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     if (withOpenBot) return servers;
     const { openbot: _openbot, ...withoutOpenBot } = servers;
     return withoutOpenBot;
+  }
+
+  /**
+   * A server for each namespace the service passed that the adapter has none of its own for,
+   * built from the namespace's declaration. Claude calls its tools `mcp__<namespace>__<tool>`,
+   * and a call reaches the service as the same item/tool/call request as the servers above. A
+   * tool whose arguments cannot be offered is left out; the session starts with the others.
+   */
+  #createDynamicServers(
+    threadId: string,
+    namespaces: DynamicNamespace[],
+  ): Record<string, McpSdkServerConfigWithInstance> {
+    const servers: Record<string, McpSdkServerConfigWithInstance> = {};
+    let refused = 0;
+    for (const namespace of namespaces) {
+      const tools = namespace.tools.flatMap((spec) => {
+        const shape = dynamicToolShape(spec.inputSchema);
+        if (!shape) {
+          refused += 1;
+          return [];
+        }
+        return [
+          tool(spec.name, spec.description, shape, (args) =>
+            this.#callDynamicTool(threadId, namespace.name, spec.name, args),
+          ),
+        ];
+      });
+      if (!tools.length) continue;
+      servers[namespace.name] = createSdkMcpServer({
+        name: namespace.name,
+        version: "0.1.0",
+        tools,
+        // Claude Code keeps an MCP server's tools out of the prompt until the model searches
+        // for them. A namespace the service passes is one the agent has at hand on every other
+        // provider, so here its tools are always in the prompt too.
+        alwaysLoad: true,
+      });
+    }
+    if (refused) {
+      // A count only: the declaration is Bastion's own, and the person has nothing to act on.
+      this.emit(
+        "diagnostic",
+        `Claude was not offered ${refused} ${APP_NAME} tool${refused === 1 ? "" : "s"}: the input schema is not one the adapter converts.`,
+      );
+    }
+    return servers;
   }
 
   async #callDynamicTool(
@@ -974,6 +1488,7 @@ const CLAUDE_MODELS = [
 function readThreadConfig(
   params: unknown,
   rememberedProfile: ClaudeToolProfile = "agent",
+  rememberedEphemeral = false,
 ): ThreadConfig {
   const roots =
     isRecord(params) && Array.isArray(params.runtimeWorkspaceRoots)
@@ -987,24 +1502,194 @@ function readThreadConfig(
     requestedProfile === "agent"
       ? requestedProfile
       : rememberedProfile;
-  return {
+  const config: ThreadConfig = {
     cwd,
     toolProfile,
+    ephemeral: rememberedEphemeral || (isRecord(params) && params.ephemeral === true),
     research: toolProfile === "agent" && hasParentResearchTool(params),
+    dynamicNamespaces: [],
     model: getString(params, "model") ?? undefined,
     effort: getString(params, "effort") ?? undefined,
     developerInstructions: getString(params, "developerInstructions") ?? "",
     additionalDirectories: [...new Set([cwd, ...roots])],
   };
+  if (isPersonAgent(config)) config.dynamicNamespaces = readDynamicNamespaces(params);
+  return config;
+}
+
+/**
+ * `PreCompact` came, for the agent or for a sub-agent that may work beside it. The agent's own is
+ * told by the stream too, usually after this hook, though Claude Code says it first.
+ */
+function beginCompaction(runtime: ThreadRuntime, auto: boolean): void {
+  const at = Date.now();
+  // One of a sub-agent that is still at work is kept, however old: it may end yet. And all are
+  // while the agent compacts: a `SessionStart` that is counted already may be that of any. With a
+  // sub-agent that is never told of, every one may be that of a sub-agent still at work.
+  if (!runtime.compaction && !runtime.untold) {
+    runtime.begun = runtime.begun.filter(
+      (begun) => begun.subAgents.size > 0 || at - begun.at < COMPACTION_LOST_MS,
+    );
+  }
+  const entry: BegunCompaction = { at, auto, subAgents: new Set(runtime.subAgents) };
+  runtime.begun.push(entry);
+  const own = runtime.compaction;
+  if (!own) return;
+  // After the stream it may be a sub-agent's, but a `/compact` is always the agent's.
+  const doubtful = auto && (runtime.subAgents.size > 0 || runtime.untold);
+  if (own.entry || doubtful) own.shared = true;
+  else own.entry = entry;
+}
+
+/** The stream says that the session is compacting: the agent itself. It may say so again. */
+function ownCompaction(runtime: ThreadRuntime): void {
+  if (runtime.compaction) return;
+  const last = runtime.begun.at(-1);
+  let others = runtime.begun.slice(0, -1);
+  const alone =
+    !runtime.untold && runtime.subAgents.size === 0 && others.every((begun) => begun.orphan);
+  // The last to begin is the agent's own, unless a sub-agent's came between the hook and this. So
+  // one that no sub-agent at work can have begun goes before it, and what is left when the agent's
+  // own is over may be of any sub-agent that the last may be of.
+  let entry = last;
+  if (last && last.subAgents.size > 0) {
+    entry = others.findLast((begun) => begun.subAgents.size === 0) ?? last;
+    others = runtime.begun.filter((begun) => begun !== entry);
+    for (const other of others) {
+      for (const id of last.subAgents) other.subAgents.add(id);
+    }
+  }
+  runtime.compaction = {
+    entry,
+    shared: others.length > 0 && !alone,
+    starts: 0,
+    answered: new Set(),
+  };
+}
+
+/**
+ * The agent's own compaction is over, done or failed: its entry goes, not the oldest. One of the
+ * `SessionStart` that came meanwhile is taken for its own, also when it failed, which can be after
+ * that hook. So a sub-agent's may be counted for longer than it lasts, never for shorter.
+ */
+function endOwnCompaction(runtime: ThreadRuntime): void {
+  const own = runtime.compaction;
+  if (!own) return;
+  runtime.compaction = undefined;
+  runtime.begun = runtime.begun.filter((begun) => begun !== own.entry);
+  endOldest(runtime, own.starts - 1);
+  // What is nobody else's was the agent's, from before this one.
+  if (!runtime.untold) runtime.begun = runtime.begun.filter((begun) => !begun.orphan);
+}
+
+/** So many of the compactions that began are over. Nothing tells which: the oldest go. */
+function endOldest(runtime: ThreadRuntime, count: number): void {
+  if (count > 0) runtime.begun = runtime.begun.slice(count);
+}
+
+/**
+ * The stream tells when a sub-agent begins and ends, on every Claude Code. One whose compaction
+ * failed usually ends with it, and no hook tells that.
+ *
+ * An "observer" agent it tells of only when it calls a tool, never when it begins or ends. Once one
+ * was seen, a compaction is over only when a `SessionStart` or the agent's own accounts for it. One
+ * that only a hook told of (see `#compactionHooks`) stays at work for good: with it the agent goes
+ * without for as long as a compaction that began beside it is not accounted for.
+ */
+function followSubAgents(runtime: ThreadRuntime, message: SDKMessage & { type: "system" }): void {
+  if (message.subtype === "task_started") {
+    runtime.tasks.set(message.task_id, message.task_type);
+    if (!TASKS_WITHOUT_CONTEXT.has(message.task_type ?? "")) runtime.subAgents.add(message.task_id);
+    return;
+  }
+  const over =
+    message.subtype === "task_notification" ||
+    (message.subtype === "task_updated" &&
+      ["completed", "failed", "killed"].includes(message.patch.status ?? ""));
+  if (!over && message.subtype !== "task_progress") return;
+  if (!over && !runtime.tasks.has(message.task_id)) {
+    runtime.untold = true;
+    const own = runtime.compaction;
+    if (own && runtime.begun.some((begun) => begun !== own.entry)) own.shared = true;
+    return;
+  }
+  // A workflow is one task for all its agents: while one compacts, the others go on working.
+  if (!over && runtime.tasks.get(message.task_id) === "local_workflow") return;
+  if (over) runtime.subAgents.delete(message.task_id);
+  const at = Date.now();
+  for (const begun of runtime.begun) {
+    // One that goes on working is not compacting any more. That may be told a little late, so it
+    // counts only for a compaction that is long past.
+    if (!over && at - begun.at < COMPACTION_LOST_MS) continue;
+    if (begun.subAgents.delete(message.task_id) && begun.subAgents.size === 0) begun.orphan = true;
+  }
+}
+
+/** A text for the hooks after a compaction: cut at line breaks, which Claude Code puts back. */
+function hookTexts(text: string): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > HOOK_TEXT_CHARS) {
+    const at = rest.lastIndexOf("\n", HOOK_TEXT_CHARS);
+    if (at <= 0) break;
+    parts.push(rest.slice(0, at));
+    rest = rest.slice(at + 1);
+  }
+  return [...parts, rest];
+}
+
+/**
+ * A person's agent in its own conversation: the only session that is offered the namespaces the
+ * service passes and whose own tool calls are reported for the agent's memory. A research child,
+ * a workflow step and a one-off session (a setup assistant) are not.
+ */
+function isPersonAgent(config: ThreadConfig): boolean {
+  return config.toolProfile === "agent" && !config.ephemeral;
 }
 
 function standingConfigChanged(current: ThreadConfig, next: ThreadConfig): boolean {
   return (
     current.developerInstructions !== next.developerInstructions ||
     current.research !== next.research ||
+    dynamicNamespacesKey(current.dynamicNamespaces) !==
+      dynamicNamespacesKey(next.dynamicNamespaces) ||
     current.cwd !== next.cwd ||
     current.additionalDirectories.join("\n") !== next.additionalDirectories.join("\n")
   );
+}
+
+/**
+ * The namespaces of the thread's dynamicTools that the adapter has no server of its own for,
+ * with their tools as declared. A namespace or a tool declared twice counts once, as first
+ * declared; an entry that is not a namespace, or a tool without a name, is not one Claude can
+ * be offered.
+ */
+function readDynamicNamespaces(params: unknown): DynamicNamespace[] {
+  if (!isRecord(params) || !Array.isArray(params.dynamicTools)) return [];
+  const namespaces = new Map<string, DynamicNamespace>();
+  for (const entry of params.dynamicTools) {
+    if (!isRecord(entry) || entry.type !== "namespace") continue;
+    if (typeof entry.name !== "string" || !entry.name) continue;
+    if (OWN_SERVER_NAMESPACES.has(entry.name)) continue;
+    const namespace = namespaces.get(entry.name) ?? { name: entry.name, tools: [] };
+    namespaces.set(entry.name, namespace);
+    for (const spec of Array.isArray(entry.tools) ? entry.tools : []) {
+      if (!isRecord(spec) || typeof spec.name !== "string" || !spec.name) continue;
+      if (namespace.tools.some((known) => known.name === spec.name)) continue;
+      namespace.tools.push({
+        name: spec.name,
+        description: typeof spec.description === "string" ? spec.description : "",
+        inputSchema: spec.inputSchema,
+      });
+    }
+  }
+  return [...namespaces.values()].filter((namespace) => namespace.tools.length > 0);
+}
+
+/** What these namespaces offer the model, whatever the order they were passed in. */
+function dynamicNamespacesKey(namespaces: DynamicNamespace[]): string {
+  const ordered = [...namespaces].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return JSON.stringify(ordered);
 }
 
 /** True when the thread's dynamicTools attach `research` to the `openbot` namespace, as for Codex. */
@@ -1019,11 +1704,46 @@ function hasParentResearchTool(params: unknown): boolean {
   );
 }
 
-/** The SDK's `tool()` takes a Zod shape; the research schemas are shared JSON Schema. */
+/**
+ * The SDK's `tool()` takes a Zod shape; the research schemas and the namespaces the service
+ * passes are JSON Schema. The SDK lists an argument's description only when it sits on the
+ * argument's own schema, and Zod keeps the description of an optional argument one level below:
+ * it is put back where the SDK reads it, so the model sees every argument described.
+ *
+ * A model may give an optional argument as null to say it gives none: it is taken as absent, so
+ * it gets the default the schema declares for it, if any.
+ */
 function zodShape(schema: unknown): z.ZodRawShape {
   const parsed = z.fromJSONSchema(schema as Parameters<typeof z.fromJSONSchema>[0]);
   if (!(parsed instanceof z.ZodObject)) throw new Error("Tool input schema must be an object.");
-  return parsed.shape;
+  const declared = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
+  const shape: Record<string, z.ZodType> = { ...parsed.shape };
+  for (const [key, declaredArgument] of Object.entries(shape)) {
+    const absent = declaredArgument.safeParse(undefined);
+    let argument = declaredArgument;
+    if (absent.success && !declaredArgument.safeParse(null).success) {
+      const nullAsAbsent = z.preprocess((value) => value ?? undefined, declaredArgument);
+      // An outer `optional()` would answer for a missing argument before its default applies.
+      argument =
+        absent.data === undefined ? nullAsAbsent.optional() : nullAsAbsent.default(absent.data);
+    }
+    const description = getString(declared[key], "description");
+    shape[key] = description && !argument.description ? argument.describe(description) : argument;
+  }
+  return shape;
+}
+
+/**
+ * The arguments of a tool the service declared, as a Zod shape: none for a tool declared
+ * without a schema, null for a schema Zod cannot build (the tool is then not offered).
+ */
+function dynamicToolShape(schema: unknown): z.ZodRawShape | null {
+  if (!isRecord(schema)) return {};
+  try {
+    return zodShape(schema);
+  } catch {
+    return null;
+  }
 }
 
 function requiredString(value: unknown, key: string): string {
@@ -1039,6 +1759,122 @@ function readInputText(params: unknown): string {
     .filter((item) => item.type === "text" && typeof item.text === "string")
     .map((item) => item.text as string)
     .join("\n");
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Claude Code was asked to resume the session `threadId` and does not have it. The same texts as
+ * the service's own `isMissingSession` takes for Claude: were this one wider, the adapter would
+ * forget a thread that the service still sends turns to.
+ */
+function isMissingSession(error: unknown, threadId: string): boolean {
+  const message = errorMessage(error);
+  const id = `${threadId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`;
+  return (
+    new RegExp(
+      `^(?:Claude Code returned an error result: )?No conversation found with session ID: ${id}`,
+      "m",
+    ).test(message) || message === "session not found"
+  );
+}
+
+/** The tokens of a one-shot's result; Claude counts what the cache held apart from the input. */
+function resultUsage(message: unknown): OneShotUsage | null {
+  const usage = getRecord(message, "usage");
+  const inputTokens = tokenCount(usage?.input_tokens);
+  const outputTokens = tokenCount(usage?.output_tokens);
+  if (inputTokens === undefined || outputTokens === undefined) return null;
+  return {
+    inputTokens:
+      inputTokens +
+      (tokenCount(usage?.cache_creation_input_tokens) ?? 0) +
+      (tokenCount(usage?.cache_read_input_tokens) ?? 0),
+    outputTokens,
+  };
+}
+
+/**
+ * The turns of a stored session with their tools. A turn begins at a message of the person, whose
+ * id is the turn's, as live. A turn without tools is given too: it may be the first one that live
+ * capture saw.
+ *
+ * The SDK gives a stored message without `tool_use_result` and `tool_result_meta`, so a result is
+ * the text the model was given, and a stopped tool is known by the text of its notice.
+ */
+function storedTurns(messages: readonly SessionMessage[]): StoredTurn[] {
+  const turns: StoredTurn[] = [];
+  const calls = new Map<string, { turn: StoredTurn; call: StoredTool; answered: boolean }>();
+  // The results since the model last spoke: a stop cuts short only tools among these.
+  let latest: Array<{ turn: StoredTurn; result: StoredTool }> = [];
+  const open = (message: SessionMessage, at: number | null) => {
+    const turn: StoredTurn = { turnId: message.uuid, at, running: false, tools: [] };
+    turns.push(turn);
+    return turn;
+  };
+  for (const message of messages) {
+    if (message.parent_tool_use_id || message.type === "system") continue;
+    const at = storedTime(message);
+    if (message.type === "assistant") {
+      latest = [];
+      const turn = turns.at(-1) ?? open(message, at);
+      for (const item of claudeNativeToolCalls(message)) {
+        if (calls.has(item.id)) continue;
+        const call: StoredTool = { item, ...ownStoredTool(item.name), at };
+        calls.set(item.id, { turn, call, answered: false });
+        turn.tools.push(call);
+      }
+      continue;
+    }
+    const results = claudeNativeToolResults(message, (callId) => calls.get(callId)?.call.item.name);
+    for (const item of results) {
+      const known = calls.get(item.callId);
+      // Without its call nothing says which tool returned it, nor in which turn.
+      if (!known || known.answered) continue;
+      if (item.isError && STOPPED_TOOL_NOTICES.some((start) => item.output.startsWith(start))) {
+        continue;
+      }
+      known.answered = true;
+      const { turn, call } = known;
+      // Never before its call, or the order of times would put it there.
+      const ended = at === null ? null : Math.max(at, call.at ?? 0);
+      const result: StoredTool = { item, ...(call.own ? { own: call.own } : {}), at: ended };
+      turn.tools.push(result);
+      latest.push({ turn, result });
+    }
+    if (messageText(message.message).trim() === STOPPED_TOOLS_MARKER) {
+      // As live: an error that comes with the stop is taken for its notice.
+      for (const { turn, result } of latest) {
+        if (result.item.type !== "toolResult" || !result.item.isError) continue;
+        turn.tools = turn.tools.filter((tool) => tool !== result);
+      }
+      latest = [];
+    }
+    if (!results.length) open(message, at);
+  }
+  for (const { tools } of turns) {
+    // The results of calls made at once are stored by call, not by when each one came.
+    if (tools.every(({ at }) => at !== null)) {
+      tools.sort((left, right) => Number(left.at) - Number(right.at));
+    }
+  }
+  return turns;
+}
+
+/** Bastion's own tool that Claude calls by this name, if it is one. */
+function ownStoredTool(name: string): Pick<StoredTool, "own"> {
+  const named = claudeMcpToolName(name);
+  return named && STORED_OWN_NAMESPACES.has(named.server)
+    ? { own: { namespace: named.server, tool: named.tool } }
+    : {};
+}
+
+/** When a stored message was written. The SDK gives it and does not declare it. */
+function storedTime(message: SessionMessage): number | null {
+  const time = Date.parse(getString(message, "timestamp") ?? "");
+  return Number.isNaN(time) ? null : time;
 }
 
 function messageText(message: unknown): string {

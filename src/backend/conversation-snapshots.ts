@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { ConversationMessage, ConversationSnapshot } from "../shared/ipc";
 import type { DeliveryContext } from "./mailbox-store";
+import { stripTurnHead } from "./memory/turn-head";
 import type { ThreadItem, ThreadResponse } from "./protocol";
 
 export function snapshotFromThread(
@@ -26,10 +27,15 @@ export function snapshotFromThread(
       const createdAt = new Date(baseTime + itemIndex).toISOString();
       if (item.type === "userMessage" && typeof item.id === "string") {
         const delivery = item.clientId ? findDelivery(item.clientId) : null;
-        const text = (item.content ?? [])
-          .filter((part) => part.type === "text" && typeof part.text === "string")
-          .map((part) => part.text)
-          .join("\n");
+        // The provider holds the text as Bastion sent it, headed by the clock line and the blocks
+        // that only the agent reads. A message shown from that copy, for want of its delivery,
+        // loses them: the person never wrote them. An item that is nothing else is not shown.
+        const text = stripTurnHead(
+          (item.content ?? [])
+            .filter((part) => part.type === "text" && typeof part.text === "string")
+            .map((part) => part.text)
+            .join("\n"),
+        );
         if (text) {
           messages.push({
             id: delivery?.delivery.id ?? item.id,

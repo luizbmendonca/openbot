@@ -5,7 +5,7 @@ import type {
   ConversationSnapshot,
   QueueDeliveryStatus,
 } from "../shared/ipc";
-import { INSTRUCTIONS_UPDATED_ITEM_TYPE } from "../shared/ipc";
+import { INSTRUCTIONS_UPDATED_ITEM_TYPE, MEMORY_LOOKUP_ITEM_TYPE } from "../shared/ipc";
 import { AGENT_PROVIDERS } from "../shared/providers";
 import {
   byCreatedAt,
@@ -23,6 +23,7 @@ const NOT_SAID_ITEM_TYPES = new Set([
   "notice",
   RESEARCH_RESULT_ITEM_TYPE,
   INSTRUCTIONS_UPDATED_ITEM_TYPE,
+  MEMORY_LOOKUP_ITEM_TYPE,
 ]);
 
 /** Deliveries whose message the agent received: a failed or cancelled one never was. */

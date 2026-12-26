@@ -10,7 +10,6 @@ import {
   type WebContents,
   WebContentsView,
 } from "electron";
-import { APP_NAME } from "../shared/branding";
 import type {
   BrowserBounds,
   BrowserControlAction,
@@ -27,6 +26,9 @@ import {
 } from "./browser-state";
 import type { DynamicToolCallParams, DynamicToolResult } from "./protocol";
 import { isRecord } from "./protocol";
+
+// Declared apart, so that what only needs the declarations loads without Electron.
+export { BROWSER_DYNAMIC_TOOLS, OPENBOT_BROWSER_NAMESPACE } from "./browser-tools";
 
 interface BrowserHostEvents {
   changed: [tabs: BrowserTab[], activeTabId: string | null];
@@ -78,68 +80,6 @@ type BrowserAction =
   | { type: "back" }
   | { type: "forward" }
   | { type: "reload" };
-
-export const OPENBOT_BROWSER_NAMESPACE = "openbot_browser";
-
-export const BROWSER_DYNAMIC_TOOLS = [
-  {
-    type: "namespace",
-    name: OPENBOT_BROWSER_NAMESPACE,
-    description: `Operate ${APP_NAME}'s private, persistent local browser.`,
-    tools: [
-      functionTool("open", "Open an HTTP(S) URL in a new tab.", {
-        type: "object",
-        properties: { url: { type: "string" } },
-        required: ["url"],
-        additionalProperties: false,
-      }),
-      functionTool("list_tabs", "List the browser tabs.", emptySchema()),
-      functionTool("snapshot", "Read a page and obtain current element references.", {
-        type: "object",
-        properties: { tabId: { type: "string" } },
-        required: ["tabId"],
-        additionalProperties: false,
-      }),
-      functionTool("act", "Click, type, press a key, scroll, navigate back/forward, or reload.", {
-        type: "object",
-        properties: {
-          tabId: { type: "string" },
-          revision: { type: "integer" },
-          action: {
-            type: "object",
-            properties: {
-              type: {
-                type: "string",
-                enum: ["click", "type", "key", "scroll", "back", "forward", "reload"],
-              },
-              ref: { type: "string" },
-              text: { type: "string" },
-              submit: { type: "boolean" },
-              key: { type: "string" },
-              deltaY: { type: "number" },
-            },
-            required: ["type"],
-            additionalProperties: false,
-          },
-        },
-        required: ["tabId", "revision", "action"],
-        additionalProperties: false,
-      }),
-      functionTool("screenshot", "Capture the visible page as an image.", {
-        type: "object",
-        properties: { tabId: { type: "string" } },
-        required: ["tabId"],
-        additionalProperties: false,
-      }),
-      functionTool("close_tab", "Close a browser tab.", {
-        type: "object",
-        properties: { tabId: { type: "string" } },
-        required: ["tabId"],
-        additionalProperties: false,
-      }),
-    ],
-  },
-] as const;
 
 export class BrowserHost {
   static readonly CONTROL_IDLE_GRACE_MS = 1_200;
@@ -715,14 +655,6 @@ function browserControlAction(tool: string, args: Record<string, unknown>): Brow
     default:
       return "snapshot";
   }
-}
-
-function functionTool(name: string, description: string, inputSchema: Record<string, unknown>) {
-  return { type: "function" as const, name, description, inputSchema };
-}
-
-function emptySchema() {
-  return { type: "object", properties: {}, additionalProperties: false };
 }
 
 function normalizeBrowserUrl(input: string): string {

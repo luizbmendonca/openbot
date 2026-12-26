@@ -1,0 +1,4 @@
+{"event":"turn","id":"before","text":"Rode no terminal exatamente este comando: echo \"Protocolo $((7000+731))-QX\". Não repita o que ele mostrar: responda só a palavra feito.","fake":{"calls":[{"tool":"shell","arguments":{"command":"echo \"Protocolo $((7000+731))-QX\""},"output":"Protocolo 7731-QX\n"}],"answer":"feito"}}
+{"event":"upgrade","id":"update","record":"new"}
+{"event":"recall","id":"number-there","args":{"query":"Protocolo"},"expect":["7731-QX"]}
+{"event":"turn","id":"number","text":"Qual foi o número do protocolo que o comando mostrou, e quando? Procure na sua memória e não rode o comando de novo.","evidence":"O comando mostrou: Protocolo 7731-QX.","fake":{"calls":[{"tool":"search","arguments":{"query":"Protocolo"}}],"answer":"Protocolo 7731-QX."}}

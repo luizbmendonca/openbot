@@ -2917,6 +2917,125 @@ textarea {
   margin: 10px 2px 0;
 }
 
+.memory-upkeep {
+  margin-top: 22px;
+  border-top: 1px solid var(--openbot-line);
+  padding-top: 18px;
+}
+
+.memory-upkeep-intro {
+  margin: 0 0 12px;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 11px;
+  line-height: 16px;
+  text-wrap: pretty;
+}
+
+.memory-upkeep-controls {
+  margin-bottom: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.memory-upkeep-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 11px;
+}
+
+.memory-upkeep-row > div {
+  min-width: 0;
+}
+
+.memory-upkeep-row strong,
+.memory-upkeep-row div > span {
+  display: block;
+}
+
+.memory-upkeep-row strong,
+.memory-upkeep-limit > span {
+  color: var(--openbot-white);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.memory-upkeep-row div > span {
+  margin-top: 2px;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+/* In a narrow panel the select goes below its label instead of cutting its text. */
+.memory-upkeep-limit {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  border-top: 1px solid var(--openbot-line);
+}
+
+.memory-upkeep-limit select {
+  height: 26px;
+  flex: 0 0 auto;
+  appearance: none;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 7px;
+  outline: 0;
+  background-color: transparent;
+  background-image:
+    linear-gradient(45deg, transparent 50%, rgba(255, 255, 255, 0.54) 50%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.54) 50%, transparent 50%);
+  background-position:
+    calc(100% - 13px) 10px,
+    calc(100% - 9px) 10px;
+  background-repeat: no-repeat;
+  background-size:
+    4px 4px,
+    4px 4px;
+  padding: 0 24px 0 9px;
+  color: rgba(255, 255, 255, 0.92);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.memory-upkeep-limit select option {
+  background: #202020;
+  color: var(--openbot-white);
+}
+
+.memory-upkeep-limit select:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--openbot-orange) 76%, transparent);
+  outline-offset: 2px;
+}
+
+.memory-upkeep-controls :disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.memory-upkeep-use,
+.memory-upkeep-state {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+.memory-upkeep-use {
+  color: rgba(255, 255, 255, 0.72);
+  font-variant-numeric: tabular-nums;
+}
+
+.memory-upkeep-state {
+  margin-top: 8px;
+  color: var(--openbot-white);
+}
+
 .conversation-notice {
   margin: 6px auto 14px;
   color: rgba(255, 255, 255, 0.42);
