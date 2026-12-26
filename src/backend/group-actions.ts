@@ -367,7 +367,9 @@ export function createGroupActionPort(deps: GroupActionDependencies): GroupActio
           const routineId =
             request.kind === "run_routine"
               ? request.routineId
-              : (request.routineId ??
+              : // Cards proposed before routineId was pinned: fall back to the workflow's single
+                // input (several inputs are refused at Confirm, so [0] is the only candidate).
+                (request.routineId ??
                 deps.workflows.get(request.workflowId)?.active?.inputs[0]?.routineId);
           const identity = `manual.${input.actionId.toLowerCase()}`;
           const occurrence = deps.routines

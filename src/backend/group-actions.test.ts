@@ -533,6 +533,7 @@ describe("createGroupActionPort", () => {
       activeRoutine?: { id: string };
       occurrences?: Array<{ id: string; routineId: string; identity: string }>;
       connectionResult?: { success: boolean; text: string };
+      extraInputs?: Array<{ kind: "routine-result"; routineId: string }>;
     } = {},
   ) {
     const calls: string[] = [];
@@ -570,7 +571,12 @@ describe("createGroupActionPort", () => {
                 name: "Weekly report",
                 paused: false,
                 review: null,
-                active: { inputs: [{ kind: "routine-result", routineId: active.id }] },
+                active: {
+                  inputs: [
+                    { kind: "routine-result", routineId: active.id },
+                    ...(options.extraInputs ?? []),
+                  ],
+                },
               } as never)
             : null,
       },
@@ -632,6 +638,16 @@ describe("createGroupActionPort", () => {
       detail: expect.stringContaining("another routine"),
     });
     expect(calls).toEqual([]);
+  });
+
+  it("refuses a workflow that waits for several routines, at proposal and at Confirm", () => {
+    const { port } = deps({ extraInputs: [{ kind: "routine-result", routineId: "r2" }] });
+    expect(() => port.prepare({ kind: "run_workflow", workflowId: "w1" })).toThrow(
+      "waits for several routines",
+    );
+    expect(port.blockedReason({ kind: "run_workflow", workflowId: "w1" })).toContain(
+      "waits for several routines",
+    );
   });
 
   it("tells a dropped or timed-out connection call (uncertain) from a refusal (failed)", async () => {

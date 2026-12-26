@@ -23,7 +23,7 @@ import { accentForAvatarColor, type BotMessage, type BotProfile, formatTime } fr
 import { AgentAvatar } from "./AgentAvatar";
 import { ComposerEditor } from "./ComposerEditor";
 import { GroupActionCard } from "./GroupActionCard";
-import { MessageList } from "./MessageList";
+import { MessageList, safeBrowserUrl } from "./MessageList";
 import { MessageMarkdown, markdownPlainText } from "./MessageMarkdown";
 import { GroupMark, groupStateLabel, SidebarToggleIcon } from "./Sidebar";
 
@@ -1095,15 +1095,6 @@ function PreviewRow(props: {
   );
 }
 
-function safeLink(href: string): string | null {
-  try {
-    const url = new URL(href);
-    return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * One entry of a shared excerpt: the person's question as plain text, the agent's reply rendered
  * from Markdown like in its conversation (tokenized, never inserted as HTML).
@@ -1123,7 +1114,7 @@ function ExcerptEntryText(props: {
           body={props.text}
           renderText={(text) => text}
           renderLink={(href, label, plainLabel) => {
-            const url = safeLink(href);
+            const url = safeBrowserUrl(href);
             if (!url) return plainLabel;
             return (
               <a

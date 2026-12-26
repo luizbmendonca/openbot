@@ -210,7 +210,11 @@ function GroupRow(props: { group: GroupSummary; active: boolean; onSelect: () =>
             {groupStateLabel(props.group.state, props.group.roundCount ?? 0)}
           </span>
         </span>
-        <span class="bot-row-preview">{markdownPlainText(props.group.preview)}</span>
+        <span class="bot-row-preview">
+          {props.group.previewByPerson
+            ? props.group.preview
+            : markdownPlainText(props.group.preview)}
+        </span>
       </span>
       <span class="sr-only">Group</span>
     </button>

@@ -363,6 +363,8 @@ export interface GroupSummary {
   state: GroupState;
   /** The last utterance's text, or "No messages yet". */
   preview: string;
+  /** The preview is the person's own message: shown as typed, not read as Markdown. */
+  previewByPerson?: boolean;
   participantCount: number;
   /** Rounds the group has had: an idle group with rounds is "Idle", not "Not started". */
   roundCount: number;
@@ -490,7 +492,8 @@ export function memberLabel(participation: Pick<Participation, "kind" | "identit
     : participation.identity.name;
 }
 
-export function groupPreviewText(group: Pick<Group, "utterances">): string {
+/** The last published utterance of a person or voice, which the Threads preview shows. */
+function previewUtterance(group: Pick<Group, "utterances">): Utterance | undefined {
   for (let index = group.utterances.length - 1; index >= 0; index -= 1) {
     const utterance = group.utterances[index];
     if (
@@ -498,10 +501,14 @@ export function groupPreviewText(group: Pick<Group, "utterances">): string {
       utterance.author.kind !== "system" &&
       utterance.text.trim()
     ) {
-      return utterance.text.trim().slice(0, 180);
+      return utterance;
     }
   }
-  return "No messages yet";
+  return undefined;
+}
+
+export function groupPreviewText(group: Pick<Group, "utterances">): string {
+  return previewUtterance(group)?.text.trim().slice(0, 180) ?? "No messages yet";
 }
 
 export function summarizeGroup(group: Group): GroupSummary {
@@ -510,6 +517,7 @@ export function summarizeGroup(group: Group): GroupSummary {
     title: group.title,
     state: group.state,
     preview: groupPreviewText(group),
+    previewByPerson: previewUtterance(group)?.author.kind === "person",
     participantCount: group.participations.filter((item) => item.removedAt === null).length,
     roundCount: group.rounds.length,
     createdAt: group.createdAt,

@@ -845,7 +845,8 @@ function linkedMessageParts(body: string): RichMessagePart[] {
   return parts.length > 0 ? parts : [{ text: body }];
 }
 
-function safeBrowserUrl(value: string): string | null {
+/** An http(s) URL safe to open in the browser, or null. */
+export function safeBrowserUrl(value: string): string | null {
   try {
     const url = new URL(value);
     return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : null;
