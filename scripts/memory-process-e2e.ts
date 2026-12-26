@@ -549,7 +549,7 @@ async function createAna(page: Page): Promise<void> {
   await creation.getByRole("button", { name: /^Onboarding model/ }).click();
   await page
     .getByRole("dialog", { name: "Choose agent model" })
-    .getByRole("option", { name: /^Luna/ })
+    .getByRole("option", { name: /Luna/ })
     .click();
   await creation.getByLabel("New agent name").fill("Ana");
   await creation.getByLabel("What it's for").fill("Compras");
