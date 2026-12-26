@@ -7,7 +7,12 @@ import { join } from "node:path";
 import type { SessionConfig } from "@github/copilot-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { templatePrompt } from "../shared/agent-setup";
-import type { AgentEvent, ConnectionSetupSnapshot, ConversationSnapshot } from "../shared/ipc";
+import type {
+  AgentEvent,
+  AgentModelId,
+  ConnectionSetupSnapshot,
+  ConversationSnapshot,
+} from "../shared/ipc";
 import {
   type AgentProviderRuntime,
   AgentService,
@@ -4957,6 +4962,51 @@ describe.sequential("AgentService fallback model", () => {
     });
     await waitFor(() => deliveries()[0]?.status === "completed");
     expect(copilot.sdks[0]?.sessions ?? []).toHaveLength(0);
+  });
+
+  it("applies only the latest of several model choices", async () => {
+    const { copilot, gate, runtime } = slowCopilot();
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "claude", {
+      providers: { claude: claude.runtime, copilot: runtime },
+    });
+    const agents = service;
+    await agents.initialize();
+    for (const botId of ["chief", "sales", "scout"]) {
+      await store.getOrCreate(botId);
+      await agents.updateBot({ botId, model: "claude-opus-5" });
+    }
+    const bot = (id: string) => agents.listBots().find((candidate) => candidate.id === id);
+    gate.closed = true;
+    const choose = (botId: string, model: AgentModelId) => agents.updateBot({ botId, model });
+
+    // Two models of the provider that is connecting; one model twice; and back to the start.
+    const choices = [
+      choose("chief", "copilot:gpt-5.4"),
+      choose("chief", "copilot:claude-sonnet-4.6"),
+      choose("scout", "copilot:gpt-5.4"),
+      choose("scout", "copilot:gpt-5.4"),
+      choose("sales", "copilot:gpt-5.4"),
+      choose("sales", "claude-opus-5"),
+    ];
+    await waitFor(() => gate.asked > 0);
+    // Back on Claude, the replaced choice no longer holds the queue.
+    await agents.sendMessage({ botId: "sales", text: "Still on Claude" });
+    await waitFor(() => claude.turns.length === 1);
+    await agents.sendMessage({ botId: "scout", text: "On Copilot" });
+    gate.open();
+    await Promise.all(choices);
+
+    expect(bot("chief")?.model).toBe("copilot:claude-sonnet-4.6");
+    expect(bot("chief")?.conversationBreaks ?? []).toHaveLength(0);
+    expect(bot("sales")?.model).toBe("claude-opus-5");
+    expect((await agents.readConversation("sales")).activeTurnId).toBe("claude-turn-1");
+    expect(bot("scout")?.model).toBe("copilot:gpt-5.4");
+    expect(bot("scout")?.conversationBreaks).toHaveLength(1);
+    await waitFor(() => agents.listQueue("scout").deliveries[0]?.status === "running");
+    expect((await agents.readConversation("scout")).activeTurnId).toEqual(expect.any(String));
+    expect(copilot.sdks[0]?.sessions.at(-1)?.sent).toHaveLength(1);
   });
 
   it("ends a delivery restored at launch when the agent moves before it is reconciled", async () => {

@@ -194,6 +194,16 @@ interface ComputerUsePrerequisites {
   accessibility: boolean;
 }
 
+/** A model chosen for an agent, from the choice until it is saved. */
+interface ModelChoice {
+  /** The agent was on another provider when it was chosen. */
+  changesProvider: boolean;
+  /** A later choice replaced it. */
+  superseded: boolean;
+  /** Its provider is connected and the agent is moving. */
+  saving: boolean;
+}
+
 interface ThreadContextBudget {
   usedTokens: number;
   contextWindow: number;
@@ -562,8 +572,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #finishedTurns = new Set<string>();
   readonly #drainingBots = new Set<string>();
   readonly #scheduledDrains = new Set<string>();
-  /** The latest provider change in progress, by agent: its queue starts nothing until it ends. */
-  readonly #providerChanges = new Map<string, symbol>();
+  /** Model choices in progress, by agent. */
+  readonly #modelChoices = new Map<string, Set<ModelChoice>>();
+  /** The end of the last model choice being saved, by agent: they are saved one at a time. */
+  readonly #modelSaves = new Map<string, Promise<unknown>>();
   readonly #drainTasks = new Map<string, Promise<void>>();
   readonly #turnCompletions = new Set<Promise<void>>();
   readonly #lastConversationSignatures = new Map<string, string>();
@@ -925,24 +937,47 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   async updateBot(input: UpdateBotInput): Promise<BotSummary> {
     const { botId, model } = input;
     const bot = this.#store.find(botId);
-    if (!bot || !model || providerOfModel(model) === providerForBot(bot)) {
-      return this.#applyBotUpdate(input);
-    }
+    if (!bot || !model) return this.#saveBotUpdate(input);
+    const changesProvider = providerOfModel(model) !== providerForBot(bot);
     // A turn belongs to the provider that runs it: moved away mid-turn, the agent would never
     // hear it end, and everything after it would wait. Nothing starts during the change either;
     // messages sent meanwhile go to the new provider.
-    this.#requireNoLiveTurn(bot);
-    const change = Symbol(botId);
-    this.#providerChanges.set(botId, change);
+    if (changesProvider) this.#requireNoLiveTurn(bot);
+    const choices = this.#modelChoices.get(botId) ?? new Set();
+    this.#modelChoices.set(botId, choices);
+    // Only the latest choice counts, whichever provider connects first.
+    for (const earlier of choices) earlier.superseded = true;
+    const choice: ModelChoice = { changesProvider, superseded: false, saving: false };
+    choices.add(choice);
     try {
-      return await this.#applyBotUpdate(input);
+      await this.#connectForModel(bot, model);
+      const save = (this.#modelSaves.get(botId) ?? Promise.resolve()).then(() =>
+        this.#saveBotUpdate(input, choice),
+      );
+      const ended = save.catch(() => undefined);
+      this.#modelSaves.set(botId, ended);
+      void ended.then(() => {
+        if (this.#modelSaves.get(botId) === ended) this.#modelSaves.delete(botId);
+      });
+      return await save;
     } finally {
-      // An earlier change still connecting must not hold the queue of a later one that ended.
-      if (this.#providerChanges.get(botId) === change) {
-        this.#providerChanges.delete(botId);
-        this.#scheduleDrain(botId);
+      choices.delete(choice);
+      if (choices.size === 0 && this.#modelChoices.get(botId) === choices) {
+        this.#modelChoices.delete(botId);
       }
+      this.#scheduleDrain(botId);
     }
+  }
+
+  /**
+   * Whether an agent's queue waits for a provider change. A choice the person replaced while its
+   * provider was still connecting no longer holds it.
+   */
+  #isChangingProvider(botId: string): boolean {
+    for (const choice of this.#modelChoices.get(botId) ?? []) {
+      if (choice.saving || (choice.changesProvider && !choice.superseded)) return true;
+    }
+    return false;
   }
 
   /** Refuses while the agent's provider starts or runs a turn of its own. */
@@ -962,26 +997,31 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#startedDeliveries.has(deliveryId) && !this.#awaitingRecovery.has(deliveryId);
   }
 
-  async #applyBotUpdate(requested: UpdateBotInput): Promise<BotSummary> {
-    let input = requested;
-    const previous = this.#store.list().find((bot) => bot.id === input.botId);
-    if (input.model && previous && providerOfModel(input.model) !== providerForBot(previous)) {
-      this.#providerRuntimes[providerOfModel(input.model)].allowRetry?.();
-      await this.ensureProvider(providerOfModel(input.model));
+  /** Connects the provider of a model chosen for an agent, when it needs to. */
+  async #connectForModel(bot: BotSummary, model: AgentModelId): Promise<void> {
+    const provider = providerOfModel(model);
+    if (provider !== providerForBot(bot)) {
+      this.#providerRuntimes[provider].allowRetry?.();
+      await this.ensureProvider(provider);
     } else if (
-      input.model &&
-      previous &&
-      isLazyProvider(providerOfModel(input.model)) &&
-      !this.#clients.has(providerOfModel(input.model)) &&
-      this.#providerState(providerOfModel(input.model)) === "error"
+      isLazyProvider(provider) &&
+      !this.#clients.has(provider) &&
+      this.#providerState(provider) === "error"
     ) {
       // Choosing a lazy provider's model again in its conversation is an explicit retry of a
       // failed start, even within its cooldown. The conversation keeps its model either way.
-      const lazy = providerOfModel(input.model);
-      this.#providerRuntimes[lazy].allowRetry?.();
-      await this.ensureProvider(lazy).catch(() => undefined);
+      this.#providerRuntimes[provider].allowRetry?.();
+      await this.ensureProvider(provider).catch(() => undefined);
     }
-    if (previous && input.model && providerOfModel(input.model) !== providerForBot(previous)) {
+  }
+
+  async #saveBotUpdate(requested: UpdateBotInput, choice?: ModelChoice): Promise<BotSummary> {
+    let input = requested;
+    const previous = this.#store.find(input.botId);
+    const changesProvider = (model: AgentModelId | undefined) =>
+      previous && model && providerOfModel(model) !== providerForBot(previous);
+    if (choice && !choice.superseded) choice.saving = true;
+    if (previous && choice?.saving && changesProvider(input.model)) {
       // What the provider being left cut off ends here: once the agent moved, its restart would
       // no longer recover it. Nothing is sent again.
       await this.#settleAgentAwaitingRecovery(previous.id);
@@ -989,15 +1029,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       await this.#captureBeforeSwitch(previous);
     }
     // No await from here to the store's update: a turn could start in between.
-    const current = this.#store.find(input.botId);
-    if (input.model && current && previous && current.model !== previous.model) {
-      // Another model was chosen while this one's provider connected: the later choice stays.
+    if (choice?.superseded) {
       const { model: _model, reasoningEffort: _reasoningEffort, ...others } = input;
       input = others;
     }
-    if (input.model && current && providerOfModel(input.model) !== providerForBot(current)) {
-      this.#requireNoLiveTurn(current);
-    }
+    if (previous && changesProvider(input.model)) this.#requireNoLiveTurn(previous);
     const profileChanged =
       input.name !== undefined ||
       input.role !== undefined ||
@@ -1005,23 +1041,23 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       input.model !== undefined ||
       input.reasoningEffort !== undefined;
     let bot = await this.#store.updateBot(input);
-    if (current && providerForBot(current) !== providerForBot(bot)) {
+    if (previous && providerForBot(previous) !== providerForBot(bot)) {
       // The conversation continues: it stays on screen with a note where the switch happened, the
       // new provider resumes its own session if it had one, and gets what it has not seen.
-      if (current.threadId) {
+      if (previous.threadId) {
         // Its compaction would end unheard, and hold the queue until it timed out.
-        this.#releaseContextCompaction(bot.id, current.threadId);
-        this.#threadToBot.delete(current.threadId);
-        this.#loadedThreads.delete(current.threadId);
+        this.#releaseContextCompaction(bot.id, previous.threadId);
+        this.#threadToBot.delete(previous.threadId);
+        this.#loadedThreads.delete(previous.threadId);
       }
       if (bot.threadId) {
-        // A restored session is resumed with the current instructions before its next turn.
+        // A restored session is resumed with the previous instructions before its next turn.
         this.#loadedThreads.delete(bot.threadId);
         this.#restoredThreads.add(bot.threadId);
       }
       const messages = this.#mailbox.conversationMessages(bot.id);
       if (
-        current.threadId ||
+        previous.threadId ||
         messages.length > 0 ||
         this.#conversationLog.entries(bot.id).length > 0
       ) {
@@ -1043,7 +1079,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         ];
         bot = await this.#store.addConversationBreak(bot.id, {
           at: await conversationBreakTime(said.map((message) => message.createdAt)),
-          fromModel: current.model,
+          fromModel: previous.model,
           toModel: bot.model,
           carriedDeliveryIds,
           ...(omitted > 0 ? { omittedCount: omitted } : {}),
@@ -3058,7 +3094,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#status.phase !== "ready" ||
       this.#drainingBots.has(botId) ||
       this.#scheduledDrains.has(botId) ||
-      this.#providerChanges.has(botId) ||
+      this.#isChangingProvider(botId) ||
       this.#compactingBots.has(botId)
     ) {
       return;
@@ -3078,7 +3114,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (
       this.#stopping ||
       this.#drainingBots.has(botId) ||
-      this.#providerChanges.has(botId) ||
+      this.#isChangingProvider(botId) ||
       this.#compactingBots.has(botId) ||
       this.#status.phase !== "ready"
     )
