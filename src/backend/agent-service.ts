@@ -562,8 +562,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #finishedTurns = new Set<string>();
   readonly #drainingBots = new Set<string>();
   readonly #scheduledDrains = new Set<string>();
-  /** Provider changes in progress, by agent: its queue starts nothing until they end. */
-  readonly #providerChanges = new Map<string, number>();
+  /** The latest provider change in progress, by agent: its queue starts nothing until it ends. */
+  readonly #providerChanges = new Map<string, symbol>();
   readonly #drainTasks = new Map<string, Promise<void>>();
   readonly #turnCompletions = new Set<Promise<void>>();
   readonly #lastConversationSignatures = new Map<string, string>();
@@ -932,13 +932,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     // hear it end, and everything after it would wait. Nothing starts during the change either;
     // messages sent meanwhile go to the new provider.
     this.#requireNoLiveTurn(bot);
-    this.#providerChanges.set(botId, (this.#providerChanges.get(botId) ?? 0) + 1);
+    const change = Symbol(botId);
+    this.#providerChanges.set(botId, change);
     try {
       return await this.#applyBotUpdate(input);
     } finally {
-      const remaining = (this.#providerChanges.get(botId) ?? 1) - 1;
-      if (remaining > 0) this.#providerChanges.set(botId, remaining);
-      else {
+      // An earlier change still connecting must not hold the queue of a later one that ended.
+      if (this.#providerChanges.get(botId) === change) {
         this.#providerChanges.delete(botId);
         this.#scheduleDrain(botId);
       }
@@ -952,13 +952,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#mailbox
         .unresolvedDeliveries()
         .some(
-          ({ delivery }) =>
-            delivery.recipientBotId === bot.id && !this.#isAwaitingRecovery(delivery),
+          ({ delivery }) => delivery.recipientBotId === bot.id && this.#isLiveDelivery(delivery.id),
         );
     if (live) throw new Error("Stop the current reply before switching models.");
   }
 
-  async #applyBotUpdate(input: UpdateBotInput): Promise<BotSummary> {
+  /** Started by this session on a runtime that still runs; any other one has nothing to wait for. */
+  #isLiveDelivery(deliveryId: string): boolean {
+    return this.#startedDeliveries.has(deliveryId) && !this.#awaitingRecovery.has(deliveryId);
+  }
+
+  async #applyBotUpdate(requested: UpdateBotInput): Promise<BotSummary> {
+    let input = requested;
     const previous = this.#store.list().find((bot) => bot.id === input.botId);
     if (input.model && previous && providerOfModel(input.model) !== providerForBot(previous)) {
       this.#providerRuntimes[providerOfModel(input.model)].allowRetry?.();
@@ -976,30 +981,38 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#providerRuntimes[lazy].allowRetry?.();
       await this.ensureProvider(lazy).catch(() => undefined);
     }
-    const profileChanged =
-      input.name !== undefined ||
-      input.role !== undefined ||
-      input.description !== undefined ||
-      input.model !== undefined ||
-      input.reasoningEffort !== undefined;
-    const providerChange =
-      previous && input.model && providerOfModel(input.model) !== providerForBot(previous);
-    if (previous && providerChange) {
+    if (previous && input.model && providerOfModel(input.model) !== providerForBot(previous)) {
       // What the provider being left cut off ends here: once the agent moved, its restart would
       // no longer recover it. Nothing is sent again.
       await this.#settleAgentAwaitingRecovery(previous.id);
       // Everything said on the provider being left is logged under it before the switch.
       await this.#captureBeforeSwitch(previous);
     }
+    // No await from here to the store's update: a turn could start in between.
+    const current = this.#store.find(input.botId);
+    if (input.model && current && previous && current.model !== previous.model) {
+      // Another model was chosen while this one's provider connected: the later choice stays.
+      const { model: _model, reasoningEffort: _reasoningEffort, ...others } = input;
+      input = others;
+    }
+    if (input.model && current && providerOfModel(input.model) !== providerForBot(current)) {
+      this.#requireNoLiveTurn(current);
+    }
+    const profileChanged =
+      input.name !== undefined ||
+      input.role !== undefined ||
+      input.description !== undefined ||
+      input.model !== undefined ||
+      input.reasoningEffort !== undefined;
     let bot = await this.#store.updateBot(input);
-    if (previous && providerForBot(previous) !== providerForBot(bot)) {
+    if (current && providerForBot(current) !== providerForBot(bot)) {
       // The conversation continues: it stays on screen with a note where the switch happened, the
       // new provider resumes its own session if it had one, and gets what it has not seen.
-      if (previous.threadId) {
+      if (current.threadId) {
         // Its compaction would end unheard, and hold the queue until it timed out.
-        this.#releaseContextCompaction(bot.id, previous.threadId);
-        this.#threadToBot.delete(previous.threadId);
-        this.#loadedThreads.delete(previous.threadId);
+        this.#releaseContextCompaction(bot.id, current.threadId);
+        this.#threadToBot.delete(current.threadId);
+        this.#loadedThreads.delete(current.threadId);
       }
       if (bot.threadId) {
         // A restored session is resumed with the current instructions before its next turn.
@@ -1008,7 +1021,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       }
       const messages = this.#mailbox.conversationMessages(bot.id);
       if (
-        previous.threadId ||
+        current.threadId ||
         messages.length > 0 ||
         this.#conversationLog.entries(bot.id).length > 0
       ) {
@@ -1030,7 +1043,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         ];
         bot = await this.#store.addConversationBreak(bot.id, {
           at: await conversationBreakTime(said.map((message) => message.createdAt)),
-          fromModel: previous.model,
+          fromModel: current.model,
           toModel: bot.model,
           carriedDeliveryIds,
           ...(omitted > 0 ? { omittedCount: omitted } : {}),
@@ -1897,7 +1910,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     let settled = 0;
     for (const context of this.#mailbox.unresolvedDeliveries()) {
       const { delivery } = context;
-      if (delivery.recipientBotId !== botId || !this.#isAwaitingRecovery(delivery)) continue;
+      // Also one restored at launch whose provider connected and has not reconciled it yet.
+      if (delivery.recipientBotId !== botId || this.#isLiveDelivery(delivery.id)) continue;
       const reason = this.#awaitingRecovery.has(delivery.id)
         ? PROVIDER_STOPPED_REASON
         : APP_RESTARTED_REASON;

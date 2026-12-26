@@ -4873,45 +4873,159 @@ describe.sequential("AgentService fallback model", () => {
   });
 
   it("sends a message that arrives during a provider change to the new provider", async () => {
-    const copilot = fakeCopilot();
+    const { copilot, gate, runtime } = slowCopilot();
     const claude = fakeClaudeRuntime();
-    const runtime = copilot.options.providers?.copilot;
-    if (!runtime) throw new Error("Missing the Copilot runtime.");
-    let connect: () => void = () => undefined;
-    const connecting = new Promise<void>((resolve) => {
-      connect = resolve;
-    });
-    let changing = false;
-    let asked = false;
-    const resolveCli: typeof runtime.resolveCli = async () => {
-      // The launch only looks for the CLI; the change is what waits.
-      if (changing) {
-        asked = true;
-        await connecting;
-      }
-      return runtime.resolveCli();
-    };
     const { store, mailbox } = stores();
     service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "claude", {
-      providers: { claude: claude.runtime, copilot: { ...runtime, resolveCli } },
+      providers: { claude: claude.runtime, copilot: runtime },
     });
     await service.initialize();
     await store.getOrCreate("chief");
     await service.updateBot({ botId: "chief", model: "claude-opus-5" });
 
     // Copilot is still connecting for the change when the message arrives.
-    changing = true;
+    gate.closed = true;
     const change = service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
-    await waitFor(() => asked);
+    await waitFor(() => gate.asked > 0);
     const id = (await service.sendMessage({ botId: "chief", text: "Meanwhile" })).deliveries[0]?.id;
     const status = () => service?.listQueue("chief").deliveries.find((d) => d.id === id)?.status;
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(status()).toBe("queued");
-    connect();
+    gate.open();
     await change;
     await waitFor(() => status() === "running");
     expect(claude.turns).toEqual([]);
     expect(copilot.sdks[0]?.sessions.at(-1)?.sent.length).toBe(1);
+  });
+
+  /** Copilot connects only when released; until then a change to it waits. */
+  function slowCopilot() {
+    const copilot = fakeCopilot();
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("Missing the Copilot runtime.");
+    const gate = { closed: false, asked: 0, failures: 0, open: (): void => undefined };
+    const opened = new Promise<void>((resolve) => {
+      gate.open = resolve;
+    });
+    const resolveCli: typeof runtime.resolveCli = async () => {
+      if (gate.failures > 0) {
+        gate.failures -= 1;
+        throw new Error("Copilot failed to start");
+      }
+      // The launch only looks for the CLI; a change is what waits.
+      if (gate.closed) {
+        gate.asked += 1;
+        await opened;
+      }
+      return runtime.resolveCli();
+    };
+    return { copilot, gate, runtime: { ...runtime, resolveCli } };
+  }
+
+  it("keeps the later choice when an earlier provider choice finishes connecting", async () => {
+    const { copilot, gate, runtime } = slowCopilot();
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "claude", {
+      providers: { claude: claude.runtime, copilot: runtime },
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+    const bot = () => service?.listBots().find((candidate) => candidate.id === "chief");
+    const deliveries = () => service?.listQueue("chief").deliveries ?? [];
+    // The agent is on Copilot, which failed to start.
+    await store.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    gate.failures = 1;
+    await service.ensureProvider("copilot").catch(() => undefined);
+    expect(service.getStatus().providers?.find(({ id }) => id === "copilot")?.state).toBe("error");
+
+    // Copilot is chosen again and connects slowly; the person gives up and works on Claude.
+    gate.closed = true;
+    const retry = service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    await waitFor(() => gate.asked > 0);
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await service.sendMessage({ botId: "chief", text: "On Claude" });
+    await waitFor(() => deliveries()[0]?.status === "running");
+    gate.open();
+    await retry;
+
+    expect(bot()?.model).toBe("claude-opus-5");
+    expect((await service.readConversation("chief")).activeTurnId).toBe("claude-turn-1");
+    claude.client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: "claude-turn-1", status: "completed" } },
+    });
+    await waitFor(() => deliveries()[0]?.status === "completed");
+    expect(copilot.sdks[0]?.sessions ?? []).toHaveLength(0);
+  });
+
+  it("ends a delivery restored at launch when the agent moves before it is reconciled", async () => {
+    const { copilot, gate, runtime } = slowCopilot();
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    await store.initialize();
+    await mailbox.initialize();
+    await store.getOrCreate("chief");
+    await store.updateBot({ botId: "chief", model: "claude-opus-5" });
+    const restored = await mailbox.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: ["chief"],
+      text: "Before the restart",
+    });
+    const id = restored.deliveries[0]?.id as string;
+    await mailbox.markStarting(id);
+    await mailbox.markRunning(id, "old-turn");
+    // Claude connects but is still reading its models: nothing is reconciled yet.
+    const claudeRuntime = claude.runtime;
+    if (!claudeRuntime) throw new Error("Missing the Claude runtime.");
+    let releaseModels: () => void = () => undefined;
+    const models = new Promise<void>((resolve) => {
+      releaseModels = resolve;
+    });
+    let readingModels = false;
+    const again = stores();
+    const agents = new AgentService(
+      again.store,
+      again.mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "copilot",
+      {
+        providers: {
+          copilot: runtime,
+          claude: {
+            ...claudeRuntime,
+            createClient: (...args: Parameters<typeof claudeRuntime.createClient>) => {
+              const client = claudeRuntime.createClient(...args);
+              const request = client.request.bind(client);
+              client.request = (async (method: string, params?: unknown) => {
+                if (method === "model/list") {
+                  readingModels = true;
+                  await models;
+                }
+                return request(method, params);
+              }) as typeof client.request;
+              return client;
+            },
+          },
+        },
+      },
+    );
+    service = agents;
+    const starting = agents.initialize();
+    await waitFor(() => readingModels && agents.getStatus().phase === "ready");
+    const status = () => agents.listQueue("chief").deliveries.find((d) => d.id === id)?.status;
+    expect(status()).toBe("running");
+
+    await agents.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    expect(status()).toBe("interrupted");
+    releaseModels();
+    await starting;
+    await agents.sendMessage({ botId: "chief", text: "Next" });
+    await waitFor(() => (copilot.sdks[0]?.sessions.at(-1)?.sent.length ?? 0) === 1);
+    expect(claude.turns).toEqual([]);
+    expect(gate.asked).toBe(0);
   });
 
   it("ends what a stopped provider cut off when the agent moves away before it restarts", async () => {
