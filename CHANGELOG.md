@@ -24,8 +24,8 @@ All notable changes to Bastion will be documented here. The project follows
 
 ### Fixed
 
-- On Codex, a change to an agent's prompt now reaches a conversation that already started. Codex kept
-  the instructions of the first message, also after a restart.
+- On Codex and Claude, a change to an agent's prompt now reaches a conversation that already started.
+  Both kept the instructions of the first message, also after a restart.
 - Changing an agent's provider while it works no longer leaves its queue stuck: Bastion asks you to
   stop the current reply first. A message sent during the change goes to the new provider, and one
   cut off by a provider that stopped ends as interrupted instead of holding the next ones.

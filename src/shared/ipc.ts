@@ -364,7 +364,7 @@ export interface BotSummary {
   /** Each change of a thread's agent, oldest first (at most AGENT_CHANGES_MAX); each shows a note. */
   agentChanges?: ThreadAgentChange[];
   /**
-   * Internal: the digest of the instructions the Codex session holds in its history. Absent when
+   * Internal: the digest of the instructions the Codex or Claude session holds. Absent when
    * unknown (a session older than this field, or compacted): they are sent again with the next turn.
    */
   sessionInstructions?: string;

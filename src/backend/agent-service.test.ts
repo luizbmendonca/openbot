@@ -1950,6 +1950,21 @@ describe.sequential("AgentService a thread's agent", () => {
     expect(resumes).toHaveLength(1);
     expect(JSON.stringify(resumes[0]?.params)).toContain("You are Rui,");
     expect(claude.requests.some((item) => item.method === "thread/inject_items")).toBe(false);
+    // Claude Code keeps a session's first system prompt: a change goes with the next message, once.
+    await answer("Four", "Reply four");
+    const prompts = claude.requests
+      .filter((request) => request.method === "turn/start")
+      .map((request) => (request.params as { input: Array<{ text: string }> }).input[0]?.text);
+    expect(prompts[0]).toBe("One");
+    expect(prompts[1]).toBe("Two");
+    expect(prompts[2]).toMatch(/^<bastion_instructions>\nThese instructions replace all earlier/);
+    expect(prompts[2]).toContain("You are Rui,");
+    expect(prompts[2]).toMatch(/<\/bastion_instructions>\n\nThree$/);
+    expect(prompts[3]).toBe("Four");
+    // The conversation shows only what the person wrote.
+    const shown = (await agents.readConversation(thread.id)).messages.map((item) => item.text);
+    expect(shown).toContain("Three");
+    expect(shown.join()).not.toContain("bastion_instructions");
 
     await agents.setThreadAgent({ botId: thread.id, agentId: null });
     await agents.updateBot({ botId: thread.id, model: "gpt-5.6-luna" });
