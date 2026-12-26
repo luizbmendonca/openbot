@@ -562,6 +562,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #finishedTurns = new Set<string>();
   readonly #drainingBots = new Set<string>();
   readonly #scheduledDrains = new Set<string>();
+  /** Provider changes in progress, by agent: its queue starts nothing until they end. */
+  readonly #providerChanges = new Map<string, number>();
   readonly #drainTasks = new Map<string, Promise<void>>();
   readonly #turnCompletions = new Set<Promise<void>>();
   readonly #lastConversationSignatures = new Map<string, string>();
@@ -921,6 +923,42 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   async updateBot(input: UpdateBotInput): Promise<BotSummary> {
+    const { botId, model } = input;
+    const bot = this.#store.find(botId);
+    if (!bot || !model || providerOfModel(model) === providerForBot(bot)) {
+      return this.#applyBotUpdate(input);
+    }
+    // A turn belongs to the provider that runs it: moved away mid-turn, the agent would never
+    // hear it end, and everything after it would wait. Nothing starts during the change either;
+    // messages sent meanwhile go to the new provider.
+    this.#requireNoLiveTurn(bot);
+    this.#providerChanges.set(botId, (this.#providerChanges.get(botId) ?? 0) + 1);
+    try {
+      return await this.#applyBotUpdate(input);
+    } finally {
+      const remaining = (this.#providerChanges.get(botId) ?? 1) - 1;
+      if (remaining > 0) this.#providerChanges.set(botId, remaining);
+      else {
+        this.#providerChanges.delete(botId);
+        this.#scheduleDrain(botId);
+      }
+    }
+  }
+
+  /** Refuses while the agent's provider starts or runs a turn of its own. */
+  #requireNoLiveTurn(bot: BotSummary): void {
+    const live =
+      (this.#snapshots.get(bot.id)?.activeTurnId && this.#clientForBot(bot)) ||
+      this.#mailbox
+        .unresolvedDeliveries()
+        .some(
+          ({ delivery }) =>
+            delivery.recipientBotId === bot.id && !this.#isAwaitingRecovery(delivery),
+        );
+    if (live) throw new Error("Stop the current reply before switching models.");
+  }
+
+  async #applyBotUpdate(input: UpdateBotInput): Promise<BotSummary> {
     const previous = this.#store.list().find((bot) => bot.id === input.botId);
     if (input.model && previous && providerOfModel(input.model) !== providerForBot(previous)) {
       this.#providerRuntimes[providerOfModel(input.model)].allowRetry?.();
@@ -946,13 +984,20 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       input.reasoningEffort !== undefined;
     const providerChange =
       previous && input.model && providerOfModel(input.model) !== providerForBot(previous);
-    // Everything said on the provider being left is logged under it before the switch.
-    if (previous && providerChange) await this.#captureBeforeSwitch(previous);
+    if (previous && providerChange) {
+      // What the provider being left cut off ends here: once the agent moved, its restart would
+      // no longer recover it. Nothing is sent again.
+      await this.#settleAgentAwaitingRecovery(previous.id);
+      // Everything said on the provider being left is logged under it before the switch.
+      await this.#captureBeforeSwitch(previous);
+    }
     let bot = await this.#store.updateBot(input);
     if (previous && providerForBot(previous) !== providerForBot(bot)) {
       // The conversation continues: it stays on screen with a note where the switch happened, the
       // new provider resumes its own session if it had one, and gets what it has not seen.
       if (previous.threadId) {
+        // Its compaction would end unheard, and hold the queue until it timed out.
+        this.#releaseContextCompaction(bot.id, previous.threadId);
         this.#threadToBot.delete(previous.threadId);
         this.#loadedThreads.delete(previous.threadId);
       }
@@ -1046,9 +1091,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           : "Choose a fallback model for this agent first.",
       );
     }
-    if (this.#snapshots.get(botId)?.activeTurnId && this.#clientForBot(bot)) {
-      throw new Error("Stop the current reply before switching models.");
-    }
+    this.#requireNoLiveTurn(bot);
     // Reconcile before any retry: what the failed runtime cut off ends here, without a resend.
     await this.#settleAgentAwaitingRecovery(botId);
     const failure = this.#providerFailures.get(botId);
@@ -3001,6 +3044,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#status.phase !== "ready" ||
       this.#drainingBots.has(botId) ||
       this.#scheduledDrains.has(botId) ||
+      this.#providerChanges.has(botId) ||
       this.#compactingBots.has(botId)
     ) {
       return;
@@ -3020,6 +3064,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (
       this.#stopping ||
       this.#drainingBots.has(botId) ||
+      this.#providerChanges.has(botId) ||
       this.#compactingBots.has(botId) ||
       this.#status.phase !== "ready"
     )

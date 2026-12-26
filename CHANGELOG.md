@@ -5,6 +5,12 @@ All notable changes to Bastion will be documented here. The project follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Changing an agent's provider while it works no longer leaves its queue stuck: Bastion asks you to
+  stop the current reply first. A message sent during the change goes to the new provider, and one
+  cut off by a provider that stopped ends as interrupted instead of holding the next ones.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

@@ -69,6 +69,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_AGENT_TOOL_PATHS;
   delete process.env.OPENBOT_FAKE_THREAD_READ_DELAY;
   delete process.env.OPENBOT_FAKE_AUTO_COMPLETE;
+  delete process.env.OPENBOT_FAKE_COMPACTION_HANGS;
   delete process.env.OPENBOT_FAKE_TURN_STATUS;
   delete process.env.OPENBOT_FAKE_EXTERNAL_TURN_MS;
   delete process.env.OPENBOT_FAKE_CONTEXT_USAGE;
@@ -645,6 +646,26 @@ describe.sequential("AgentService", () => {
     expect(lifecycle.slice(0, 3)).toEqual(["turn/start", "thread/compact/start", "turn/start"]);
     expect(lifecycle.filter((method) => method === "thread/compact/start")).toHaveLength(1);
     expect(events.filter((event) => event.type === "turn-started")).toHaveLength(2);
+  });
+
+  it("does not hold the queue for a compaction left behind by a provider change", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+    process.env.OPENBOT_FAKE_CONTEXT_USAGE = "82000";
+    process.env.OPENBOT_FAKE_COMPACTION_HANGS = "1";
+    const { store, mailbox } = stores();
+    const claude = fakeClaudeRuntime();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: { claude: claude.runtime },
+    });
+    await service.initialize();
+    await service.sendMessage({ botId: "chief", text: "Large task" });
+    await waitFor(async () =>
+      (await protocolMessages()).some((message) => message.method === "thread/compact/start"),
+    );
+
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await service.sendMessage({ botId: "chief", text: "On Claude" });
+    await waitFor(() => claude.turns.length === 1);
   });
 
   it("does not compact context below the safety threshold", async () => {
@@ -4785,55 +4806,129 @@ describe.sequential("AgentService fallback model", () => {
     return { service, copilot, claude };
   }
 
-  it("carries deliveries queued, starting or running at a provider change to the new provider", async () => {
-    const { service, copilot, claude } = await twoProviders();
-    const status = (botId: string, id: string) =>
-      service.listQueue(botId).deliveries.find((delivery) => delivery.id === id)?.status;
-    const texts = (snapshot: ConversationSnapshot) =>
-      snapshot.messages.map((message) => message.text);
+  it("carries deliveries still queued at a provider change to the new provider", async () => {
+    const { service, copilot } = await twoProviders();
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await service.setQueuePaused("chief", true);
+    const queued = (await service.sendMessage({ botId: "chief", text: "Queued one" })).deliveries[0]
+      ?.id as string;
 
-    // Sales runs a Copilot turn.
-    await service.updateBot({ botId: "sales", model: "copilot:gpt-5.4" });
-    const running = (await service.sendMessage({ botId: "sales", text: "Running one" }))
-      .deliveries[0]?.id as string;
-    await waitFor(() => status("sales", running) === "running");
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+
+    const chief = service.listBots().find((bot) => bot.id === "chief");
+    expect(chief?.conversationBreaks?.at(-1)?.carriedDeliveryIds).toEqual([queued]);
+    // It was sent before the change, so it shows before its note.
+    const { messages } = await service.readConversation("chief");
+    expect(messages.map((message) => message.text)).toEqual([
+      "Queued one",
+      expect.stringMatching(/^Switched to .+ GitHub Copilot receives what it has not seen\.$/),
+    ]);
+    await service.setQueuePaused("chief", false);
     await waitFor(() => (copilot.sdks[0]?.sessions.at(-1)?.sent.length ?? 0) > 0);
+  });
 
-    // Chief's Claude turn is starting, and another message waits behind it.
+  it("refuses a provider change while a turn starts or runs, and nothing gets stuck", async () => {
+    const { service, copilot, claude } = await twoProviders();
+    const status = (id: string | undefined) =>
+      service.listQueue("chief").deliveries.find((delivery) => delivery.id === id)?.status;
+    const send = async (text: string) =>
+      (await service.sendMessage({ botId: "chief", text })).deliveries[0]?.id;
+    const modelOf = () => service.listBots().find((bot) => bot.id === "chief")?.model;
+    const toCopilot = () => service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    const refusal = "Stop the current reply before switching models.";
+
     let releaseStart: () => void = () => undefined;
     claude.turnStartGate = new Promise<void>((resolve) => {
       releaseStart = resolve;
     });
     await service.updateBot({ botId: "chief", model: "claude-opus-5" });
-    const starting = (await service.sendMessage({ botId: "chief", text: "Starting one" }))
-      .deliveries[0]?.id as string;
+    const first = await send("First");
     await waitFor(() => claude.turns.length === 1);
-    expect(status("chief", starting)).toBe("starting");
-    const queued = (await service.sendMessage({ botId: "chief", text: "Queued one" })).deliveries[0]
-      ?.id as string;
-    expect(status("chief", queued)).toBe("queued");
+    expect(status(first)).toBe("starting");
+    await expect(toCopilot()).rejects.toThrow(refusal);
 
-    await service.updateBot({ botId: "sales", model: "claude-opus-5" });
-    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
-
-    const breakOf = (botId: string) =>
-      service
-        .listBots()
-        .find((bot) => bot.id === botId)
-        ?.conversationBreaks?.at(-1);
-    expect(breakOf("sales")?.carriedDeliveryIds).toEqual([running]);
-    expect(breakOf("chief")?.carriedDeliveryIds).toEqual([starting, queued]);
-    // They were sent before the change, so they show before its note.
-    expect(texts(await service.readConversation("sales"))).toEqual([
-      "Running one",
-      expect.stringMatching(/^Switched to .+ Claude receives what it has not seen\.$/),
-    ]);
-    expect(texts(await service.readConversation("chief"))).toEqual([
-      "Starting one",
-      "Queued one",
-      expect.stringMatching(/^Switched to .+ GitHub Copilot receives what it has not seen\.$/),
-    ]);
     releaseStart();
+    await waitFor(() => status(first) === "running");
+    await expect(toCopilot()).rejects.toThrow(refusal);
+    expect(modelOf()).toBe("claude-opus-5");
+    // Another model of the same provider keeps the session: it stays allowed.
+    await service.updateBot({ botId: "chief", model: "claude-sonnet-5" });
+
+    // The turn still ends for its agent, and the next message runs.
+    const second = await send("Second");
+    claude.client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: "claude-turn-1", status: "completed" } },
+    });
+    await waitFor(() => status(first) === "completed" && status(second) === "running");
+    claude.client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: "claude-turn-2", status: "completed" } },
+    });
+    await waitFor(() => status(second) === "completed");
+    await toCopilot();
+    const third = await send("Third");
+    await waitFor(() => status(third) === "running");
+    expect(copilot.sdks[0]?.sessions.at(-1)?.sent.length).toBeGreaterThan(0);
+  });
+
+  it("sends a message that arrives during a provider change to the new provider", async () => {
+    const copilot = fakeCopilot();
+    const claude = fakeClaudeRuntime();
+    const runtime = copilot.options.providers?.copilot;
+    if (!runtime) throw new Error("Missing the Copilot runtime.");
+    let connect: () => void = () => undefined;
+    const connecting = new Promise<void>((resolve) => {
+      connect = resolve;
+    });
+    let changing = false;
+    let asked = false;
+    const resolveCli: typeof runtime.resolveCli = async () => {
+      // The launch only looks for the CLI; the change is what waits.
+      if (changing) {
+        asked = true;
+        await connecting;
+      }
+      return runtime.resolveCli();
+    };
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "claude", {
+      providers: { claude: claude.runtime, copilot: { ...runtime, resolveCli } },
+    });
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+
+    // Copilot is still connecting for the change when the message arrives.
+    changing = true;
+    const change = service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    await waitFor(() => asked);
+    const id = (await service.sendMessage({ botId: "chief", text: "Meanwhile" })).deliveries[0]?.id;
+    const status = () => service?.listQueue("chief").deliveries.find((d) => d.id === id)?.status;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(status()).toBe("queued");
+    connect();
+    await change;
+    await waitFor(() => status() === "running");
+    expect(claude.turns).toEqual([]);
+    expect(copilot.sdks[0]?.sessions.at(-1)?.sent.length).toBe(1);
+  });
+
+  it("ends what a stopped provider cut off when the agent moves away before it restarts", async () => {
+    const { service, claude } = await twoProviders();
+    const deliveries = () => service.listQueue("chief").deliveries;
+    await service.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await service.sendMessage({ botId: "chief", text: "Cut off" });
+    await waitFor(() => deliveries()[0]?.status === "running");
+    claude.client?.emit("exit", new Error("Claude exited"));
+    expect(deliveries()[0]).toMatchObject({ status: "running", awaitingRecovery: true });
+
+    await service.updateBot({ botId: "chief", model: "copilot:gpt-5.4" });
+    expect(deliveries()[0]?.status).toBe("interrupted");
+    await service.sendMessage({ botId: "chief", text: "Next" });
+    await waitFor(() => deliveries().some((d) => d.text === "Next" && d.status === "running"));
+    // The cut-off message was never sent again.
+    expect(claude.turns).toHaveLength(1);
   });
 
   it("keeps the conversation when a read of the old thread finishes after the change", async () => {
@@ -6063,8 +6158,10 @@ process.stdin.on("data", (chunk) => {
         write({ id: message.id, result: {} });
         write({ method: "turn/started", params: { threadId: message.params.threadId, turn: { id: turnId } } });
         write({ method: "item/started", params: { threadId: message.params.threadId, turnId, item } });
-        write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
-        write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status: "completed" } } });
+        if (process.env.OPENBOT_FAKE_COMPACTION_HANGS !== "1") {
+          write({ method: "item/completed", params: { threadId: message.params.threadId, turnId, item } });
+          write({ method: "turn/completed", params: { threadId: message.params.threadId, turn: { id: turnId, status: "completed" } } });
+        }
       }
       if (message.method === "turn/interrupt") {
         write({ id: message.id, result: {} });
