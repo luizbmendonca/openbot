@@ -707,6 +707,180 @@ describe("lines Claude writes in its session", () => {
       "Mais uma coisa.",
     ]);
   });
+
+  describe("that the log lost", () => {
+    const claude = { provider: "claude" as const };
+    const imported = (log: ConversationLogEntry[], deliveries: QueueDelivery[] = []) =>
+      historyEvents(sources({ log, deliveries }), context({ provider: "claude" }))
+        .filter(({ kind }) => kind === "answer")
+        .map(({ text }) => text);
+    const live = entry({ ...claude, id: "t1:assistant", text: "Part one.\n\nPart two." });
+    const again = entry({ ...claude, id: "r2", turnId: "m1", text: "Part two." });
+
+    it.each([
+      ["with the line", true],
+      ["without it", false],
+    ])("imports once what was said after a stop, %s", (_name, withLine) => {
+      const log = [
+        entry({ ...claude, id: "t1", author: "user", text: "Run" }),
+        live,
+        entry({
+          ...claude,
+          id: "m1",
+          turnId: "m1",
+          author: "user",
+          text: "[Request interrupted by user]",
+        }),
+        again,
+      ].filter(({ id }) => withLine || id !== "m1");
+      expect(imported(log)).toEqual(["Part one.\n\nPart two."]);
+    });
+
+    it.each<[string, ConversationLogEntry[], QueueDelivery[]]>([
+      [
+        "a logged message",
+        [entry({ ...claude, id: "u2", turnId: "m1", author: "user", text: "E?" })],
+        [],
+      ],
+      [
+        "a logged message that does not tell its turn",
+        [entry({ ...claude, id: "m1", turnId: undefined, author: "user", text: "E?" })],
+        [],
+      ],
+      [
+        "another agent's message",
+        [entry({ ...claude, id: "u2", turnId: "m1", author: "agent", text: "E?" })],
+        [],
+      ],
+      [
+        "a message only the mailbox holds",
+        [],
+        [delivery({ id: "d2", turnId: "m1", status: "failed" })],
+      ],
+      [
+        "a message of the mailbox that does not tell its turn",
+        [],
+        [delivery({ id: "m1", status: "interrupted" })],
+      ],
+      [
+        "a research result",
+        [],
+        [
+          delivery({
+            id: "d2",
+            turnId: "m1",
+            sender: { kind: "research", runId: "r", botId: "chief" },
+          }),
+        ],
+      ],
+    ])("keeps the same words in a turn opened by %s", (_name, log, deliveries) => {
+      expect(imported([live, ...log, again], deliveries)).toEqual([live.text, "Part two."]);
+    });
+
+    it("keeps an answer of such a turn that no other answer holds as one of its messages", () => {
+      const piece = entry({ ...claude, id: "r3", turnId: "m1", text: "two." });
+      const fresh = entry({ ...claude, id: "r4", turnId: "m1", text: "Part three." });
+      expect(imported([live, again, piece, fresh])).toEqual([live.text, "two.", "Part three."]);
+    });
+
+    describe("and that went on", () => {
+      const old = [
+        entry({ ...claude, id: "t1:assistant", text: "Kept one." }),
+        entry({ ...claude, id: "t2:assistant", turnId: "t2", text: "Look.\n\nKept two." }),
+      ];
+      const inTurn = (...words: string[]) =>
+        words.map((text, index) => entry({ ...claude, id: `s${index}`, turnId: "m1", text }));
+
+      it("keeps old words said again after a new answer", () => {
+        const done = entry({ ...claude, id: "t1:assistant", text: "Done." });
+        const log = [done, ...inTurn("Step B.", "Done.")];
+        expect(imported(log)).toEqual(["Done.", "Step B.", "Done."]);
+      });
+
+      it("leaves out the kept replies at its start alone", () => {
+        const log = [...old, ...inTurn("Kept one.", "Kept two.", "New.", "Kept one.")];
+        expect(imported(log)).toEqual(["Kept one.", "Look.\n\nKept two.", "New.", "Kept one."]);
+      });
+
+      it("tells the start of each such turn by itself", () => {
+        const next = entry({ ...claude, id: "r9", turnId: "m2", text: "Kept one." });
+        const log = [...old, ...inTurn("New."), next];
+        expect(imported(log)).toEqual(["Kept one.", "Look.\n\nKept two.", "New."]);
+      });
+
+      it("sweeps what the import kept, once, and nothing it left out", () => {
+        const log = [...old, ...inTurn("Kept one.", "Kept two.", "New.", "Kept one.")];
+        const events = historyEvents(sources({ log }), context({ provider: "claude" }));
+        const shownFromLog = snapshot(
+          log.map(({ id, turnId, text }) => reply({ id, turnId, text })),
+        );
+        const reading = { threadId: "th", itemIds: new Set<string>(), runningTurns: new Map() };
+        const candidates = sweepCandidates(
+          shownFromLog,
+          sweepContext({ provider: "claude", log, reading }),
+        );
+        const sweep = (record: MemoryEventInput[]) =>
+          sweepEvents(candidates, asRecorded(record, "import")).map(({ key }) => key);
+        expect(sweep(events)).toEqual([]);
+        // A record that lacks the answer said again, or all of them.
+        expect(sweep(events.slice(0, -1))).toEqual([messageKey("s3")]);
+        expect(sweep([])).toEqual(events.map(({ key }) => key));
+      });
+    });
+
+    it.each([
+      ["with the line", true],
+      ["without it", false],
+    ])("the first sweep does not bring back what the import left out, %s", (_name, withLine) => {
+      const line = entry({
+        ...claude,
+        id: "m1",
+        turnId: "m1",
+        author: "user",
+        text: "<task-notification>x",
+      });
+      const log = [live, ...(withLine ? [line] : []), again];
+      const recorded = asRecorded(
+        historyEvents(sources({ log }), context({ provider: "claude" })),
+        "import",
+      );
+      const shownFromLog = snapshot([
+        reply({ id: live.id, text: live.text }),
+        reply({ id: again.id, turnId: "m1", text: again.text }),
+      ]);
+      const sweep = (itemIds: string[], record: RecordedEvent[]) =>
+        sweepEvents(
+          sweepCandidates(
+            shownFromLog,
+            sweepContext({
+              provider: "claude",
+              log,
+              reading: { threadId: "th", itemIds: new Set(itemIds), runningTurns: new Map() },
+            }),
+          ),
+          record,
+        ).map(({ text }) => text);
+      expect(sweep([], recorded)).toEqual([]);
+      // A record that lacks the answer gets it once.
+      expect(sweep([], [])).toEqual([live.text]);
+      // What the session itself gives is compared with the record alone.
+      expect(sweep([again.id], [])).toEqual([live.text, again.text]);
+    });
+
+    it("keeps every copy when only such turns hold the answer", () => {
+      const other = entry({ ...claude, id: "r3", turnId: "m2", text: "Part two." });
+      expect(imported([again, other])).toEqual(["Part two.", "Part two."]);
+    });
+
+    it("keeps a live answer, and what another provider said, with the same words", () => {
+      const log = [
+        live,
+        entry({ ...claude, id: "t2:assistant", turnId: "t2", text: "Part two." }),
+        entry({ provider: "codex", id: "msg_1", turnId: "t3", text: "Part two." }),
+      ];
+      expect(imported(log)).toEqual([live.text, "Part two.", "Part two."]);
+    });
+  });
 });
 
 describe("messageText", () => {

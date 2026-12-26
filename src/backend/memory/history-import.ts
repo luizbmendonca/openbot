@@ -8,6 +8,7 @@ import {
   type QueueDeliveryStatus,
 } from "../../shared/ipc";
 import { isAgentProviderId, providerLabel, providerOfModel } from "../../shared/providers";
+import { replyHolds } from "../claude-session-markers";
 import type { ConversationLogEntry } from "../conversation-log-store";
 import { CONVERSATION_BREAK_ID_PREFIX, sortConversationMessages } from "../conversation-snapshots";
 import type { ThreadItem, ThreadResponse } from "../protocol";
@@ -833,6 +834,8 @@ function historyDraft(
  * turn opens a turn of its own when the session is read again, and the log then holds what the
  * agent said after it twice: in the answer captured live and in that turn. The log does not tell
  * which turn the line came in, so the answer of any other turn that holds the text counts.
+ *
+ * The log may have lost the line: it drops some of them when it loads. See `repeatedWithoutLine`.
  */
 function repeatedByTheLog(
   log: readonly ConversationLogEntry[],
@@ -848,7 +851,8 @@ function repeatedByTheLog(
         : [],
     ),
   );
-  if (!opened.size) return () => false;
+  const withoutLine = repeatedWithoutLine(log, deliveries, opened);
+  if (!opened.size) return withoutLine;
   const others = new RecordedTexts();
   for (const entry of log) {
     if (entry.author !== "assistant" || !entry.turnId || opened.has(entry.turnId)) continue;
@@ -856,7 +860,63 @@ function repeatedByTheLog(
     others.add({ text: entry.text, at: 0, whole: false });
   }
   return (entry) =>
-    Boolean(entry.turnId && opened.has(entry.turnId)) && others.find(entry.text) !== null;
+    (Boolean(entry.turnId && opened.has(entry.turnId)) && others.find(entry.text) !== null) ||
+    withoutLine(entry);
+}
+
+/**
+ * The same for a turn whose line is gone. Nothing in the log or in the mailbox opens it, and its
+ * answers have the ids the session gave them: one heard live is `<turn>:assistant` and answers
+ * something that was sent. With no line to go by, a text counts as repeated only when it is one of
+ * the whole messages of an answer that is itself kept, and only at the start of the turn: the
+ * copies come first, so from the first answer that no other holds on, all of them are new, also
+ * one that says old words again (as in `withoutCompactionRecords`).
+ */
+function repeatedWithoutLine(
+  log: readonly ConversationLogEntry[],
+  deliveries: ReadonlyMap<string, QueueDelivery>,
+  openedByLine: ReadonlySet<string>,
+): (entry: ConversationLogEntry) => boolean {
+  // Claude's turn has the id of the message that opens it: that tells the turn of one that was
+  // logged, or left in the mailbox, before its turn was known.
+  const opened = new Set<string>();
+  for (const { id, author, turnId } of log) {
+    if (author === "assistant") continue;
+    opened.add(id);
+    if (turnId) opened.add(turnId);
+  }
+  // The log holds no failed message, no research result, and none that it took for a line.
+  for (const { id, turnId } of deliveries.values()) {
+    opened.add(id);
+    if (turnId) opened.add(turnId);
+  }
+  const answers = log.filter(
+    (entry) =>
+      entry.author === "assistant" &&
+      entry.provider === LINE_WRITING_PROVIDER &&
+      entry.turnId &&
+      !isSentLineId(entry.id),
+  );
+  const unopened = new Set(
+    answers.filter(
+      ({ id, turnId }) => turnId && !opened.has(turnId) && id !== `${turnId}:assistant`,
+    ),
+  );
+  if (!unopened.size) return () => false;
+  const kept = answers.filter(
+    (entry) => !unopened.has(entry) && !(entry.turnId && openedByLine.has(entry.turnId)),
+  );
+  const repeats = new Set<ConversationLogEntry>();
+  const turnsWentOn = new Set<string | undefined>();
+  for (const entry of unopened) {
+    if (turnsWentOn.has(entry.turnId)) continue;
+    if (kept.some((other) => other.turnId !== entry.turnId && replyHolds(other.text, entry.text))) {
+      repeats.add(entry);
+    } else {
+      turnsWentOn.add(entry.turnId);
+    }
+  }
+  return (entry) => repeats.has(entry);
 }
 
 /**
@@ -1244,8 +1304,9 @@ function unfinishedTurns(
  * clock line, the transcript of a provider switch and Bastion's wrappers.
  *
  * Left out: what is not complete (a failed delivery, a cut-off answer), tool steps and Bastion's
- * own lines, the answers of a turn that has not ended, and the line of what the agent sent to
- * other agents, which live capture records as the tool call that sent it.
+ * own lines, the answers of a turn that has not ended, a copy that only the log gives of an answer
+ * it holds twice, and the line of what the agent sent to other agents, which live capture records
+ * as the tool call that sent it.
  */
 export function sweepCandidates(
   snapshot: ConversationSnapshot,
@@ -1255,6 +1316,7 @@ export function sweepCandidates(
   const deliveries = new Map(context.deliveries.map((delivery) => [delivery.id, delivery]));
   const logged = new Map(context.log.map((entry) => [entry.id, entry]));
   const breaks = new Map(context.breaks.map((change) => [change.at, change]));
+  const isRepeat = repeatedByTheLog(context.log, deliveries);
   const unfinished = unfinishedTurns(snapshot, context.deliveries);
   // The order of the screen, whatever the order the caller keeps the messages in.
   const messages = [...snapshot.messages];
@@ -1287,6 +1349,9 @@ export function sweepCandidates(
       if (message.itemType && NOT_SAID_ITEM_TYPES.has(message.itemType)) continue;
       const running = turnId ? context.reading?.runningTurns.get(turnId) : undefined;
       if (turnId && (unfinished.has(turnId) || (running && unfinished.has(running)))) continue;
+      // Shown from the log alone, which holds it twice: the import left this copy out, and no turn
+      // of the session tells where the other one is recorded.
+      if (entry && !context.reading?.itemIds.has(message.id) && isRepeat(entry)) continue;
       event = answerEvent(turnId, message, stamp);
       byText = true;
     } else if (

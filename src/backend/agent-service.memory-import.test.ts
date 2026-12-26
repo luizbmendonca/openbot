@@ -682,6 +682,144 @@ describe.sequential("AgentService memory import", () => {
     }
   });
 
+  it("holds nothing Claude Code wrote at a compaction, nor a reply it kept, twice", async () => {
+    const replies = ["Um.\n\nPrimeira.", "Segunda.", null];
+    const fake = fakeClaudeRuntime(bench.root);
+    fake.onTurn = async (turnId) => {
+      const { client, threadId } = fake;
+      const text = replies[fake.turns.length - 1];
+      const turn = { id: turnId, status: "completed" };
+      if (text) {
+        const item = { id: `${turnId}:assistant`, type: "agentMessage", text };
+        client?.emit("notification", {
+          method: "item/completed",
+          params: { threadId, turnId, item },
+        });
+      }
+      client?.emit("notification", { method: "turn/completed", params: { threadId, turn } });
+    };
+    const claude: MemoryProvider = {
+      ...(await bench.provider("claude")),
+      options: { providers: { claude: fake.runtime } },
+      script: async () => undefined,
+    };
+    const bastion = await bench.start(claude);
+    await bastion.agent("chief");
+    await bastion.turn("chief", "Pedido um");
+    await bastion.turn("chief", "Pedido dois");
+    await bastion.turn("chief", "/compact");
+    const summary =
+      "This session is being continued from a previous conversation that ran out of context. Mais.";
+    const output = "<local-command-stdout>Compacted </local-command-stdout>";
+    const kept = ["Primeira.", "Segunda."];
+    const turn = (id: string, line: string, ...answers: string[]) => ({
+      id,
+      status: "completed",
+      items: [
+        { type: "userMessage", id, clientId: id, content: [{ type: "text", text: line }] },
+        ...answers.map((text, index) => ({ type: "agentMessage", id: `${id}-${index}`, text })),
+      ],
+    });
+    fake.readTurns.push(turn("s1", summary, ...kept), turn("o1", output));
+    await bastion.agents.readConversation("chief");
+    await bastion.agents.stop();
+    const expected = ["Pedido um", replies[0], "Pedido dois", replies[1], "/compact"];
+    expect(texts(await bench.record("chief"))).toEqual(expected);
+
+    // Nor when the record is made from a log in which an older build kept them all.
+    const logPath = join(bench.userData, "conversation-log.json");
+    const log = JSON.parse(await readFile(logPath, "utf8"));
+    const entries: ConversationLogEntry[] = log.bots.chief.entries;
+    const last = entries.at(-1) as ConversationLogEntry;
+    const old = { createdAt: last.createdAt, loggedAt: last.loggedAt, provider: last.provider };
+    entries.push(
+      { ...old, id: "s1", turnId: "s1", author: "user", text: summary },
+      ...kept.map((text, index) => ({
+        ...old,
+        id: `s1-${index}`,
+        turnId: "s1",
+        author: "assistant" as const,
+        text,
+      })),
+      { ...old, id: "o1", turnId: "o1", author: "user", text: output },
+    );
+    await writeFile(logPath, JSON.stringify(log));
+    await forgetRecords();
+    const again = await bench.start(claude);
+    expect(texts(await imported("chief"))).toEqual(expected);
+    await again.agents.readConversation("chief");
+    await again.agents.stop();
+    expect(texts(await bench.record("chief"))).toEqual(expected);
+  });
+
+  it("keeps, once, what was said after a compaction whose summary the log lost", async () => {
+    const fake = fakeClaudeRuntime(bench.root);
+    const said = "Um.\n\nPronto.";
+    fake.onTurn = async (turnId) => {
+      const { client, threadId } = fake;
+      const item = { id: `${turnId}:assistant`, type: "agentMessage", text: said };
+      const turn = { id: turnId, status: "completed" };
+      client?.emit("notification", {
+        method: "item/completed",
+        params: { threadId, turnId, item },
+      });
+      client?.emit("notification", { method: "turn/completed", params: { threadId, turn } });
+    };
+    const claude: MemoryProvider = {
+      ...(await bench.provider("claude")),
+      options: { providers: { claude: fake.runtime } },
+      script: async () => undefined,
+    };
+    const bastion = await bench.start(claude);
+    await bastion.agent("chief");
+    await bastion.turn("chief", "Pedido um");
+    const [delivery] = bastion.agents.listQueue("chief").deliveries;
+    await bastion.agents.stop();
+
+    // An older build logged the turn of the summary; the summary itself is gone. Its first reply is
+    // one the compaction kept, its last says old words again. The live answer is put in the log
+    // here: whether it got there before the stop is not what this test is about.
+    const logPath = join(bench.userData, "conversation-log.json");
+    const log = JSON.parse(await readFile(logPath, "utf8"));
+    const asked = delivery?.createdAt ?? "";
+    const logEntry = (id: string, turnId: string, text: string): ConversationLogEntry => ({
+      id,
+      turnId,
+      author: "assistant",
+      text,
+      createdAt: asked,
+      loggedAt: asked,
+      provider: "claude",
+    });
+    const turnId = delivery?.turnId ?? "";
+    const entries: ConversationLogEntry[] = log.bots.chief.entries;
+    log.bots.chief.entries = [
+      ...entries.filter(({ author }) => author !== "assistant"),
+      logEntry(`${turnId}:assistant`, turnId, said),
+      logEntry("s1-0", "s1", "Um."),
+      logEntry("s1-1", "s1", "Passo B."),
+      logEntry("s1-2", "s1", "Pronto."),
+    ];
+    await writeFile(logPath, JSON.stringify(log));
+    await forgetRecords();
+    const again = await bench.start(claude);
+    const expected = ["Pedido um", said, "Passo B.", "Pronto."];
+    const record = await imported("chief");
+    expect(texts(record)).toEqual(expected);
+    // The first reading of a run sweeps: the messages are on screen, from the log alone.
+    const shown = await again.agents.readConversation("chief");
+    expect(shown.messages.map(({ id }) => id)).toEqual(
+      expect.arrayContaining(["s1-0", "s1-1", "s1-2"]),
+    );
+    await again.agents.stop();
+    expect(await bench.record("chief")).toEqual(record);
+    // And so does the first one of the next run.
+    const later = await bench.start(claude);
+    await later.agents.readConversation("chief");
+    await later.agents.stop();
+    expect(await bench.record("chief")).toEqual(record);
+  });
+
   it("starts without waiting for the import", async () => {
     const codex = await bench.provider("codex");
     await oldAgent(codex);
