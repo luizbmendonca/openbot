@@ -1473,6 +1473,8 @@ describe.sequential("AgentService a thread's agent", () => {
   it("answers with the agent's profile and leaves the agent's own conversation untouched", async () => {
     const { agents, store } = await withAgents();
     await ask(agents, "lia", "Hello Lia");
+    // Her preview is saved just after the delivery completes.
+    await waitFor(() => store.find("lia")?.preview === "DONE");
     const said = async () =>
       (await agents.readConversation("lia")).messages.map(({ id, author, text }) => ({
         id,
@@ -1513,7 +1515,8 @@ describe.sequential("AgentService a thread's agent", () => {
     expect(store.find("lia")).toEqual(before.bot);
     expect(agents.listQueue("lia")).toEqual(before.queue);
     expect(await said()).toEqual(before.messages);
-    expect(store.find(thread.id)).toMatchObject({ name: "Compare the prices", preview: "DONE" });
+    await waitFor(() => store.find(thread.id)?.preview === "DONE");
+    expect(store.find(thread.id)?.name).toBe("Compare the prices");
   });
 
   it("still refuses send_message from a thread with an agent", async () => {
