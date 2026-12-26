@@ -466,12 +466,13 @@ agent has no memory then, and neither has the copy. A session opened later, afte
 tools of its own and can be probed. In the arms without memory `upgrade` is a `restart`.
 
 The instructions are another matter. Codex 0.177.4 and Claude Code 2.1.332 keep the instructions a session
-was started with until they next compact it: after an `upgrade`, what Bastion's standing instructions say
-about memory reaches the model only from the first compaction on. Until then the session has the memory
-tools, with their descriptions, and what goes before a message, without those paragraphs. That the two
-programs keep the old instructions was seen outside the port, with a pretend model, one run each; what it
-means for memory after an `upgrade` is deduced from it. Claude Code 2.1.228 gave the new instructions at
-once.
+was started with until they next compact it, so Bastion gives changed ones itself: after an `upgrade`, what
+its standing instructions say about memory goes once with the first message. On Codex it is an item put in
+the session before the turn, on Claude a text before the message. When that message is a command on Claude,
+the next one carries them again. That the two programs keep the old instructions was seen outside the port,
+with a pretend model, one run each. That Bastion gives the new ones was seen in the port with its fakes.
+Builds of Bastion without this, `abfd027f8` among them, leave such a session without those paragraphs until
+its first compaction.
 
 `example-upgrade.jsonl` is a whole script with one.
 

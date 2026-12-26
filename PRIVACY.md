@@ -222,7 +222,8 @@ turn is in that copy too: the resume notice, the notebook, the jobs, and the con
 switch or a lost session. With Codex and Claude, so are the instructions of the agent or thread, with the
 agent's name and prompt or the thread's own prompt, when OpenBot gives them again to a conversation that
 already began: after you change them, after the provider shortens the conversation, or when OpenBot does
-not know which ones it has.
+not know which ones it has. With Gemini and Grok they can be in it too: OpenBot can send them with the
+first message, and again with the next one after you change them.
 
 - Codex keeps it in `~/.codex`, Claude in `~/.claude` and GitHub Copilot in `~/.copilot`. Gemini and Grok
   may keep one in `~/.gemini` and `~/.grok`.
