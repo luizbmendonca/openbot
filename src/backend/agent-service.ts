@@ -2472,6 +2472,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           : "unavailable";
     // The client may have exited, or the service stopped, while its catalog was read.
     if (this.#clients.get(provider) !== client || this.#stopping) return;
+    if (provider === "codex") await this.#moveOffRetiredCodexModels();
     this.#restartAttempts.delete(provider);
     const account = this.#accounts.get(provider);
     const providerStatuses = updateProviderStatus(this.#status.providers, provider, {
@@ -3379,50 +3380,56 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           !FALLBACK_MODELS.some((fallback) => fallback.id === model.id),
       ),
     ];
-    if (provider === "codex") await this.#moveOffRetiredCodexModels();
   }
 
   /**
    * Agents on a Codex model past its retirement move to the model Codex names to replace it, with
    * a reasoning effort that model supports. An agent mid-reply moves at the next catalog read.
    */
-  async #moveOffRetiredCodexModels(now = Date.now()): Promise<void> {
+  async #moveOffRetiredCodexModels(): Promise<void> {
+    for (const { id } of this.#store.list()) await this.#moveOffRetiredCodexModel(id);
+  }
+
+  /** Reads the agent afresh, so a choice the person made meanwhile is never overwritten. */
+  async #moveOffRetiredCodexModel(botId: string, now = Date.now()): Promise<void> {
+    if (this.#stopping) return;
+    const bot = this.#store.list().find((candidate) => candidate.id === botId);
+    if (!bot) return;
     const replacement = (model: AgentModelId | null | undefined): AgentModelId | null => {
       if (!model) return null;
       const retired = this.#retiredCodexModels.get(model);
       if (!retired || (retired.retiresAt !== null && retired.retiresAt > now)) return null;
       return retired.upgrade;
     };
-    for (const bot of this.#store.list()) {
-      const model = replacement(bot.model);
-      const fallbackModel = replacement(bot.fallbackModel);
-      if (!model && !fallbackModel) continue;
-      if (model && this.#snapshots.get(bot.id)?.activeTurnId) continue;
-      const option = model ? this.#models.find((candidate) => candidate.id === model) : null;
-      const reasoningEffort =
-        option && !option.supportedReasoningEfforts.includes(bot.reasoningEffort)
-          ? option.defaultReasoningEffort
-          : undefined;
-      try {
-        await this.updateBot({
-          botId: bot.id,
-          ...(model ? { model } : {}),
-          ...(reasoningEffort ? { reasoningEffort } : {}),
-          // A fallback that would equal the agent's new model is dropped, as the store requires.
-          ...(fallbackModel
-            ? { fallbackModel: fallbackModel !== (model ?? bot.model) ? fallbackModel : null }
-            : model && bot.fallbackModel === model
-              ? { fallbackModel: null }
-              : {}),
-        });
-        console.info(
-          `[bastion] Agent ${bot.id} moved off a retired Codex model: ${
-            model ? `${bot.model} -> ${model}` : `fallback ${bot.fallbackModel} -> ${fallbackModel}`
-          }`,
-        );
-      } catch (error) {
-        this.#emitError("model_retirement_failed", error, bot.id);
-      }
+    let model = replacement(bot.model);
+    const fallbackModel = replacement(bot.fallbackModel);
+    // Mid-reply: the model moves when the turn completes.
+    if (model && this.#snapshots.get(bot.id)?.activeTurnId) model = null;
+    if (!model && !fallbackModel) return;
+    const option = model ? this.#models.find((candidate) => candidate.id === model) : null;
+    const reasoningEffort =
+      option && !option.supportedReasoningEfforts.includes(bot.reasoningEffort)
+        ? option.defaultReasoningEffort
+        : undefined;
+    try {
+      await this.updateBot({
+        botId: bot.id,
+        ...(model ? { model } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        // A fallback that would equal the agent's new model is dropped, as the store requires.
+        ...(fallbackModel
+          ? { fallbackModel: fallbackModel !== (model ?? bot.model) ? fallbackModel : null }
+          : model && bot.fallbackModel === model
+            ? { fallbackModel: null }
+            : {}),
+      });
+      console.info(
+        `[bastion] Agent ${bot.id} moved off a retired Codex model: ${
+          model ? `${bot.model} -> ${model}` : `fallback ${bot.fallbackModel} -> ${fallbackModel}`
+        }`,
+      );
+    } catch (error) {
+      this.#emitError("model_retirement_failed", error, bot.id);
     }
   }
 
@@ -3999,6 +4006,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const snapshot = this.#ensureSnapshot(botId, threadId);
     // A late completion of an earlier turn must never release a newer one.
     if (snapshot.activeTurnId === turnId) snapshot.activeTurnId = null;
+    if (snapshot.activeTurnId === null && this.#retiredCodexModels.size > 0) {
+      // An agent skipped mid-reply moves now, before its next delivery starts.
+      void this.#moveOffRetiredCodexModel(botId);
+    }
     for (const message of snapshot.messages) {
       if (this.#itemTurns.get(message.id) !== turnId || message.status !== "streaming") continue;
       message.status = normalizeCompletionStatus(status);
