@@ -23,6 +23,7 @@ import {
   CONVERSATION_BREAKS_MAX,
   type ConfirmAgentSetupInput,
   type ConversationBreak,
+  type ConvertThreadInput,
   type CreateThreadInput,
   DEFAULT_AVATAR_SHAPE,
   isAgentModel,
@@ -187,6 +188,75 @@ export class BotStore {
     thread.updatedAt = new Date().toISOString();
     await this.#persist();
     return { ...thread };
+  }
+
+  /**
+   * Turns a thread into an agent in one write: same id, session, folder, model and notes, now with
+   * a name, role, prompt and avatar of its own. `change` is given when it already has a
+   * conversation, whose note shows at `at`. A failed write leaves it a thread, with whatever else
+   * changed meanwhile.
+   */
+  async convertThread(input: ConvertThreadInput, change?: { at: string }): Promise<BotSummary> {
+    const thread = this.#requireBot(input.botId);
+    if (!isThread(thread)) throw new Error("This is already an agent.");
+    const name = requiredText(input.name, "Agent name", 80);
+    const description = input.description.trim();
+    const now = new Date().toISOString();
+    const { kind: _kind, titlePending: _titlePending, agentId, ...kept } = thread;
+    const agent: StoredBot = {
+      ...kept,
+      name,
+      role: input.role.trim().slice(0, 120),
+      description,
+      avatarShape: input.avatarShape,
+      avatarColor: input.avatarColor,
+      acceptsResearch: false,
+      updatedAt: now,
+      ...(description === thread.description ? {} : { instructionsUpdatedAt: now }),
+    };
+    if (change) {
+      const followed = this.#state.bots.find((bot) => bot.id === agentId);
+      const to = { id: agent.id, name };
+      addAgentChange(agent, { at: change.at, from: agentRef(followed), to, became: true });
+    }
+    this.#replaceBot(thread, agent);
+    try {
+      await this.#persist();
+    } catch (error) {
+      this.#undoConversion(agent, thread, now);
+      // A write queued meanwhile may have saved the agent: the thread goes over it.
+      await this.#persist().catch(() => undefined);
+      throw error;
+    }
+    return { ...agent };
+  }
+
+  /** Gives the record back what its conversion changed, and only that. */
+  #undoConversion(agent: StoredBot, thread: StoredBot, convertedAt: string): void {
+    const { kind, titlePending, agentId, instructionsUpdatedAt, agentChanges } = thread;
+    // The agent it followed may be gone by now.
+    const followed = this.#state.bots.some((bot) => bot.id === agentId) ? agentId : undefined;
+    const undone: StoredBot = {
+      ...agent,
+      name: thread.name,
+      role: thread.role,
+      description: thread.description,
+      avatarShape: thread.avatarShape,
+      avatarColor: thread.avatarColor,
+      acceptsResearch: thread.acceptsResearch,
+      updatedAt: agent.updatedAt === convertedAt ? thread.updatedAt : agent.updatedAt,
+      instructionsUpdatedAt,
+      ...(kind ? { kind } : {}),
+      ...(titlePending ? { titlePending } : {}),
+      ...(followed ? { agentId: followed } : {}),
+    };
+    if (agentChanges) undone.agentChanges = agentChanges;
+    else delete undone.agentChanges;
+    this.#replaceBot(agent, undone);
+  }
+
+  #replaceBot(current: StoredBot, next: StoredBot): void {
+    this.#state.bots = this.#state.bots.map((bot) => (bot === current ? next : bot));
   }
 
   /**
@@ -436,6 +506,8 @@ export class BotStore {
     const bot = this.#requireBot(id);
     if (unused) this.#state.unusedSessions = [...(this.#state.unusedSessions ?? []), threadId];
     bot.threadId = threadId;
+    // Every session Bastion starts has openbot.send_message, also a thread's.
+    if (providerOfModel(bot.model) === "codex") bot.codexMessagingSession = threadId;
     bot.providerThreads = {
       ...(bot.providerThreads ?? {}),
       [providerOfModel(bot.model)]: threadId,
@@ -794,11 +866,13 @@ function migrateStoredBot(bot: StoredBot): StoredBot {
   const storedAgentId: unknown = bot.agentId;
   if (typeof storedAgentId !== "string" || !isThread(bot)) delete migrated.agentId;
   const storedChanges: unknown = bot.agentChanges;
-  const changes =
-    isThread(bot) && Array.isArray(storedChanges) ? storedChanges.filter(isThreadAgentChange) : [];
-  if (changes.length) migrated.agentChanges = changes.slice(-AGENT_CHANGES_MAX);
+  const changes = Array.isArray(storedChanges) ? storedChanges.filter(isThreadAgentChange) : [];
+  // An agent has changes only when it was a thread before.
+  const hasChanges = isThread(bot) ? changes.length > 0 : changes.some((change) => change.became);
+  if (hasChanges) migrated.agentChanges = changes.slice(-AGENT_CHANGES_MAX);
   else delete migrated.agentChanges;
   if (typeof bot.sessionInstructions !== "string") delete migrated.sessionInstructions;
+  if (typeof bot.codexMessagingSession !== "string") delete migrated.codexMessagingSession;
   return migrated;
 }
 
@@ -834,7 +908,8 @@ function isThreadAgentChange(value: unknown): value is ThreadAgentChange {
     isThreadAgentRef(value.from) &&
     isThreadAgentRef(value.to) &&
     (value.from !== null || value.to !== null) &&
-    (value.deleted === undefined || value.deleted === true)
+    (value.deleted === undefined || value.deleted === true) &&
+    (value.became === undefined || value.became === true)
   );
 }
 
