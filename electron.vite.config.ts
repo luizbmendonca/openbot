@@ -6,6 +6,15 @@ import solidPlugin from "vite-plugin-solid";
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
+    build: {
+      rollupOptions: {
+        input: {
+          index: resolve("src/main/index.ts"),
+          // Started as a thread of its own by src/backend/agent-context-pdf.ts.
+          "agent-context-pdf-worker": resolve("src/backend/agent-context-pdf-worker.ts"),
+        },
+      },
+    },
   },
   preload: {
     plugins: [externalizeDepsPlugin()],

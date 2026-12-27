@@ -301,7 +301,7 @@ function declinedKey(ownerId: string, text: string): string {
     .digest("hex");
 }
 
-function publicFile({ sha256: _, ...file }: StoredContextFile): ContextFile {
+function publicFile({ sha256: _, text: __, ...file }: StoredContextFile): ContextFile {
   return file;
 }
 

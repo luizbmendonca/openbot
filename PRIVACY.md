@@ -20,7 +20,8 @@ remote conversation store.
 - `agent-context/` in that folder holds a copy of each file you add there; your original is never
   changed. A second copy goes into the agent's own workspace, and into the one of each thread that
   follows it, in `bastion-context/`, where the agent can read it. Its AI provider receives what the
-  agent reads from a file, when a task needs it. Removing a file deletes every copy.
+  agent reads from a file, when a task needs it. For a PDF, the text it contains is read on this
+  computer and kept next to each copy. Removing a file deletes every copy and that text.
 - `~/.codex` is owned by Codex CLI and contains its login and thread data. OpenBot does not copy or
   manage Codex credentials.
 - `~/.claude` is owned by Claude CLI and contains its login and session data. OpenBot does not copy

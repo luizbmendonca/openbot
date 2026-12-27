@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { unavailableText } from "./agent-context-instructions";
 import { AgentContextMirror } from "./agent-context-mirror";
 import { AgentContextStore, type StoredContextFile } from "./agent-context-store";
 
@@ -134,6 +135,43 @@ describe("AgentContextMirror", () => {
     expect(await sync()).toEqual(new Set([one.id, two.id]));
     expect(errors).toHaveBeenCalled();
     await expect(stat(workspace)).rejects.toThrow("ENOENT");
+  });
+
+  it("puts a PDF's text next to it, makes a changed one again, and takes both away", async () => {
+    store = new AgentContextStore(join(root, "user-data"), async () => "Duas cotações.");
+    await store.load();
+    mirror = new AgentContextMirror(store);
+    const file = await add("a.pdf", "bytes");
+    const text = `${copy(file)}.txt`;
+    expect(await sync()).toEqual(new Set());
+    expect(await readFile(text, "utf8")).toBe("Duas cotações.");
+    expect((await stat(text)).mode & 0o777).toBe(0o600);
+    const { ino } = await stat(copy(file));
+
+    const outside = join(root, "outside.txt");
+    await writeFile(outside, "outside");
+    for (const tamper of [
+      () => writeFile(text, "Três cotações."),
+      () => rm(text),
+      () => rm(text).then(() => symlink(outside, text)),
+      () => rm(text).then(() => mkdir(join(text, "x"), { recursive: true })),
+    ]) {
+      await tamper();
+      expect(await sync()).toEqual(new Set());
+      expect(await readFile(text, "utf8")).toBe("Duas cotações.");
+    }
+    expect(await readFile(outside, "utf8")).toBe("outside");
+    // The PDF itself was right all along.
+    expect((await stat(copy(file))).ino).toBe(ino);
+
+    // Bastion's own text was changed: the PDF goes on without it.
+    await writeFile(store.textPath("lia", file), "changed");
+    expect(await sync()).toEqual(new Set([unavailableText(file)]));
+    expect(await readdir(join(folder, file.id))).toEqual(["a.pdf"]);
+
+    await store.remove("lia", file.id);
+    await sync();
+    expect(await readdir(workspace)).toEqual([]);
   });
 
   it("runs one sync of a workspace at a time, each with the files of its moment", async () => {

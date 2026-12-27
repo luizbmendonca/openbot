@@ -10,9 +10,15 @@ import {
   unlink,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { CONTEXT_FOLDER, contextFilePath } from "./agent-context-instructions";
+import {
+  CONTEXT_FOLDER,
+  contextFilePath,
+  contextTextPath,
+  unavailableText,
+} from "./agent-context-instructions";
 import {
   type AgentContextStore,
+  type ContextCopy,
   fileSha256,
   isContextItemId,
   PARTIAL_FILE,
@@ -36,8 +42,8 @@ export class AgentContextMirror {
 
   /**
    * Makes a workspace hold exactly the owner's files, as they are when it runs; none without an
-   * owner. Resolves to the
-   * ids of the files that have no readable copy there; never rejects.
+   * owner. Resolves to the ids of the files that have no readable copy there, and to
+   * unavailableText() of those that only lack their text; never rejects.
    */
   sync(ownerId: string | null, workspacePath: string): Promise<Set<string>> {
     const previous = this.#queues.get(workspacePath) ?? Promise.resolve();
@@ -89,6 +95,9 @@ export class AgentContextMirror {
     for (const file of files) {
       try {
         if (!(await this.#place(ownerId, file, workspacePath))) unavailable.add(file.id);
+        else if (file.text && !(await this.#placeText(ownerId, file, file.text, workspacePath))) {
+          unavailable.add(unavailableText(file));
+        }
       } catch (error) {
         console.error(`Unable to copy the context file ${file.name}:`, error);
         unavailable.add(file.id);
@@ -108,20 +117,46 @@ export class AgentContextMirror {
     if (await isCopyOf(file, target)) return true;
     await rm(itemFolder, { recursive: true, force: true });
     await mkdir(itemFolder, { mode: 0o700 });
-    const partial = join(itemFolder, PARTIAL_FILE);
     try {
-      await copyFile(this.#store.filePath(ownerId, file), partial);
-      await chmod(partial, 0o600);
-      await rename(partial, target);
+      await copyTo(this.#store.filePath(ownerId, file), target);
     } catch (error) {
       await rm(itemFolder, { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
     return true;
   }
+
+  /** The same for a PDF's text, once the PDF itself is there. Without it the PDF still counts. */
+  async #placeText(
+    ownerId: string,
+    file: StoredContextFile,
+    text: ContextCopy,
+    workspacePath: string,
+  ): Promise<boolean> {
+    const target = contextTextPath(workspacePath, file);
+    try {
+      const intact = await this.#store.isTextIntact(ownerId, file);
+      if (intact && (await isCopyOf(text, target))) return true;
+      await rm(target, { recursive: true, force: true });
+      if (intact) await copyTo(this.#store.textPath(ownerId, file), target);
+      return intact;
+    } catch (error) {
+      console.error(`Unable to copy the text of the context file ${file.name}:`, error);
+      return false;
+    }
+  }
 }
 
-async function isCopyOf(file: StoredContextFile, target: string): Promise<boolean> {
+async function copyTo(source: string, target: string): Promise<void> {
+  const partial = join(dirname(target), PARTIAL_FILE);
+  // Never through a link left there.
+  await rm(partial, { recursive: true, force: true });
+  await copyFile(source, partial);
+  await chmod(partial, 0o600);
+  await rename(partial, target);
+}
+
+async function isCopyOf(file: ContextCopy, target: string): Promise<boolean> {
   if (!(await lstatOrNull(dirname(target)))?.isDirectory()) return false;
   const found = await lstatOrNull(target);
   if (!found?.isFile() || found.size !== file.size) return false;

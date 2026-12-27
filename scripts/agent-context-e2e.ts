@@ -23,11 +23,11 @@
  * agent (description, no conversation) gets no guided flow and shows its description in Context.
  *
  * Phase 02 (notes and files): in Context the owner adds the note "Clientes" and the purchasing
- * policy, which is then deleted from its folder; the next review names both. A file dropped on
- * Context joins it and never the message. The policy is removed: its copy leaves the agent's
- * folder and the agent says it no longer has it. A standing rule stated in the chat becomes a card:
- * the owner edits it and adds it, and it reaches the next message; a second one is dismissed and
- * nothing of it is kept.
+ * policy, a compressed PDF whose text the agent reads; its original is then deleted from its folder
+ * and the next review names both. A file dropped on Context joins it and never the message. The
+ * policy is removed: its copy leaves the agent's folder and the agent says it no longer has it. A
+ * standing rule stated in the chat becomes a card: the owner edits it and adds it, and it reaches
+ * the next message; a second one is dismissed and nothing of it is kept.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -46,6 +46,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
+import { pdfFixture } from "../src/backend/pdf-fixture";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const MAIN = join(ROOT, "out", "main", "index.js");
@@ -68,7 +69,7 @@ const CONTRACT_2 =
 
 const NOTE_TITLE = "Clientes";
 const NOTE_TEXT = "O cliente principal é a Acme; nunca cite preços em resumos.";
-const POLICY_FILE = "politica-compras.txt";
+const POLICY_FILE = "politica-compras.pdf";
 const RULE = "Todo resumo em tópicos.";
 const EDITED_RULE = "Todo resumo em tópicos curtos.";
 const DECLINED_RULE = "Assinar sempre como equipe de compras.";
@@ -145,16 +146,18 @@ function review(instructions) {
 // What the notes and files of Context add, read as a provider does: from the instructions alone.
 function withContext(instructions, asked, text) {
   const note = /<context_note title="([^"]*)">/.exec(instructions);
-  const policy = /^- "(politica-compras\\.txt)": (?:.*?\\. )?(\\/.*)$/m.exec(instructions);
+  const policy = /^- "(politica-compras\\.pdf)": .*\\/politica-compras\\.pdf \\(text: (\\/.*)\\)$/m.exec(instructions);
+  // This provider cannot open a PDF: it reads the text Bastion took from it.
+  const readPolicy = () => fs.readFileSync(policy[2], "utf8").replace("--- page 1 ---", "").trim();
   if (/^A partir de agora/.test(asked)) return "Sugeri uma nota; ela só vale se você aceitar.";
   if (/tópicos curtos/.test(instructions)) text = "• " + text;
   if (/^E a política/.test(asked)) {
-    return policy ? "A política: " + fs.readFileSync(policy[2], "utf8")
-      : /^Removed by the person: the file "politica-compras\\.txt"\\./m.test(instructions) ? "Não tenho mais esse arquivo." : "(sem aviso da remoção)";
+    return policy ? "A política: " + readPolicy()
+      : /^Removed by the person: the file "politica-compras\\.pdf"\\./m.test(instructions) ? "Não tenho mais esse arquivo." : "(sem aviso da remoção)";
   }
   return text
     + (note ? " Sem citar preços, segundo a nota " + note[1] + "." : "")
-    + (policy ? " Pela política em " + policy[1] + ": " + fs.readFileSync(policy[2], "utf8") : "");
+    + (policy ? " Pela política em " + policy[1] + ": " + readPolicy() : "");
 }
 function finishTurn(threadId, turnId, items, text) {
   write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
@@ -626,7 +629,9 @@ async function main(): Promise<void> {
     const originals = join(root, "originais");
     await mkdir(originals, { recursive: true });
     const policy = join(originals, POLICY_FILE);
-    await writeFile(policy, POLICY_RULE);
+    const pdf = pdfFixture([[POLICY_RULE]]);
+    assert(!pdf.includes("Contratos"), "the PDF is compressed");
+    await writeFile(policy, pdf);
     await app.evaluate(({ dialog }, path) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
     }, policy);
@@ -671,7 +676,7 @@ async function main(): Promise<void> {
       (await readdir(join(workspace, "bastion-context"), { recursive: true })).filter((path) =>
         path.endsWith(".txt"),
       );
-    assert((await copies()).length === 2, "both copies are in the agent's folder");
+    assert((await copies()).length === 2, "the policy's text and the other copy are there");
     await items.getByRole("button", { name: `Remove ${POLICY_FILE}` }).click();
     await items
       .getByRole("group", { name: `Remove ${POLICY_FILE}?` })

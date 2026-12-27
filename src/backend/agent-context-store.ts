@@ -26,18 +26,24 @@ import {
   noteLength,
 } from "../shared/agent-context";
 import { isNewerStateVersion } from "../shared/state-version";
+import type { PdfTextReader } from "./agent-context-pdf";
 import { attachmentMetadata } from "./mailbox-store";
 import { isRecord } from "./protocol";
 
 /** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
 export const AGENT_CONTEXT_STATE_VERSION = 1;
 export const AGENT_CONTEXT_FILE = "agent-context.json";
-/** Holds `<ownerId>/<itemId>/<name>`: Bastion's own copy of each file. */
+/**
+ * Holds `<ownerId>/<itemId>/<name>`: Bastion's own copy of each file. The text of a PDF is next to
+ * it, as contextTextName() names it.
+ */
 export const AGENT_CONTEXT_FOLDER = "agent-context";
 /** A copy being written. No file is ever stored under a name that starts with a dot. */
 export const PARTIAL_FILE = ".partial";
 
 const MAX_FILE_NAME = 180;
+/** What file systems accept in one name. */
+const MAX_NAME_BYTES = 255;
 const MAX_EXTENSION = 20;
 /** Per owner: how many removed items the agent is told by name. */
 const MAX_REMOVED = 20;
@@ -49,7 +55,17 @@ export function isContextItemId(name: string): boolean {
   return ITEM_ID.test(name);
 }
 
-export type StoredContextFile = Omit<ContextFile, "missing"> & { sha256: string };
+/** What a copy must still be, wherever it is. */
+export interface ContextCopy {
+  size: number;
+  sha256: string;
+}
+
+export type StoredContextFile = Omit<ContextFile, "missing"> &
+  ContextCopy & {
+    /** The text read from a PDF when it was added, for agents that cannot open one. */
+    text?: ContextCopy;
+  };
 
 /** An item the person removed: its file name or note title ("" for none), never what it said. */
 export interface RemovedContextItem {
@@ -95,6 +111,7 @@ function emptyState(): AgentContextState {
 export class AgentContextStore {
   readonly #statePath: string;
   readonly #filesRoot: string;
+  readonly #readPdf: PdfTextReader;
   /** The hash of each copy as last read, for as long as its size and date stay the same. */
   readonly #hashes = new Map<string, { size: number; mtimeMs: number; sha256: string }>();
   /** Deleted agents and threads: a change that ends after its owner went never brings it back. */
@@ -103,7 +120,8 @@ export class AgentContextStore {
   #queue: Promise<unknown> = Promise.resolve();
   #blocked: Error | null = null;
 
-  constructor(userDataPath: string) {
+  constructor(userDataPath: string, readPdf: PdfTextReader = async () => null) {
+    this.#readPdf = readPdf;
     this.#statePath = join(userDataPath, AGENT_CONTEXT_FILE);
     this.#filesRoot = join(userDataPath, AGENT_CONTEXT_FOLDER);
   }
@@ -258,25 +276,78 @@ export class AgentContextStore {
     return join(this.#filesRoot, ownerId, file.id, file.name);
   }
 
+  /** Where the text of a PDF is, when it has one. */
+  textPath(ownerId: string, file: Pick<StoredContextFile, "id" | "name">): string {
+    return join(this.#filesRoot, ownerId, file.id, contextTextName(file.name));
+  }
+
   /** Whether Bastion's copy is there and is what was added. */
   async isIntact(ownerId: string, file: StoredContextFile): Promise<boolean> {
-    const path = this.filePath(ownerId, file);
+    return this.#isIntact(this.filePath(ownerId, file), file);
+  }
+
+  /** Whether the text of a PDF is there and is what was read from it. */
+  async isTextIntact(ownerId: string, file: StoredContextFile): Promise<boolean> {
+    return file.text !== undefined && this.#isIntact(this.textPath(ownerId, file), file.text);
+  }
+
+  async #isIntact(path: string, copy: ContextCopy): Promise<boolean> {
     try {
       const info = await lstat(path);
-      if (!info.isFile() || info.size !== file.size) return false;
+      if (!info.isFile() || info.size !== copy.size) return false;
       const { size, mtimeMs } = info;
       const known = this.#hashes.get(path);
-      if (known?.size === size && known.mtimeMs === mtimeMs) return known.sha256 === file.sha256;
+      if (known?.size === size && known.mtimeMs === mtimeMs) return known.sha256 === copy.sha256;
       const sha256 = await fileSha256(path);
       this.#hashes.set(path, { size, mtimeMs, sha256 });
-      return sha256 === file.sha256;
+      return sha256 === copy.sha256;
     } catch {
       return false;
     }
   }
 
-  /** Copies a file of the person's into an owner's context. A failure leaves nothing behind. */
+  /** Copies a file of the person's into an owner's context, with its text if it is a PDF. */
   async addFile(ownerId: string, sourcePath: string): Promise<StoredContextFile> {
+    const file = await this.#addCopy(ownerId, sourcePath);
+    if (file.mimeType !== "application/pdf") return file;
+    // Outside the queue: a slow PDF holds up no other change.
+    const text = await this.#readPdf(this.filePath(ownerId, file)).catch(() => null);
+    if (!text) return file;
+    try {
+      return await this.#addText(ownerId, file, text);
+    } catch (error) {
+      console.error("Unable to keep the text of a PDF:", error);
+      return file;
+    }
+  }
+
+  /** Keeps a PDF's text, unless the PDF was removed while it was read. */
+  async #addText(
+    ownerId: string,
+    { id }: StoredContextFile,
+    text: string,
+  ): Promise<StoredContextFile> {
+    return this.#update(async (state) => {
+      const file = this.#ownerOf(state, ownerId).files.find((candidate) => candidate.id === id);
+      if (!file) throw new AgentContextError("This file was already removed.");
+      const path = this.textPath(ownerId, file);
+      const partial = join(dirname(path), PARTIAL_FILE);
+      try {
+        await writeFile(partial, text, { encoding: "utf8", mode: 0o600 });
+        const { size } = await stat(partial);
+        const sha256 = await fileSha256(partial);
+        await rename(partial, path);
+        file.text = { size, sha256 };
+      } catch (error) {
+        await rm(partial, { force: true }).catch(() => undefined);
+        throw error;
+      }
+      return file;
+    });
+  }
+
+  /** A failure leaves nothing behind. */
+  async #addCopy(ownerId: string, sourcePath: string): Promise<StoredContextFile> {
     const id = newItemId();
     let folder: string | null = null;
     try {
@@ -579,6 +650,14 @@ export function contextFileName(path: string): string {
   return isFolderName(kept) ? kept : "attachment";
 }
 
+/** The name of a PDF's text, next to it: never the PDF's own, which does not end in .txt. */
+export function contextTextName(name: string): string {
+  const extension = ".txt";
+  const kept = [...name];
+  while (Buffer.byteLength(kept.join("")) + extension.length > MAX_NAME_BYTES) kept.pop();
+  return `${kept.join("")}${extension}`;
+}
+
 /** A name used as one path segment: never one that leaves its folder. */
 function isFolderName(value: string): boolean {
   return (
@@ -608,17 +687,24 @@ function isStoredNote(value: unknown): value is ContextNote {
   return isStoredItem(value) && typeof value.title === "string" && typeof value.text === "string";
 }
 
+function isStoredCopy(value: Record<string, unknown>): boolean {
+  return (
+    typeof value.size === "number" &&
+    Number.isInteger(value.size) &&
+    value.size >= 0 &&
+    typeof value.sha256 === "string"
+  );
+}
+
 function isStoredFile(value: unknown): value is StoredContextFile {
   return (
     isStoredItem(value) &&
     typeof value.name === "string" &&
     isFolderName(value.name) &&
-    typeof value.size === "number" &&
-    Number.isInteger(value.size) &&
-    value.size >= 0 &&
+    isStoredCopy(value) &&
     typeof value.mimeType === "string" &&
     typeof value.description === "string" &&
-    typeof value.sha256 === "string"
+    (value.text === undefined || (isRecord(value.text) && isStoredCopy(value.text)))
   );
 }
 

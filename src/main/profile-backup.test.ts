@@ -341,7 +341,7 @@ describe("profile restore", () => {
     const paths = await layout();
     await seedProfile(paths);
     const context = async () => {
-      const store = new AgentContextStore(paths.userData);
+      const store = new AgentContextStore(paths.userData, async () => "PDF TEXT");
       await store.load();
       return store;
     };
@@ -367,12 +367,16 @@ describe("profile restore", () => {
     const after = await context();
     expect(after.owner("chief")).toMatchObject({ notes: [{ text: "Kept note" }], files: [file] });
     expect(await after.isIntact("chief", file)).toBe(true);
+    expect(await after.isTextIntact("chief", file)).toBe(true);
     // The workspace's copy is not in the backup: it is made again. The agent's own file is.
     expect(await names(join(workspace, "bastion-context"))).toEqual(["own.md"]);
     expect(await new AgentContextMirror(after).sync("chief", workspace)).toEqual(new Set());
     expect(
       await readFile(join(workspace, "bastion-context", file.id, "politica.pdf"), "utf8"),
     ).toBe("PDF");
+    expect(
+      await readFile(join(workspace, "bastion-context", file.id, "politica.pdf.txt"), "utf8"),
+    ).toBe("PDF TEXT");
   });
 
   it("round-trips: restores the backup and keeps the replaced data aside", async () => {

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ContextNote } from "../shared/agent-context";
-import { contextInstructions } from "./agent-context-instructions";
+import { contextInstructions, unavailableText } from "./agent-context-instructions";
 import type { RemovedContextItem, StoredContextFile } from "./agent-context-store";
 
 const AT = "2026-12-27T10:00:00.000Z";
@@ -106,6 +106,33 @@ describe("contextInstructions", () => {
     expect(text).toContain(
       "if you opened a file by that name at another path earlier, open it again",
     );
+    expect(text).toContain("If you could not open or read a file the task needs, say so instead");
     expect(text).not.toContain("Follow these notes");
+  });
+
+  it("adds the path of a PDF's text, only while that text is there", () => {
+    const file: StoredContextFile = {
+      id: "ctx-1",
+      name: "a.pdf",
+      description: "Regras",
+      size: 1,
+      mimeType: "application/pdf",
+      createdAt: AT,
+      updatedAt: AT,
+      sha256: "",
+      text: { size: 1, sha256: "" },
+    };
+    const line = (unavailable: string[]) =>
+      contextInstructions({
+        notes: [],
+        removed: [],
+        files: [file],
+        unavailable: new Set(unavailable),
+        workspacePath: "/w",
+      }).split("\n")[2];
+    const path = "/w/bastion-context/ctx-1/a.pdf";
+    expect(line([])).toBe(`- "a.pdf": Regras. ${path} (text: ${path}.txt)`);
+    expect(line([unavailableText(file)])).toBe(`- "a.pdf": Regras. ${path}`);
+    expect(line(["ctx-1"])).toContain("currently unavailable");
   });
 });

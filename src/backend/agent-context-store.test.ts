@@ -12,12 +12,14 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MEGABYTE } from "../shared/agent-context";
+import type { PdfTextReader } from "./agent-context-pdf";
 import {
   AGENT_CONTEXT_STATE_VERSION,
   AgentContextStore,
   contextFileName,
+  contextTextName,
 } from "./agent-context-store";
 
 let root: string;
@@ -354,6 +356,80 @@ describe("AgentContextStore files", () => {
       `${"n".repeat(175)}.pdf`,
     );
     expect(contextFileName(`a.${"x".repeat(200)}`)).toHaveLength(180);
+  });
+
+  it("keeps the text of a PDF next to it, across a restart, and removes both", async () => {
+    const read: string[] = [];
+    const store = new AgentContextStore(root, async (path) => {
+      read.push(await readFile(path, "utf8"));
+      return "Exceção: duas cotações.";
+    });
+    await store.load();
+    const file = await store.addFile("lia", await original("a.PDF", "bytes"));
+    await store.addFile("lia", await original("b.txt", "plain"));
+    expect(read).toEqual(["bytes"]);
+    const path = join(root, "agent-context", "lia", file.id, "a.PDF.txt");
+    expect(await readFile(path, "utf8")).toBe("Exceção: duas cotações.");
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    expect((await readdir(join(path, ".."))).sort()).toEqual(["a.PDF", "a.PDF.txt"]);
+
+    const again = await open();
+    expect(again.owner("lia")?.files[0]).toEqual(file);
+    // The limits count what the person added.
+    expect(file).toMatchObject({ size: 5, text: { size: 27 } });
+    expect(again.owner("lia")?.files[1]).not.toHaveProperty("text");
+    expect(await again.isTextIntact("lia", file)).toBe(true);
+    await writeFile(path, "Exceção: três cotações.");
+    expect(await again.isTextIntact("lia", file)).toBe(false);
+    expect(await again.isIntact("lia", file)).toBe(true);
+    await again.remove("lia", file.id);
+    await expect(stat(path)).rejects.toThrow("ENOENT");
+  });
+
+  it("adds a PDF without text when none could be read or kept", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const add = async (readPdf: PdfTextReader) => {
+      const store = new AgentContextStore(root, readPdf);
+      await store.load();
+      return store.addFile("lia", await original("a.pdf", "bytes"));
+    };
+    expect(await add(async () => null)).not.toHaveProperty("text");
+    expect(await add(() => Promise.reject(new Error("no")))).not.toHaveProperty("text");
+    // Something is in the way of the text.
+    const blocked = await add(async (path) => {
+      await mkdir(join(`${path}.txt`, "x"), { recursive: true });
+      return "text";
+    });
+    expect(blocked).not.toHaveProperty("text");
+    expect((await readdir(join(root, "agent-context", "lia", blocked.id))).sort()).toEqual([
+      "a.pdf",
+      "a.pdf.txt",
+    ]);
+    expect((await open()).owner("lia")?.files).toHaveLength(3);
+    vi.restoreAllMocks();
+  });
+
+  it("holds up no other change while a PDF is read, nor brings a removed one back", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let finish: (text: string) => void = () => undefined;
+    const store = new AgentContextStore(root, () => new Promise((done) => (finish = done)));
+    await store.load();
+    const adding = store.addFile("lia", await original("a.pdf", "bytes"));
+    await vi.waitFor(() => expect(store.owner("lia")?.files).toHaveLength(1));
+    await store.addNote("lia", { title: "", text: "Meanwhile" });
+    await store.remove("lia", store.owner("lia")?.files[0]?.id ?? "");
+    finish("late");
+    await adding;
+    expect(store.owner("lia")?.files).toEqual([]);
+    expect(await folders()).toEqual([]);
+    vi.restoreAllMocks();
+  });
+
+  it("names the text of a PDF within what a file system accepts", () => {
+    expect(contextTextName("a.pdf")).toBe("a.pdf.txt");
+    const long = contextTextName(`${"ç".repeat(125)}.pdf`);
+    expect(Buffer.byteLength(long)).toBeLessThanOrEqual(255);
+    expect(long).toMatch(/^ç+.*\.txt$/);
   });
 
   it("leaves no copy and no record when the write fails", async () => {

@@ -18,6 +18,7 @@ import {
   systemPreferences,
 } from "electron";
 import electronUpdater from "electron-updater";
+import { pdfTextReader } from "../backend/agent-context-pdf";
 import { AgentContextService } from "../backend/agent-context-service";
 import { AgentContextStore } from "../backend/agent-context-store";
 import { AgentService } from "../backend/agent-service";
@@ -704,7 +705,11 @@ if (!hasSingleInstanceLock) {
       const service = agentService;
       const mailbox = mailboxStore;
       // Notes and files of each agent: attached before initialize() so threads receive them.
-      const contextStore = new AgentContextStore(app.getPath("userData"));
+      const contextStore = new AgentContextStore(
+        app.getPath("userData"),
+        // Next to this file in the build: see electron.vite.config.ts.
+        pdfTextReader(new URL("./agent-context-pdf-worker.js", import.meta.url)),
+      );
       await contextStore
         .load()
         .catch((error) => console.error("Unable to read agent notes and files:", error));

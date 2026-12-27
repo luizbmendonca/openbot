@@ -17,7 +17,7 @@ uses `OpenBot Dev` instead.
 | --- | --- |
 | `bots.json` | Agents: name, role, instructions, model, avatar, workspace path, the provider thread id and a snapshot of each conversation. |
 | `agent-context.json` | The notes you add to each agent in its Context tab. |
-| `agent-context/` | A copy of each file you add there. |
+| `agent-context/` | A copy of each file you add there, and the text of each PDF. |
 | `mailbox.json` | Inbox and queues: messages between you and agents, deliveries and their state, attachment indexes. |
 | `routines.json` | Routines: schedules, webhooks, missed runs. |
 | `research.json` | Delegated research runs and their state. |
