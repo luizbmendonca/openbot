@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A scripted stand-in for `codex app-server`, used only by scripts/research-e2e.ts,
-// scripts/workflows-e2e.ts and scripts/threads-e2e.ts.
+// scripts/workflows-e2e.ts, scripts/threads-e2e.ts and scripts/groups-e2e.ts.
 // It speaks the JSON-RPC lines Bastion uses and plays two parts:
 // - the parent agent: a person's message with supplier URLs makes it call openbot.research;
 // - the research child: it opens page A in the app's browser, finds page D through a link on A,
@@ -8,10 +8,13 @@
 //   the app must fetch it when the result arrives); or (control file child "hold") reads page A
 //   and waits until it is interrupted, then submits late. With control gate "closed" the child
 //   waits before submitting until the gate is "open".
+// - control "research" ({ path, question, result }): a person's message with that page's URL makes
+//   the parent research it with that question; its child reads the page and submits `result`,
+//   whose findings need no url (it is that page's), under the same gate.
 // - a workflow step session (a thread whose instructions say "Workflow step session"): it answers
 //   its one turn with control "stepReply"; with control step "hold" it waits until the step is
 //   "reply" again or the turn is interrupted; with step "stuck" it never ends, even when
-//   interrupted.
+//   interrupted; with step "fail" the turn ends failed.
 // For the parent, control "parentReply" replaces the plain "Ok." answer and parent "hold" keeps
 // the turn working until it is interrupted. Control "parentDelay" (ms, 100 by default) is how long
 // the parent works before it answers; parent "wait" keeps it working until the control changes, and
@@ -29,7 +32,10 @@
 //   voice turn ignores turn/interrupt (no interrupted turn/completed) and, once "voice" is no
 //   longer "hold", answers late to the question it was asked, logging "fake/lateVoiceAnswer" to
 //   OPENBOT_E2E_CODEX_LOG. Control "voiceReplies"
-//   ({ "<Name>": { say, quote, next, pass } }) replaces a voice's answer. When the question asks
+//   ({ "<Name>": { say, quote, next, pass } }) replaces a voice's answer; the name is its whole
+//   label ("Bia · Research: ...") or its first part. With control "voiceReads", a regular
+//   expression with one group, a voice answers with what it finds in its own shared excerpt, or
+//   says that it has none. When the question asks
 //   for an email ("e-mail" or "email"), the first voice to answer it first calls
 //   bastion_group.request_action with a send_email proposal and waits for the app's answer.
 // - Codex's own MCP servers and apps: control "nativeServers" (["gmail_mcp"]) declares those
@@ -166,6 +172,29 @@ const AGENT_CHILD_SCRIPT = [
   },
 ];
 const HOLD_SCRIPT = [{ tool: "read_page", arguments: { url: PAGE.a } }];
+/** Control "research" for this text: it holds the page's URL (the person's) or the question. */
+function customResearch(text) {
+  const { research } = control();
+  if (!research) return null;
+  const url = `${origin}${research.path}`;
+  return text.includes(url) || text.includes(research.question) ? { ...research, url } : null;
+}
+
+function customScript({ url, result }) {
+  return [
+    { tool: "read_page", arguments: { url } },
+    {
+      tool: "submit_result",
+      gate: true,
+      arguments: {
+        contradictions: [],
+        pending: [],
+        ...result,
+        findings: result.findings.map((finding) => ({ url, ...finding })),
+      },
+    },
+  ];
+}
 const LATE_SUBMIT = {
   summary: "Late result after cancellation.",
   findings: [RESULT.findings[0]],
@@ -177,7 +206,7 @@ const researchThreads = new Set();
 /** threadId -> the config overrides of its thread/start */
 const threadConfigs = new Map();
 const stepThreads = new Set();
-/** Group voice threads: threadId -> the voice's name, from its instructions. */
+/** Group voice threads: threadId -> the voice's { name, label }, from its instructions. */
 const voiceThreads = new Map();
 /** turnId -> { threadId, done } for group voice turns */
 const voiceTurns = new Map();
@@ -271,6 +300,16 @@ function startStepTurn(message) {
       return;
     }
     turn.done = true;
+    if (mode === "fail") {
+      write({
+        method: "turn/completed",
+        params: {
+          threadId,
+          turn: { id: turnId, status: "failed", error: { message: "Provider timed out" } },
+        },
+      });
+      return;
+    }
     agentMessage(threadId, turnId, now.stepReply || "Step result.");
     write({
       method: "turn/completed",
@@ -281,8 +320,9 @@ function startStepTurn(message) {
 }
 
 /** The group voice's answer to its prompt, following the group JSON contract. */
-function voiceAnswer(name, prompt) {
-  const override = control().voiceReplies?.[name];
+function voiceAnswer({ name, label }, prompt) {
+  const { voiceReplies, voiceReads } = control();
+  const override = voiceReplies?.[label] || voiceReplies?.[name];
   if (override) return { say: "", quote: null, next: null, pass: false, ...override };
   const history = prompt.split("Recent group messages")[1] || "";
   const ids = [...history.matchAll(/<group_material from="([^"]*)" id="([^"]+)">/g)];
@@ -290,6 +330,21 @@ function voiceAnswer(name, prompt) {
   const afterPerson = ids.slice(ids.map((match) => match[1]).lastIndexOf("Person") + 1);
   if (afterPerson.some((match) => match[1].startsWith(name))) {
     return { say: "", quote: null, next: null, pass: true };
+  }
+  if (voiceReads) {
+    const own = prompt.split(`<group_material from="${label} (shared excerpt v`)[1] || "";
+    const [excerpt] = own.split("</group_material>");
+    const found = new RegExp(voiceReads).exec(excerpt)?.[1];
+    return {
+      say: found
+        ? `By what was shared with me: ${found}.`
+        : excerpt.includes("Unfinished:")
+          ? "My research has not finished: I have no number yet."
+          : "What was shared with me has no number.",
+      quote: null,
+      next: null,
+      pass: false,
+    };
   }
   const question = (prompt.split("Open question:")[1] || "").trim();
   const topic =
@@ -311,7 +366,8 @@ function startVoiceTurn(message) {
   const turnId = nextId("voice-turn");
   const turn = { threadId, done: false };
   voiceTurns.set(turnId, turn);
-  const name = voiceThreads.get(threadId);
+  const voice = voiceThreads.get(threadId);
+  const { name } = voice;
   const prompt = (message.params.input || []).map((part) => part.text || "").join("\n");
   write({ id: message.id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
   write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
@@ -352,7 +408,7 @@ function startVoiceTurn(message) {
         },
       });
     }
-    const answer = voiceAnswer(name, prompt);
+    const answer = voiceAnswer(voice, prompt);
     const finish = (extra = {}) => {
       if (turn.interrupted || turn.ended) return;
       turn.ended = true;
@@ -492,11 +548,19 @@ function startResearchTurn(message) {
   const threadId = message.params.threadId;
   const turnId = nextId("research-turn");
   const mode = childMode();
-  const forAgent = JSON.stringify(message.params.input || []).includes(FOURTH_QUESTION);
+  const input = JSON.stringify(message.params.input || []);
+  const forAgent = input.includes(FOURTH_QUESTION);
+  const custom = customResearch(input);
   researchTurns.set(turnId, {
     threadId,
     mode,
-    calls: mode === "hold" ? HOLD_SCRIPT : forAgent ? AGENT_CHILD_SCRIPT : CHILD_SCRIPT,
+    calls: custom
+      ? customScript(custom)
+      : mode === "hold"
+        ? HOLD_SCRIPT
+        : forAgent
+          ? AGENT_CHILD_SCRIPT
+          : CHILD_SCRIPT,
     ctx: {},
     done: false,
   });
@@ -549,7 +613,10 @@ function startParentTurn(message) {
     );
     return;
   }
-  const urls = [PAGE.a, PAGE.b, PAGE.c].filter((url) => input.includes(url));
+  const custom = customResearch(input);
+  const urls = custom
+    ? [custom.url]
+    : [PAGE.a, PAGE.b, PAGE.c].filter((url) => input.includes(url));
   if (!urls.length && /\bLia\b/.test(input)) {
     askLia(threadId, turnId);
     return;
@@ -613,7 +680,7 @@ function startParentTurn(message) {
           namespace: "openbot",
           tool: "research",
           arguments: {
-            question: "Compare the CX-40 box offers of the three suppliers",
+            question: custom?.question || "Compare the CX-40 box offers of the three suppliers",
             urls,
             route: "ephemeral",
             reason: ROUTE_REASON,
@@ -745,8 +812,11 @@ function handle(message) {
       } else if (String(params.developerInstructions || "").includes("Workflow step session")) {
         stepThreads.add(threadId);
       } else if (String(params.developerInstructions || "").includes("Group voice:")) {
-        const named = /you are (.+?)(?: ·|,| one voice)/.exec(String(params.developerInstructions));
-        voiceThreads.set(threadId, named ? named[1].trim() : "Voice");
+        const text = String(params.developerInstructions);
+        const label = /you are (.+?), one voice in the /.exec(text)?.[1].trim() || "Voice";
+        // An agent is known by its first name; a research or a step only by its whole label.
+        const whole = / · Research: | · attempt \d+/.test(label);
+        voiceThreads.set(threadId, { name: whole ? label : label.split(/ ·|,/)[0], label });
       }
       return write({ id, result: { thread: { id: threadId, turns: [] } } });
     }

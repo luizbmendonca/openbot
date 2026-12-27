@@ -4666,8 +4666,18 @@ textarea {
   font: inherit;
   line-height: 20px;
   vertical-align: middle;
+  max-width: 100%;
   white-space: nowrap;
   transition: background 100ms ease;
+}
+
+.message-agent-tag > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.message-agent-tag .bot-avatar {
+  flex: 0 0 auto;
 }
 
 .message-agent-tag:hover {
@@ -5058,8 +5068,14 @@ textarea {
   color: rgba(255, 255, 255, 0.9);
   font-size: 12px;
   line-height: 18px;
+  max-width: 100%;
   vertical-align: middle;
   white-space: nowrap;
+}
+
+.composer-mention-token > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .composer-mention-avatar {
@@ -7912,8 +7928,8 @@ textarea {
   flex: 0 0 auto;
 }
 
-/* The thread's title gives way first, then its agent's name, then the model's name. */
-.thread-heading + .conversation-header-actions .provider-model-trigger {
+/* A thread's title gives way first, then its agent's name; then, as for an agent, the model's. */
+.conversation-header-actions .provider-model-trigger {
   width: auto;
   max-width: min(190px, 100%);
 }
@@ -8108,7 +8124,8 @@ textarea {
 .group-news-list {
   position: sticky;
   z-index: 2;
-  top: 0;
+  /* Over the body's top padding, so no message shows above it. */
+  top: -18px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -8134,6 +8151,18 @@ textarea {
   align-items: stretch;
   gap: 8px;
   margin: 12px 0 0;
+}
+
+/* As far from the boxes as they are from each other. */
+.group-excerpt {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.group-excerpt + .group-review-close,
+.group-excerpt + .group-news {
+  margin-top: 10px;
 }
 
 .group-offer h3 {
@@ -8177,6 +8206,10 @@ textarea {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
+}
+
+.group-participant-copy strong {
+  font-size: 13px;
 }
 
 .group-participant-copy small,

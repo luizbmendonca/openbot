@@ -1,9 +1,10 @@
-// End-to-end check of group chat (phase 01 of the chat-em-grupo evolution, "grupo-com-agentes")
-// in the real built Bastion app: the owner's exercise, replayed in the visible UI.
+// End-to-end check of group chat (phases 01, "grupo-com-agentes", and 02, "subthreads-e-novidades",
+// of the chat-em-grupo evolution) in the real built Bastion app: the owner's exercises, replayed in
+// the visible UI.
 //
 //   bun run test:groups-e2e          (builds, then runs this script)
 //
-// It launches out/main through Electron with a fresh userData folder and HOME and the scripted
+// Phase 01 launches out/main through Electron with a fresh userData folder and HOME and the scripted
 // stand-in for `codex app-server` (scripts/e2e/fake-codex.cjs; no Claude CLI), then: creates the
 // agents Bia and Caio; asks Bia for a pilot plan for 40 customers and Caio who handles support;
 // from Bia's conversation "Add to group…" creates "Piloto"; adds the agent Caio and Caio's
@@ -17,9 +18,20 @@
 // (unchanged, their stored records byte-identical, nothing of the group in them). While the person
 // intervenes, the held voice ignores the interrupt and answers late: that reply never appears.
 //
+// Phase 02 starts from another fresh userData folder: asks Bia for a research on the support's
+// capacity (a local fixture page) and, while it runs, adds it to "Piloto" from Subagents; runs a
+// workflow whose step fails and is retried, and adds attempt 2; creates "Só subthreads" with those
+// two alone; starts and asks "@suporte, quantos clientes cabem?" (only the research answers, that
+// it has no result); lets the research finish: a notice, Review, Use this result while a voice is
+// held (its late reply never appears) and the next one uses the new number and names v2; adds the
+// thread "Agenda da equipe" and asks it about the hours, and promotes it to a group of its own;
+// uses the Threads filter; relaunches (groups, versions and the notice not reviewed yet come back);
+// and compares the raw records of the agents, the thread, the research and the step.
+//
 // Needs Playwright. On a headless Linux host the script re-runs itself under `xvfb-run`. As
 // root, Electron runs as `nobody`. Screenshots go to OPENBOT_E2E_SHOTS, else
-// /tmp/groups-e2e-shots.
+// /tmp/groups-e2e-shots, at twice the pixels (OPENBOT_E2E_SCALE changes it). OPENBOT_E2E_PHASE=1
+// or 2 runs that phase alone.
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -32,6 +44,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createRequire } from "node:module";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -72,7 +85,10 @@ interface ElectronApplication {
   firstWindow(): Promise<Page>;
   windows(): Page[];
   close(): Promise<void>;
-  evaluate(fn: (electron: typeof import("electron")) => void): Promise<void>;
+  evaluate<A = unknown>(
+    fn: (electron: typeof import("electron"), arg: A) => void,
+    arg?: A,
+  ): Promise<void>;
   process(): import("node:child_process").ChildProcess;
 }
 interface ElectronLauncher {
@@ -89,6 +105,16 @@ interface BotView {
   id: string;
   name: string;
   kind?: string;
+}
+interface ResearchRunView {
+  id: string;
+  question: string;
+  status: string;
+}
+interface WorkflowRunView {
+  id: string;
+  step: { state: string; attempt: number; reason: string | null };
+  sessions: Array<{ id: string; attempt: number; status: string }>;
 }
 interface MessageView {
   id: string;
@@ -116,8 +142,11 @@ interface GroupView {
     id: string;
     origin: { kind: string };
     botId: string;
+    identity: { label: string };
+    excerptId: string | null;
     removedAt: string | null;
   }>;
+  excerpts: Array<{ id: string; participationId: string; version: number; text: string }>;
   utterances: UtteranceView[];
   actions: Array<{
     id: string;
@@ -138,6 +167,8 @@ interface OpenbotWindow {
       list(): Promise<Array<{ id: string; title: string }>>;
       get(id: string): Promise<GroupView>;
     };
+    research: { board(): Promise<{ runs: ResearchRunView[] }> };
+    workflows: { board(): Promise<{ runs: WorkflowRunView[] }> };
     email: {
       board(): Promise<{ sends: Array<{ key: string; state: string; to: string | null }> }>;
     };
@@ -155,7 +186,7 @@ if (process.platform === "linux" && !process.env.DISPLAY && !process.env.OPENBOT
     [
       "-a",
       "-s",
-      "-ac -screen 0 1440x900x24",
+      "-ac -screen 0 2880x1800x24",
       process.execPath,
       ...process.execArgv,
       fileURLToPath(import.meta.url),
@@ -216,33 +247,52 @@ async function waitUntil<T>(
   throw new Error(`Timed out waiting for ${label}${last ? ` (${String(last)})` : ""}`);
 }
 
-// --- Temporary folders: userData, HOME and the fake's control file. ---
+// --- The page the research reads. ---
+const RESEARCH_PATH = "/capacidade-suporte";
+const researchPage = readFileSync(
+  join(scriptsRoot, "e2e", "fixtures", "capacidade-suporte.html"),
+  "utf8",
+);
+const fixtureServer = createHttpServer((request, response) => {
+  const found = request.url === RESEARCH_PATH;
+  response.writeHead(found ? 200 : 404, { "content-type": "text/html; charset=utf-8" });
+  response.end(found ? researchPage : "not found");
+});
+await new Promise<void>((resolve) => fixtureServer.listen(0, "127.0.0.1", resolve));
+const fixtureAddress = fixtureServer.address();
+if (!fixtureAddress || typeof fixtureAddress === "string") {
+  throw new Error("The fixture server did not start.");
+}
+const origin = `http://127.0.0.1:${fixtureAddress.port}`;
+
+// --- Temporary folders: the fake's control file, and userData and HOME for each phase. ---
 const root = mkdtempSync(join(tmpdir(), "bastion-groups-e2e-"));
-const userData = join(root, "user-data");
-const home = join(root, "home");
 const controlPath = join(root, "control.json");
 const codexLog = join(root, "codex.jsonl");
-mkdirSync(userData);
-mkdirSync(home);
-// Skips the provider choice screen: the app's own setup record, Codex chosen.
-writeFileSync(
-  join(userData, "openbot-setup-v2.json"),
-  `${JSON.stringify({ version: 2, preferredProvider: "codex", completedAt: new Date().toISOString() })}\n`,
-);
+let userData = "";
+let home = "";
 let control: Record<string, unknown> = {};
 setControl({});
 writeFileSync(codexLog, "");
 if (isRoot) {
   chmodSync(root, 0o755);
-  for (const path of [
-    userData,
-    home,
-    controlPath,
-    codexLog,
-    join(userData, "openbot-setup-v2.json"),
-  ]) {
-    chownSync(path, NOBODY, NOBODY);
-  }
+  chownSync(codexLog, NOBODY, NOBODY);
+}
+
+/** An app never opened before, past the provider choice screen: its own setup record, Codex. */
+function freshProfile(name: string): void {
+  userData = join(root, `${name}-user-data`);
+  home = join(root, `${name}-home`);
+  const setup = join(userData, "openbot-setup-v2.json");
+  mkdirSync(userData);
+  mkdirSync(home);
+  writeFileSync(
+    setup,
+    `${JSON.stringify({ version: 2, preferredProvider: "codex", completedAt: new Date().toISOString() })}\n`,
+  );
+  if (isRoot) for (const path of [userData, home, setup]) chownSync(path, NOBODY, NOBODY);
+  control = {};
+  setControl({});
 }
 
 const screenshotDir = process.env.OPENBOT_E2E_SHOTS || join(tmpdir(), "groups-e2e-shots");
@@ -432,15 +482,21 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
     OPENBOT_USER_DATA_DIR: userData,
     OPENBOT_CODEX_PATH: join(scriptsRoot, "e2e", "fake-codex.cjs"),
     OPENBOT_CLAUDE_PATH: join(root, "no-claude-cli"),
+    OPENBOT_E2E_ORIGIN: origin,
     OPENBOT_E2E_CONTROL: controlPath,
     OPENBOT_E2E_CODEX_LOG: codexLog,
+    OPENBOT_E2E_CODEX_TURNS: join(home, "codex-turns.json"),
     OPENBOT_GMAIL_SMTP: `127.0.0.1:${gmail.smtp}`,
     OPENBOT_GMAIL_IMAP: `127.0.0.1:${gmail.imap}`,
     OPENBOT_GMAIL_INSECURE: "1",
     // No OS keychain here: secrets (none are stored in this run) would use the basic vault.
     OPENBOT_ALLOW_BASIC_SECRET: "1",
   });
-  const args = [projectRoot, `--user-data-dir=${userData}`];
+  const args = [
+    projectRoot,
+    `--user-data-dir=${userData}`,
+    `--force-device-scale-factor=${process.env.OPENBOT_E2E_SCALE || "2"}`,
+  ];
   if (isRoot || process.platform === "linux") args.push("--no-sandbox");
   const app = await electron.launch({
     executablePath: electronExecutable(),
@@ -460,6 +516,17 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
     throw new Error(`The app did not open: ${String(error)}\nOn screen: ${text.slice(0, 600)}`);
   }
   return { app, page };
+}
+
+async function quit(): Promise<void> {
+  if (!app) return;
+  const appProcess = app.process();
+  await Promise.race([
+    app.close().catch(() => undefined),
+    new Promise((resolve) => setTimeout(resolve, 10_000)),
+  ]);
+  if (appProcess.exitCode === null && appProcess.signalCode === null) appProcess.kill("SIGKILL");
+  app = null;
 }
 
 /** Brings the group's newest message, or its newest card, into view before a screenshot. */
@@ -491,6 +558,11 @@ const api = {
     page.evaluate((id) => (window as unknown as OpenbotWindow).openbot.groups.get(id), groupId),
   groups: (page: Page) =>
     page.evaluate(() => (window as unknown as OpenbotWindow).openbot.groups.list()),
+  researches: async (page: Page) =>
+    (await page.evaluate(() => (window as unknown as OpenbotWindow).openbot.research.board())).runs,
+  workflowRuns: async (page: Page) =>
+    (await page.evaluate(() => (window as unknown as OpenbotWindow).openbot.workflows.board()))
+      .runs,
   emailBoard: (page: Page) =>
     page.evaluate(() => (window as unknown as OpenbotWindow).openbot.email.board()),
 };
@@ -648,7 +720,9 @@ const GROUP_ONLY = [
 ];
 let app: ElectronApplication | null = null;
 
-try {
+/** Phase 01: agents and their conversations in a group. */
+async function agentsInAGroup(): Promise<void> {
+  freshProfile("agents");
   let launched = await launch();
   app = launched.app;
   let page = launched.page;
@@ -1038,14 +1112,7 @@ try {
   await showLatest(page);
   await shot(page, "11-pausado.png");
   setControl({ voice: "reply" });
-  const firstProcess = app.process();
-  await Promise.race([
-    app.close().catch(() => undefined),
-    new Promise((resolve) => setTimeout(resolve, 10_000)),
-  ]);
-  if (firstProcess.exitCode === null && firstProcess.signalCode === null)
-    firstProcess.kill("SIGKILL");
-  app = null;
+  await quit();
   const voiceTurnsBeforeRelaunch = voiceThreadStarts();
   launched = await launch();
   app = launched.app;
@@ -1142,27 +1209,594 @@ try {
   check(turnStarts() === turnsBeforeLeak, "no voice turn reached Codex with its own server on");
   await showLatest(page);
   await shot(page, "15-servidor-nativo-recusado.png");
-} catch (error) {
-  failures.push(error instanceof Error ? (error.stack ?? error.message) : String(error));
-} finally {
-  if (app) {
-    const appProcess = app.process();
-    try {
-      await app
-        .windows()[0]
-        ?.screenshot({ path: join(screenshotDir, "failure.png") })
-        .catch(() => undefined);
-    } catch {
-      // The window may be gone.
-    }
-    await Promise.race([
-      app.close().catch(() => undefined),
-      new Promise((resolve) => setTimeout(resolve, 10_000)),
-    ]);
-    if (appProcess.exitCode === null && appProcess.signalCode === null) appProcess.kill("SIGKILL");
-  }
 }
 
+const RESEARCH_QUESTION = "Capacidade do suporte: quantos clientes por semana?";
+const RESEARCH_ANSWER = "25 clientes por semana";
+const ROUTINE = "Plano do piloto";
+const STEP_ANSWER = "Convites prontos para 8 clientes por semana.";
+const THREAD_TITLE = "Agenda da equipe";
+const THREAD_REPLY = "A equipe atende de segunda a sexta, das 9h às 18h.";
+const SUPPORT_QUESTION = ", quantos clientes cabem?";
+const SUPPORT_AGAIN = ", e com o que há de novo?";
+const HOURS_QUESTION = ", quais são os horários?";
+
+function groupPane(page: Page): Locator {
+  return page.getByRole("region", { name: "Group", exact: true });
+}
+
+async function openGroup(page: Page, title: string): Promise<Locator> {
+  const list = await openSection(page, "Threads");
+  await list.locator("button.group-row").filter({ hasText: title }).first().click();
+  const pane = groupPane(page);
+  await pane.getByRole("heading", { name: title, exact: true }).waitFor();
+  return pane;
+}
+
+async function openSubagents(page: Page): Promise<Locator> {
+  const toggle = page.locator('[data-testid="subagents-toggle"]');
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  const panel = page.locator('[data-testid="subagents-panel"]');
+  await panel.getByRole("tab", { name: "Subagents" }).click();
+  return panel;
+}
+
+async function closeSubagents(page: Page): Promise<void> {
+  const toggle = page.locator('[data-testid="subagents-toggle"]');
+  if ((await toggle.getAttribute("aria-expanded")) === "true") await toggle.click();
+}
+
+async function openPanel(page: Page, label: "Routines" | "Workflows"): Promise<Locator> {
+  await navButton(page, label).click();
+  const dialog = page.getByRole("dialog", { name: label });
+  await dialog.waitFor();
+  return dialog;
+}
+
+async function closePanel(page: Page, label: "Routines" | "Workflows"): Promise<void> {
+  const dialog = page.getByRole("dialog", { name: label });
+  await dialog.getByRole("button", { name: "Close", exact: true }).last().click();
+  await dialog.waitFor({ state: "detached" });
+}
+
+/** Fills the open "Add … to a group" dialog: a group by its title, created when it is new. */
+async function addToGroup(page: Page, title: string, isNew: boolean): Promise<void> {
+  const dialog = page.getByRole("dialog", { name: /^Add .* to a group$/ });
+  await dialog.waitFor();
+  await dialog.getByLabel(isNew ? "New group" : title, { exact: true }).check();
+  if (isNew) await dialog.getByRole("textbox", { name: "Group title" }).fill(title);
+  await dialog.getByRole("button", { name: "Add to group" }).click();
+  await dialog.waitFor({ state: "detached" });
+}
+
+async function groupNamed(page: Page, title: string): Promise<GroupView> {
+  const id = await waitUntil(
+    `the group ${title}`,
+    async () => (await api.groups(page)).find((group) => group.title === title)?.id,
+  );
+  return api.group(page, id);
+}
+
+function participant(group: GroupView, kind: string): GroupView["participations"][number] {
+  const found = group.participations.find((item) => item.origin.kind === kind && !item.removedAt);
+  if (!found) throw new Error(`No ${kind} in ${group.title}`);
+  return found;
+}
+
+/** The version of the excerpt a participant shares now. */
+function sharedVersion(group: GroupView, kind: string): number | undefined {
+  const { excerptId } = participant(group, kind);
+  return group.excerpts.find((excerpt) => excerpt.id === excerptId)?.version;
+}
+
+/** Types "@query", picks its only participant in the mention list, then the rest, and sends. */
+async function mention(page: Page, query: string, rest: string): Promise<void> {
+  const composer = page.getByRole("textbox", { name: "Message the group" });
+  await composer.click();
+  await page.keyboard.type(`@${query}`);
+  const options = page.getByRole("listbox").getByRole("option");
+  await options.first().waitFor();
+  check((await options.count()) === 1, `"@${query}" finds one participant`);
+  await options.first().click();
+  await page.keyboard.type(rest);
+  await page.keyboard.press("Enter");
+}
+
+/** What was said after the person's newest message, once the round ended. */
+async function repliesTo(page: Page, groupId: string, text: string): Promise<UtteranceView[]> {
+  await waitUntil(`"${text}" to be recorded`, async () =>
+    shown(await api.group(page, groupId)).some((item) => item.text.includes(text)),
+  );
+  const said = shown(await waitIdle(page, groupId, `the round of "${text}" to end`));
+  const asked = said.filter((item) => item.text.includes(text)).at(-1);
+  return said.filter((item) => item.seq > (asked?.seq ?? 0));
+}
+
+/** The raw records of the researches and workflow runs, with their steps' sessions. */
+function workRecords(): string {
+  return ["research.json", "workflows.json"]
+    .map((name) => join(userData, name))
+    .map((path) => (existsSync(path) ? readFileSync(path, "utf8") : ""))
+    .join("\n");
+}
+
+/** Phase 02: researches, steps and threads in a group, and the news of their work. */
+async function subthreadsAndNews(): Promise<void> {
+  freshProfile("subthreads");
+  setControl({
+    gate: "closed",
+    voiceReads: "(\\d+ clientes por semana|das \\d+h às \\d+h)",
+    research: {
+      path: RESEARCH_PATH,
+      question: RESEARCH_QUESTION,
+      result: {
+        summary: `O suporte atende ${RESEARCH_ANSWER}.`,
+        findings: [
+          {
+            claim: `Com a equipe atual cabem ${RESEARCH_ANSWER}`,
+            quote: "o suporte atende 25 clientes por semana sem fila",
+          },
+          // Invented: on no page, so it can only come as not supported.
+          { claim: "A equipe dobra em março", quote: "a equipe dobra de tamanho em março" },
+        ],
+        pending: ["Quantos clientes cabem em um feriado"],
+      },
+    },
+  });
+  let launched = await launch();
+  app = launched.app;
+  let page = launched.page;
+  const resize = async (width: number, height: number) => {
+    // The function runs in the app's own process: nothing of this one is in it.
+    await app?.evaluate(
+      ({ BrowserWindow }, size) =>
+        BrowserWindow.getAllWindows()[0]?.setSize(size.width, size.height),
+      { width, height },
+    );
+    await waitUntil("the window to resize", () =>
+      page.evaluate((size) => Math.abs(window.innerWidth - size) < 20, width),
+    );
+  };
+  /** The same screen in the smallest window the app allows, then back. */
+  const shotSmall = async (name: string, bring?: () => Promise<void>) => {
+    await resize(960, 640);
+    await bring?.();
+    await shot(page, name);
+    await resize(1440, 900);
+  };
+
+  // --- 1: Bia researches the support's capacity; while it runs, it joins "Piloto". ---
+  const bia = await createAgent(page, "Bia", "Planejamento");
+  const caio = await createAgent(page, "Caio", "Convites");
+  await openAgent(page, "Bia");
+  await askAgent(page, BIA_ASK, BIA_REPLY);
+  await page.getByRole("button", { name: "Add to group…" }).click();
+  await page
+    .getByRole("dialog", { name: "Add Bia to a group" })
+    .getByLabel(/This conversation/)
+    .check();
+  await addToGroup(page, "Piloto", true);
+  const piloto = (await groupNamed(page, "Piloto")).id;
+  await openAgent(page, "Bia");
+  await page.getByRole("textbox", { name: "Message Bia" }).click();
+  await page.keyboard.type(`pesquise a capacidade do suporte em ${origin}${RESEARCH_PATH}`);
+  await page.getByRole("button", { name: "Send message" }).click();
+  const runId = await waitUntil("the research to read its page and wait", async () => {
+    const [run] = await api.researches(page);
+    return run?.status === "running" && workRecords().includes("Capacidade do suporte (fictício)")
+      ? run.id
+      : undefined;
+  });
+  await page
+    .getByText(/Route I chose/)
+    .first()
+    .waitFor();
+  let subagents = await openSubagents(page);
+  const researchRow = subagents.getByRole("button", {
+    name: `Add research ${RESEARCH_QUESTION} to group…`,
+  });
+  await researchRow.waitFor();
+  await shot(page, "20-subagents-com-adicionar.png");
+  await shotSmall("20b-subagents-janela-pequena.png");
+  await researchRow.click();
+  await page.getByRole("dialog", { name: /^Add .* to a group$/ }).waitFor();
+  await shot(page, "21-adicionar-pesquisa.png");
+  await addToGroup(page, "Piloto", false);
+  const pane = groupPane(page);
+  await pane.waitFor();
+  const review = pane.getByRole("region", { name: "Participant review" });
+  await review.getByText(/^Unfinished: this research is still running/).waitFor();
+  check(true, "a research still running joins Piloto, and its review says Unfinished");
+  await shot(page, "22-pesquisa-inacabada.png");
+  await review.getByRole("button", { name: "Done" }).click();
+
+  // --- 2: a workflow whose step fails and is retried; attempt 2 joins. ---
+  const routines = await openPanel(page, "Routines");
+  await routines.getByRole("button", { name: "New routine" }).click();
+  const routineForm = routines.getByRole("form", { name: "New routine" });
+  await routineForm.getByLabel("Name").fill(ROUTINE);
+  await routineForm.getByLabel("Agent").selectOption(caio.id);
+  await routineForm.getByLabel("Request").fill("Monte o plano do piloto.");
+  await routineForm.getByLabel("Schedule").selectOption("daily");
+  const later = new Date(Date.now() + 12 * 3_600_000);
+  await routineForm
+    .getByLabel("Time 1")
+    .fill([later.getHours(), later.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":"));
+  await routineForm.getByRole("button", { name: "Save routine" }).click();
+  await routines.getByRole("button", { name: `Use ${ROUTINE} in a workflow` }).click();
+  const workflows = page.getByRole("dialog", { name: "Workflows" });
+  const editor = workflows.getByRole("form", { name: "New workflow" });
+  await editor.getByLabel("Name").fill("Convites do piloto");
+  await editor.getByLabel("Agent").selectOption(caio.id);
+  await editor.getByLabel("Request").fill("Escreva os convites do piloto.");
+  await editor.getByRole("button", { name: "Activate" }).click();
+  await workflows.getByText("Version 1 active").waitFor();
+  await closePanel(page, "Workflows");
+  setControl({ parentReply: "Plano pronto.", step: "fail" });
+  await openPanel(page, "Routines");
+  await routines.getByRole("button", { name: `Fire ${ROUTINE} now` }).click();
+  await closePanel(page, "Routines");
+  const failedRun = await waitUntil("the step to fail", async () =>
+    (await api.workflowRuns(page)).find((run) => run.step.state === "failed"),
+  );
+  setControl({ step: "reply", stepReply: STEP_ANSWER });
+  await openPanel(page, "Workflows");
+  await workflows.getByRole("button", { name: "Runs of Convites do piloto" }).click();
+  await workflows.getByRole("button", { name: /^Open the run of / }).click();
+  await workflows.getByRole("button", { name: "Retry step" }).click();
+  await waitUntil("attempt 2 to complete", async () =>
+    (await api.workflowRuns(page)).some(
+      (run) => run.id === failedRun.id && run.step.state === "completed" && run.step.attempt === 2,
+    ),
+  );
+  await workflows.getByRole("button", { name: "Back to runs" }).click();
+  await workflows.getByRole("button", { name: "Back to workflows" }).click();
+  await closePanel(page, "Workflows");
+  await openAgent(page, "Caio");
+  subagents = await openSubagents(page);
+  const stepButton = (attempt: number) =>
+    subagents.getByRole("button", {
+      name: new RegExp(`^Add workflow step .*, attempt ${attempt} to group…$`),
+    });
+  await stepButton(1).waitFor();
+  check((await stepButton(2).count()) === 1, "Subagents lists both attempts of the step");
+  await shot(page, "23-tentativas-na-aba-subagents.png");
+  const whileRunning = originRecords([bia.id, caio.id]) + workRecords();
+  await stepButton(2).click();
+  await addToGroup(page, "Piloto", false);
+  await review.getByText("Result of this attempt.").waitFor();
+  check(
+    (await review.innerText()).includes(STEP_ANSWER) &&
+      participant(await api.group(page, piloto), "step").identity.label.endsWith("· attempt 2"),
+    "the retried step joins by its attempt 2, with that attempt's result",
+  );
+  await shot(page, "24-tentativa-2.png");
+  await review.getByRole("button", { name: "Done" }).click();
+  await closeSubagents(page).catch(() => undefined);
+
+  // --- 3: a group of only the two subthreads, without Bia. ---
+  await openAgent(page, "Bia");
+  subagents = await openSubagents(page);
+  await subagents
+    .getByRole("button", { name: `Add research ${RESEARCH_QUESTION} to group…` })
+    .click();
+  await addToGroup(page, "Só subthreads", true);
+  await openAgent(page, "Caio");
+  subagents = await openSubagents(page);
+  await stepButton(2).click();
+  await addToGroup(page, "Só subthreads", false);
+  const only = (await groupNamed(page, "Só subthreads")).id;
+  await waitUntil("both subthreads in the group", async () => {
+    const kinds = (await api.group(page, only)).participations.map((item) => item.origin.kind);
+    return JSON.stringify(kinds) === JSON.stringify(["research", "step"]);
+  });
+  check(true, "a second group has only the research and the step, without Bia");
+  const preview = pane.getByRole("region", { name: "Before you start" });
+  await preview.waitFor();
+  check(
+    (await preview.locator("li.group-preview-row").count()) === 2 &&
+      !(await preview.getByRole("button", { name: "Start" }).isDisabled()),
+    "it can start with those two alone",
+  );
+  await shot(page, "25-grupo-so-com-subthreads.png");
+
+  // --- 4: Start Piloto; "@suporte": only the research answers, that it has no result. ---
+  await openGroup(page, "Piloto");
+  await shot(page, "26-participantes-do-piloto.png");
+  await shotSmall("26b-participantes-janela-pequena.png");
+  const news = pane.getByRole("button", { name: /^There's a new result from / });
+  await pane
+    .getByRole("button", { name: "There's a new result from Bia · conversation · Review" })
+    .waitFor();
+  check(
+    (await news.count()) === 1,
+    "only Bia's conversation, which went on, has something new; the running research has not",
+  );
+  await preview.getByRole("button", { name: "Start" }).click();
+  await waitIdle(page, piloto, "Piloto's first round to end");
+  check(
+    new Set(shown(await api.group(page, piloto)).map((item) => item.author.participationId))
+      .size === 3,
+    "in the first round the conversation, the research and the step all speak",
+  );
+  await mention(page, "suporte", SUPPORT_QUESTION);
+  let replies = await repliesTo(page, piloto, SUPPORT_QUESTION);
+  const researchId = participant(await api.group(page, piloto), "research").id;
+  check(
+    replies.length === 1 &&
+      replies[0]?.author.participationId === researchId &&
+      replies[0].text.includes("has not finished"),
+    `only the research answers, and says it has not finished (${JSON.stringify(replies[0]?.text)})`,
+  );
+  check(
+    originRecords([bia.id, caio.id]) + workRecords() === whileRunning,
+    "adding, starting and asking left the agents', the research's and the step's records as they were",
+  );
+  await showLatest(page);
+  await shot(page, "27-suporte-sem-resultado.png");
+
+  // --- 5: the research finishes: a notice, a review, and nothing taken by itself. ---
+  setControl({ gate: "open" });
+  await waitUntil("the research to finish", async () =>
+    (await api.researches(page)).some((run) => run.id === runId && run.status !== "running"),
+  );
+  const notice = pane.getByRole("list", { name: "New results" }).getByRole("button", {
+    name: /^There's a new result from .*Capacidade do suporte.* · Review$/,
+  });
+  await notice.waitFor();
+  check((await news.count()) === 2, "a notice for the research joins the conversation's");
+  check(
+    sharedVersion(await api.group(page, piloto), "research") === 1,
+    "the group keeps version 1 until the person decides",
+  );
+  await shot(page, "28-aviso-de-resultado-novo.png");
+  await shotSmall("28b-aviso-janela-pequena.png");
+  await waitUntil("Bia to be told the result", async () =>
+    (await api.conversation(page, bia.id)).messages.some((message) =>
+      message.text.includes("The research result arrived"),
+    ),
+  );
+  const finished = await waitUntil("the records to settle", async () => {
+    const first = originRecords([bia.id, caio.id]) + workRecords();
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    return first === originRecords([bia.id, caio.id]) + workRecords() ? first : undefined;
+  });
+
+  // --- 6: a voice is held on the old result; the new one is accepted; its late reply never
+  // appears and the next one uses the new number. ---
+  setControl({ voice: "hold", voiceLate: true });
+  await mention(page, "suporte", SUPPORT_AGAIN);
+  await pane
+    .getByText(/is answering…/)
+    .first()
+    .waitFor({ timeout: 20_000 });
+  await shot(page, "29-aviso-com-voz-respondendo.png");
+  await notice.click();
+  const offer = pane.getByRole("region", { name: "New result" });
+  await offer
+    .getByText(/25 clientes por semana/)
+    .first()
+    .waitFor();
+  const offered = await offer.innerText();
+  check(
+    /A equipe dobra em março.*not supported/s.test(offered) &&
+      offered.includes("Quantos clientes cabem em um feriado") &&
+      (await review.innerText()).includes("Unfinished"),
+    "the review shows the new result beside the old, with what is not supported and the gap",
+  );
+  await waitUntil("the review to come into view", () =>
+    page.evaluate(() => {
+      const body = document.querySelector(".group-body")?.getBoundingClientRect();
+      const top = document.querySelector(".group-review")?.getBoundingClientRect().top;
+      return Boolean(body && top !== undefined && top >= body.top - 2 && top < body.bottom - 80);
+    }),
+  );
+  await shot(page, "30-revisao-do-resultado-novo.png");
+  await shotSmall("30b-revisao-janela-pequena.png", () =>
+    offer.getByRole("button", { name: "Use this result" }).scrollIntoViewIfNeeded(),
+  );
+  const lateBefore = lateVoices();
+  await offer.getByRole("button", { name: "Use this result" }).click();
+  await waitUntil(
+    "version 2 to be shared",
+    async () => sharedVersion(await api.group(page, piloto), "research") === 2,
+  );
+  await notice.waitFor({ state: "detached" });
+  setControl({ voice: "reply" });
+  replies = await repliesTo(page, piloto, SUPPORT_AGAIN);
+  await waitUntil("the held voice's late reply", async () => lateVoices() > lateBefore);
+  setControl({ voiceLate: false });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  replies = await repliesTo(page, piloto, SUPPORT_AGAIN);
+  check(
+    replies.length === 1 &&
+      replies[0]?.author.participationId === researchId &&
+      replies[0].text.includes(RESEARCH_ANSWER),
+    `the late reply on the old result never appears; the next uses the new number (${JSON.stringify(replies.map((item) => item.text))})`,
+  );
+  await pane
+    .getByText(/^Excerpts: .*Capacidade do suporte.* v2/)
+    .first()
+    .waitFor();
+  check(true, "the utterance names the version it read: v2");
+  await showLatest(page);
+  await shot(page, "31-fala-com-o-numero-novo.png");
+  await shotSmall("31b-fala-janela-pequena.png", () => showLatest(page));
+  check(
+    originRecords([bia.id, caio.id]) + workRecords() === finished,
+    "reviewing and accepting changed no record of the agents, the research or the step",
+  );
+
+  // --- 7: the thread "Agenda da equipe" joins the second group, which asks it the hours. ---
+  await openSection(page, "Threads");
+  await page.getByRole("button", { name: "New thread or group" }).click();
+  await page.getByRole("menuitem", { name: "New thread", exact: true }).click();
+  await page.getByRole("button", { name: "Rename thread" }).waitFor();
+  await askAgent(page, THREAD_TITLE, THREAD_REPLY);
+  const thread = await waitUntil("the thread and its title", async () =>
+    (await api.bots(page)).find((bot) => bot.kind === "thread" && bot.name === THREAD_TITLE),
+  );
+  const origins = [bia.id, caio.id, thread.id];
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  const withThread = originRecords(origins) + workRecords();
+  await openGroup(page, "Só subthreads");
+  await pane
+    .getByRole("combobox", { name: "Add participant" })
+    .selectOption(`conversation|${thread.id}`);
+  await pane.getByRole("button", { name: "Add", exact: true }).click();
+  await review.getByText(THREAD_REPLY).first().waitFor();
+  await review.getByRole("button", { name: "Done" }).click();
+  await mention(page, "Agenda", HOURS_QUESTION);
+  replies = await repliesTo(page, only, HOURS_QUESTION);
+  check(
+    replies.length === 1 &&
+      replies[0]?.author.participationId ===
+        participant(await api.group(page, only), "conversation").id &&
+      replies[0].text.includes("das 9h às 18h"),
+    `only the thread answers about the hours (${JSON.stringify(replies[0]?.text)})`,
+  );
+  check(
+    (await news.count()) === 1 && sharedVersion(await api.group(page, only), "research") === 1,
+    "accepting in Piloto took nothing here: this group still has its notice",
+  );
+  await showLatest(page);
+  await shot(page, "32-thread-responde-horarios.png");
+
+  // --- 8: the thread is promoted to a group of its own; the Threads filter. ---
+  const list = await openSection(page, "Threads");
+  const threadRow = list.locator("button.bot-row").filter({ hasText: THREAD_TITLE }).first();
+  await threadRow.click();
+  await page.getByRole("button", { name: "Rename thread" }).waitFor();
+  await page.getByRole("button", { name: "Add to group…" }).first().click();
+  await page.getByRole("dialog", { name: `Add ${THREAD_TITLE} to a group` }).waitFor();
+  await shot(page, "33-promover-thread.png");
+  await addToGroup(page, "Horários", true);
+  const promoted = await groupNamed(page, "Horários");
+  await pane.waitFor();
+  check(
+    promoted.participations.length === 1 &&
+      promoted.participations[0]?.origin.kind === "conversation" &&
+      promoted.participations[0].botId === thread.id &&
+      (await pane.innerText()).includes(THREAD_REPLY),
+    "a thread is promoted to a new group, with its last question and reply",
+  );
+  const filter = page.getByRole("group", { name: "Show in Threads" });
+  const groupRows = list.locator("button.group-row");
+  await shot(page, "34-filtro-tudo.png");
+  await filter.getByRole("button", { name: "Groups" }).click();
+  check(
+    (await groupRows.count()) === 3 && (await threadRow.count()) === 0,
+    "Groups lists the three groups and no thread",
+  );
+  await shot(page, "34b-filtro-grupos.png");
+  await filter.getByRole("button", { name: "Threads" }).click();
+  check(
+    (await groupRows.count()) === 0 && (await threadRow.count()) === 1,
+    "Threads lists the thread and no group",
+  );
+  await shotSmall("34c-filtro-threads-janela-pequena.png");
+  await filter.getByRole("button", { name: "All" }).click();
+  check(
+    (await groupRows.count()) === 3 && (await threadRow.count()) === 1,
+    "All lists threads and groups together",
+  );
+
+  // --- 9: relaunch: the groups, the versions and the notice not reviewed come back. ---
+  const groupsBefore = await Promise.all(
+    [piloto, only, promoted.id].map((id) => api.group(page, id)),
+  );
+  const voicesBefore = voiceThreadStarts();
+  await quit();
+  launched = await launch();
+  app = launched.app;
+  page = launched.page;
+  const after = await Promise.all([piloto, only, promoted.id].map((id) => api.group(page, id)));
+  const summary = (groups: GroupView[]) =>
+    JSON.stringify(
+      groups.map((group) => ({
+        title: group.title,
+        participations: group.participations,
+        excerpts: group.excerpts,
+        utterances: group.utterances,
+      })),
+    );
+  check(
+    summary(after) === summary(groupsBefore),
+    "after the relaunch the three groups have the same participants, versions and messages",
+  );
+  const reopened = await openGroup(page, "Só subthreads");
+  const pending = reopened
+    .getByRole("list", { name: "New results" })
+    .getByRole("button", { name: /Capacidade do suporte.* · Review$/ });
+  await pending.waitFor();
+  check(
+    voiceThreadStarts() === voicesBefore,
+    "the notice comes back, and no voice spoke by itself",
+  );
+  await shot(page, "35-aviso-apos-reinicio.png");
+  await pending.click();
+  await reopened.getByRole("button", { name: "Use this result" }).click();
+  await waitUntil(
+    "version 2 in the second group",
+    async () => sharedVersion(await api.group(page, only), "research") === 2,
+  );
+  await mention(page, "suporte", SUPPORT_QUESTION);
+  replies = await repliesTo(page, only, SUPPORT_QUESTION);
+  check(
+    replies.length === 1 && replies[0]?.text.includes(RESEARCH_ANSWER),
+    "accepted after the relaunch, it answers with the new number there too",
+  );
+  await showLatest(page);
+  await shot(page, "36-apos-reinicio-numero-novo.png");
+
+  // --- 10: the origins never received anything of the groups. ---
+  check(
+    originRecords(origins) + workRecords() === withThread,
+    "the raw records of Bia, Caio, the thread, the research and the step are byte-identical",
+  );
+  const asked = [SUPPORT_QUESTION, SUPPORT_AGAIN, HOURS_QUESTION];
+  check(
+    codexMessages().every((message) => {
+      if (message.method !== "turn/start") return true;
+      const text = JSON.stringify(message.params?.input ?? "");
+      return !asked.some((question) => text.includes(question)) || text.includes("Open question:");
+    }),
+    "the groups' questions reached only their own voices, never a session of the origins",
+  );
+  await openAgent(page, "Bia");
+  subagents = await openSubagents(page);
+  await subagents.getByRole("button", { name: `Open subagent ${RESEARCH_QUESTION}` }).click();
+  await subagents.getByRole("button", { name: "Back to subagents" }).waitFor();
+  const researchScreen = await page.evaluate(() => document.body.innerText);
+  check(
+    asked.every((question) => !researchScreen.includes(question)),
+    "nothing of the groups shows in the research or in Bia's conversation",
+  );
+  await shot(page, "37-pesquisa-intacta.png");
+}
+
+/** Late answers of voices that ignored the interrupt. */
+function lateVoices(): number {
+  return codexMessages().filter((message) => message.method === "fake/lateVoiceAnswer").length;
+}
+
+const onlyPhase = process.env.OPENBOT_E2E_PHASE;
+try {
+  if (onlyPhase !== "2") await agentsInAGroup();
+  await quit();
+  if (onlyPhase !== "1") await subthreadsAndNews();
+} catch (error) {
+  failures.push(error instanceof Error ? (error.stack ?? error.message) : String(error));
+  const failed = app as ElectronApplication | null;
+  await failed
+    ?.windows()[0]
+    ?.screenshot({ path: join(screenshotDir, "failure.png") })
+    .catch(() => undefined);
+} finally {
+  await quit();
+}
+
+fixtureServer.close();
 gmail.close();
 if (failures.length) {
   process.stderr.write(`\n${failures.join("\n")}\n`);
