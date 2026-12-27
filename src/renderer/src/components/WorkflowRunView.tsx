@@ -164,7 +164,9 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                 class="mac-permission-action"
                 aria-label={`Open research: ${link.question}`}
                 disabled={!props.onOpenResearch || props.agentName(botId()) === null}
-                title={props.agentName(botId()) === null ? "The agent was deleted." : undefined}
+                title={
+                  props.agentName(botId()) === null ? "The agent or thread was deleted." : undefined
+                }
                 onClick={() => props.onOpenResearch?.(botId(), link.runId)}
               >
                 Open research

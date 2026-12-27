@@ -985,7 +985,7 @@ const ANSWER_ENDED: Record<Exclude<ResearchAnswerState, "completed" | "delegated
 
 /** Why an input stopped although its research finished: the agent's turn with the result. */
 export function researchAnswerReason(state: keyof typeof ANSWER_ENDED): string {
-  return `The research finished, but the agent's turn with its result ${ANSWER_ENDED[state]}.`;
+  return `The research finished, but the turn with its result ${ANSWER_ENDED[state]}.`;
 }
 
 const RUN_ROUTINE_AGAIN =

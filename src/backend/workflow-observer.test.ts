@@ -699,6 +699,21 @@ describe.sequential("an input whose routine delegated a research", () => {
     });
   });
 
+  it("gives the deletion as the reason when deleting ends the research or its answer first", async () => {
+    const { current } = await delegated();
+    current.bots.delete("chief");
+    await update(current, "r-1", { status: "cancelled" });
+    expect(input(current)).toMatchObject({ state: "failed", reason: INPUT_AGENT_DELETED });
+
+    await current.close();
+    const second = (await delegated()).current;
+    await update(second, "r-1", found("r-1"));
+    const messageId = await deliver(second, "r-1");
+    second.bots.delete("chief");
+    await second.finishTurn(messageId, "interrupted");
+    expect(input(second)).toMatchObject({ state: "failed", reason: INPUT_AGENT_DELETED });
+  });
+
   it("fails when the routine's agent is deleted while its research works, and when its turn failed", async () => {
     const { current, routineId } = await delegated();
     current.bots.delete("chief");
