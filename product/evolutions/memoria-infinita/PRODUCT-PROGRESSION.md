@@ -2,7 +2,7 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "ready_for_deploy"
-updated_at: "2026-12-27T03:04:00Z"
+updated_at: "2026-12-27T14:09:00Z"
 ---
 
 # Product Progression — Memória infinita
@@ -32,7 +32,10 @@ updated_at: "2026-12-27T03:04:00Z"
 > e validada por agentes independentes no mesmo ramo (código no commit `a50e41e89`), e com isso a
 > linha voltou a `ready_for_deploy`: ver
 > [Os ajustes depois da campanha 1](#os-ajustes-depois-da-campanha-1-26122026). Nenhum modelo real
-> rodou nela, e o Codex mede de novo só o que mudou.
+> rodou nela, e o Codex mede de novo só o que mudou. Em 27/12/2026 o pedido dessa medição foi
+> entregue a ele, e o ramo recebeu a `main` de novo, com a PR #87 (código até o `4a1a1f56c`): ver
+> [A quarta junção da `main` e o envio da nova
+> medição](#a-quarta-junção-da-main-e-o-envio-da-nova-medição-27122026).
 > O merge segue sem autorização do owner. A fase seguinte no mapa é
 > [A pessoa vê, corrige e apaga](progression/a-pessoa-ve-corrige-e-apaga.md): segue `planned`, como
 > a 05 e a 06, e nenhuma começa sem o owner pedir. Os resultados das três fases e dos reparos, com o que
@@ -1020,7 +1023,8 @@ seção. O merge da PR #75 segue sem autorização do owner.
 - Falta neste ramo:
   - O `CHANGELOG.md` ainda não fala da memória. Fica para quando o owner autorizar o merge, porque
     os ajustes que ele escolheu fazer, abaixo, podem mudar o que entra.
-  - Juntar a `main` de novo quando a PR #87 entrar.
+  - Juntar a `main` de novo quando a PR #87 entrar. Feito em 27/12/2026: ver
+    [a quarta junção](#a-quarta-junção-da-main-e-o-envio-da-nova-medição-27122026).
 
 ### O fim da campanha 1
 
@@ -1365,7 +1369,8 @@ escrito depois deste registro, e não muda o pedido já enviado em
   sem limite;
 - os scripts do próprio Codex precisam mudar antes, porque rejeitam ou leem errado os braços novos;
 - as rodadas com a conta real esperam a resposta do owner sobre manter os plugins dele habilitados
-  nesta medição, porque a autorização anterior valeu para a campanha 1.
+  nesta medição, porque a autorização anterior valeu para a campanha 1. O owner respondeu em
+  27/12/2026: ver a seção seguinte.
 
 ### Segue com o owner
 
@@ -1375,8 +1380,143 @@ escrito depois deste registro, e não muda o pedido já enviado em
 - Com números: se a marca basta ou se a frase antiga deve sair do aviso, e se as notas automáticas
   voltam ao padrão.
 - O que ficou no computador dele depois da campanha 1, como registrado na seção anterior.
-- Se os plugins dele ficam habilitados nas rodadas da nova medição.
+- Se os plugins dele ficam habilitados nas rodadas da nova medição: respondido em 27/12/2026, na
+  seção seguinte.
 - O merge da PR #75 e as fases 04 a 06, que seguem sem autorização.
+
+## A quarta junção da `main` e o envio da nova medição (27/12/2026)
+
+Não é uma fase nova. Em 27/12/2026 três coisas fecharam pontos do registro acima. O owner respondeu
+sobre os plugins dele, o pedido da nova medição foi entregue ao Codex, e o ramo recebeu a `main` de
+novo, com a PR #87, o que estava em "Falta neste ramo" da junção anterior. O estado não muda: as
+três fases seguem `delivered` e a linha `ready_for_deploy`. O merge da PR #75 segue sem autorização
+do owner.
+
+### A nova medição
+
+- O owner escolheu, num cartão, manter os plugins dele habilitados nas rodadas desta medição, como
+  na campanha 1. A escolha vale só para esta medição.
+- O pedido foi entregue ao Codex no mesmo dia, pela conversa do app, junto com essa resposta. O
+  código que ele mede é o `05a90bd2d`, de antes desta junção.
+- A medição estava rodando quando este registro foi escrito. O resultado dela ainda não está aqui.
+
+### O que entrou com a `main`
+
+- A PR #87 (`082ef7e49`): um erro da API do Claude deixa de aparecer como algo que o agente disse. A
+  resposta falha, e rotinas, workflows e outros agentes não recebem o erro como resultado. Quando a
+  recusa é do provedor, como limite de uso, crédito ou login, o Bastion oferece a troca de provedor.
+  Em todos os provedores, uma mensagem que falhou passa a mostrar o motivo ao lado de "Failed",
+  também depois de um reinício. Fecha, para um turno comum, a primeira parte do primeiro limite
+  conhecido da junção anterior, que era da `main`: o pedido recusado que terminava como completo. A
+  segunda parte, o texto que o Claude Code escreve quando nada há a responder, segue sem
+  confirmação.
+- A junção é o `4a1a1f56c`. Havia oito trechos em conflito, em três arquivos: o adaptador do Claude,
+  os testes dele e os testes do serviço.
+
+### O que foi decidido onde os dois lados se encontravam
+
+São decisões do desenvolvimento, e o owner pode mudar qualquer uma.
+
+- Num turno em andamento valem os dois lados. O erro da API não vira texto nem mensagem do agente, e
+  o turno falha com o motivo, como na `main`. Uma sessão que o Claude Code não tem mais continua
+  distinguida de um turno que falhou, como neste ramo, agora sobre o motivo que a `main` calcula.
+  Para o adaptador, um erro da API conta como sinal de que o Claude Code tinha a sessão. O serviço
+  decide à parte: se o texto do erro disser que a sessão não existe e o turno não tiver deixado
+  nada, ele ainda a troca. Ninguém achou como o programa de verdade chegaria a isso.
+- Num pedido avulso, que é o dos rótulos, das notas automáticas e do rascunho de configuração, o uso
+  é contado e a parada é conferida primeiro, como neste ramo, e a falha leva o motivo da `main`.
+  Quando o Claude Code não dá motivo, o que o modelo disse antes não é mais dado como motivo: a
+  mensagem é "Claude could not answer.". Um teste deste ramo afirmava o contrário e foi mudado de
+  propósito. Nada lê esse texto: os rótulos e as notas registram só o código `generation_failed`.
+- O que a memória faz com um turno que a API recusou, conferido por testes novos com o adaptador de
+  verdade do Claude, um provedor de mentira e a sessão em disco:
+  - O registro guarda o pedido e não o texto do erro como fala do agente. A exceção é o `/compact`
+    recusado, nos limites abaixo. Uma resposta parcial dita antes da recusa entra como resposta de
+    um turno que falhou.
+  - Na mesma sessão, o turno seguinte não recebe nada a mais. Depois de um reinício, o aviso conta o
+    pedido como não respondido por inteiro e diz que o turno terminou com erro. Cita a resposta
+    parcial, ou a do turno anterior, e não o erro, com a mesma exceção.
+  - Um trabalho cujo turno foi recusado aparece como não terminado. O texto do erro não entra em
+    lembrança de trabalho, em pedido de rótulo nem em log. Um pedido de rótulo que a API recusa
+    termina como `generation_failed`.
+  - Numa sessão lida de volta, o texto do erro não entra no registro, e um turno em que o modelo
+    seguiu depois do erro é recuperado como completo, com a resposta dele. Por leitura do código: o
+    motivo da falha só vai para a mensagem que falhou, e a varredura não o lê e pula as respostas de
+    turnos que não terminaram bem.
+
+### O que muda em relação ao código que o Codex mede
+
+- No `05a90bd2d`, que a nova medição usa, um turno do Claude que a API recusa ainda termina como
+  completo, com o texto do erro como resposta. Na porta de teste isso é `completed`, com o erro em
+  `modelReply`, também por leitura do código.
+- Depois desta junção a porta dá `failed`, com o motivo, e os turnos recusados do Claude passam a
+  contar para `maxConsecutiveFailures`, o número de falhas seguidas que faz uma rodada parar. Isso
+  foi visto por leitura do código: a porta não rodou com um turno recusado.
+- O guia da porta não precisou de mudança: nenhuma frase dele ficou falsa.
+
+### Limites conhecidos
+
+Nenhum impede a entrega.
+
+- Um `/compact` que a API recusa. O Claude Code escreve o erro como a saída de um comando local, sem
+  marca de erro, e termina o turno como completo. A #87 deixa esse caso de fora de propósito. O
+  registro guarda o texto como uma resposta, e depois de um reinício o aviso pode citá-lo como a
+  última resposta do agente. "Not enough messages to compact." chega do mesmo jeito. É anterior a
+  esta junção. A forma das mensagens foi vista com o programa de verdade do Claude Code (SDK
+  0.3.228) contra uma API de mentira. O efeito no registro e no aviso foi visto num teste do serviço
+  que repete essa forma. O conserto pede uma decisão: se um `/compact` que falha vira uma mensagem
+  com falha na tela, que é assunto da frente da #87, ou se só fica fora da memória.
+- Conversas gravadas antes da #87 podem ter um erro da API como mensagem do agente. A importação do
+  histórico lê o registro da conversa, importa o erro como uma resposta completa, e o aviso de um
+  reinício pode citá-lo. A #87 não limpa o que já estava gravado.
+- Se o Bastion fecha durante um turno recusado que tinha uma resposta parcial, essa parcial não
+  entra no registro. O pedido entra, e o turno é contado como falho. Segue a regra deste ramo de que
+  a varredura deixa de fora as respostas cortadas.
+- Se um aviso de retomada foi entregue num turno que a API recusou e que não deixou nada, ele é
+  entregue de novo no turno seguinte, como depois de qualquer turno que falha. Antes da #87 um turno
+  assim contava como completo.
+- Na porta de teste, por leitura do código: uma sonda, que é uma pergunta feita à parte da conversa,
+  diz só `failed`, sem o motivo, quando a API a recusa e o erro não traz o tipo que o Claude Code
+  costuma dar.
+- Não confirmado, visto só por leitura do código deste ramo: se uma resposta chega enquanto a
+  conversa é lida, a resposta parcial de um turno recusado pode aparecer duas vezes na tela até a
+  leitura seguinte. A proteção deste ramo contra essa repetição só olha respostas completas.
+
+### Como foi conferido
+
+- Um construtor resolveu a junção sobre um mapa de decisões e escreveu os testes novos: nove do
+  serviço com a memória ligada e três do adaptador. Com o adaptador de antes da junção, os doze
+  falham.
+- Um validador independente comparou cada trecho com a #87 e com o ramo, e não achou linha perdida
+  nem mudada de sentido. Rodou o programa de verdade do Claude Code contra uma API de mentira: uma
+  sessão ausente, uma parada durante uma recusa, uma compactação automática recusada e um `/compact`
+  recusado. Atacou o adaptador com 18 mutantes. Um sobreviveu: nada provava que um pedido avulso
+  deixa o erro da API fora do texto que junta. O teste que faltava foi ditado por ele e aplicado
+  pelo construtor. O veredito foi que a junção está correta como está, sem mudança no código do
+  produto.
+- O teste da `main` sobre a troca de provedor, que falhava com a máquina carregada e está nos
+  limites da junção anterior, passou a esperar o próprio turno que ele confere (`0c8e2914d`). Sob
+  carga, em Node 24, o validador viu 8 falhas em 10 rodadas antes da mudança, 6 em 8 no ramo de
+  antes da junção, e nenhuma em 8 com a mudança. O construtor aplicou a mudança e repetiu: nenhuma
+  falha em 10 rodadas sem carga e em 8 com carga. Com as proteções do serviço desligadas numa cópia,
+  o teste ainda falha, então ele segue provando o que o nome diz.
+- A bateria inteira no resultado da junção, antes desses dois acertos de teste, em Node 22: 5.627
+  testes passam, com 4 pulados e 2 falhas. Uma é a conhecida do contêiner como root. A outra era a
+  desse teste da troca de provedor. Lint e tipos conferem. Da bateria, depois dos dois acertos, só
+  rodaram de novo os dois arquivos de teste tocados, em Node 22, com 146 e 197 testes, e todos
+  passam. A bateria inteira não foi repetida, e a CI ainda não tinha rodado neste resultado quando
+  isto foi escrito.
+- Os três roteiros de ponta a ponta da memória, no app montado e com um agente de mentira, no
+  `0c8e2914d`: 57, 100 e 138 conferências, as mesmas de antes da junção. Nenhum deles passa por um
+  erro da API do Claude.
+- O que não foi feito. Nenhuma recusa de verdade da API foi vista, porque não há conta aqui: a forma
+  do erro é a que a `main` descreve e a que o programa de verdade deu contra a API de mentira. Nada
+  do código junto rodou com conta real.
+
+### Fica para outras frentes
+
+- O `/compact` recusado, para a frente que cuida da #87. A resposta parcial que pode aparecer duas
+  vezes fica com este ramo, porque a proteção é dele.
 
 ## Cobertura da mudança
 
