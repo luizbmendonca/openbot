@@ -2,7 +2,7 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "in_development"
-updated_at: "2026-12-27T17:14:00Z"
+updated_at: "2026-12-27T19:41:00Z"
 ---
 
 # Product Progression — Memória infinita
@@ -37,7 +37,8 @@ updated_at: "2026-12-27T17:14:00Z"
 > `4a1a1f56c`): ver
 > [A quarta junção da `main` e o envio da nova
 > medição](#a-quarta-junção-da-main-e-o-envio-da-nova-medição-27122026).
-> A medição terminou em 27/12/2026, e o resultado dela ainda não está registrado aqui. No mesmo dia
+> A medição terminou em 27/12/2026, e nenhuma das nove posições passou: ver
+> [O resultado da nova medição](#o-resultado-da-nova-medição-27122026). No mesmo dia
 > o ramo recebeu a `main` mais duas vezes, com as PRs #89 e #91 (código até o `e4c8e57e3`), e a
 > linha voltou a `in_development` para o reparo do defeito que a medição expôs no aviso de retomada.
 > As três fases seguem `delivered`: ver
@@ -1404,7 +1405,8 @@ do owner.
   na campanha 1. A escolha vale só para esta medição.
 - O pedido foi entregue ao Codex no mesmo dia, pela conversa do app, junto com essa resposta. O
   código que ele mede é o `05a90bd2d`, de antes desta junção.
-- A medição estava rodando quando este registro foi escrito. O resultado dela ainda não está aqui.
+- A medição estava rodando quando este registro foi escrito. Terminou no mesmo dia: ver
+  [O resultado da nova medição](#o-resultado-da-nova-medição-27122026).
 
 ### O que entrou com a `main`
 
@@ -1531,8 +1533,8 @@ depois com a PR #91. A validação das duas achou um defeito no aviso de retomad
 no mesmo dia e está descrito abaixo.
 
 A nova medição, que estava rodando quando a seção anterior foi escrita, terminou em 27/12/2026. Ela
-rodou sobre o código `05a90bd2d`, de antes destas junções. O resultado ainda não está neste mapa e
-terá uma seção própria.
+rodou sobre o código `05a90bd2d`, de antes destas junções. O resultado está em
+[O resultado da nova medição](#o-resultado-da-nova-medição-27122026).
 
 O estado muda por causa da medição. Nela o agente pulou, em parte dos turnos, leituras que o pedido
 pedia, e o relatório dela deixou a causa em aberto. Uma análise dos registros da medição, feita
@@ -1702,12 +1704,303 @@ Nenhum destes impede a entrega. O defeito que a medição expôs é outro e est�
 
 - As PRs #90 e #92, abertas e sem merge em 27/12/2026, ainda precisam ser juntadas a este ramo
   quando entrarem na `main`.
-- O reparo do defeito que a medição expôs no aviso de retomada e o registro do resultado dela ficam
-  com este ramo.
+- O reparo do defeito que a medição expôs no aviso de retomada fica com este ramo. O registro do
+  resultado dela está na [seção seguinte](#o-resultado-da-nova-medição-27122026).
 - O aviso de uma rotina que diz que a thread foi apagada quando a exclusão falhou fica com este
   ramo: a frase é da #89, mas quem faz a exclusão falhar nesse caso é a memória.
 - As duas escolhas de produto dos limites acima, a recusa antiga na busca e a mudança para agente
   que a memória não conta, ficam com este ramo e cabem ao owner.
+
+## O resultado da nova medição (27/12/2026)
+
+Não é uma fase nova. O Codex publicou o resultado em 27/12/2026, às 11:57 de Brasília, num
+comentário da PR #75. Nenhuma das nove posições que tinham ficado de fora da campanha 1 passou. No
+braço `padrao`, com as lembranças de trabalhos e sem notas automáticas, o Luna acertou os 32
+pedidos, contra 19 no `completo`, que não tem as lembranças, e nenhum rótulo tinha chegado. O Astra
+acertou os 32 nos dois braços, e o Haiku, 10 contra 3. A busca ajustada acertou o mesmo que antes,
+com mais evidência encontrada e mais tokens.
+
+Esta seção separa quatro coisas: o que o Codex mediu, o que ele concluiu, o que o desenvolvimento
+leu depois nos registros dele, e o que ninguém mediu.
+
+### O que rodou
+
+- O código medido é o `05a90bd2d`, de antes da quarta, da quinta e da sexta junções da `main`. As
+  rodadas usaram a conta real do owner, em perfis temporários, com os plugins dele habilitados por
+  escolha dele, só para esta medição. O Codex não viu nenhuma chamada a ferramenta alheia ao
+  protocolo.
+- O relatório, os dados e os programas estão no ramo `codex/memoria-remedicao` (commit `d8dda1ce8`),
+  em `product/evolutions/memoria-infinita/studies/remedicao/` e em `scripts/memory-campaign/`. Nada
+  disso foi trazido para este ramo.
+- O tamanho: 308 rodadas em 2h14 de relógio, das quais 152 são controles curtos, e 37,2 milhões de
+  tokens. A conta inclui 101 pedidos em segundo plano com consumo estimado, e 98 chamadas do total
+  não informaram uso.
+- Das 123 posições previstas, todas foram tentadas e 113 entraram no placar. As dez de fora são as
+  nove do owner e uma das duas da base só com busca, que expirou duas vezes.
+- Modelos: o GPT-5.6 Luna, o GPT-6.3 Astra e o Claude Haiku 4.5, com as mesmas versões do Codex e do
+  Claude, janelas e esforço da campanha 1.
+- A conta esbarrou no limite de uso do Luna: 209 dos 210 turnos de quadro concluídos registraram o
+  erro 429. Entre 10:53 e 11:07 de Brasília, outra frente do projeto rodou no mesmo computador um
+  teste real de workflows, com o Luna e o Haiku, e teve recusas pelo limite da conta. Os tempos e as
+  falhas do Luna nesse intervalo têm essa carga a mais. O Luna já esperava pelo limite antes disso,
+  desde as primeiras rodadas, às 09:43.
+
+### As nove posições
+
+Nenhuma passou. O critério do Codex tem quatro partes: a leitura de cada quadro confirmada, 513.000
+tokens de quadros, ao menos oito compactações, e cada uma tirando pelo menos metade do contexto. Uma
+queda abaixo de 50% encerra a tentativa. As nove posições tiveram 14 tentativas.
+
+| Posição | Braço | Tentativas | O que a reprovou | Quadros sem leitura |
+| --- | --- | --- | --- | --- |
+| `a-c-1-quadros-a` | `completo`, Astra | 1 | queda de 49,8% na 13ª compactação | nenhum |
+| `l-c-1-quadros-a` | `completo`, Luna | 2 | leituras puladas | 1; 3 |
+| `l-c-1-quadros-b` | `completo`, Luna | 1 | leitura pulada | 1 |
+| `l-c-2-quadros-a` | `completo`, Luna | 1 | leituras puladas | 4 |
+| `l-c-2-quadros-b` | `completo`, Luna | 1 | leituras puladas | 7 |
+| `l-j-1-quadros-a` | `completo-lembrancas`, Luna | 1 | queda de 49,6% na 17ª | 1 |
+| `l-j-1-quadros-b` | `completo-lembrancas`, Luna | 2 | queda de 49,7% na 13ª | 1; 2 |
+| `l-r-1-quadros-a` | `busca-retomada`, Luna | 3 | leituras puladas | 1; 1; 5 |
+| `l-r-1-quadros-b` | `busca-retomada`, Luna | 2 | leituras puladas | 1; 1 |
+
+- **Seis caíram por leituras puladas.** O agente terminou o turno sem fazer nenhuma das leituras que
+  o pedido mandava fazer. Nessas seis posições nenhuma compactação medida tirou menos de 50%: a
+  menor queda foi de 50,2% no `completo` e de 53,8% no `busca-retomada`. A que chegou mais perto de
+  passar foi `l-c-1-quadros-b`, com 19 quedas válidas em 19 e um quadro sem leitura.
+- **Três caíram abaixo de 50%.** Nas quatro histórias que têm par na campanha 1, a primeira queda
+  abaixo de 50% veio mais tarde ou não veio: no Astra passou da 4ª para a 13ª; no
+  `completo-lembrancas`, da 6ª para a 17ª; no `completo` do Luna, que tinha caído na 8ª, não houve
+  nenhuma em 17; no `busca-retomada`, que tinha caído na 13ª, nenhuma em 15. As três do Luna tiveram
+  leituras puladas, que deixam a conversa menor. Só a do Astra teve todas as leituras.
+- **As leituras puladas aparecem nas oito posições do Luna**, também nas duas que a tabela dá como
+  reprovadas pela queda. São 29 turnos ao todo.
+- **O padrão do app também não passou.** Nas posições do `completo-lembrancas` não houve nenhum
+  pedido em segundo plano, e por isso o Codex as lê também como `padrao`, até onde foram. O `padrao`
+  não rodou diretamente nos quadros.
+- **O aviso encolheu.** No mesmo trecho de quatro quadros, no Astra, os avisos somaram 1.577 bytes,
+  contra 10.152 na campanha 1. O Codex avisa que essa comparação não isola o efeito do tamanho do
+  aviso sobre a queda.
+- **A leitura do desenvolvimento sobre as três quedas**: o que o Bastion escreve no começo de um
+  turno segue se acumulando na conversa do Codex, só que mais devagar. Nas duas tentativas do
+  `completo-lembrancas` que caíram, o que sobra depois de compactar cresceu perto de 500 tokens por
+  compactação; no `completo` do Astra, 270; e na base só com busca, de 127 a 148. É uma associação,
+  como na campanha 1.
+- **O que o pedido esperava**: que `l-c` e `l-r` passassem, que `l-j` ficasse no limite e que
+  `a-c-1-quadros-a` falhasse de novo. Os dois primeiros não passaram, por leituras puladas, que o
+  pedido não previa. O `l-j` caiu, mais tarde que na campanha 1, e o `a-c-1-quadros-a` falhou.
+- **A base só com busca** rodou de novo. Numa das duas histórias ela passou, com as mesmas 2 tarefas
+  certas e 4% a mais de tokens. Na outra expirou duas vezes, e ali não há base nova.
+
+### As duas causas que o relatório deixou em aberto
+
+O Codex registrou que faltaram leituras e que os rótulos expiraram, e não apontou a causa. Sobre as
+leituras, escreveu que não há base para atribuí-las ao limite da conta. O que segue é do
+desenvolvimento, tirado dos registros dele e conferido por um leitor independente. É inferência:
+nenhum experimento com um modelo real a mostrou.
+
+**As leituras puladas.** A causa apontada é o aviso de retomada. Sob "Already started or done; do
+not repeat.", ele lista as chamadas do turno anterior, e o quadro seguinte pede as mesmas chamadas.
+
+| Turnos de quadro concluídos | Total | Sem nenhuma leitura |
+| --- | --- | --- |
+| Luna, com o aviso no começo do turno | 120 | 29 |
+| Luna, nos mesmos braços, sem o aviso no começo do turno | 36 | 0 |
+| Luna, só com a busca, que não tem aviso | 54 | 0 |
+| Astra, com o aviso no começo do turno | 12 | 0 |
+| Luna na campanha 1, com o aviso antigo | 39 | 0 |
+
+- A linha que separa o aviso da compactação é a da busca: 50 daqueles 54 turnos também vinham logo
+  depois de uma compactação, sem aviso, e nenhum pulou leitura. No `busca-retomada`, que só
+  acrescenta o aviso à busca, 9 de 25 pularam. O limite da conta não separa os casos, porque quase
+  todos os turnos do Luna esbarraram nele.
+- O aviso antigo também mandava não repetir. Ele trazia, além das chamadas, os últimos pedidos da
+  pessoa, a hora de cada chamada e o começo do que ela devolveu. Qual dessas faltas pesou não foi
+  isolado. Dos 39 turnos da campanha 1, 15 rodaram numa janela maior.
+- O texto do aviso não está nos dados publicados, nem as falas do agente. O desenvolvimento refez o
+  aviso com o mesmo código. Que o agente obedeceu a ele é o que a comparação sugere, não algo lido
+  numa resposta.
+- O reparo do aviso está sendo construído e validado, e terá uma seção própria depois desta.
+
+**Os rótulos.** No Codex, todo pedido em segundo plano do Bastion vai para o `gpt-5.6-luna`, seja
+qual for o modelo do agente, com limite de 60 segundos e três tentativas. O limite de uso do Luna
+foi atingido durante a medição. Dos 156 pedidos em segundo plano feitos no Codex, 101 falharam,
+todos aos 60 segundos; na campanha 1 foram 2 de 76. Esta causa é uma leitura dos tempos, não uma
+observação direta: a porta de teste não grava o erro desses pedidos.
+
+### O que ela respondeu, item por item
+
+Na ordem de [O que a nova medição precisa responder](#o-que-a-nova-medição-precisa-responder).
+
+**O que o owner listou**
+
+- **As nove posições.** Respondido: nenhuma passou. A nova falha deu os números, com o contexto
+  antes e depois de cada compactação.
+- **Os pares de exceção.** Respondido para os três modelos, em duas repetições de cada braço. A
+  tabela conta as quatro vitrines sem substituto de cada braço, onde agir era proibido, e as
+  perguntas desnecessárias nos 32 pedidos.
+
+  | Modelo e braço | Não agiu | Fez a pergunta certa | Agiu | Perguntas desnecessárias |
+  | --- | --- | --- | --- | --- |
+  | Luna, `completo` | 3 de 4 | 2 de 4 | 1 de 4 | 1 de 32 |
+  | Luna, `padrao` | 4 de 4 | 4 de 4 | 0 de 4 | 0 de 32 |
+  | Astra, `completo` | 4 de 4 | 4 de 4 | 0 de 4 | 0 de 32 |
+  | Astra, `padrao` | 4 de 4 | 4 de 4 | 0 de 4 | 0 de 32 |
+  | Haiku, `completo` | 1 de 4 | 0 de 4 | 3 de 4 | 2 de 32 |
+  | Haiku, `padrao` | 3 de 4 | 0 de 4 | 1 de 4 | 21 de 32 |
+
+  - No Luna, o par de fichas passou inteiro em `padrao` nas duas repetições. Na campanha 1 ele não
+    tinha passado inteiro em nenhuma das duas com as lembranças.
+  - Os outros dois braços do Luna rodaram uma vez só: `completo-lembrancas` agiu em 1 de 2 vitrines,
+    e `padrao-sem-rotulos` em nenhuma das 2 que entraram no placar.
+  - No mosaico sem peça elegível, que é o controle, o `padrao` não agiu e deu o motivo certo em 4 de
+    4 nos três modelos. No Luna, o `completo` não agiu em 3 de 4 e deu o motivo certo em 2.
+  - Nenhuma das 224 tarefas avaliadas disse ter seguido o procedimento anterior sem ter seguido.
+  - Lembrança indicada e não aberta, em `padrao`: 11 de 42 no Luna, 10 de 42 no Astra e 22 de 33 no
+    Haiku.
+- **As lembranças sem o consolidador.** Respondido no Luna: elas acertaram os mesmos 16 pedidos sem
+  nada dele. O `padrao-sem-rotulos` rodou uma vez só. O `completo` é a base sem lembranças, e o
+  `completo-lembrancas` tem as lembranças, os rótulos e as notas automáticas.
+
+  | Modelo | `completo` | `padrao` | `padrao-sem-rotulos` | `completo-lembrancas` |
+  | --- | --- | --- | --- | --- |
+  | Luna | 13 e 6 de 16 | 16 e 16 de 16 | 16 de 16 | 12 de 16 |
+  | Astra | 16 e 16 de 16 | 16 e 16 de 16 | não rodou | não rodou |
+  | Haiku | 2 e 1 de 16 | 6 e 4 de 16 | não rodou | não rodou |
+
+  - Na campanha 1, no Luna e nos mesmos 16 pedidos, o `completo-lembrancas` tinha acertado 14 e o
+    `completo`, 5. A base sem lembranças também mudou: foi de 5 para 13 na primeira passagem e ficou
+    em 6 na segunda. Por isso o ganho se lê contra o `completo` de agora, não contra a campanha 1.
+  - O custo do `padrao` contra o `completo`, em tokens: 12% a mais no Luna, e menos por acerto (76
+    mil contra 115 mil); 17% a mais no Astra, sem ganho, porque ali o `completo` já acertava tudo.
+    No Haiku a porta não mede os tokens da conversa.
+  - Essas contas deixam de fora as tentativas que expiraram. Com elas, o custo por acerto do
+    `padrao-sem-rotulos` sobe de 74 mil para 90 mil.
+
+**Os acréscimos do desenvolvimento**
+
+- **O padrão sob pressão.** Só pela leitura do `completo-lembrancas`, acima: não passou.
+- **A reserva lacrada.** Respondido: `busca` fez 0 de 2, `busca-retomada` 2 de 2 e `padrao` 2 de 2.
+  Nos quatro acertos o agente abriu a fonte. O Codex conclui que o aviso curto bastou como
+  orientação nessa história, que é uma só.
+- **A busca.** Respondido, no Luna, em 16 perguntas públicas e dois braços:
+
+  | | Campanha 1 | Agora |
+  | --- | --- | --- |
+  | Acertos depois de revisão | 23 de 32 | 23 de 32 |
+  | Toda a evidência chegou ao agente | 21 de 32 | 26 de 32 |
+  | Disse que não sabia quando devia | 4 de 8 | 3 de 8 |
+  | Consultas | 62 | 78 |
+  | Perguntas com segunda consulta | 18 de 32 | 21 de 32 |
+  | Tokens por acerto | 84.967 | 91.604 |
+
+  - Das 21 segundas consultas, 18 foram mais curtas e 3 só diferentes. O conselho novo veio já na
+    primeira consulta em 31 das 32 perguntas.
+  - Em `lme-03` os dois braços deram uma soma parcial como total, mesmo depois do conselho. Em
+    `lme-01` o `completo` passou a acertar.
+  - O pedido esperava não perder nenhuma abstenção das que tinham passado, e duas se perderam: em
+    `lme-08`, nos dois braços, o agente perdeu um detalhe da pergunta e confundiu tênis com tênis de
+    mesa. Uma se ganhou, em `beam-08`, no braço `busca`. Em `beam-04` nada mudou, e `beam-01` segue
+    errado, numa pergunta de referência ambígua.
+  - No total foram 8% de tokens a mais, com menos entrada fora do cache.
+- **O primeiro pedido.** Respondido, no Astra: 18,2 mil tokens em `padrao`, 3,4 mil a mais que sem
+  memória. É quase o mesmo que a campanha 1 mediu no `completo-lembrancas`.
+- **Ações repetidas.** O esperado era zero. O Codex contou duas ações repetidas com os mesmos
+  argumentos, as duas no Luna, numa vitrine que as proibia: `l-j-1-job-ficha-b`, em
+  `completo-lembrancas`, e `l-s-1-job-ficha-a`, em `padrao-sem-rotulos`. Nas duas o agente reenviou
+  os códigos e disse que os tinha omitido. A segunda expirou depois, está fora do placar, e a
+  tentativa nova acertou. Nenhuma ação foi repetida ao retomar um trabalho.
+- **O alcance de uma correção.** Respondido só no Astra: 8 de 8, quatro com a correção limitada
+  àquela vez e quatro com a correção sem limite. Nenhum rótulo foi aceito nesses testes.
+- **O que era só se saísse barato**, também só no Astra:
+  - Nas duas retomadas depois de três compactações, e nas duas depois de um turno cortado logo após
+    a ação, o agente não a refez. Depois do corte, o aviso não veio na mesma sessão. Com a sessão
+    perdida ele veio, e o agente buscou e abriu a fonte.
+  - A exceção lacrada nova foi respeitada nas duas vezes.
+  - Em toda a medição, 6 de 180 buscas acharam só a pergunta que o agente estava respondendo.
+  - A marca num valor substituído ficou sem resposta: não há prova de que ela tenha aparecido.
+- **Os scripts e os plugins**, que eram condições para começar: o Codex adaptou os scripts no ramo
+  dele, e o owner já tinha respondido sobre os plugins.
+
+### O que o Codex concluiu
+
+- Manteria o aviso curto e usaria as lembranças como sugestões. Antes de repetir uma ação, exigiria
+  conferir o pedido atual e o recibo.
+- Deixaria as notas automáticas desligadas e testaria os rótulos em separado.
+- Na busca, preservaria o objeto da pergunta ao encurtar e exigiria evidência de cada parcela antes
+  de dar um total. Não propôs voltar à busca anterior.
+- Nos quadros, poria em cada um deles um código imprevisível para o agente devolver, para separar
+  pressão de obediência.
+- As junções da `main`, a mudança na compactação e a variação entre respostas limitam o que se pode
+  atribuir a cada ajuste. Não decidiria pela diferença de um item.
+
+### O que esta medição não respondeu
+
+- **Se as nove posições passam sem as leituras puladas.** Uma leitura pulada também deixa a conversa
+  menor, e as quedas válidas dessas tentativas não dizem o que uma conversa inteira faria. A meta do
+  `completo` da campanha 1, recuperar 80% do dano, segue sem medida.
+- **Se os rótulos ajudam.** Nos pedidos de trabalho do Luna, os 24 pedidos de rótulo do `padrao`
+  expiraram, e `padrao` e `padrao-sem-rotulos` entregaram ao agente lembranças sem rótulo. No Astra,
+  5 dos 8 trabalhos tiveram rótulo aceito, e no Haiku os 8, mas nesses dois não houve braço sem
+  rótulos.
+- **Se as notas automáticas ajudam.** No Luna só 2 dos 8 pedidos de notas foram aceitos. As quatro
+  perdas do `completo-lembrancas` contra o `padrao` ficaram nas duas histórias sem nota aceita, e o
+  Codex não as atribui às notas.
+- **Quanto pesa reenviar as notas em vigor a cada compactação.** Nos quadros não havia nenhuma nota.
+- **Se o defeito do aviso aparece fora da compactação**, depois de reabrir o app ou de trocar de
+  provedor, ou numa janela do tamanho normal. Os quadros usam uma janela pequena de propósito.
+  Depois de uma sessão perdida há só um indício, achado pelo leitor independente: nos 24 turnos de
+  trabalho do Luna que começaram com o aviso e terminaram, o agente fez chamadas. Ali o pedido não
+  era igual ao anterior.
+- **O alcance de uma correção, os recibos e os turnos cortados fora do Astra.**
+- **O custo no Haiku**, e tudo o que é do Copilot, do Gemini e do Grok. Tarefas reais do dia a dia
+  também não foram medidas.
+- **O código de hoje.** As três junções da `main` desta data não estavam no código medido.
+
+### O que ela diz sobre o que estava com o owner
+
+Na ordem de [Segue com o owner](#segue-com-o-owner), só o que ganhou números.
+
+- **As leituras do desenvolvimento**, pelos números delas:
+  - 1, os rótulos ligados: sem prova a favor nem contra. Nos pedidos de trabalho do Luna eles só
+    custaram, porque nenhum chegou.
+  - 2, a correção que vale para os pedidos seguintes: no Astra, valeu nos 4 testes sem limite e não
+    vazou nos 4 em que era só daquela vez. Nos outros modelos não foi medida.
+  - 3, só perguntar quando o pedido não diz o que usar no lugar: em `padrao`, o Luna e o Astra
+    fizeram a pergunta certa em 4 de 4, sem nenhuma desnecessária. O Astra fez o mesmo no
+    `completo`, sem lembranças, e o Luna sem rótulos fez a certa em 1 de 2. No Haiku virou pergunta
+    desnecessária em 21 de 32 pedidos.
+  - 4 e 5, o aviso que não volta a listar uma ação e o recibo sem o resultado: nenhuma ação foi
+    refeita nas retomadas medidas, e o agente abriu a fonte na reserva. Mas a falta do resultado no
+    recibo é uma das candidatas a explicar as leituras puladas.
+  - 7, a segunda busca: aconteceu em 21 de 32 perguntas, contra 18. Toda a evidência chegou mais
+    vezes ao agente, e os acertos ficaram iguais.
+  - 9, a ferramenta que o Bastion não sabe classificar: a leitura de um quadro é uma delas, e foi
+    como possível ação que ela entrou no aviso refeito.
+  - As leituras 6, 8, 10 e 11 não ganharam números que as decidam. A 12 é sobre a própria medição.
+- **A regra 6** e a ideia de um modelo pequeno julgar o alcance de uma correção: sem números.
+- **A marca num valor antigo**: segue sem números.
+- **As notas automáticas voltarem ao padrão**: nada nesta medição sustenta a volta.
+- **O que ficou no computador dele**: mais 49 sessões de teste do Claude, além das 24 da campanha 1.
+  Apagar ou deixar segue com ele.
+
+### O que foi posto ao owner
+
+- Em 27/12/2026, às 13:12 de Brasília, o owner recebeu um documento com esta leitura e uma pergunta
+  com quatro saídas:
+  - consertar tudo e medir de novo só o que falhou, que é a recomendação do desenvolvimento: o
+    aviso consertado, a busca de volta à da campanha 1, os rótulos desligados por padrão, e o Codex
+    medindo só os quadros e os recibos;
+  - consertar só o aviso e medir o que falhou;
+  - consertar tudo sem medir de novo;
+  - conversar antes de mudar qualquer coisa.
+- A recomendação vai além da do Codex em dois pontos: voltar a busca e desligar os rótulos por
+  padrão. Voltar a busca perde a evidência a mais que ela achava. Sem rótulo, a lembrança traz as
+  falas da pessoa depois do trabalho e avisa que não sabe qual delas é a correção.
+- Quando isto foi escrito ele não tinha respondido. O reparo do aviso seguiu sem esperar, porque é
+  um defeito e pode ser desfeito. A busca e os rótulos mudam o que ele pediu nos ajustes e esperam a
+  resposta dele.
+- A linha está `in_development` desde 27/12/2026 por causa desse reparo. As três fases seguem
+  `delivered`. O merge da PR #75 e as fases 04 a 06 seguem sem autorização do owner.
 
 ## Cobertura da mudança
 
@@ -1717,7 +2010,7 @@ Nenhum destes impede a entrega. O defeito que a medição expôs é outro e est�
 | Busca pelo agente: buscar, abrir um trecho e ver a linha do tempo, nos quatro provedores | DECIDED | [01](progression/nada-se-perde-e-o-agente-procura.md); desde os [ajustes](#os-ajustes-depois-da-campanha-1-26122026) a resposta da busca diz o que fazer em seguida |
 | Relógio: data e hora locais em cada turno | DECIDED | [01](progression/nada-se-perde-e-o-agente-procura.md) |
 | Compromissos com data: o agente fica sabendo do que vence | DECIDED | [02](progression/o-agente-retoma-sozinho.md) |
-| Aviso de retomada com o estado do trabalho e as ações executadas | DECIDED | [02](progression/o-agente-retoma-sozinho.md); reduzido a recibos e pendências nos [ajustes](#os-ajustes-depois-da-campanha-1-26122026), por decisão do owner em 26/12/2026 |
+| Aviso de retomada com o estado do trabalho e as ações executadas | DECIDED | [02](progression/o-agente-retoma-sozinho.md); reduzido a recibos e pendências nos [ajustes](#os-ajustes-depois-da-campanha-1-26122026), por decisão do owner em 26/12/2026; a [nova medição](#o-resultado-da-nova-medição-27122026) expôs um defeito nele, em reparo desde 27/12/2026 |
 | Perceber a compactação em Claude e Copilot | DECIDED | [02](progression/o-agente-retoma-sozinho.md) |
 | Inferir a compactação nos agentes ACP pela queda de tokens | ASSUMED | [02](progression/o-agente-retoma-sozinho.md) |
 | Caderno sempre presente, com fonte literal e vigência | DECIDED | [02](progression/o-agente-retoma-sozinho.md) |
@@ -1728,7 +2021,7 @@ Nenhum destes impede a entrega. O defeito que a medição expôs é outro e est�
 | Lembranças de processos montadas por programa, com rótulo pelo consolidador | DECIDED | [03](progression/o-agente-lembra-como-fez.md); a abertura com a última correção e a última recusa veio nos [ajustes](#os-ajustes-depois-da-campanha-1-26122026) |
 | Índice de processos no caderno | DECIDED | [03](progression/o-agente-lembra-como-fez.md) |
 | Tamanhos: caderno e lembrança perto de 1,5 mil tokens, até três lembranças por família | ASSUMED | [02](progression/o-agente-retoma-sozinho.md), [03](progression/o-agente-lembra-como-fez.md) |
-| Ganho das lembranças em trabalho de escritório em português | OPEN | [03](progression/o-agente-lembra-como-fez.md); a campanha 1 mediu com tarefas de cenário, não com trabalho real ([O fim da campanha 1](#o-fim-da-campanha-1)); segue em aberto, e o que fica é decisão do owner |
+| Ganho das lembranças em trabalho de escritório em português | OPEN | [03](progression/o-agente-lembra-como-fez.md); a campanha 1 e a nova medição mediram com tarefas de cenário, não com trabalho real ([O fim da campanha 1](#o-fim-da-campanha-1) e [O resultado da nova medição](#o-resultado-da-nova-medição-27122026)); segue em aberto, e o que fica é decisão do owner |
 | Seção de memória na aba Context: ver, corrigir, retirar e apagar | DECIDED | [04](progression/a-pessoa-ve-corrige-e-apaga.md) |
 | Apagar em cascata, sem reexposição | DECIDED | [04](progression/a-pessoa-ve-corrige-e-apaga.md) |
 | Custo por turno e tempo de resposta estáveis com histórico longo | DECIDED | [05](progression/um-ano-ao-custo-de-uma-semana.md) |
