@@ -18,6 +18,8 @@ import {
   systemPreferences,
 } from "electron";
 import electronUpdater from "electron-updater";
+import { AgentContextService } from "../backend/agent-context-service";
+import { AgentContextStore } from "../backend/agent-context-store";
 import { AgentService } from "../backend/agent-service";
 import { BotStore, workspaceRootFor } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
@@ -74,6 +76,7 @@ import {
 } from "../shared/ipc";
 import { isAgentProviderId, isLazyProvider, providerLabel } from "../shared/providers";
 import type { RoutineDraft } from "../shared/routines";
+import { registerAgentContextHandlers } from "./agent-context-ipc";
 import { AgentInitializationGate } from "./agent-initialization";
 import { notificationForAgentEvent } from "./agent-notifications";
 import { parseConfirmSetup, parseDraftSetup, parseSaveSetupStep } from "./agent-setup-input";
@@ -694,6 +697,18 @@ if (!hasSingleInstanceLock) {
       );
       const service = agentService;
       const mailbox = mailboxStore;
+      // Notes and files of each agent: attached before initialize() so threads receive them.
+      const contextStore = new AgentContextStore(app.getPath("userData"));
+      await contextStore
+        .load()
+        .catch((error) => console.error("Unable to read agent notes and files:", error));
+      const agentContext = new AgentContextService(contextStore, {
+        conversations: () => service.listBots(),
+      });
+      agentContext.onChanged((ownerId) =>
+        forwardAgentEvent({ type: "agent-context-changed", ownerId }),
+      );
+      service.attachContext(agentContext);
       const routineStore = new RoutineStore(app.getPath("userData"));
       await routineStore.load();
       // Only agents own routines and workflow steps: a standalone thread never does.
@@ -919,6 +934,7 @@ if (!hasSingleInstanceLock) {
         session: (sessionId) => stepSessions.read(sessionId),
       });
       registerEmailHandlers(publication);
+      registerAgentContextHandlers({ handle: handleTrusted, service: agentContext });
       registerGroupHandlers({ handle: handleTrusted, service: groups });
       configureApplicationMenu(service, updateService);
       // Every store opened: record which build last wrote this profile.

@@ -5753,6 +5753,43 @@ describe("OpenBot connected desktop shell", () => {
       expect(within(context).queryByRole("note")).not.toBeInTheDocument();
     });
 
+    it("shows and changes the followed agent's notes in Context", async () => {
+      useThreadAgentBackend(following("chief"));
+      const note = {
+        id: "n1",
+        title: "Clientes",
+        text: "O cliente é a Acme.",
+        createdAt: "2026-12-27T10:00:00.000Z",
+        updatedAt: "2026-12-27T10:00:00.000Z",
+      };
+      let notes = [note];
+      const agentContext = {
+        get: vi.fn(async (conversationId: string) => {
+          const ownerId = conversationId === "thread-recent" ? "chief" : conversationId;
+          return { conversationId, ownerId, notes: ownerId === "chief" ? notes : [], files: [] };
+        }),
+        addNote: vi.fn(async () => {
+          notes = [note, { ...note, id: "n2", title: "", text: "Em tópicos" }];
+          emitAgentEvent?.({ type: "agent-context-changed", ownerId: "chief" });
+        }),
+      };
+      Object.assign(window.openbot, { agentContext });
+      await openThreads();
+      const context = await openContext();
+      expect(await within(context).findByText("O cliente é a Acme.")).toBeInTheDocument();
+      expect(within(context).getByRole("note")).toHaveTextContent("same goes for its notes");
+      await fireEvent.click(within(context).getByRole("button", { name: "Add note" }));
+      await fireEvent.input(within(context).getByLabelText("Note text"), {
+        target: { value: "Em tópicos" },
+      });
+      await fireEvent.click(within(context).getByRole("button", { name: "Save" }));
+      expect(agentContext.addNote).toHaveBeenCalledWith("chief", {
+        title: "",
+        text: "Em tópicos",
+      });
+      expect(await within(context).findByText("Em tópicos")).toBeInTheDocument();
+    });
+
     it("drops a Context draft when the agent changes, and a save in progress stays its own", async () => {
       useThreadAgentBackend(following("chief"));
       await openThreads();

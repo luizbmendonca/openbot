@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { AGENT_CONTEXT_STATE_VERSION } from "../backend/agent-context-store";
 import { BOT_STATE_VERSION } from "../backend/bot-store";
 import { BROWSER_STATE_VERSION } from "../backend/browser-state";
 import { CONNECTION_STATE_VERSION } from "../backend/connections/connection-store";
@@ -66,6 +67,7 @@ describe("PROFILE_STORES", () => {
       "connections.json": CONNECTION_STATE_VERSION,
       "connection-origins.json": ORIGINS_STATE_VERSION,
       "publication.json": PUBLICATION_STATE_VERSION,
+      "agent-context.json": AGENT_CONTEXT_STATE_VERSION,
       "groups.json": GROUP_STATE_VERSION,
       "openbot-setup-v2.json": SETUP_STATE_VERSION,
       "openbot-browser-state-v1.json": BROWSER_STATE_VERSION,

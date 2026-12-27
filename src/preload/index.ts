@@ -114,6 +114,14 @@ const openbotApi: OpenBotDesktopApi = {
       return () => ipcRenderer.removeListener(IPC_CHANNELS.agentEvent, handler);
     },
   },
+  agentContext: {
+    get: (conversationId) => ipcRenderer.invoke(IPC_CHANNELS.agentContextGet, conversationId),
+    addNote: (ownerId, note) => ipcRenderer.invoke(IPC_CHANNELS.agentContextAddNote, ownerId, note),
+    updateNote: (ownerId, noteId, note) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentContextUpdateNote, ownerId, noteId, note),
+    remove: (ownerId, itemId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentContextRemove, ownerId, itemId),
+  },
   connections: {
     list: () => ipcRenderer.invoke(IPC_CHANNELS.connectionsList),
     test: (connectionId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsTest, connectionId),

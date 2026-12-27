@@ -7,6 +7,8 @@ import { RequestError } from "@agentclientprotocol/sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentEvent } from "../shared/ipc";
 import { AcpAgentClient, type AcpAgentProfile } from "./acp-client";
+import { AgentContextService } from "./agent-context-service";
+import { AgentContextStore } from "./agent-context-store";
 import { AgentService, type AgentServiceOptions } from "./agent-service";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
@@ -228,6 +230,42 @@ describe.sequential("AgentService with Gemini", () => {
     await expect(service.getUsage()).resolves.toEqual({
       limits: [expect.objectContaining({ provider: "gemini", state: "unavailable" })],
     });
+  });
+
+  it("gives a Gemini agent its notes on the next message, and their removal", async () => {
+    const gemini = fakeGemini();
+    const { store, mailbox } = stores();
+    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "gemini", {
+      ...gemini.options,
+    });
+    service = agents;
+    const contextStore = new AgentContextStore(join(root, "user-data"));
+    await contextStore.load();
+    const context = new AgentContextService(contextStore, {
+      conversations: () => agents.listBots(),
+    });
+    agents.attachContext(context);
+    const told: string[] = [];
+    gemini.agent.onPrompt = async ({ text, update }) => {
+      told.push(text);
+      await update(textChunk("Done"));
+      return "end_turn";
+    };
+    await agents.initialize();
+    await store.getOrCreate("chief");
+    await agents.updateBot({ botId: "chief", model: "gemini:auto" });
+    const ask = async (text: string) => {
+      await agents.sendMessage({ botId: "chief", text });
+      await waitFor(() => agents.listQueue("chief").deliveries.at(-1)?.status === "completed");
+      return told.at(-1);
+    };
+    expect(await ask("One")).not.toContain("Context tab");
+    await context.addNote("chief", { title: "", text: "NOTE-MARK" });
+    expect(await ask("Two")).toContain("NOTE-MARK");
+    await context.remove("chief", (await context.get("chief")).notes[0]?.id ?? "");
+    const last = await ask("Three");
+    expect(last).toContain("There are no notes or files now.");
+    expect(last).not.toContain("NOTE-MARK");
   });
 
   it("shows Gemini's refusal of a signed-in account instead of ready, and checks it again", async () => {

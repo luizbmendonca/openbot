@@ -1,3 +1,4 @@
+import type { AgentContextDesktopApi } from "./agent-context";
 import type { EmailBoard, EmailDesktopApi } from "./email";
 import type { GroupsDesktopApi } from "./groups";
 import { isCopilotModelId, providerOfModel } from "./providers";
@@ -52,6 +53,10 @@ export const IPC_CHANNELS = {
   agentDismissFallbackOffer: "agent:dismiss-fallback-offer",
   agentRetryProvider: "agent:retry-provider",
   agentEvent: "agent:event",
+  agentContextGet: "agent-context:get",
+  agentContextAddNote: "agent-context:add-note",
+  agentContextUpdateNote: "agent-context:update-note",
+  agentContextRemove: "agent-context:remove",
   connectionsList: "connections:list",
   connectionsTest: "connections:test",
   connectionsStartSetup: "connections:start-setup",
@@ -939,7 +944,9 @@ export type AgentEvent =
       createdAt: string;
       revision: number;
     }
-  | { type: "email-changed"; board: EmailBoard };
+  | { type: "email-changed"; board: EmailBoard }
+  /** The notes or files of this agent or standalone thread changed. */
+  | { type: "agent-context-changed"; ownerId: string };
 
 /**
  * Where a connection's MCP server is configured and authenticated: Codex keeps it (phase 01), or
@@ -1682,6 +1689,7 @@ export interface OpenBotDesktopApi {
   openExternal: (destination: ExternalDestination) => Promise<void>;
   openUrl: (url: string) => Promise<void>;
   agent: AgentDesktopApi;
+  agentContext: AgentContextDesktopApi;
   connections: ConnectionsDesktopApi;
   browser: BrowserDesktopApi;
   update: UpdateDesktopApi;

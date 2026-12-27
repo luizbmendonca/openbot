@@ -34,6 +34,7 @@ import { providerLabel, providerOfModel, unqualifyModel } from "../../../shared/
 import type { ResearchBoard } from "../../../shared/research";
 import type { Occurrence, RoutineBoard } from "../../../shared/routines";
 import { stepSessionsOf, type WorkflowBoard } from "../../../shared/workflows";
+import { type AgentContextChange, createAgentContext } from "../agent-context";
 import { AVATAR_SHAPE_NAMES } from "../avatar-art";
 import type { BotMessage, BotProfile } from "../data";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "../data";
@@ -46,6 +47,7 @@ import { AgentAvatar } from "./AgentAvatar";
 import { AgentPanel } from "./AgentPanel";
 import { AgentSetupFlow, type AgentWritingMode } from "./AgentSetupFlow";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
+import { ContextItems } from "./ContextItems";
 import { ContextTab } from "./ContextTab";
 import { PromptCard } from "./ConversationPrompts";
 import { fileBadge, formatFileSize, MessageList, PlusIcon } from "./MessageList";
@@ -102,6 +104,8 @@ interface ConversationProps {
   /** Live child chats of the research runs (the app keeps them current from agent events). */
   researchConversations?: ResearchConversationStore;
   onResearchBoardChange?: (board: ResearchBoard) => void;
+  /** The latest change of a context's notes or files, by any conversation. */
+  contextChange?: AgentContextChange | null;
   /** Live workflows board: the agent's step sessions are listed with its subagents. */
   workflowBoard?: WorkflowBoard | null;
   /** Live chats of the workflow step sessions. */
@@ -581,6 +585,12 @@ export function Conversation(props: ConversationProps) {
   const agentBots = createMemo(() => props.bots.filter((bot) => bot.kind !== "thread"));
   /** The agent the open thread follows. */
   const threadAgent = createMemo(() => threadAgentOf(props.bot, props.bots));
+  /** The notes and files this conversation follows: its agent's, or its own. */
+  const agentContext = createAgentContext({
+    conversationId: () => props.bot?.id,
+    ownerId: () => (threadAgent() ?? props.bot)?.id,
+    change: () => props.contextChange,
+  });
   /** The thread the sidebar's "Rename thread" asked to rename, until its title field opens. */
   const [pendingRename, setPendingRename] = createSignal<string | null>(null);
   const filteredPickerBots = createMemo(() => {
@@ -2083,7 +2093,13 @@ export function Conversation(props: ConversationProps) {
                       onSave={(botId, description) =>
                         props.onUpdateBot(botId, { description }, bot().id)
                       }
-                    />
+                    >
+                      <ContextItems
+                        ownerId={(threadAgent() ?? bot()).id}
+                        context={agentContext}
+                        settingUp={Boolean(bot().setup)}
+                      />
+                    </ContextTab>
                   </div>
                 ),
               },

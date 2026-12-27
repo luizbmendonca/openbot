@@ -28,6 +28,7 @@ import { AGENT_PROVIDER_IDS, providerOfModel } from "../../shared/providers";
 import type { ResearchBoard } from "../../shared/research";
 import type { RoutineBoard } from "../../shared/routines";
 import type { WorkflowBoard, WorkflowRun, WorkflowRunInput } from "../../shared/workflows";
+import type { AgentContextChange } from "./agent-context";
 import { AddToGroupDialog } from "./components/AddToGroupDialog";
 import type { AgentWritingMode } from "./components/AgentSetupFlow";
 import { ConnectionsPanel } from "./components/ConnectionsPanel";
@@ -206,6 +207,7 @@ export function App() {
   });
   const [researchBoard, setResearchBoard] = createSignal<ResearchBoard | null>(null);
   const [emailOpen, setEmailOpen] = createSignal(false);
+  const [contextChange, setContextChange] = createSignal<AgentContextChange | null>(null);
   const [emailBoard, setEmailBoard] = createSignal<EmailBoard | null>(null);
   const [emailDialog, setEmailDialog] = createSignal<{ botId: string; messageId: string } | null>(
     null,
@@ -508,6 +510,9 @@ export function App() {
       case "research-conversation-changed":
       case "research-conversation-delta":
         researchConversations.handleEvent(event);
+        return;
+      case "agent-context-changed":
+        setContextChange(event);
         return;
       case "email-changed":
         setEmailBoard(event.board);
@@ -1369,6 +1374,7 @@ export function App() {
             onCreateAgent={() => void createAgent()}
             onSelectAgent={selectBot}
             onUpdateBot={updateBot}
+            contextChange={contextChange()}
             onSetThreadAgent={(threadId, agentId) => void setThreadAgent(threadId, agentId)}
             researchBoard={researchBoard()}
             researchConversations={researchConversations}

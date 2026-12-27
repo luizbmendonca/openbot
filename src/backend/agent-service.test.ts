@@ -16,6 +16,8 @@ import type {
   ConversationSnapshot,
 } from "../shared/ipc";
 import { providerOfModel } from "../shared/providers";
+import { AgentContextService } from "./agent-context-service";
+import { AgentContextStore } from "./agent-context-store";
 import {
   type AgentProviderRuntime,
   AgentService,
@@ -1577,6 +1579,109 @@ describe.sequential("AgentService a thread's agent", () => {
     await ask(again.agents, thread.id, "After the restart");
     expect(await injected()).toHaveLength(changes.length);
     expect(again.store.find(thread.id)?.threadId).toBe(session);
+  });
+
+  it("puts each change of the notes into the session once, in the agent and its threads", async () => {
+    const { agents, store } = await withAgents();
+    const context = await withNotes(agents);
+    const thread = await agents.createThread({ agentId: "lia" });
+    for (const id of ["lia", thread.id]) await ask(agents, id, "Hi");
+    const starts = (await protocolMessages()).filter((item) => item.method === "thread/start");
+    // Nothing was ever added: the instructions are the ones from before notes existed.
+    for (const start of starts) {
+      expect(JSON.stringify(start.params)).not.toContain("Context tab");
+    }
+
+    await context.addNote("lia", { title: "Clientes", text: "O cliente é a Acme." });
+    const noteId = (await context.get("lia")).notes[0]?.id ?? "";
+    const changes: Array<[() => Promise<void>, string, string | null]> = [
+      [async () => undefined, '<context_note title="Clientes">O cliente é a Acme.<', null],
+      [
+        () => context.updateNote("lia", noteId, { title: "Clientes", text: "É a Beta." }),
+        "É a Beta.",
+        "Acme",
+      ],
+      [() => context.remove("lia", noteId), "There are no notes or files now.", "Beta"],
+    ];
+    for (const [index, [change, expected, gone]] of changes.entries()) {
+      await change();
+      for (const id of ["lia", thread.id]) {
+        await ask(agents, id, `After ${index}`);
+        await ask(agents, id, `Again ${index}`);
+        const last = (await injected()).at(-1);
+        expect(last?.threadId).toBe(store.find(id)?.threadId);
+        expect(last?.text).toContain(expected);
+        if (gone) expect(last?.text).not.toContain(gone);
+      }
+      expect(await injected()).toHaveLength((index + 1) * 2);
+    }
+
+    await context.addNote("lia", { title: "", text: "Kept after the restart" });
+    const again = await reopen(agents);
+    await withNotes(again.agents);
+    await ask(again.agents, "lia", "Back");
+    expect((await injected()).at(-1)?.text).toContain("Kept after the restart");
+  });
+
+  it("takes the notes to another provider, and gives Claude their changes with the message", async () => {
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: { claude: claude.runtime },
+    });
+    service = agents;
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+    const context = await withNotes(agents);
+    await agents.initialize();
+    await store.getOrCreate("lia", "Lia");
+    await context.addNote("lia", { title: "", text: "NOTE-ONE" });
+    await ask(agents, "lia", "On Codex");
+    const start = (await protocolMessages()).find((item) => item.method === "thread/start");
+    expect(JSON.stringify(start?.params)).toContain("NOTE-ONE");
+
+    await agents.updateBot({ botId: "lia", model: "claude-opus-5" });
+    const answer = async (text: string) => {
+      const count = claude.turns.length;
+      await agents.sendMessage({ botId: "lia", text });
+      await waitFor(() => claude.turns.length === count + 1);
+      const { threadId } = claude;
+      const turn = { id: claude.turns.at(-1), status: "completed" };
+      claude.client?.emit("notification", { method: "turn/started", params: { threadId, turn } });
+      claude.client?.emit("notification", { method: "turn/completed", params: { threadId, turn } });
+      await waitFor(() => agents.listQueue("lia").deliveries.at(-1)?.status === "completed");
+    };
+    await answer("On Claude");
+    const opened = claude.requests.find((request) => request.method === "thread/start");
+    expect(JSON.stringify(opened?.params)).toContain("NOTE-ONE");
+    const noteId = (await context.get("lia")).notes[0]?.id ?? "";
+    await context.updateNote("lia", noteId, { title: "", text: "NOTE-TWO" });
+    await answer("Edited");
+    await context.remove("lia", noteId);
+    await answer("Removed");
+    await answer("Same");
+    const prompts = claudePrompts(claude).slice(1);
+    expect(prompts[0]?.[0]).toContain("NOTE-TWO");
+    expect(prompts[1]?.[0]).toContain("There are no notes or files now.");
+    expect(prompts[1]?.join()).not.toContain("NOTE-");
+    expect(prompts[2]).toEqual(["Same"]);
+  });
+
+  it("deletes an agent's notes with it, and leaves its threads on their own", async () => {
+    const { agents } = await withAgents();
+    const context = await withNotes(agents);
+    const thread = await agents.createThread({ agentId: "lia" });
+    await context.addNote("lia", { title: "", text: "NOTE-LIA" });
+    await context.addNote(thread.id, { title: "", text: "NOTE-THREAD" });
+    await ask(agents, thread.id, "Hi");
+    await agents.deleteBot("lia");
+    await ask(agents, thread.id, "Still there?");
+    const last = (await injected()).at(-1)?.text;
+    expect(last).toContain("NOTE-THREAD");
+    expect(last).not.toContain("NOTE-LIA");
+    await agents.deleteThread(thread.id);
+    const saved = await readFile(join(root, "user-data", "agent-context.json"), "utf8");
+    expect(JSON.parse(saved)).toMatchObject({ owners: {} });
+    expect(saved).not.toContain("NOTE-");
   });
 
   it("reaches every thread that follows an edited agent, and the agent itself", async () => {
@@ -3255,6 +3360,20 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     expect(child?.cwd).toBe(thread.workspacePath);
   });
 
+  it("gives a temporary helper none of the agent's notes", async () => {
+    researchCall({ question: "Preço?", urls: [PAGE_A], route: "ephemeral", reason: "uma página" });
+    process.env.OPENBOT_FAKE_RESEARCH = "hold";
+    const { agent, store } = await harness();
+    const context = await withNotes(agent);
+    await store.getOrCreate("chief");
+    await context.addNote("chief", { title: "", text: "NOTE-MARK" });
+    await agent.sendMessage({ botId: "chief", text: `Compare ${PAGE_A}` });
+    await waitFor(async () => Boolean(await childStart()));
+    const parent = (await protocolMessages()).find((item) => item.method === "thread/start");
+    expect(JSON.stringify(parent?.params)).toContain("NOTE-MARK");
+    expect((await childStart())?.developerInstructions).not.toContain("Context tab");
+  });
+
   it("lets a thread delegate research to an agent that accepts it", async () => {
     researchCall({
       question: "Preço?",
@@ -3510,6 +3629,57 @@ describe.sequential("AgentService workflow steps (Codex)", () => {
     expect(chat.messages[1].text).toBe("AUTO-REPLY");
   });
 
+  it("gives a step the agent's notes, and a group voice none", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "AUTO-REPLY";
+    const { agent, workflows, store } = await harness();
+    const context = await withNotes(agent);
+    const chief = await store.getOrCreate("chief");
+    await context.addNote("chief", { title: "", text: "NOTE-MARK" });
+    const saved = await workflows.save({
+      name: "After the survey",
+      definition: {
+        inputs: [{ kind: "routine-result", routineId: "routine-1" }],
+        step: { kind: "ask-agent", botId: "chief", request: "Summarize." },
+        emailResult: false,
+      },
+    });
+    await workflows.activate(saved.id, saved.revision);
+    const [opened] = await workflows.openRuns({
+      routineId: "routine-1",
+      routineName: "Supplier survey",
+      occurrenceId: "occurrence-1",
+      trigger: "manual",
+      botId: "someone-else",
+      createdAt: new Date(Date.now() + 1_000).toISOString(),
+    });
+    await workflows.settleInput(opened.sourceKey, {
+      state: "completed",
+      text: "Reply",
+      replyMessageId: "reply-1",
+      turnId: "turn-x",
+    });
+    await waitFor(() => workflows.getRun(opened.id)?.step.state === "completed");
+    const starts = async () =>
+      (await protocolMessages())
+        .filter((item) => item.method === "thread/start")
+        .map((item) => String((item.params as Record<string, unknown>).developerInstructions));
+    const [step] = await starts();
+    expect(step).toContain("NOTE-MARK");
+    expect(step).toContain("Workflow step session");
+
+    await agent.attachGroupVoices().speak({
+      callId: "call-1",
+      groupId: "group-1",
+      agent: chief,
+      model: chief.model,
+      rules: "GROUP-RULES",
+      prompt: "Your turn",
+    });
+    const voice = (await starts()).at(-1);
+    expect(voice).toContain("GROUP-RULES");
+    expect(voice).not.toContain("Context tab");
+  });
+
   it("fails the step, without a result, when its turn fails", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "PARTIAL";
     process.env.OPENBOT_FAKE_TURN_STATUS = "failed";
@@ -3639,6 +3809,35 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       "Always cite the fine clause.",
     );
     expect(sdk.sessions.at(-1)?.sent[0]?.prompt).toContain("Second task");
+  });
+
+  it("gives a Copilot agent its notes on the next message, and their removal", async () => {
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      ...copilot.options,
+    });
+    const context = await withNotes(service);
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "copilot:auto" });
+    const send = async (text: string) => {
+      await service?.sendMessage({ botId: "chief", text });
+      await waitFor(() =>
+        Boolean(copilot.sdks[0]?.sessions.at(-1)?.sent.some((sent) => sent.prompt?.includes(text))),
+      );
+      copilot.sdks[0]?.sessions.at(-1)?.emit(copilotEvent("session.idle", {}));
+      await waitFor(() => service?.listQueue("chief").deliveries.at(-1)?.status === "completed");
+    };
+    const told = () => copilot.sdks[0]?.resumed.at(-1)?.config.systemMessage?.content;
+    await send("First task");
+    await context.addNote("chief", { title: "", text: "NOTE-MARK" });
+    await send("Second task");
+    expect(told()).toContain("NOTE-MARK");
+    await context.remove("chief", (await context.get("chief")).notes[0]?.id ?? "");
+    await send("Third task");
+    expect(told()).toContain("There are no notes or files now.");
+    expect(told()).not.toContain("NOTE-MARK");
   });
 
   it("delegates research from a Copilot agent to a Copilot research child", async () => {
@@ -7310,6 +7509,17 @@ function fakeCopilot(
 function stores(): { store: BotStore; mailbox: MailboxStore } {
   const store = new BotStore(join(root, "user-data"), join(root, "home"));
   return { store, mailbox: new MailboxStore(join(root, "user-data"), store.sharedRoot) };
+}
+
+/** Notes and files, attached as the app does. */
+async function withNotes(agents: AgentService): Promise<AgentContextService> {
+  const contextStore = new AgentContextStore(join(root, "user-data"));
+  await contextStore.load();
+  const context = new AgentContextService(contextStore, {
+    conversations: () => agents.listBots(),
+  });
+  agents.attachContext(context);
+  return context;
 }
 
 function fakeBrowser(): BrowserHost {

@@ -67,6 +67,7 @@ import {
   removeAcpLedger,
 } from "./acp-client";
 import type { AgentClient, AgentProvider } from "./agent-client";
+import type { AgentContextService } from "./agent-context-service";
 import {
   CodexSetupDrafter,
   draftSetupPrompt,
@@ -658,6 +659,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #steps: WorkflowStepBridge | null = null;
   /** Group voices; like workflow steps, their threads are not agents. */
   #voices: GroupVoiceBridge | null = null;
+  /** The notes and files the person adds in the Context tab. */
+  #context: AgentContextService | null = null;
   #turnResultListener: TurnResultListener | null = null;
   /** Per agent: what its provider's latest failure cut off. Never switches anything by itself. */
   readonly #providerFailures = new Map<string, ProviderFailure>();
@@ -1497,6 +1500,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** Forgets everything Bastion keeps about a deleted agent or thread. */
   async #forgetOwner(bot: BotSummary): Promise<void> {
     const botId = bot.id;
+    // First, while the threads that follow the agent still do.
+    await this.#context?.forgetOwner(botId);
     await this.#mailbox.deleteBotData(botId);
     const followers = await this.#store.deleteBot(botId);
     await this.#conversationLog.deleteBot(botId);
@@ -2364,6 +2369,21 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   /**
+   * Gives agents and threads, and the workflow steps of agents, the notes and files of their
+   * Context tab. Research children and group voices get none. Call before initialize().
+   */
+  attachContext(context: AgentContextService): void {
+    this.#context = context;
+    this.#loadedThreads.clear();
+  }
+
+  /** Instructions followed by the conversation's notes and files. */
+  #withContext(instructions: string, bot: BotSummary): string {
+    const context = this.#context?.instructions(bot);
+    return context ? `${instructions}\n${context}` : instructions;
+  }
+
+  /**
    * Enables workflow steps and returns what runs them: each step is an ephemeral session with
    * the step agent's instructions, browser and connections, routed to the bridge like a research
    * child. Nothing is enqueued in the agent's mailbox and its conversation receives nothing.
@@ -2379,7 +2399,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       // The agent's own thread setup, without the research route rules: a step does not delegate.
       childThreadParams: (agent) => ({
         ...this.#threadParams(agent),
-        developerInstructions: developerInstructions(agent, this.#store.sharedRoot),
+        developerInstructions: this.#withContext(
+          developerInstructions(agent, this.#store.sharedRoot),
+          agent,
+        ),
       }),
       browser: this.#browser,
       connections: this.#connections,
@@ -2477,7 +2500,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   #developerInstructions(bot: BotSummary): string {
     const base = this.#baseInstructions(bot);
-    return this.#research ? `${base}\n${RESEARCH_ROUTE_INSTRUCTIONS}` : base;
+    return this.#withContext(
+      this.#research ? `${base}\n${RESEARCH_ROUTE_INSTRUCTIONS}` : base,
+      bot,
+    );
   }
 
   /**
