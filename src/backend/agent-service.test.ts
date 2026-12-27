@@ -6028,6 +6028,36 @@ describe.sequential("AgentService fallback model", () => {
     expect(service.listQueue("chief")).not.toHaveProperty("fallbackOffer");
   });
 
+  it("does not give the new provider's conversation the session a late completion belongs to", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const settle = MailboxStore.prototype.markTerminal;
+    const spy = vi.spyOn(MailboxStore.prototype, "markTerminal").mockImplementation(async function (
+      this: MailboxStore,
+      ...args
+    ) {
+      const ended = await settle.apply(this, args);
+      await held;
+      return ended;
+    });
+    try {
+      const { service } = await failCopilotReply();
+      await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");
+      const events: AgentEvent[] = [];
+      service.on("event", (event) => events.push(event));
+      await service.switchToFallback("chief");
+      release();
+      await waitFor(() => events.some((event) => event.type === "turn-completed"));
+      const last = events.findLast((event) => event.type === "conversation");
+      expect(last?.type === "conversation" && last.snapshot.threadId).toBeNull();
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+  });
+
   it("keeps the conversation through the fallback switch, live and after a reload", async () => {
     const { service, claude } = await failCopilotReply();
     await waitFor(() => service.listQueue("chief").fallbackOffer?.kind === "switch");

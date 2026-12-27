@@ -4835,7 +4835,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (!snapshot) {
       snapshot = { botId, threadId, activeTurnId: null, revision: 0, messages: [] };
       this.#snapshots.set(botId, snapshot);
-    } else if (threadId && !snapshot.threadId) {
+    } else if (
+      threadId &&
+      !snapshot.threadId &&
+      // Work of a session the agent just left must not claim the new provider's conversation.
+      this.#store.find(botId)?.threadId === threadId
+    ) {
       snapshot.threadId = threadId;
     }
     return snapshot;
