@@ -455,6 +455,11 @@ export interface GroupPreviewParticipant {
   identity: ParticipantIdentity;
   /** The current excerpt; null for an agent. */
   excerpt: Excerpt | null;
+  /**
+   * The origin finished something the group has not taken. Compared each time, never stored: the
+   * person reviews it and decides.
+   */
+  hasNews: boolean;
   /** Sources of that excerpt the person revoked, whenever it was: they support nothing now. */
   revokedUrls: string[];
   /** What it will see when the group starts. */
@@ -469,6 +474,21 @@ export interface GroupPreviewParticipant {
   available: boolean;
   unavailableReason: string | null;
 }
+
+/** What an origin has now, before the person takes it. */
+export type ReviewedExcerpt = Omit<
+  Excerpt,
+  "id" | "participationId" | "version" | "prev" | "createdAt"
+>;
+
+export type OriginReview =
+  /** Accepting sends the fingerprint back: only what was reviewed can be taken. */
+  { status: "ready"; fingerprint: string; excerpt: ReviewedExcerpt } | { status: "nothing-new" };
+
+export type AcceptResult =
+  | { status: "accepted"; group: Group }
+  /** The origin moved on since the review: nothing was taken, and this is what it has now. */
+  | { status: "changed"; review: OriginReview };
 
 export interface GroupPreview {
   groupId: string;
@@ -512,6 +532,14 @@ export interface GroupsDesktopApi {
   invite(input: InviteInput): Promise<InviteResult>;
   /** Rebuilds an excerpt as a new version, up to what was already shared; no model is called. */
   setExcerpt(groupId: string, participationId: string, selection: ExcerptSelection): Promise<Group>;
+  /** Reads what an origin has now, to show beside what the group has; nothing changes. */
+  reviewOrigin(groupId: string, participationId: string): Promise<OriginReview>;
+  /** Takes the reviewed result as a new version, only if it is still what the origin has. */
+  acceptOrigin(
+    groupId: string,
+    participationId: string,
+    fingerprint: string,
+  ): Promise<AcceptResult>;
   /** null goes back to the voice's own model. */
   setParticipantModel(
     groupId: string,

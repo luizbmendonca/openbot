@@ -6271,6 +6271,28 @@ describe("OpenBot connected desktop shell", () => {
     expect(hidden).toHaveAttribute("inert");
   });
 
+  it("follows a participant's new name in the open group, which keeps its place in the list", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, ...THREADS]);
+    const backend = useGroupsBackend();
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    await fireEvent.click(screen.getByRole("button", { name: "Add to group…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add Chief to a group" });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Add to group" }));
+    await screen.findByRole("button", { name: "Review Chief · conversation" });
+    const rows = listRows("Thread list");
+    const identity = backend.groups[0]?.participations[0]?.identity;
+    if (identity) identity.label = "Boss · conversation";
+    const [listener] = vi.mocked(backend.api.onOriginsChanged).mock.calls[0] as unknown as [
+      (change: { groupIds: string[] }) => void,
+    ];
+    listener({ groupIds: ["group-1"] });
+    expect(
+      await screen.findByRole("button", { name: "Review Boss · conversation" }),
+    ).toBeInTheDocument();
+    expect(listRows("Thread list")).toEqual(rows);
+  });
+
   it("starts a round and shows who speaks, from where, what they quote, the usage and the pause", async () => {
     const backend = useGroupsBackend();
     render(() => <App />);
@@ -6585,6 +6607,8 @@ function useGroupsBackend() {
       return { group: structuredClone(group), participationId: id, review: false };
     }),
     setExcerpt: vi.fn(),
+    reviewOrigin: vi.fn(),
+    acceptOrigin: vi.fn(),
     setParticipantModel: vi.fn(),
     removeParticipant: vi.fn(),
     preview: vi.fn(async (groupId: string): Promise<GroupPreview> => {
@@ -6602,6 +6626,7 @@ function useGroupsBackend() {
             botId: item.botId,
             identity: item.identity,
             excerpt: group.excerpts.find((excerpt) => excerpt.id === item.excerptId) ?? null,
+            hasNews: false,
             revokedUrls: [],
             sees: {
               members: group.participations.map(name),

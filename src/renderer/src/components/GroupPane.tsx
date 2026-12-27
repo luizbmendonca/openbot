@@ -16,9 +16,11 @@ import {
   NO_RESPONSE_LABEL,
   type OriginKind,
   type OriginRef,
+  type OriginReview,
   originLabel,
   type Participation,
   type PendingAction,
+  type ReviewedExcerpt,
   type Round,
   revokedLine,
   speakerLabel,
@@ -108,12 +110,32 @@ function entryLabel(entry: ExcerptEntry, source: Pick<Participation, "origin" | 
 }
 
 /** Why an excerpt has nothing in it. */
-function emptyExcerptText(excerpt: Excerpt): string {
+function emptyExcerptText(excerpt: ReviewedExcerpt): string {
   const { kind } = excerpt.source.origin;
   if (kind === "conversation" || kind === "agent") {
     return "No finished reply yet: nothing from this conversation is shared. A reply still being written never is.";
   }
   return kind === "research" ? "Nothing it found is shared." : "It has no result to share.";
+}
+
+/** "Bia · conversation v2, Agenda v1": what an utterance was produced with, empty ones left out. */
+export function excerptVersions(
+  group: Pick<Group, "excerpts" | "participations">,
+  utterance: Pick<Utterance, "excerptIds">,
+): string {
+  return utterance.excerptIds
+    .flatMap((id) => {
+      const excerpt = group.excerpts.find((item) => item.id === id);
+      const source = group.participations.find((item) => item.id === excerpt?.participationId);
+      return excerpt && source && excerpt.entries.length > 0
+        ? [`${memberLabel(source)} v${excerpt.version}`]
+        : [];
+    })
+    .join(", ");
+}
+
+function readyReview(review: OriginReview) {
+  return review.status === "ready" ? review : undefined;
 }
 
 /** The round still open (running or paused), if any. */
@@ -249,6 +271,13 @@ export function GroupPane(props: GroupPaneProps) {
   const [preview, setPreview] = createSignal<GroupPreview | null>(null);
   const [addChoice, setAddChoice] = createSignal("");
   const [draft, setDraft] = createSignal("");
+  /** A new result under review, beside what the group has. */
+  const [offer, setOffer] = createSignal<{
+    participationId: string;
+    review: OriginReview;
+    /** The origin moved on while the person was reviewing. */
+    changed: boolean;
+  } | null>(null);
   const api = () => window.openbot.groups;
 
   const round = createMemo(() => openRoundOf(props.group));
@@ -260,7 +289,10 @@ export function GroupPane(props: GroupPaneProps) {
   createEffect(
     on(
       () => props.groupId,
-      () => setSetupOpen(null),
+      () => {
+        setSetupOpen(null);
+        setOffer(null);
+      },
     ),
   );
   const lastRound = createMemo(() => props.group?.rounds.at(-1) ?? null);
@@ -449,7 +481,7 @@ export function GroupPane(props: GroupPaneProps) {
   function start() {
     // The conversation takes the space: the participants, the review and the preview fold away.
     setSetupOpen(null);
-    if (props.reviewParticipationId) props.onReview(null);
+    if (props.reviewParticipationId) closeReview();
     control(() => api().start({ groupId: props.groupId, startKey: crypto.randomUUID() }));
   }
 
@@ -500,6 +532,9 @@ export function GroupPane(props: GroupPaneProps) {
         <Show when={tools.proposed.length > 0}>
           <span class="group-speaker-tools">Proposed: {tools.proposed.join(", ")}</span>
         </Show>
+        <Show when={!failed && props.group && excerptVersions(props.group, utterance)}>
+          {(versions) => <span class="group-speaker-tools">Excerpts: {versions()}</span>}
+        </Show>
         <Show when={retryable}>
           <span class="group-speaker-actions">
             <button
@@ -539,6 +574,63 @@ export function GroupPane(props: GroupPaneProps) {
 
   function previewOf(participationId: string) {
     return preview()?.participants.find((entry) => entry.participationId === participationId);
+  }
+
+  /** Participants whose origin finished something the group has not taken. */
+  const withNews = createMemo(() => active().filter((item) => previewOf(item.id)?.hasNews));
+
+  function newsButton(participation: Participation) {
+    return (
+      <button
+        type="button"
+        class="group-news"
+        aria-label={`There's a new result from ${memberLabel(participation)} · Review`}
+        disabled={busy()}
+        onClick={() => reviewNews(participation.id)}
+      >
+        There's a new result · Review
+      </button>
+    );
+  }
+
+  function offerOf(participationId: string) {
+    const current = offer();
+    return current?.participationId === participationId ? current : undefined;
+  }
+
+  /** Reads what the origin has now and shows it below what the group has. Nothing is taken. */
+  function reviewNews(participationId: string) {
+    const { groupId } = props;
+    void run(async () => {
+      const review = await api().reviewOrigin(groupId, participationId);
+      if (props.groupId !== groupId) return;
+      setOffer({ participationId, review, changed: false });
+      // Open while it is reviewed, then back to how it was; the review comes into view.
+      if (!setupShown()) setSetupOpen(null);
+      stickToLatest = false;
+      props.onReview(participationId);
+      requestAnimationFrame(() =>
+        body?.querySelector(".group-review")?.scrollIntoView?.({ block: "start" }),
+      );
+    });
+  }
+
+  function acceptNews(participationId: string, fingerprint: string) {
+    const { groupId } = props;
+    void run(async () => {
+      const result = await api().acceptOrigin(groupId, participationId, fingerprint);
+      if (result.status === "accepted") {
+        props.onGroupChanged(result.group);
+        if (props.groupId === groupId) closeReview();
+      } else if (props.groupId === groupId) {
+        setOffer({ participationId, review: result.review, changed: true });
+      }
+    });
+  }
+
+  function closeReview() {
+    setOffer(null);
+    props.onReview(null);
   }
 
   function originStateOf(participationId: string) {
@@ -586,7 +678,7 @@ export function GroupPane(props: GroupPaneProps) {
       props.onGroupChanged(
         await window.openbot.groups.removeParticipant(props.groupId, participationId),
       );
-      if (props.reviewParticipationId === participationId) props.onReview(null);
+      if (props.reviewParticipationId === participationId) closeReview();
     });
   }
 
@@ -726,6 +818,19 @@ export function GroupPane(props: GroupPaneProps) {
           </div>
         </Show>
 
+        <Show when={!setupShown() && withNews().length > 0}>
+          <ul class="group-news-list" aria-label="New results">
+            <For each={withNews()}>
+              {(participation) => (
+                <li>
+                  <strong>{memberLabel(participation)}</strong>
+                  {newsButton(participation)}
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+
         <div class="group-setup" id={`group-setup-${props.groupId}`} hidden={!setupShown()}>
           <section class="group-section" aria-label="Participants">
             <h2>Participants</h2>
@@ -759,10 +864,16 @@ export function GroupPane(props: GroupPaneProps) {
                           {originStateOf(participation.id) === "working" ? " · Still working" : ""}
                         </small>
                       </span>
+                      <Show when={previewOf(participation.id)?.hasNews}>
+                        {newsButton(participation)}
+                      </Show>
                       <button
                         type="button"
                         aria-label={`Review ${memberLabel(participation)}`}
-                        onClick={() => props.onReview(participation.id)}
+                        onClick={() => {
+                          setOffer(null);
+                          props.onReview(participation.id);
+                        }}
                       >
                         Review
                       </button>
@@ -896,46 +1007,84 @@ export function GroupPane(props: GroupPaneProps) {
                           </Show>
                           <span class="group-muted">Version {excerpt().version}</span>
                         </div>
-                        <Show when={excerptStatusLine(excerpt())}>
-                          {(status) => <p class="group-muted">{status()}</p>}
-                        </Show>
-                        <Show
-                          when={excerpt().entries.length > 0}
-                          fallback={<p class="group-muted">{emptyExcerptText(excerpt())}</p>}
-                        >
-                          <ol class="group-excerpt-entries" aria-label="Shared excerpt">
-                            <For each={excerpt().entries}>
-                              {(entry) => (
-                                <li class={`group-excerpt-${entry.author}`}>
-                                  <small>{entryLabel(entry, participation())}</small>
-                                  <RevokedMark
-                                    entry={entry}
-                                    revokedUrls={previewOf(participation().id)?.revokedUrls}
-                                  />
-                                  <ExcerptEntryText
-                                    author={entry.author}
-                                    text={entry.text}
-                                    onOpenLink={props.onOpenLink}
-                                  />
-                                </li>
-                              )}
-                            </For>
-                          </ol>
-                        </Show>
-                        <Show when={excerpt().leftOut}>
-                          {(count) => <p class="group-muted">{leftOutLine(count())}</p>}
-                        </Show>
+                        <ExcerptBody
+                          label="Shared excerpt"
+                          excerpt={excerpt()}
+                          source={participation()}
+                          revokedUrls={previewOf(participation().id)?.revokedUrls}
+                          onOpenLink={props.onOpenLink}
+                        />
                       </div>
                     )}
                   </Show>
                 </Show>
-                <button
-                  type="button"
-                  class="group-review-close"
-                  onClick={() => props.onReview(null)}
+                <Show
+                  when={offerOf(participation().id)}
+                  fallback={
+                    <>
+                      <Show when={previewOf(participation().id)?.hasNews}>
+                        {newsButton(participation())}
+                      </Show>
+                      <button type="button" class="group-review-close" onClick={closeReview}>
+                        Done
+                      </button>
+                    </>
+                  }
                 >
-                  Done
-                </button>
+                  {(offer) => (
+                    <section class="group-offer" aria-label="New result">
+                      <h3>New result</h3>
+                      <Show when={offer().changed}>
+                        <p class="group-muted" role="status">
+                          It changed while you were reviewing. Nothing was used yet; this is what it
+                          has now.
+                        </p>
+                      </Show>
+                      <Show
+                        when={readyReview(offer().review)}
+                        fallback={
+                          <>
+                            <p class="group-muted">
+                              There is nothing new to use. The group keeps what it has.
+                            </p>
+                            <button type="button" class="group-review-close" onClick={closeReview}>
+                              Done
+                            </button>
+                          </>
+                        }
+                      >
+                        {(review) => (
+                          <>
+                            <ExcerptBody
+                              label="New result to review"
+                              excerpt={review().excerpt}
+                              source={participation()}
+                              onOpenLink={props.onOpenLink}
+                            />
+                            <div class="group-offer-actions">
+                              <button
+                                type="button"
+                                class="group-start"
+                                disabled={busy()}
+                                onClick={() => acceptNews(participation().id, review().fingerprint)}
+                              >
+                                Use this result
+                              </button>
+                              <button
+                                type="button"
+                                class="group-review-close"
+                                disabled={busy()}
+                                onClick={closeReview}
+                              >
+                                Not now
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </Show>
+                    </section>
+                  )}
+                </Show>
               </section>
             )}
           </Show>
@@ -1226,6 +1375,46 @@ function PreviewRow(props: {
         </label>
       </Show>
     </li>
+  );
+}
+
+/** What an excerpt brings, whole: how its origin stood, each entry and what did not fit. */
+function ExcerptBody(props: {
+  label: string;
+  excerpt: ReviewedExcerpt;
+  source: Pick<Participation, "origin" | "identity">;
+  revokedUrls?: string[];
+  onOpenLink?: (url: string) => void;
+}) {
+  return (
+    <>
+      <Show when={excerptStatusLine(props.excerpt)}>
+        {(status) => <p class="group-muted">{status()}</p>}
+      </Show>
+      <Show
+        when={props.excerpt.entries.length > 0}
+        fallback={<p class="group-muted">{emptyExcerptText(props.excerpt)}</p>}
+      >
+        <ol class="group-excerpt-entries" aria-label={props.label}>
+          <For each={props.excerpt.entries}>
+            {(entry) => (
+              <li class={`group-excerpt-${entry.author}`}>
+                <small>{entryLabel(entry, props.source)}</small>
+                <RevokedMark entry={entry} revokedUrls={props.revokedUrls} />
+                <ExcerptEntryText
+                  author={entry.author}
+                  text={entry.text}
+                  onOpenLink={props.onOpenLink}
+                />
+              </li>
+            )}
+          </For>
+        </ol>
+      </Show>
+      <Show when={props.excerpt.leftOut}>
+        {(count) => <p class="group-muted">{leftOutLine(count())}</p>}
+      </Show>
+    </>
   );
 }
 

@@ -265,6 +265,25 @@ describe("a standalone thread in a group, on a real AgentService", () => {
     await Promise.all([store.flush(), mailbox.flush()]);
     expect(await files()).toEqual(before);
     expect(shape(await agents.readConversation(thread.id))).toEqual(shape(conversationBefore));
+
+    // Another answer in the thread: noticed from local state, with nothing asked of a provider.
+    expect(groups.preview(group.id).participants[0]?.hasNews).toBe(false);
+    await agents.sendMessage({ botId: thread.id, text: "And on Monday?" });
+    await waitFor(() => !agents.isConversationWorking(thread.id));
+    await waitFor(() => agents.lastSettledTurn(thread.id) !== group.excerpts[0]?.fingerprint);
+    await writeFile(logPath, "");
+    groups.refreshOrigins();
+    expect(groups.preview(group.id).participants[0]?.hasNews).toBe(true);
+    expect(await protocol()).toEqual([]);
+    const review = await groups.reviewOrigin(group.id, participationId);
+    if (review.status !== "ready") throw new Error("expected a new result");
+    expect(review.excerpt.entries[0]?.text).toBe("And on Monday?");
+    await groups.acceptOrigin(group.id, participationId, review.fingerprint);
+    expect(groups.preview(group.id).participants[0]).toMatchObject({
+      hasNews: false,
+      excerpt: { version: 2 },
+    });
+    expect((await protocol()).map((message) => message.method)).not.toContain("turn/start");
   });
 });
 

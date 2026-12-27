@@ -24,6 +24,8 @@ export interface GroupIpcDependencies {
     | "remove"
     | "invite"
     | "setExcerpt"
+    | "reviewOrigin"
+    | "acceptOrigin"
     | "setParticipantModel"
     | "removeParticipant"
     | "preview"
@@ -59,6 +61,19 @@ export function registerGroupHandlers(deps: GroupIpcDependencies): void {
       requireId(groupId, "groupId"),
       requireId(participationId, "participationId"),
       requireSelection(selection),
+    ),
+  );
+  handle(IPC_CHANNELS.groupsReviewOrigin, (groupId, participationId) =>
+    service.reviewOrigin(
+      requireId(groupId, "groupId"),
+      requireId(participationId, "participationId"),
+    ),
+  );
+  handle(IPC_CHANNELS.groupsAcceptOrigin, (groupId, participationId, fingerprint) =>
+    service.acceptOrigin(
+      requireId(groupId, "groupId"),
+      requireId(participationId, "participationId"),
+      requireId(fingerprint, "fingerprint"),
     ),
   );
   handle(IPC_CHANNELS.groupsSetParticipantModel, (groupId, participationId, model) =>

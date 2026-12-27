@@ -14,6 +14,8 @@ function setup() {
     remove: vi.fn(async () => []),
     invite: vi.fn(async () => ({ review: false })),
     setExcerpt: vi.fn(async () => ({ id: "g1" })),
+    reviewOrigin: vi.fn(async () => ({ status: "nothing-new" })),
+    acceptOrigin: vi.fn(async () => ({ status: "accepted" })),
     setParticipantModel: vi.fn(async () => ({ id: "g1" })),
     removeParticipant: vi.fn(async () => ({ id: "g1" })),
     preview: vi.fn(() => ({ participants: [] })),
@@ -60,6 +62,20 @@ describe("group IPC", () => {
     });
     await call(IPC_CHANNELS.groupsSetParticipantModel, "g1", "p1", null);
     expect(service.setParticipantModel).toHaveBeenCalledWith("g1", "p1", null);
+  });
+
+  it("reviews and accepts an origin by ids and the reviewed fingerprint only", async () => {
+    const { service, call } = setup();
+    await call(IPC_CHANNELS.groupsReviewOrigin, "g1", "p1", { text: "dropped" });
+    expect(service.reviewOrigin).toHaveBeenCalledWith("g1", "p1");
+    await call(IPC_CHANNELS.groupsAcceptOrigin, "g1", "p1", "t2", { text: "dropped" });
+    expect(service.acceptOrigin).toHaveBeenCalledWith("g1", "p1", "t2");
+    for (const fingerprint of [undefined, null, "", {}, "x".repeat(300)]) {
+      expect(() => call(IPC_CHANNELS.groupsAcceptOrigin, "g1", "p1", fingerprint)).toThrow(
+        "fingerprint",
+      );
+    }
+    expect(() => call(IPC_CHANNELS.groupsReviewOrigin, "g1", 7)).toThrow("participationId");
   });
 
   it("passes round controls with ids and the person's text only", async () => {

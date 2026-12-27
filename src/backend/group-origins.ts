@@ -3,7 +3,6 @@ import {
   conversationLabel,
   EXCERPT_MAX_EXCHANGES,
   EXCERPT_TEXT_MAX,
-  type Excerpt,
   type ExcerptEntry,
   type ExcerptSelection,
   type OriginKind,
@@ -11,6 +10,7 @@ import {
   excerptText as originText,
   type ParticipantIdentity,
   participantLabel,
+  type ReviewedExcerpt,
   researchLabel,
   shortLine,
   stepLabel,
@@ -38,10 +38,7 @@ import { DEFAULT_AGENT_MODEL } from "./bot-store";
  * or a change of the selection) may open the conversation.
  */
 
-export type BuiltExcerpt = Omit<
-  Excerpt,
-  "id" | "participationId" | "version" | "prev" | "createdAt"
->;
+export type BuiltExcerpt = ReviewedExcerpt;
 
 export interface OriginFacts {
   /** The label is a suggestion: the group makes it distinct among its participants. */

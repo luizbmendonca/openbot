@@ -8023,6 +8023,8 @@ textarea {
 .group-header-button,
 .group-add button,
 .group-participant button,
+.group-review .group-news,
+.group-news-list .group-news,
 .group-review-close,
 .group-start,
 .group-rename button {
@@ -8100,6 +8102,63 @@ textarea {
   flex-direction: column;
   gap: 8px;
   list-style: none;
+}
+
+/* Stays in view: a group opens at its latest message. */
+.group-news-list {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 0.5px solid var(--openbot-line-strong);
+  border-radius: 9px;
+  background: var(--openbot-sidebar);
+  padding: 6px 10px;
+  font-size: 12.5px;
+  list-style: none;
+}
+
+.group-news-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+
+.group-offer {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  margin: 12px 0 0;
+}
+
+.group-offer h3 {
+  margin: 0;
+  color: var(--openbot-white);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.group-offer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.group-offer-actions button {
+  margin-top: 0;
+}
+
+.group-offer > .group-review-close {
+  align-self: flex-start;
+}
+
+.group-participant:has(.group-news) {
+  flex-wrap: wrap;
 }
 
 .group-participant {

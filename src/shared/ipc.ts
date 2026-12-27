@@ -116,6 +116,8 @@ export const IPC_CHANNELS = {
   groupsRemove: "groups:remove",
   groupsInvite: "groups:invite",
   groupsSetExcerpt: "groups:set-excerpt",
+  groupsReviewOrigin: "groups:review-origin",
+  groupsAcceptOrigin: "groups:accept-origin",
   groupsSetParticipantModel: "groups:set-participant-model",
   groupsRemoveParticipant: "groups:remove-participant",
   groupsPreview: "groups:preview",

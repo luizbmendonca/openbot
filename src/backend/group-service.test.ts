@@ -1398,6 +1398,236 @@ describe("GroupService with threads (phase 02)", () => {
   });
 });
 
+describe("GroupService with a new result (phase 02, S3)", () => {
+  const conversation = (id: string) => ({ kind: "conversation" as const, id });
+
+  /** A group with one thread, invited when it had two finished exchanges. */
+  async function newsSetup(scripts: Record<string, Script> = {}) {
+    const agenda = { ...agent("agenda", "Agenda"), kind: "thread" as const };
+    const snapshot: ConversationSnapshot = {
+      ...biaConversation(),
+      botId: "agenda",
+      activeTurnId: null,
+    };
+    snapshot.messages = snapshot.messages.filter((item) => item.turnId !== "t3");
+    const conversations: Record<string, ConversationSnapshot> = { agenda: snapshot };
+    const bots: BotSummary[] = [agenda];
+    const fake = fakeAgents(bots, conversations);
+    const voices = fakeVoices(scripts);
+    setups += 1;
+    const directory = join(root, `news-${setups}`);
+    const service = new GroupService(await loadedStore(directory), fake.ports, {
+      voices: voices.port,
+    });
+    const { group, participationId } = await service.invite({
+      target: { newGroupTitle: "Agenda" },
+      origin: conversation("agenda"),
+    });
+    const answer = (turnId: string, text: string) =>
+      snapshot.messages.push(
+        message(turnId, "user", `Question ${turnId}`),
+        message(turnId, "assistant", text),
+      );
+    const news = () => service.preview(group.id).participants[0]?.hasNews;
+    const accept = (fingerprint: string) =>
+      service.acceptOrigin(group.id, participationId, fingerprint);
+    return {
+      ...fake,
+      bots,
+      conversations,
+      snapshot,
+      voices,
+      directory,
+      service,
+      groupId: group.id,
+      participationId,
+      answer,
+      news,
+      accept,
+    };
+  }
+
+  it("notices a new result without changing the group, its order or reading a conversation", async () => {
+    const setup = await newsSetup();
+    const { service, groupId, answer, news, reader, directory, ports } = setup;
+    await service.create("Newer");
+    const order = service.list();
+    const before = service.get(groupId);
+    const reads = reader.readConversation.mock.calls.length;
+    const file = await readFile(join(directory, "groups.json"), "utf8");
+    expect(news()).toBe(false);
+    service.refreshOrigins();
+    const told: string[][] = [];
+    service.onOriginsChanged(({ groupIds }) => told.push(groupIds));
+    answer("t4", "Six weeks.");
+    service.refreshOrigins();
+    expect(told).toEqual([[groupId]]);
+    expect(news()).toBe(true);
+    expect(service.get(groupId)).toEqual(before);
+    expect(service.list()).toEqual(order);
+    // Compared, not stored: another start finds it again.
+    const restarted = new GroupService(await loadedStore(directory), ports);
+    expect(restarted.preview(groupId).participants[0]?.hasNews).toBe(true);
+    expect(await readFile(join(directory, "groups.json"), "utf8")).toBe(file);
+    expect(reader.readConversation.mock.calls.length).toBe(reads);
+  });
+
+  it("reviews without writing and takes what was reviewed as one linked version", async () => {
+    const { service, groupId, participationId, answer, news, accept } = await newsSetup();
+    answer("t4", "Six weeks.");
+    const before = service.get(groupId);
+    const review = await service.reviewOrigin(groupId, participationId);
+    expect(review).toMatchObject({ status: "ready", fingerprint: "t4" });
+    expect(review.status === "ready" && review.excerpt.entries.map((entry) => entry.text)).toEqual([
+      "Question t4",
+      "Six weeks.",
+    ]);
+    expect(service.get(groupId)).toEqual(before);
+    expect(news()).toBe(true);
+
+    const [first, second] = await Promise.all([accept("t4"), accept("t4")]);
+    const third = await accept("t4");
+    expect([first.status, second.status, third.status]).toEqual([
+      "accepted",
+      "accepted",
+      "accepted",
+    ]);
+    const after = service.get(groupId);
+    expect(after.excerpts.map((item) => [item.version, item.prev])).toEqual([
+      [1, null],
+      [2, before.excerpts[0]?.id],
+    ]);
+    expect(after.generation).toBe(before.generation + 1);
+    expect(after.revision).toBe(before.revision + 1);
+    expect(news()).toBe(false);
+  });
+
+  it("takes nothing when the origin moved on since the review, and shows what it has now", async () => {
+    const { service, groupId, answer, accept } = await newsSetup();
+    answer("t4", "Six weeks.");
+    answer("t5", "Seven weeks.");
+    const before = service.get(groupId);
+    const result = await accept("t4");
+    expect(result).toMatchObject({
+      status: "changed",
+      review: { status: "ready", fingerprint: "t5" },
+    });
+    expect(service.get(groupId)).toEqual(before);
+  });
+
+  it("brings the first finished reply of a thread invited before it", async () => {
+    const { service, voices, bots, conversations, groupId, reader } = await newsSetup();
+    bots.push({ ...agent("empty", "Empty"), kind: "thread" });
+    const empty: ConversationSnapshot = {
+      botId: "empty",
+      threadId: null,
+      activeTurnId: null,
+      revision: 0,
+      messages: [],
+    };
+    conversations.empty = empty;
+    const { participationId } = await service.invite({
+      target: { groupId },
+      origin: conversation("empty"),
+    });
+    const entry = () =>
+      service
+        .preview(groupId)
+        .participants.find((item) => item.participationId === participationId);
+    expect(entry()).toMatchObject({ hasNews: false, excerpt: { fingerprint: null } });
+    empty.messages.push(message("t1", "user", "Free?"), message("t1", "assistant", "On Friday."));
+    expect(entry()?.hasNews).toBe(true);
+    expect(await service.reviewOrigin(groupId, participationId)).toMatchObject({
+      status: "ready",
+      fingerprint: "t1",
+    });
+    await service.acceptOrigin(groupId, participationId, "t1");
+    expect(entry()).toMatchObject({ hasNews: false, excerpt: { version: 2 } });
+    await service.start({ groupId, startKey: "k" });
+    await service.settle();
+    expect(voices.requests[0]?.prompt).toContain("On Friday.");
+    expect(voices.requests[0]?.prompt).not.toContain("no finished result yet");
+    expect(reader.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("stops telling about a turn that ended with nothing to share", async () => {
+    const { service, groupId, participationId, reader, news, snapshot, answer } = await newsSetup();
+    const settled = reader.lastSettledTurn.getMockImplementation() as (id: string) => string | null;
+    snapshot.messages.push(message("t4", "user", "Stop."));
+    reader.lastSettledTurn.mockImplementation(() => "t4");
+    expect(news()).toBe(true);
+    const told: string[][] = [];
+    service.refreshOrigins();
+    service.onOriginsChanged(({ groupIds }) => told.push(groupIds));
+    expect(await service.reviewOrigin(groupId, participationId)).toEqual({ status: "nothing-new" });
+    expect(news()).toBe(false);
+    expect(told).toEqual([[groupId]]);
+    reader.lastSettledTurn.mockImplementation(settled);
+    answer("t5", "Eight weeks.");
+    expect(news()).toBe(true);
+  });
+
+  it("discards the voice answering from the older version, counts its usage and goes on", async () => {
+    let calls = 0;
+    const { service, voices, groupId, answer, accept } = await newsSetup({
+      agenda: (request) => {
+        calls += 1;
+        if (calls === 1) return hold(request);
+        return request.prompt.includes("Six weeks.")
+          ? reply({ say: "Now six weeks." })
+          : reply({ say: "Four weeks." });
+      },
+    });
+    await service.start({ groupId, startKey: "k" });
+    await until(() => voices.requests.length === 1);
+    answer("t4", "Six weeks.");
+    await accept("t4");
+    await service.settle();
+    expect(voices.interrupts).toEqual([voices.requests[0]?.callId]);
+    const group = service.get(groupId);
+    expect(group.calls[0]?.state).toBe("discarded");
+    const said = published(group);
+    expect(said[0]?.text).toBe("Now six weeks.");
+    expect(said.some((item) => item.callId === group.calls[0]?.id)).toBe(false);
+    expect(said[0]?.excerptIds).toEqual([group.excerpts[1]?.id]);
+    expect(group.rounds[0]?.usage.utterances).toBe(group.calls.length);
+  });
+
+  it("leaves a paused round paused", async () => {
+    const { service, voices, groupId, answer, accept } = await newsSetup({ agenda: hold });
+    await service.start({ groupId, startKey: "k" });
+    await until(() => voices.requests.length === 1);
+    await service.pause(groupId);
+    await service.settle();
+    answer("t4", "Six weeks.");
+    await accept("t4");
+    await service.settle();
+    expect(service.get(groupId)).toMatchObject({ state: "paused", rounds: [{ state: "paused" }] });
+    expect(voices.requests).toHaveLength(1);
+  });
+
+  it("writes nothing when the origin or the participant goes away during the review", async () => {
+    const { service, groupId, participationId, answer, reader, bots, accept } = await newsSetup();
+    answer("t4", "Six weeks.");
+    const read = reader.readConversation.getMockImplementation() as (
+      botId: string,
+    ) => Promise<ConversationSnapshot>;
+    const [record] = bots;
+    reader.readConversation.mockImplementationOnce(async (botId) => {
+      bots.length = 0;
+      return read(botId);
+    });
+    await expect(accept("t4")).rejects.toThrow("no longer exists");
+    bots.push(record as BotSummary);
+    reader.readConversation.mockImplementationOnce(async (botId) => {
+      await service.removeParticipant(groupId, participationId);
+      return read(botId);
+    });
+    await expect(accept("t4")).rejects.toThrow("left the group");
+    expect(service.get(groupId).excerpts).toHaveLength(1);
+  });
+});
+
 describe("GroupService with researches and step attempts (phase 02)", () => {
   const PAGE = "https://a.example/prices";
   const research = (id: string) => ({ kind: "research" as const, id });
@@ -1508,6 +1738,26 @@ describe("GroupService with researches and step attempts (phase 02)", () => {
       available: false,
       unavailableReason: "This agent was deleted.",
     });
+  });
+
+  it("tells when a running research ends, and not about its pages", async () => {
+    const { service, work, target } = await workSetup();
+    const open = run("r3", "Prices", { status: "running", findings: [] });
+    work.runs.set("r3", open);
+    const { participationId } = await service.invite({ target, origin: research("r3") });
+    const news = () => service.preview(target.groupId).participants[2]?.hasNews;
+    open.pages.push({ url: PAGE, state: "available", origin: "read" });
+    expect(news()).toBe(false);
+    work.runs.set("r3", run("r3", "Prices"));
+    expect(news()).toBe(true);
+    const review = await service.reviewOrigin(target.groupId, participationId);
+    if (review.status !== "ready") throw new Error("expected a result");
+    expect(review.excerpt.entries.map((entry) => entry.author)).toEqual(["finding"]);
+    await service.acceptOrigin(target.groupId, participationId, review.fingerprint);
+    expect(news()).toBe(false);
+    // Revoking marks what is shared; it is not a new result.
+    work.revoked.caio = [PAGE];
+    expect(news()).toBe(false);
   });
 
   it("invites each attempt of a step apart, with no exchanges to choose", async () => {

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -192,7 +192,9 @@ describe("GroupPane", () => {
     for (const callback of frames.splice(0)) callback(0);
   };
 
-  function renderPane(initial: Group, reviewParticipationId: string | null = null) {
+  function renderPane(initial: Group, reviewed: string | null = null) {
+    const [reviewParticipationId, setReview] = createSignal(reviewed);
+    const onGroupChanged = vi.fn();
     const [current, setCurrent] = createSignal(initial);
     const [originsVersion, setOriginsVersion] = createSignal(0);
     render(() => (
@@ -204,11 +206,11 @@ describe("GroupPane", () => {
         threads={[]}
         originsVersion={originsVersion()}
         modelOptions={[]}
-        reviewParticipationId={reviewParticipationId}
+        reviewParticipationId={reviewParticipationId()}
         leftSidebarCollapsed={false}
         onToggleLeftSidebar={() => undefined}
-        onReview={() => undefined}
-        onGroupChanged={() => undefined}
+        onReview={setReview}
+        onGroupChanged={onGroupChanged}
         onRename={async () => undefined}
         onDelete={async () => undefined}
         onInvite={async () => ({ groupId: "g-1", participationId: "p-1" }) as never}
@@ -220,6 +222,7 @@ describe("GroupPane", () => {
     Object.defineProperty(body, "clientHeight", { configurable: true, get: () => 400 });
     return {
       body,
+      onGroupChanged,
       setCurrent,
       setOriginsVersion,
       grow: (next: number) => {
@@ -309,6 +312,7 @@ describe("GroupPane", () => {
         originState,
         identity: thread.identity,
         excerpt,
+        hasNews: false,
         revokedUrls: [],
         sees: { members: ["Agenda"], groupHistory: 0, sharedExcerpts: [] },
         provider: "codex",
@@ -390,6 +394,7 @@ describe("GroupPane", () => {
           originState: "gone",
           identity: research.identity,
           excerpt,
+          hasNews: false,
           revokedUrls: [PAGE],
           sees: { members: [research.identity.label], groupHistory: 0, sharedExcerpts: [] },
           provider: "codex",
@@ -415,5 +420,127 @@ describe("GroupPane", () => {
     expect(within(setup).getByText("Source revoked, not supported")).toBeInTheDocument();
     expect(within(setup).getByText("Result of the research.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
+  });
+
+  /** Bia's conversation in the group, with news, after a round whose one message used v1. */
+  function newsFixture() {
+    const bia = participation("p-1", "Bia");
+    bia.origin = { kind: "conversation", id: "bia" };
+    bia.identity = { ...bia.identity, label: "Bia · conversation" };
+    bia.excerptId = "e-1";
+    const shared = (id: string, participationId: string, text: string | null): Excerpt => ({
+      id,
+      participationId,
+      version: 1,
+      prev: null,
+      source: { origin: bia.origin, threadId: null, cutoffTurnId: "t1" },
+      fingerprint: "t1",
+      originState: "completed",
+      selection: { exchanges: 1, includeQuestion: true },
+      availableExchanges: 1,
+      entries: text ? [{ id, turnId: "t1", author: "reply", text, createdAt: AT }] : [],
+      text: text ?? "",
+      createdAt: AT,
+    });
+    const excerpt = shared("e-1", "p-1", "Four weeks.");
+    vi.mocked(window.openbot.groups.preview).mockImplementation(async () => ({
+      groupId: "g-1",
+      revision: 1,
+      participants: [
+        {
+          participationId: "p-1",
+          origin: bia.origin,
+          botId: "bia",
+          originState: "completed",
+          identity: bia.identity,
+          excerpt,
+          hasNews: true,
+          revokedUrls: [],
+          sees: { members: ["Bia · conversation"], groupHistory: 0, sharedExcerpts: [] },
+          provider: "codex",
+          model: "gpt-5.6-luna",
+          modelOverridden: false,
+          available: true,
+          unavailableReason: null,
+        },
+      ],
+    }));
+    const reviewed = (fingerprint: string, text: string) => ({
+      status: "ready" as const,
+      fingerprint,
+      excerpt: { ...shared("new", "p-1", text), fingerprint },
+    });
+    const current = group({
+      participations: [bia, participation("p-2", "Caio")],
+      excerpts: [excerpt, shared("e-2", "p-2", null)],
+      utterances: [utterance("c-1", 1, "I said four.", { excerptIds: ["e-1", "e-2", "e-gone"] })],
+    });
+    return { current, reviewed };
+  }
+
+  it("tells about a new result over the conversation, reviews it beside the current one and takes it", async () => {
+    const { current, reviewed } = newsFixture();
+    const reviewOrigin = vi.fn(async () => reviewed("t2", "Six weeks."));
+    const acceptOrigin = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "changed", review: reviewed("t3", "Seven weeks.") })
+      .mockResolvedValueOnce({ status: "accepted", group: current });
+    Object.assign(window.openbot.groups, { reviewOrigin, acceptOrigin });
+    const { onGroupChanged } = renderPane(current);
+    // The participants are folded: the notice is over the conversation.
+    const notice = await screen.findByRole("list", { name: "New results" });
+    const button = within(notice).getByRole("button", {
+      name: "There's a new result from Bia · conversation · Review",
+    });
+    await fireEvent.click(button);
+    expect(reviewOrigin).toHaveBeenCalledWith("g-1", "p-1");
+    const offer = await screen.findByRole("region", { name: "New result" });
+    expect(within(offer).getByText("Six weeks.")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("list", { name: "Shared excerpt" })).getByText("Four weeks."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "New results" })).toBeNull();
+
+    await fireEvent.click(within(offer).getByRole("button", { name: "Use this result" }));
+    expect(acceptOrigin).toHaveBeenLastCalledWith("g-1", "p-1", "t2");
+    expect(await screen.findByText("Seven weeks.")).toBeInTheDocument();
+    expect(screen.getByText(/It changed while you were reviewing/)).toBeInTheDocument();
+    expect(onGroupChanged).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Use this result" })).toBeEnabled(),
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "Use this result" }));
+    expect(acceptOrigin).toHaveBeenLastCalledWith("g-1", "p-1", "t3");
+    await waitFor(() => expect(onGroupChanged).toHaveBeenCalledWith(current));
+    expect(screen.queryByRole("region", { name: "New result" })).toBeNull();
+  });
+
+  it("keeps the notice after Not now, and says when there was nothing to use", async () => {
+    const { current, reviewed } = newsFixture();
+    const reviewOrigin = vi
+      .fn()
+      .mockResolvedValueOnce(reviewed("t2", "Six weeks."))
+      .mockResolvedValueOnce({ status: "nothing-new" });
+    Object.assign(window.openbot.groups, { reviewOrigin, acceptOrigin: vi.fn() });
+    renderPane(current);
+    const open = async () => {
+      const notice = await screen.findByRole("list", { name: "New results" });
+      await fireEvent.click(within(notice).getByRole("button"));
+      return screen.findByRole("region", { name: "New result" });
+    };
+    const offer = await open();
+    await waitFor(() =>
+      expect(within(offer).getByRole("button", { name: "Not now" })).toBeEnabled(),
+    );
+    await fireEvent.click(within(offer).getByRole("button", { name: "Not now" }));
+    expect(window.openbot.groups.acceptOrigin).not.toHaveBeenCalled();
+    expect(within(await open()).getByText(/There is nothing new to use/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Use this result" })).toBeNull();
+  });
+
+  it("shows which version each message used, leaving out empty excerpts", async () => {
+    const { current } = newsFixture();
+    renderPane(current);
+    expect(screen.getByText("Excerpts: Bia · conversation v1")).toBeInTheDocument();
   });
 });

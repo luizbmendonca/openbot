@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  type AcceptResult,
   AGENTS_LOADING_NOTICE,
   DEFAULT_GROUP_TITLE,
   type DecideActionInput,
@@ -27,6 +28,7 @@ import {
   memberLabel,
   type OriginKind,
   type OriginRef,
+  type OriginReview,
   originLabel,
   type ParticipantIdentity,
   type Participation,
@@ -127,6 +129,8 @@ export class GroupService {
   readonly #originsListeners = new Set<OriginsListener>();
   /** Per group: how its participants' origins stood when last looked at. In memory only. */
   #originFacts = new Map<string, string>();
+  /** News already reviewed that had nothing to share, by participant. In memory only. */
+  readonly #silenced = new Set<string>();
   /** Per group: the round loop, chained so two never run at once. */
   readonly #loops = new Map<string, Promise<void>>();
   /** Per group: a call the person asked to run next (Retry). */
@@ -187,7 +191,7 @@ export class GroupService {
           known.set(cached, fact);
           const { description: _, ...identity } = identities.get(item.id) ?? item.identity;
           const revoked = this.#revokedIn(currentExcerpt(group, item));
-          return JSON.stringify([fact, identity, revoked]);
+          return JSON.stringify([fact, identity, revoked, this.#newsOf(group.id, item.id)]);
         });
       facts.set(group.id, now.join("\n"));
     }
@@ -373,14 +377,123 @@ export class GroupService {
     }
     const { fingerprint, id: previousId } = previous;
     const built = await read(origin.id, { selection: normalized, cutoffTurnId });
-    await this.#mutate(groupId, (group) => {
-      const current = activeParticipation(group, participationId);
-      // Built from a version another change replaced meanwhile: it never overwrites the newer one.
-      if (current.excerptId !== previousId) throw new Error(EXCERPT_CHANGED_ERROR);
-      this.#addExcerptVersion(group, current, { ...built, fingerprint }, this.#stamp());
-      group.generation += 1;
-    });
+    await this.#replaceExcerpt(groupId, participationId, previousId, { ...built, fingerprint });
     return this.#changed(groupId);
+  }
+
+  /**
+   * What an origin has now, read for the person to compare with what the group has. Nothing is
+   * written. A finished turn with nothing to share (no final reply) is not told again until this
+   * restarts.
+   */
+  async reviewOrigin(groupId: string, participationId: string): Promise<OriginReview> {
+    const seen = this.#newsOf(groupId, participationId);
+    const { review } = await this.#readOrigin(groupId, participationId);
+    if (review.status === "nothing-new" && seen !== null) {
+      this.#silenced.add(newsKey(participationId, seen));
+      this.refreshOrigins();
+    }
+    return review;
+  }
+
+  /**
+   * Takes the reviewed result as the participant's next version: only what was reviewed, so an
+   * origin that moved on answers with a new review instead. Accepting the same one twice makes one
+   * version. A voice answering now stops: its late reply, from the older version, is discarded.
+   */
+  async acceptOrigin(
+    groupId: string,
+    participationId: string,
+    fingerprint: string,
+  ): Promise<AcceptResult> {
+    const taken = currentExcerpt(
+      this.#require(groupId),
+      this.#requireParticipation(groupId, participationId),
+    );
+    if (taken?.fingerprint === fingerprint) {
+      return { status: "accepted", group: this.get(groupId) };
+    }
+    const { review, built, previousId } = await this.#readOrigin(groupId, participationId);
+    if (built.fingerprint !== fingerprint) return { status: "changed", review };
+    const added = await this.#replaceExcerpt(groupId, participationId, previousId, built, true);
+    return { status: "accepted", group: added ? this.#changed(groupId) : this.get(groupId) };
+  }
+
+  /** Reads an origin as it is now, with the selection in use. */
+  async #readOrigin(groupId: string, participationId: string) {
+    const { origin, excerptId } = this.#requireParticipation(groupId, participationId);
+    const { read } = this.#ports.origins[origin.kind];
+    if (!read) throw new Error("An agent shares its identity only: there is no result to review.");
+    this.#requireOrigin(origin);
+    const previous = this.#require(groupId).excerpts.find((excerpt) => excerpt.id === excerptId);
+    const built = await read(origin.id, {
+      selection: previous?.selection ?? DEFAULT_EXCERPT_SELECTION,
+    });
+    // It may take a while: the origin or the participant may be gone by now.
+    this.#requireOrigin(origin);
+    this.#requireParticipation(groupId, participationId);
+    const same =
+      built.fingerprint === null ||
+      built.fingerprint === (previous?.fingerprint ?? null) ||
+      // A later turn that ended without a final reply: the conversation shares the same as before.
+      (origin.kind === "conversation" &&
+        built.source.cutoffTurnId === (previous?.source.cutoffTurnId ?? null));
+    const review: OriginReview =
+      same || built.fingerprint === null
+        ? { status: "nothing-new" }
+        : { status: "ready", fingerprint: built.fingerprint, excerpt: built };
+    return { review, built, previousId: excerptId };
+  }
+
+  /** The fingerprint of what the origin finished and the group has not taken; null when none. */
+  #newsOf(groupId: string, participationId: string): string | null {
+    if (!this.#ports.ready()) return null;
+    const group = this.#require(groupId);
+    const item = group.participations.find((candidate) => candidate.id === participationId);
+    if (!item || item.removedAt !== null) return null;
+    const fingerprint = this.#ports.origins[item.origin.kind].fingerprint(item.origin.id);
+    if (fingerprint === null || fingerprint === currentExcerpt(group, item)?.fingerprint) {
+      return null;
+    }
+    return this.#silenced.has(newsKey(item.id, fingerprint)) ? null : fingerprint;
+  }
+
+  /**
+   * Adds the next version, built from the one it replaces: if another change replaced that one
+   * meanwhile, nothing is overwritten. Returns false when `accepting` finds the same result
+   * already taken.
+   */
+  async #replaceExcerpt(
+    groupId: string,
+    participationId: string,
+    previousId: string | null,
+    built: BuiltExcerpt,
+    accepting = false,
+  ): Promise<boolean> {
+    let speaking: string | null = null;
+    const added = await this.#store.update((state) => {
+      const group = state.groups.find((candidate) => candidate.id === groupId);
+      if (!group) throw new Error("That group no longer exists.");
+      const current = activeParticipation(group, participationId);
+      if (current.excerptId !== previousId) {
+        const taken = currentExcerpt(group, current)?.fingerprint;
+        if (accepting && taken === built.fingerprint) return false;
+        throw new Error(EXCERPT_CHANGED_ERROR);
+      }
+      this.#addExcerptVersion(group, current, built, this.#stamp());
+      group.generation += 1;
+      // Whoever is answering saw the older version: the round goes on without that reply.
+      const round = openRound(group);
+      if (round?.callId) {
+        speaking = round.callId;
+        round.callId = null;
+      }
+      this.#touch(group);
+      return true;
+    });
+    if (speaking) this.#voices?.interrupt(speaking);
+    if (added) this.#kick(groupId);
+    return added;
   }
 
   async setParticipantModel(
@@ -457,6 +570,7 @@ export class GroupService {
           originState: ready ? (this.#describe(item.origin)?.state ?? "gone") : null,
           identity: structuredClone(item.identity),
           excerpt: excerpt ? structuredClone(excerpt) : null,
+          hasNews: this.#newsOf(groupId, item.id) !== null,
           revokedUrls: this.#revokedIn(excerpt),
           sees: {
             members,
@@ -1367,14 +1481,19 @@ export class GroupService {
       const group = state.groups.find((candidate) => candidate.id === groupId);
       if (!group) throw new Error("That group no longer exists.");
       change(group);
-      // Kept up to date with every change, for when an origin is gone and tells nothing more.
-      const identities = this.#identities(group);
-      for (const item of group.participations) {
-        item.identity = identities.get(item.id) ?? item.identity;
-      }
-      group.revision += 1;
-      group.updatedAt = this.#stamp();
+      this.#touch(group);
     });
+  }
+
+  /** What every change does to a group it is written with; call only inside update(). */
+  #touch(group: Group): void {
+    // Kept up to date with every change, for when an origin is gone and tells nothing more.
+    const identities = this.#identities(group);
+    for (const item of group.participations) {
+      item.identity = identities.get(item.id) ?? item.identity;
+    }
+    group.revision += 1;
+    group.updatedAt = this.#stamp();
   }
 
   #changed(groupId: string): Group {
@@ -1624,6 +1743,10 @@ function voiceGone(participation: Participation): string {
   return participation.identity.mark === "thread"
     ? "This thread was deleted."
     : "This agent was deleted.";
+}
+
+function newsKey(participationId: string, fingerprint: string): string {
+  return `${participationId}:${fingerprint}`;
 }
 
 function currentExcerpt(group: Group, participation: Participation): Excerpt | undefined {
