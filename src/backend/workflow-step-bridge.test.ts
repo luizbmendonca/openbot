@@ -16,6 +16,7 @@ import {
   STEP_TURN_FAILED,
   STEP_TURN_INTERRUPTED,
   STEP_TURN_NO_REPLY,
+  type StepResearchPort,
   WorkflowStepBridge,
 } from "./workflow-step-bridge";
 import { stepRequestMessageId, WorkflowStepConversations } from "./workflow-step-conversations";
@@ -97,7 +98,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-function setup(client: AgentClient, bots: BotSummary[] = [WRITER]) {
+function setup(client: AgentClient, bots: BotSummary[] = [WRITER], research?: StepResearchPort) {
   store = new ResearchConversationStore(root, {
     root: join(root, "workflows", "sessions"),
     debounceMs: 1,
@@ -137,6 +138,7 @@ function setup(client: AgentClient, bots: BotSummary[] = [WRITER]) {
       },
     },
     conversations: chats,
+    ...(research ? { research } : {}),
   });
   bridge.onEnded((sessionId, outcome) => ended.push({ sessionId, outcome }));
   return bridge;
@@ -502,6 +504,120 @@ describe("WorkflowStepBridge", () => {
     }
     expect(browserCalls).toHaveLength(1);
     expect(connectionCalls).toHaveLength(1);
+  });
+
+  describe("with delegated research", () => {
+    /** A research port whose starts can be held; it records what it was asked. */
+    function fakeResearch(options: { hold?: boolean } = {}) {
+      const asked: Array<[botId: string, sessionId: string, args: unknown]> = [];
+      const cancelled: string[] = [];
+      const releases: Array<() => void> = [];
+      const port: StepResearchPort = {
+        request: async (botId, sessionId, params) => {
+          asked.push([botId, sessionId, params.arguments]);
+          if (options.hold) await new Promise<void>((resolve) => releases.push(resolve));
+          return {
+            outcome: { success: true, contentItems: [{ type: "inputText", text: "started" }] },
+            runId: `r-${asked.length}`,
+          };
+        },
+        cancel: async (runId) => {
+          cancelled.push(runId);
+          throw new Error("This research is no longer active.");
+        },
+      };
+      return { port, asked, cancelled, release: () => releases.splice(0).map((go) => go()) };
+    }
+    const ASK = { question: "Price?", route: "ephemeral", reason: "long pages" };
+
+    it("offers only research, and nothing of openbot to the session that answers", async () => {
+      const { client, requests, responses } = fakeClient();
+      const { port, asked } = fakeResearch();
+      const bridge = setup(client, [WRITER], port);
+      await bridge.start({ session: session(), prompt: PROMPT });
+      const start = requests[0].params as Record<string, unknown>;
+      const tools = start.dynamicTools as Array<{ name: string; tools: Array<{ name: string }> }>;
+      expect(tools.map((tool) => tool.name)).toEqual([
+        "openbot_browser",
+        "bastion_connections",
+        "openbot",
+      ]);
+      expect(tools[2].tools.map((tool) => tool.name)).toEqual(["research"]);
+      expect(start.developerInstructions).toContain("end your turn");
+
+      await bridge.handleServerRequest(client, toolCall("1", "openbot", "research", ASK));
+      for (const [id, tool] of [
+        ["2", "send_message"],
+        ["3", "list_agents"],
+      ]) {
+        await bridge.handleServerRequest(client, toolCall(id, "openbot", tool));
+        expect(responses.get(id)).toMatchObject({ success: false });
+      }
+      expect(responses.get("1")).toMatchObject({ success: true });
+      expect(asked).toEqual([["writer", "run-1-step-1", ASK]]);
+      // It delegated: ending its turn without a word is no failure.
+      complete(bridge);
+      expect(ended).toEqual([
+        { sessionId: "run-1-step-1", outcome: { status: "completed", text: "" } },
+      ]);
+
+      const answer = { ...session(), id: "run-1-step-1-answer", kind: "answer" as const };
+      await bridge.start({ session: answer, prompt: PROMPT });
+      const second = requests.filter((item) => item.method === "thread/start")[1].params as Record<
+        string,
+        unknown
+      >;
+      expect((second.dynamicTools as Array<{ name: string }>).map((tool) => tool.name)).toEqual([
+        "openbot_browser",
+        "bastion_connections",
+      ]);
+      expect(second.developerInstructions).toContain("the openbot tools are not available here");
+      const late = toolCall("4", "openbot", "research", ASK);
+      await bridge.handleServerRequest(client, {
+        ...late,
+        params: { ...late.params, threadId: "step-2" },
+      });
+      expect(responses.get("4")).toMatchObject({ success: false });
+      expect(asked).toHaveLength(1);
+    });
+
+    it("cancels the research of a step stopped while it was being started", async () => {
+      const { client, responses } = fakeClient();
+      const { port, cancelled, release } = fakeResearch({ hold: true });
+      const bridge = setup(client, [WRITER], port);
+      await bridge.start({ session: session(), prompt: PROMPT });
+      const asking = bridge.handleServerRequest(client, toolCall("1", "openbot", "research", ASK));
+      bridge.interruptStep("run-1-step-1");
+      expect(ended).toHaveLength(1);
+      release();
+      await asking;
+      expect(cancelled).toEqual(["r-1"]);
+      expect(responses.get("1")).toMatchObject({ success: false });
+      expect(ended).toEqual([
+        { sessionId: "run-1-step-1", outcome: { status: "interrupted", reason: STEP_STOPPED } },
+      ]);
+    });
+
+    it("ends a completed turn only once its research is known to exist", async () => {
+      const { client } = fakeClient();
+      const { port, cancelled, release } = fakeResearch({ hold: true });
+      const bridge = setup(client, [WRITER], port);
+      await bridge.start({ session: session(), prompt: PROMPT });
+      const asking = bridge.handleServerRequest(client, toolCall("1", "openbot", "research", ASK));
+      say(bridge, "I asked for a research.");
+      complete(bridge);
+      expect(ended).toEqual([]);
+      release();
+      await asking;
+      await bridge.settle();
+      expect(ended).toEqual([
+        {
+          sessionId: "run-1-step-1",
+          outcome: { status: "completed", text: "I asked for a research." },
+        },
+      ]);
+      expect(cancelled).toEqual([]);
+    });
   });
 
   it("answers approvals like the agent and never asks the person", async () => {

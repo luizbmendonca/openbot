@@ -19,6 +19,7 @@ export interface WorkflowIpcDependencies {
     | "stopStep"
     | "closeRound"
     | "rerunSource"
+    | "continuePartial"
   >;
   /** The chat of one step session. */
   session: (sessionId: string) => Promise<ConversationSnapshot>;
@@ -48,6 +49,13 @@ export function registerWorkflowHandlers(deps: WorkflowIpcDependencies): void {
   );
   handle(IPC_CHANNELS.workflowsRerunSource, (runId, routineId) =>
     service.rerunSource(requireId(runId, "runId"), requireId(routineId, "routineId")),
+  );
+  // Without a routine it is the step's partial result.
+  handle(IPC_CHANNELS.workflowsContinuePartial, (runId, routineId) =>
+    service.continuePartial(
+      requireId(runId, "runId"),
+      routineId === undefined ? undefined : requireId(routineId, "routineId"),
+    ),
   );
   handle(IPC_CHANNELS.workflowsSession, (sessionId) =>
     deps.session(requireId(sessionId, "sessionId")),
