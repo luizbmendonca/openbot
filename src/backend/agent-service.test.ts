@@ -1558,7 +1558,9 @@ describe.sequential("AgentService standalone threads", () => {
     expect((await answer())?.result).toMatchObject({
       success: false,
       contentItems: [
-        { text: expect.stringContaining("a standalone thread cannot message agents") },
+        {
+          text: "Not sent: a standalone thread cannot message agents. Do not retry. Tell the person that only an agent can, and that this thread can become one with Turn into agent.",
+        },
       ],
     });
     expect(service.listQueue("sales-outbound").deliveries).toEqual([]);
@@ -2371,6 +2373,20 @@ describe.sequential("AgentService a thread's agent", () => {
       expect(queue()[1]).toMatchObject({ status: "queued", text: "Then this" });
       await agents.setQueuePaused(thread.id, false);
       await waitFor(() => queue()[1]?.status === "running");
+    });
+
+    it("does not sign its first answer with the name of the agent it followed, after a start that failed for the thread", async () => {
+      process.env.OPENBOT_FAKE_REFUSED_TURNS = "1";
+      const { agents } = await withAgents();
+      const thread = await agents.createThread({ agentId: "lia" });
+      await agents.sendMessage({ botId: thread.id, text: "One" });
+      await waitFor(() => agents.listQueue(thread.id).deliveries[0]?.status === "failed");
+      await convert(agents, { botId: thread.id, ...NINA });
+      await ask(agents, thread.id, "Two");
+      await agents.stop();
+      const log = await readFile(join(root, "user-data", "conversation-log.json"), "utf8");
+      expect(log).toContain('"DONE"');
+      expect(log).not.toMatch(/"authorName": ?"Lia"/);
     });
 
     it("refuses during a compaction and a provider change", async () => {

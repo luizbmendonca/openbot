@@ -337,6 +337,33 @@ describe.sequential("the memory of a thread that becomes an agent", () => {
   });
 });
 
+describe.sequential.each(MEMORY_PROVIDERS)(
+  "what waited while a thread became an agent, on %s",
+  (name) => {
+    it("is answered after the note of the change, also when the conversation is read again", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await start(provider);
+      const thread = await bastion.thread();
+      await bastion.turn(thread, "Good morning", { answer: "First answer." });
+      await bastion.agents.setQueuePaused(thread, true);
+      later();
+      await provider.script({ when: "Good afternoon", answer: "Second answer." });
+      const sent = await bastion.agents.sendMessage({ botId: thread, text: "Good afternoon" });
+      later();
+      await convert(bastion, thread);
+      later();
+      await bastion.agents.setQueuePaused(thread, false);
+      await bastion.ended(thread, sent.deliveries[0]?.id);
+      await waitFor(() => bastion.shown(thread)?.activeTurnId === null);
+      const order = (messages: ReadonlyArray<{ text: string }> = []) =>
+        messages.map(({ text }) => text).filter((text) => /answer\.$|became the agent/.test(text));
+      const expected = ["First answer.", "This thread became the agent Nina.", "Second answer."];
+      expect(order(bastion.shown(thread)?.messages)).toEqual(expected);
+      expect(order((await bastion.agents.readConversation(thread)).messages)).toEqual(expected);
+    });
+  },
+);
+
 describe.sequential("the memory tools of an agent that was a thread (Codex)", () => {
   it("are those its session started with", async () => {
     const provider = await bench.provider("codex");
@@ -423,7 +450,7 @@ describe.sequential.each(MEMORY_PROVIDERS)("a thread's memory on %s", (name) => 
     expect(notices[1]).toBe(notices[0]);
   });
 
-  it("gives a message to an agent that was refused as failed, and one it sent as an agent as done", async () => {
+  it("keeps a message to an agent that was refused out of the notice, and gives one it sent as an agent as done", async () => {
     const provider = await bench.provider(name);
     let bastion = await start(provider);
     await bastion.agent("sales", "Sales");
@@ -444,15 +471,16 @@ describe.sequential.each(MEMORY_PROVIDERS)("a thread's memory on %s", (name) => 
       ["openbot.send_message", true],
     ]);
 
+    // The refusal had no effect: under "do not repeat", an agent would take it for a message that
+    // it may not send, also once it can.
     bastion = await restarted(bastion);
     await bastion.turn(thread, "Good afternoon");
     const sends = async () =>
       ((await lastNotice(provider)) ?? "")
         .split("\n")
         .filter((line) => line.includes("openbot.send_message"));
-    expect(await sends()).toEqual([
-      expect.stringMatching(/^- \d\d:\d\d openbot\.send_message \{.*-> failed \(#\d+\)$/),
-    ]);
+    expect(await lastNotice(provider)).toContain("scenario.sales");
+    expect(await sends()).toEqual([]);
 
     await convert(bastion, thread);
     await bastion.turn(thread, "Now ask sales", { calls: [sendTo("sales", "Numbers now?")] });
@@ -464,7 +492,6 @@ describe.sequential.each(MEMORY_PROVIDERS)("a thread's memory on %s", (name) => 
     });
     bastion = await restarted(bastion);
     await bastion.turn(thread, "Good evening");
-    // The refused one was told before the last restart: only what came after it is told now.
     expect(await sends()).toEqual([
       expect.stringMatching(/^- \d\d:\d\d openbot\.send_message \{.*-> done \(#\d+\)$/),
     ]);

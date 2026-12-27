@@ -202,6 +202,7 @@ import {
   type StoredToolsReading,
 } from "./memory/recovered-tools";
 import type { MemoryEventFilter } from "./memory/registro";
+import { THREAD_SEND_REFUSED } from "./memory/resume-notice";
 import {
   composeMidTurnHead,
   composeTurnHead,
@@ -4990,8 +4991,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const sender = this.#store.list().find((bot) => bot.id === senderBotId);
     if (sender && isThread(sender)) {
       // Answered, not thrown: Codex hides the reason of a failed request from the model.
-      const text =
-        "Not sent: a standalone thread cannot message agents. Do not retry. Tell the person that only an agent can, and that this thread can become one with Turn into agent.";
+      const text = `${THREAD_SEND_REFUSED} Do not retry. Tell the person that only an agent can, and that this thread can become one with Turn into agent.`;
       return { success: false, contentItems: [{ type: "inputText", text }] };
     }
     // A standalone thread is never a recipient: its id reads as an unknown agent.

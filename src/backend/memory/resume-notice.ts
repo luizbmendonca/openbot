@@ -240,6 +240,14 @@ function unescaped(text: string): string {
 const SEND_MESSAGE = "openbot.send_message";
 const isSending = (call: MemoryEventPart) =>
   call.tool === SEND_MESSAGE && call.meta.native !== true;
+/**
+ * How Bastion's answer to a standalone thread that tries to message an agent begins. Nothing was
+ * sent, and once the thread is an agent the same message may go: a notice that lists the call
+ * under "do not repeat" would keep it from being sent.
+ */
+export const THREAD_SEND_REFUSED = "Not sent: a standalone thread cannot message agents.";
+const isRefusedSend = (call: MemoryEventPart, result: MemoryEventPart | undefined) =>
+  isSending(call) && result?.meta.isError === true && result.head.startsWith(THREAD_SEND_REFUSED);
 
 /** The providers' own tools that change files, by the provider that names them. */
 const FILE_CHANGERS: Readonly<Record<string, ReadonlySet<string>>> = {
@@ -1313,6 +1321,7 @@ function actionsOf(input: ResumeNoticeInput): Actions {
     const isUnknown = !result && !isHistory(call);
     const isNew = Math.max(call.id, result?.id ?? 0) > noticeTo;
     if (!(isUnknown || all || isNew) || isPlainReading(call)) continue;
+    if (isRefusedSend(call, result)) continue;
     if (isUnknown) actions.unknown.push(call);
     else if (isSending(call)) actions.effects.push(call);
     // One of old history without its result is not said to have been made.

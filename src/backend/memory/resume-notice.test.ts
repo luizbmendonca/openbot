@@ -25,6 +25,7 @@ import {
   readResumeFacts,
   resumeNotice,
   saysToGoOn,
+  THREAD_SEND_REFUSED,
 } from "./resume-notice";
 
 const AT = Date.parse("2026-12-24T17:05:00Z");
@@ -663,6 +664,19 @@ describe("the actions", () => {
       `- 14:05 shell "npm test" -> failed (#${idOf(second, "tool_result")})`,
       `- 14:05 shell "git commit -m x" -> done (#${idOf(first, "tool_result")})`,
       `- May have changed something: scenario.x, 3 calls: #${idOf(calls[2] ?? [])} {"frame":3}; #${idOf(calls[1] ?? [])} {"frame":2}; #${idOf(calls[0] ?? [])} {"frame":1}`,
+    ]);
+  });
+
+  it("are never a message that Bastion refused to a thread: nothing was sent, and an agent may send it", () => {
+    const refusal = `${THREAD_SEND_REFUSED} Do not retry.`;
+    const refused = own("openbot.send_message", '{"to":"bia"}', refusal, true);
+    expect(notice({ tools: refused })).toBe(notice({ tools: [] }));
+    // One that failed in another way stays, as does what only quotes the refusal.
+    const failed = own("openbot.send_message", '{"to":"bia"}', "Unknown agent", true);
+    const quoted = own("scenario.act", "{}", refusal, true);
+    expect(actions(notice({ tools: [...quoted, ...failed, ...refused] }))).toEqual([
+      `- 14:05 openbot.send_message {"to":"bia"} -> failed (#${idOf(failed, "tool_result")})`,
+      `- May have changed something: scenario.act, 1 call: #${idOf(quoted)} failed {}`,
     ]);
   });
 

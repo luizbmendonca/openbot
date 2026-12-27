@@ -1878,6 +1878,27 @@ describe("ClaudeAgentClient dynamic namespaces", () => {
     await client.stop();
   });
 
+  it("gives none to a workflow step that may research: its openbot server has that tool alone", async () => {
+    const { client, options, root } = await createProfileHarness();
+    await client.request("thread/start", {
+      ...agentThread(root, [
+        ...AGENT_TOOLS,
+        { type: "namespace", name: "openbot", description: "", tools: [STEP_RESEARCH_TOOL] },
+      ]),
+      toolProfile: "workflow-step",
+      ephemeral: true,
+    });
+    expect(serverNames(options[0]).sort()).toEqual([
+      "bastion_connections",
+      "openbot",
+      "openbot_browser",
+    ]);
+    const openbot = await connect(options[0], "openbot");
+    expect((await openbot.listTools()).tools.map((tool) => tool.name)).toEqual(["research"]);
+    await openbot.close();
+    await client.stop();
+  });
+
   it("gives none to a research child, a workflow step or a setup session", async () => {
     const harness = await createProfileHarness();
     const { client, options } = harness;
