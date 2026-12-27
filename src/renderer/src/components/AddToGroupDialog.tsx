@@ -8,9 +8,9 @@ import {
 } from "../../../shared/groups";
 
 interface AddToGroupDialogProps {
-  /** The agent's name or the thread's title; a new group starts with it. */
+  /** The agent's name, the thread's title or what the research or step is called; a new group starts with it. */
   name: string;
-  /** What the person started from: the agent, its conversation, or a thread. */
+  /** What the person started from: the agent, its conversation, a thread, a research or a step. */
   origin: OriginRef;
   /** A thread has no agent of its own to bring: only its conversation joins. */
   isThread: boolean;
@@ -21,13 +21,28 @@ interface AddToGroupDialogProps {
 
 const NEW_GROUP = "__new__";
 
-/** "Add to group…": an existing group or a new one, for an agent, its conversation or a thread. */
+/** What joins when there is nothing to choose. */
+const JOINS_WITH: Record<"thread" | "research" | "step", string> = {
+  thread: "Joins with its last question and reply, which you review. The thread stays as it is.",
+  research:
+    "Joins with its findings, contradictions and gaps, which you review. Its full request is not shared, and the research stays as it is.",
+  step: "Joins with what this attempt answered, which you review. The step is not run again.",
+};
+
+/** "Add to group…": an existing group or a new one, for whatever can join one. */
 export function AddToGroupDialog(props: AddToGroupDialogProps) {
   const [kind, setKind] = createSignal<OriginRef["kind"]>(props.origin.kind);
   const [choice, setChoice] = createSignal<string>(props.groups[0]?.id ?? NEW_GROUP);
   const [title, setTitle] = createSignal(props.name.slice(0, GROUP_TITLE_MAX));
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+
+  /** What joins, when there is nothing to choose; null for an agent or its conversation. */
+  const joinsWith = () => {
+    const { kind: origin } = props.origin;
+    if (origin === "research" || origin === "step") return JOINS_WITH[origin];
+    return props.isThread ? JOINS_WITH.thread : null;
+  };
 
   async function confirm(event: Event) {
     event.preventDefault();
@@ -63,14 +78,7 @@ export function AddToGroupDialog(props: AddToGroupDialogProps) {
           onSubmit={(event) => void confirm(event)}
         >
           <h2 id="add-to-group-title">Add {props.name} to a group</h2>
-          <Show
-            when={!props.isThread}
-            fallback={
-              <p class="group-muted">
-                Joins with its last question and reply, which you review. The thread stays as it is.
-              </p>
-            }
-          >
+          <Show when={!joinsWith()} fallback={<p class="group-muted">{joinsWith()}</p>}>
             <fieldset class="group-dialog-fieldset">
               <legend>Bring</legend>
               <label class="group-dialog-option">

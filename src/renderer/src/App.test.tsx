@@ -1191,6 +1191,7 @@ describe("OpenBot connected desktop shell", () => {
   });
 
   it("opens a deleted agent's saved step session beside the rail and goes back to Results", async () => {
+    const backend = useGroupsBackend();
     const stamp = "2026-12-14T12:00:00.000Z";
     const session = {
       id: "run-1-step-1",
@@ -1281,6 +1282,24 @@ describe("OpenBot connected desktop shell", () => {
     await fireEvent.click(railButton("Workflows"));
     expect(await screen.findByRole("dialog", { name: "Workflows" })).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: "Saved step session" })).not.toBeInTheDocument();
+
+    // It can still join a group, which then opens in its place.
+    await fireEvent.click(railButton("Results"));
+    await fireEvent.click(await screen.findByRole("button", { name: "Open step session" }));
+    const saved = await screen.findByRole("dialog", { name: "Saved step session" });
+    await fireEvent.click(within(saved).getByRole("button", { name: "Add to group…" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add After the survey · attempt 1 to a group",
+    });
+    expect(within(dialog).queryByText("Bring")).toBeNull();
+    expect(within(dialog).getByText(/The step is not run again/)).toBeInTheDocument();
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Add to group" }));
+    expect(backend.api.invite).toHaveBeenCalledWith({
+      target: { newGroupTitle: "After the survey · attempt 1" },
+      origin: { kind: "step", id: "run-1-step-1" },
+    });
+    expect(await screen.findByRole("region", { name: "Group" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Saved step session" })).toBeNull();
   });
 
   it("opens Connections from the navigation rail next to Providers", async () => {
@@ -6497,7 +6516,8 @@ function useGroupsBackend() {
       if (existing) {
         return { group: structuredClone(group), participationId: existing.id, review: true };
       }
-      const bot = [...BOTS, ...THREADS].find((item) => item.id === input.origin.id) as BotSummary;
+      const bot = ([...BOTS, ...THREADS].find((item) => item.id === input.origin.id) ??
+        BOTS[0]) as BotSummary;
       const id = `p-${group.participations.length + 1}`;
       const at = stamp();
       const conversation = input.origin.kind === "conversation";
@@ -6582,6 +6602,7 @@ function useGroupsBackend() {
             botId: item.botId,
             identity: item.identity,
             excerpt: group.excerpts.find((excerpt) => excerpt.id === item.excerptId) ?? null,
+            revokedUrls: [],
             sees: {
               members: group.participations.map(name),
               groupHistory: 0,

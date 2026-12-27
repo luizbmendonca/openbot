@@ -5,12 +5,32 @@ import {
   type InviteResult,
   type InviteTarget,
   type OriginRef,
+  shortLine,
   summarizeGroup,
 } from "../../shared/groups";
+import type { ResearchRun } from "../../shared/research";
+import type { WorkflowStepSession } from "../../shared/workflows";
 
-/** An "Add to group…" request: the agent, conversation or thread the person started from. */
+/** An "Add to group…" request: what the person started from. */
 export interface AddToGroupRequest {
   origin: OriginRef;
+  /** What a research or step is called; the others go by their record's name. */
+  name?: string;
+}
+
+/** The request for one delegated research, named by the start of its question. */
+export function addResearchRequest(run: Pick<ResearchRun, "id" | "question">): AddToGroupRequest {
+  return { origin: { kind: "research", id: run.id }, name: shortLine(run.question, 80) };
+}
+
+/** The request for one attempt of a workflow step. */
+export function addStepRequest(
+  session: Pick<WorkflowStepSession, "id" | "title" | "attempt">,
+): AddToGroupRequest {
+  return {
+    origin: { kind: "step", id: session.id },
+    name: `${shortLine(session.title, 80)} · attempt ${session.attempt}`,
+  };
 }
 
 /**

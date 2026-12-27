@@ -4,20 +4,23 @@ import {
   EXCERPT_MAX_EXCHANGES,
   type Excerpt,
   type ExcerptEntry,
+  excerptStatusLine,
+  GROUP_VOICE_UNAVAILABLE_REASON,
   type Group,
   type GroupPreview,
   type GroupPreviewParticipant,
   type InviteResult,
   isVoiceProviderAvailable,
+  leftOutLine,
   memberLabel,
   NO_RESPONSE_LABEL,
   type OriginKind,
   type OriginRef,
   originLabel,
-  type ParticipantIdentity,
   type Participation,
   type PendingAction,
   type Round,
+  revokedLine,
   type Utterance,
 } from "../../../shared/groups";
 import type { AgentModelId, AgentModelOption } from "../../../shared/ipc";
@@ -52,29 +55,64 @@ interface GroupPaneProps {
   onOpenLink?: (url: string) => void;
 }
 
-/** "Agent", "Conversation", "Thread", or "Thread · Bia" when it follows an agent. */
+/** "Research", "Workflow step", "Agent", "Conversation", "Thread", or "Thread · Bia" when it follows an agent. */
 function kindLabel(participation: Pick<Participation, "origin" | "identity">): string {
   const { mark, byline } = participation.identity;
+  const { kind } = participation.origin;
+  if (kind === "research") return "Research";
+  if (kind === "step") return "Workflow step";
   if (mark === "thread") return byline ? `Thread · ${byline}` : "Thread";
-  return participation.origin.kind === "conversation" ? "Conversation" : "Agent";
+  return kind === "conversation" ? "Conversation" : "Agent";
+}
+
+/** A research or a step attempt: its label, not its executor's name, tells it apart. */
+function isWork(participation: Pick<Participation, "origin">): boolean {
+  return participation.origin.kind === "research" || participation.origin.kind === "step";
 }
 
 /** Like the Threads list: a thread's own mark, or the avatar of the agent it follows. */
-function ParticipantAvatar(props: { identity: ParticipantIdentity }) {
+function ParticipantAvatar(props: { participation: Pick<Participation, "origin" | "identity"> }) {
+  const identity = () => props.participation.identity;
   return (
     <Show
-      when={props.identity.mark === "thread" && !props.identity.byline}
-      fallback={
-        <AgentAvatar shape={props.identity.avatarShape} color={props.identity.avatarColor} />
-      }
+      // A research's byline tells who asked and who ran it, not an agent its thread follows.
+      when={identity().mark === "thread" && (isWork(props.participation) || !identity().byline)}
+      fallback={<AgentAvatar shape={identity().avatarShape} color={identity().avatarColor} />}
     >
       <ThreadMark />
     </Show>
   );
 }
 
-function originGoneText(identity: ParticipantIdentity): string {
-  return identity.mark === "thread" ? "This thread was deleted." : "This agent was deleted.";
+function originGoneText(participation: Pick<Participation, "origin" | "identity">): string {
+  const { kind } = participation.origin;
+  if (kind === "research") return "This research is no longer in the history.";
+  if (kind === "step") return "This step attempt is no longer in the history.";
+  return participation.identity.mark === "thread"
+    ? "This thread was deleted."
+    : "This agent was deleted.";
+}
+
+const ENTRY_LABELS: Partial<Record<ExcerptEntry["author"], string>> = {
+  question: "Question",
+  finding: "Finding",
+  contradiction: "Contradiction",
+  page: "Page",
+};
+
+/** Who or what an entry comes from: "Question", "Finding", "Bia". */
+function entryLabel(entry: ExcerptEntry, source: Pick<Participation, "origin" | "identity">) {
+  if (entry.author === "gap") return source.origin.kind === "step" ? "Reason" : "Not settled";
+  return ENTRY_LABELS[entry.author] ?? source.identity.name;
+}
+
+/** Why an excerpt has nothing in it. */
+function emptyExcerptText(excerpt: Excerpt): string {
+  const { kind } = excerpt.source.origin;
+  if (kind === "conversation" || kind === "agent") {
+    return "No finished reply yet: nothing from this conversation is shared. A reply still being written never is.";
+  }
+  return kind === "research" ? "Nothing it found is shared." : "It has no result to share.";
 }
 
 /** The round still open (running or paused), if any. */
@@ -446,9 +484,7 @@ export function GroupPane(props: GroupPaneProps) {
     const retryable = failed && round()?.failedCallId === utterance.id;
     return (
       <div class="group-speaker">
-        <Show when={participation}>
-          {(item) => <ParticipantAvatar identity={item().identity} />}
-        </Show>
+        <Show when={participation}>{(item) => <ParticipantAvatar participation={item()} />}</Show>
         <strong class="group-speaker-name">
           {participation ? originLabel(participation) : utterance.author.name}
         </strong>
@@ -502,9 +538,12 @@ export function GroupPane(props: GroupPaneProps) {
     });
   }
 
+  function previewOf(participationId: string) {
+    return preview()?.participants.find((entry) => entry.participationId === participationId);
+  }
+
   function originStateOf(participationId: string) {
-    return preview()?.participants.find((entry) => entry.participationId === participationId)
-      ?.originState;
+    return previewOf(participationId)?.originState;
   }
 
   /** A deleted origin keeps what it shared: it can't be picked again. */
@@ -710,11 +749,18 @@ export function GroupPane(props: GroupPaneProps) {
                           props.reviewParticipationId === participation.id,
                       }}
                     >
-                      <ParticipantAvatar identity={participation.identity} />
+                      <ParticipantAvatar participation={participation} />
                       <span class="group-participant-copy">
-                        <strong>{participation.identity.name}</strong>
+                        <strong>
+                          {isWork(participation)
+                            ? memberLabel(participation)
+                            : participation.identity.name}
+                        </strong>
                         <small>
                           {kindLabel(participation)}
+                          {participation.origin.kind === "research" && participation.identity.byline
+                            ? ` · ${participation.identity.byline}`
+                            : ""}
                           {originStateOf(participation.id) === "working" ? " · Still working" : ""}
                         </small>
                       </span>
@@ -776,7 +822,7 @@ export function GroupPane(props: GroupPaneProps) {
               <section class="group-section group-review" aria-label="Participant review">
                 <h2>Review {memberLabel(participation())}</h2>
                 <Show
-                  when={participation().origin.kind === "conversation"}
+                  when={participation().origin.kind !== "agent"}
                   fallback={
                     <div class="group-identity">
                       <p>
@@ -794,7 +840,7 @@ export function GroupPane(props: GroupPaneProps) {
                 >
                   <Show when={originStateOf(participation().id) === "gone"}>
                     <p class="group-muted" role="note">
-                      {originGoneText(participation().identity)} What it shared stays here.
+                      {originGoneText(participation())} What it shared stays here.
                     </p>
                   </Show>
                   <Show
@@ -804,70 +850,73 @@ export function GroupPane(props: GroupPaneProps) {
                     {(excerpt) => (
                       <div class="group-excerpt">
                         <div class="group-excerpt-controls">
-                          <label>
-                            <span>Exchanges</span>
-                            <select
-                              aria-label="Exchanges shared"
-                              value={String(excerpt().selection.exchanges)}
-                              disabled={selectionLocked(excerpt())}
-                              onChange={(event) =>
-                                changeExcerpt(
-                                  participation(),
-                                  Number(event.currentTarget.value),
-                                  excerpt().selection.includeQuestion,
-                                )
-                              }
-                            >
-                              <For
-                                each={Array.from(
-                                  {
-                                    length: Math.max(
-                                      1,
-                                      Math.min(EXCERPT_MAX_EXCHANGES, excerpt().availableExchanges),
-                                    ),
-                                  },
-                                  (_, index) => index + 1,
-                                )}
+                          <Show when={participation().origin.kind === "conversation"}>
+                            <label>
+                              <span>Exchanges</span>
+                              <select
+                                aria-label="Exchanges shared"
+                                value={String(excerpt().selection.exchanges)}
+                                disabled={selectionLocked(excerpt())}
+                                onChange={(event) =>
+                                  changeExcerpt(
+                                    participation(),
+                                    Number(event.currentTarget.value),
+                                    excerpt().selection.includeQuestion,
+                                  )
+                                }
                               >
-                                {(count) => <option value={String(count)}>Last {count}</option>}
-                              </For>
-                            </select>
-                          </label>
-                          <label class="group-checkbox">
-                            <input
-                              type="checkbox"
-                              checked={excerpt().selection.includeQuestion}
-                              disabled={selectionLocked(excerpt())}
-                              onChange={(event) =>
-                                changeExcerpt(
-                                  participation(),
-                                  excerpt().selection.exchanges,
-                                  event.currentTarget.checked,
-                                )
-                              }
-                            />
-                            <span>Include the question</span>
-                          </label>
+                                <For
+                                  each={Array.from(
+                                    {
+                                      length: Math.max(
+                                        1,
+                                        Math.min(
+                                          EXCERPT_MAX_EXCHANGES,
+                                          excerpt().availableExchanges,
+                                        ),
+                                      ),
+                                    },
+                                    (_, index) => index + 1,
+                                  )}
+                                >
+                                  {(count) => <option value={String(count)}>Last {count}</option>}
+                                </For>
+                              </select>
+                            </label>
+                            <label class="group-checkbox">
+                              <input
+                                type="checkbox"
+                                checked={excerpt().selection.includeQuestion}
+                                disabled={selectionLocked(excerpt())}
+                                onChange={(event) =>
+                                  changeExcerpt(
+                                    participation(),
+                                    excerpt().selection.exchanges,
+                                    event.currentTarget.checked,
+                                  )
+                                }
+                              />
+                              <span>Include the question</span>
+                            </label>
+                          </Show>
                           <span class="group-muted">Version {excerpt().version}</span>
                         </div>
+                        <Show when={excerptStatusLine(excerpt())}>
+                          {(status) => <p class="group-muted">{status()}</p>}
+                        </Show>
                         <Show
                           when={excerpt().entries.length > 0}
-                          fallback={
-                            <p class="group-muted">
-                              No finished reply yet: nothing from this conversation is shared. A
-                              reply still being written never is.
-                            </p>
-                          }
+                          fallback={<p class="group-muted">{emptyExcerptText(excerpt())}</p>}
                         >
                           <ol class="group-excerpt-entries" aria-label="Shared excerpt">
                             <For each={excerpt().entries}>
                               {(entry) => (
                                 <li class={`group-excerpt-${entry.author}`}>
-                                  <small>
-                                    {entry.author === "question"
-                                      ? "Question"
-                                      : participation().identity.name}
-                                  </small>
+                                  <small>{entryLabel(entry, participation())}</small>
+                                  <RevokedMark
+                                    entry={entry}
+                                    revokedUrls={previewOf(participation().id)?.revokedUrls}
+                                  />
                                   <ExcerptEntryText
                                     author={entry.author}
                                     text={entry.text}
@@ -877,6 +926,9 @@ export function GroupPane(props: GroupPaneProps) {
                               )}
                             </For>
                           </ol>
+                        </Show>
+                        <Show when={excerpt().leftOut}>
+                          {(count) => <p class="group-muted">{leftOutLine(count())}</p>}
                         </Show>
                       </div>
                     )}
@@ -1079,15 +1131,25 @@ function PreviewRow(props: {
             {(excerpt) => (
               <Show
                 when={excerpt().entries.length > 0}
-                fallback={<>Its identity; no finished reply from the conversation yet.</>}
+                fallback={
+                  isWork(props.entry) ? (
+                    <>
+                      Its identity. {excerptStatusLine(excerpt())} {emptyExcerptText(excerpt())}
+                    </>
+                  ) : (
+                    <>Its identity; no finished reply from the conversation yet.</>
+                  )
+                }
               >
                 <div class="group-preview-excerpt">
+                  <Show when={excerptStatusLine(excerpt())}>
+                    {(status) => <p class="group-excerpt-plain">{status()}</p>}
+                  </Show>
                   <For each={excerpt().entries}>
                     {(entry) => (
                       <div class="group-preview-excerpt-entry">
-                        <small>
-                          {entry.author === "question" ? "Question" : props.entry.identity.name}
-                        </small>
+                        <small>{entryLabel(entry, props.entry)}</small>
+                        <RevokedMark entry={entry} revokedUrls={props.entry.revokedUrls} />
                         <ExcerptEntryText
                           author={entry.author}
                           text={entry.text}
@@ -1096,6 +1158,9 @@ function PreviewRow(props: {
                       </div>
                     )}
                   </For>
+                  <Show when={excerpt().leftOut}>
+                    {(count) => <p class="group-excerpt-plain">{leftOutLine(count())}</p>}
+                  </Show>
                 </div>
               </Show>
             )}
@@ -1133,9 +1198,8 @@ function PreviewRow(props: {
       <Show
         when={
           props.entry.modelOverridden ||
-          (!props.entry.available &&
-            props.entry.originState !== null &&
-            props.entry.originState !== "gone")
+          // Another model only helps when the voice is there and its provider can't be one.
+          props.entry.unavailableReason === GROUP_VOICE_UNAVAILABLE_REASON
         }
       >
         <label class="group-preview-model">
@@ -1150,7 +1214,11 @@ function PreviewRow(props: {
             }}
           >
             <option value="">
-              {props.entry.identity.mark === "thread" ? "Thread's model" : "Agent's model"}
+              {props.entry.origin.kind === "research"
+                ? "Research's model"
+                : props.entry.identity.mark === "thread"
+                  ? "Thread's model"
+                  : "Agent's model"}
             </option>
             <For each={props.voiceModels}>
               {(option) => (
@@ -1163,6 +1231,15 @@ function PreviewRow(props: {
         </label>
       </Show>
     </li>
+  );
+}
+
+/** What an entry lost since it was shared: the person revoked a page it came from. */
+function RevokedMark(props: { entry: ExcerptEntry; revokedUrls: string[] | undefined }) {
+  return (
+    <Show when={revokedLine(props.entry, props.revokedUrls ?? [])}>
+      {(line) => <span class="group-excerpt-revoked">{line()}</span>}
+    </Show>
   );
 }
 

@@ -1355,6 +1355,7 @@ export function App() {
               const botId = activeBot()?.id;
               if (botId) groups.setAddRequest({ origin: { kind: "conversation", id: botId } });
             }}
+            onAddSubagentToGroup={(request) => groups.setAddRequest(request)}
             agentStatus={agentStatus()}
             bot={activeBot()}
             bots={botList()}
@@ -1440,7 +1441,11 @@ export function App() {
           <Show when={groups.addRequest()}>
             {(request) => (
               <AddToGroupDialog
-                name={botList().find((bot) => bot.id === request().origin.id)?.name ?? "Agent"}
+                name={
+                  request().name ??
+                  botList().find((bot) => bot.id === request().origin.id)?.name ??
+                  "Agent"
+                }
                 origin={request().origin}
                 isThread={threads().some((bot) => bot.id === request().origin.id)}
                 groups={groups.groups()}
@@ -1448,6 +1453,8 @@ export function App() {
                   await groups.invite(target, origin);
                   batch(() => {
                     setAgentPickerOpen(false);
+                    // A saved step session covers the window: the group opens in its place.
+                    setSavedStepSession(null);
                     setSidebarMode("threads");
                   });
                 }}
@@ -1557,6 +1564,7 @@ export function App() {
                         .openAttachment({ attachmentId: attachment.id, action })
                         .catch(() => undefined)
                     }
+                    onAddToGroup={(request) => groups.setAddRequest(request)}
                   />
                 </section>
               </main>

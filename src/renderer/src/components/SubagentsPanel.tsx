@@ -12,8 +12,10 @@ import {
   type WorkflowStepSession,
 } from "../../../shared/workflows";
 import type { BotProfile } from "../data";
+import { type AddToGroupRequest, addResearchRequest, addStepRequest } from "../groups";
 import type { ResearchConversationStore } from "../research-conversations";
 import type { WorkflowSessionStore } from "../workflow-sessions";
+import { AddToGroupButton } from "./AddToGroupButton";
 import { ChildSessionPane } from "./ChildSessionPane";
 import { SubagentStatusChip } from "./ResearchResult";
 import { WorkflowSessionPane, WorkflowSessionStatusChip } from "./WorkflowSessionPane";
@@ -103,6 +105,8 @@ export interface SubagentsPanelProps {
   onPreview: (attachment: AttachmentSummary) => void;
   onAttachmentAction: (attachment: AttachmentSummary, action: "open" | "reveal") => void;
   onBoardChange?: (board: ResearchBoard) => void;
+  /** "Add to group…" for one of the listed sessions. */
+  onAddToGroup?: (request: AddToGroupRequest) => void;
   /** Inside the tabbed agent panel, whose tab strip already names the list and closes it. */
   embedded?: boolean;
 }
@@ -157,6 +161,7 @@ export function SubagentsPanel(props: SubagentsPanelProps) {
                   onOpenLink={props.onOpenLink}
                   onPreview={props.onPreview}
                   onAttachmentAction={props.onAttachmentAction}
+                  onAddToGroup={props.onAddToGroup}
                 />
               )}
             </Show>
@@ -178,6 +183,7 @@ export function SubagentsPanel(props: SubagentsPanelProps) {
           onPreview={props.onPreview}
           onAttachmentAction={props.onAttachmentAction}
           onBoardChange={props.onBoardChange}
+          onAddToGroup={props.onAddToGroup}
         />
       )}
     </Show>
@@ -232,7 +238,7 @@ export function SubagentsPanel(props: SubagentsPanelProps) {
     if (entry.kind !== "workflow-step") return null;
     const { session } = entry;
     return (
-      <li>
+      <li class="subagent-item">
         <button
           type="button"
           class="subagent-row"
@@ -254,13 +260,20 @@ export function SubagentsPanel(props: SubagentsPanelProps) {
             <time dateTime={session.createdAt}>{relativeTime(session.createdAt, now())}</time>
           </span>
         </button>
+        <Show when={props.onAddToGroup}>
+          <AddToGroupButton
+            class="agent-settings-nav-button subagent-row-group"
+            label={`Add workflow step ${session.title}, attempt ${session.attempt} to group…`}
+            onClick={() => props.onAddToGroup?.(addStepRequest(session))}
+          />
+        </Show>
       </li>
     );
   }
 
   function researchRow(run: ResearchRun) {
     return (
-      <li>
+      <li class="subagent-item">
         <button
           type="button"
           class="subagent-row"
@@ -282,6 +295,13 @@ export function SubagentsPanel(props: SubagentsPanelProps) {
             <time dateTime={run.createdAt}>{relativeTime(run.createdAt, now())}</time>
           </span>
         </button>
+        <Show when={props.onAddToGroup}>
+          <AddToGroupButton
+            class="agent-settings-nav-button subagent-row-group"
+            label={`Add research ${run.question} to group…`}
+            onClick={() => props.onAddToGroup?.(addResearchRequest(run))}
+          />
+        </Show>
       </li>
     );
   }

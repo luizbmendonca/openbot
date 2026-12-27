@@ -4,8 +4,13 @@ import {
   type ConversationReader,
   conversationOrigin,
   type GroupPorts,
+  researchOrigin,
+  stepOrigin,
 } from "../backend/group-origins";
 import type { MailboxStore } from "../backend/mailbox-store";
+import type { ResearchService } from "../backend/research-service";
+import type { WorkflowService } from "../backend/workflow-service";
+import { isAgentModel } from "../shared/ipc";
 
 /**
  * The production ports of the group service: the agents and threads, and one resolver per kind of
@@ -14,9 +19,16 @@ import type { MailboxStore } from "../backend/mailbox-store";
 export function createGroupPorts(
   agents: Pick<
     AgentService,
-    "loaded" | "listBots" | "readConversation" | "lastSettledTurn" | "isConversationWorking"
+    | "loaded"
+    | "listBots"
+    | "listModels"
+    | "readConversation"
+    | "lastSettledTurn"
+    | "isConversationWorking"
   >,
   mailbox: Pick<MailboxStore, "findDeliveryByTurn">,
+  research: Pick<ResearchService, "view" | "revokedUrls">,
+  workflows: Pick<WorkflowService, "session">,
 ): GroupPorts {
   const reader: ConversationReader = {
     listBots: () => agents.listBots(),
@@ -29,9 +41,24 @@ export function createGroupPorts(
     lastSettledTurn: (botId) => agents.lastSettledTurn(botId),
     isWorking: (botId) => agents.isConversationWorking(botId),
   };
-  return {
+  const shared: Omit<GroupPorts, "origins"> = {
     ready: () => agents.loaded,
     listBots: () => agents.listBots(),
-    origins: { agent: agentOrigin(reader), conversation: conversationOrigin(reader) },
+    revokedUrls: (botId) => research.revokedUrls(botId),
+    usableModel: (model) => {
+      if (!isAgentModel(model)) return null;
+      // Until a provider answers, its models are not listed: a valid id is enough.
+      const models = agents.listModels();
+      return models.length === 0 || models.some((option) => option.id === model) ? model : null;
+    },
+  };
+  return {
+    ...shared,
+    origins: {
+      agent: agentOrigin(reader),
+      conversation: conversationOrigin(reader),
+      research: researchOrigin({ ...shared, run: (runId) => research.view(runId) }),
+      step: stepOrigin({ ...shared, step: (sessionId) => workflows.session(sessionId) }),
+    },
   };
 }

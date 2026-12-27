@@ -833,24 +833,28 @@ if (!hasSingleInstanceLock) {
       // A voice may only propose actions (bastion_group.request_action); each runs in Bastion,
       // and only once the person confirms its card in the window.
       let groupsRef: GroupService | null = null;
-      const groups = new GroupService(groupStore, createGroupPorts(service, mailbox), {
-        voices: service.attachGroupVoices({
-          descriptor: GROUP_DYNAMIC_TOOLS,
-          handle: (callId, params) =>
-            groupsRef
-              ? groupsRef.handleGroupTool(callId, params)
-              : Promise.resolve({
-                  success: false,
-                  contentItems: [{ type: "inputText", text: "Groups are starting." }],
-                }),
-        }),
-        actions: createGroupActionPort({
-          publication,
-          connections: service.confirmedConnections(),
-          workflows,
-          routines,
-        }),
-      });
+      const groups = new GroupService(
+        groupStore,
+        createGroupPorts(service, mailbox, research, workflows),
+        {
+          voices: service.attachGroupVoices({
+            descriptor: GROUP_DYNAMIC_TOOLS,
+            handle: (callId, params) =>
+              groupsRef
+                ? groupsRef.handleGroupTool(callId, params)
+                : Promise.resolve({
+                    success: false,
+                    contentItems: [{ type: "inputText", text: "Groups are starting." }],
+                  }),
+          }),
+          actions: createGroupActionPort({
+            publication,
+            connections: service.confirmedConnections(),
+            workflows,
+            routines,
+          }),
+        },
+      );
       groupsRef = groups;
       groupService = groups;
       // Running actions cut by a restart are reconciled; proposals stay proposed, never run alone.
@@ -900,6 +904,8 @@ if (!hasSingleInstanceLock) {
       service.on("event", (event) => {
         if (GROUP_ORIGIN_EVENTS.has(event.type)) groups.refreshOrigins();
       });
+      research.onChanged(() => groups.refreshOrigins());
+      workflows.onChanged(() => groups.refreshOrigins());
       service.on("event", (event) => {
         if (event.type !== "bots-changed") return;
         bridge.ownersChanged();

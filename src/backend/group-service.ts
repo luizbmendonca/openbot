@@ -24,6 +24,7 @@ import {
   type InviteResult,
   isVoiceProviderAvailable,
   memberLabel,
+  type OriginKind,
   type OriginRef,
   type Participation,
   type PendingAction,
@@ -87,6 +88,13 @@ export const ACTION_WITHDRAWN_DETAIL =
   "Withdrawn: it answered an earlier question; nothing was done.";
 export const ACTION_INTERRUPTED_DETAIL =
   "Bastion closed while this was running. Check whether it happened before trying again.";
+/** Why an origin can't be invited, or its excerpt changed. */
+const ORIGIN_GONE: Record<OriginKind, string> = {
+  agent: "Only an agent can join a group as an agent.",
+  conversation: "That conversation no longer exists.",
+  research: "That research is no longer in the history.",
+  step: "That step attempt is no longer in the history.",
+};
 const MENTION_PATTERN = /@\[([^\]]+)]\(([^)]+)\)/g;
 const SAY_MAX = 20_000;
 
@@ -153,11 +161,17 @@ export class GroupService {
         .filter((item) => item.removedAt === null)
         .map((item) => {
           const key = originKey(item.origin);
+          const cached = `${key}:${item.modelOverride ?? ""}`;
           const fact =
-            known.get(key) ??
-            JSON.stringify([key, this.#describe(item.origin)?.state, bots.get(item.botId)?.model]);
-          known.set(key, fact);
-          return fact;
+            known.get(cached) ??
+            JSON.stringify([
+              key,
+              this.#describe(item.origin)?.state,
+              this.#voiceOf(item, bots).model,
+              bots.has(item.botId),
+            ]);
+          known.set(cached, fact);
+          return `${fact}${this.#revokedIn(currentExcerpt(group, item)).join(" ")}`;
         });
       facts.set(group.id, now.join("\n"));
     }
@@ -250,7 +264,7 @@ export class GroupService {
       }
     }
     // Read before the write: the excerpt is built from the origin as it is now.
-    const read = this.#ports.origins[origin.kind]?.read;
+    const read = this.#ports.origins[origin.kind].read;
     const built = read ? await read(origin.id, { selection: DEFAULT_EXCERPT_SELECTION }) : null;
     // Described after the read, which may take a while: the origin may be gone by now.
     const { identity, voiceBotId } = this.#requireOrigin(origin);
@@ -323,13 +337,11 @@ export class GroupService {
   ): Promise<Group> {
     const participation = this.#requireParticipation(groupId, participationId);
     const { origin } = participation;
-    const read = this.#ports.origins[origin.kind]?.read;
+    const read = this.#ports.origins[origin.kind].read;
     if (origin.kind !== "conversation" || !read) {
       throw new Error("Only a conversation shares an excerpt.");
     }
-    const previous = this.#require(groupId).excerpts.find(
-      (excerpt) => excerpt.id === participation.excerptId,
-    );
+    const previous = currentExcerpt(this.#require(groupId), participation);
     const cutoffTurnId = previous?.source.cutoffTurnId;
     const normalized = normalizeSelection(selection);
     this.#requireOrigin(origin);
@@ -392,7 +404,8 @@ export class GroupService {
 
   /**
    * What each participant brings, what it will see and which provider gets it. Built from the
-   * stored group, the origins' local state and the agents' current settings: no conversation is read and no model is called.
+   * stored group, the origins' local state and the agents' current settings:
+   * no conversation is read and no model is called.
    */
   preview(groupId: string): GroupPreview {
     const group = this.#require(groupId);
@@ -412,7 +425,7 @@ export class GroupService {
       groupId: group.id,
       revision: group.revision,
       participants: active.map((item) => {
-        const voice = voiceOf(item, bots, ready);
+        const voice = this.#voiceOf(item, bots);
         const excerpt = item.excerptId ? (excerpts.get(item.excerptId) ?? null) : null;
         return {
           participationId: item.id,
@@ -421,6 +434,7 @@ export class GroupService {
           originState: ready ? (this.#describe(item.origin)?.state ?? "gone") : null,
           identity: structuredClone(item.identity),
           excerpt: excerpt ? structuredClone(excerpt) : null,
+          revokedUrls: this.#revokedIn(excerpt),
           sees: {
             members,
             groupHistory,
@@ -654,7 +668,7 @@ export class GroupService {
             roundId: call.roundId,
             callId,
             participationId: call.participationId,
-            proposedBy: participation?.identity.name ?? "A participant",
+            proposedBy: participation?.identity.label ?? "A participant",
             request,
             target,
             state: "proposed",
@@ -962,7 +976,8 @@ export class GroupService {
     const group = this.#store.state.groups.find((candidate) => candidate.id === groupId);
     const round = group?.rounds.find((candidate) => candidate.id === planned.roundId);
     const self = group?.participations.find((item) => item.id === planned.participationId);
-    const agent = self ? this.#botsById().get(self.botId) : undefined;
+    const bots = this.#botsById();
+    const agent = self ? bots.get(self.botId) : undefined;
     if (!group || !round || !self || !agent) {
       return {
         status: "failed",
@@ -981,13 +996,14 @@ export class GroupService {
       callId: planned.callId,
       groupId,
       agent,
-      model: self.modelOverride ?? agent.model,
+      model: this.#voiceOf(self, bots).model,
       rules: groupVoiceRules(snapshot, self),
       prompt: voicePrompt({
         group: snapshot,
         self,
         question: round.question,
         questionUtteranceId: round.questionUtteranceId,
+        revokedUrls: (excerpt) => this.#revokedIn(excerpt),
       }),
     };
     let timer: NodeJS.Timeout | undefined;
@@ -1260,11 +1276,10 @@ export class GroupService {
 
   /** Active participations whose voice exists and whose provider can be a voice. */
   #availableIds(group: Group): string[] {
-    const ready = this.#ports.ready();
     const bots = this.#botsById();
     return group.participations
       .filter((item) => item.removedAt === null)
-      .filter((item) => voiceOf(item, bots, ready).unavailableReason === null)
+      .filter((item) => this.#voiceOf(item, bots).unavailableReason === null)
       .map((item) => item.id);
   }
 
@@ -1367,18 +1382,55 @@ export class GroupService {
   /** The origin's facts, or why it can't join (or change) now. */
   #requireOrigin(origin: OriginRef): OriginFacts {
     this.#requireReady();
-    if (!this.#ports.origins[origin.kind]) throw new Error("That can't join a group yet.");
     const facts = this.#describe(origin);
     if (facts) return facts;
-    throw new Error(
-      origin.kind === "agent"
-        ? "Only an agent can join a group as an agent."
-        : "That conversation no longer exists.",
-    );
+    throw new Error(ORIGIN_GONE[origin.kind]);
   }
 
   #describe(origin: OriginRef): OriginFacts | null {
-    return this.#ports.origins[origin.kind]?.describe(origin.id) ?? null;
+    return this.#ports.origins[origin.kind].describe(origin.id);
+  }
+
+  /** The excerpt's sources revoked now: what they supported when it was built, they no longer do. */
+  #revokedIn(excerpt: Excerpt | null | undefined): string[] {
+    const askedBy = excerpt?.source.askedBy;
+    if (!excerpt || askedBy === undefined) return [];
+    const revoked = new Set(this.#ports.revokedUrls(askedBy));
+    if (revoked.size === 0) return [];
+    const sources = excerpt.entries.flatMap((entry) => entry.sourceUrls ?? []);
+    return [...new Set(sources)].filter((url) => revoked.has(url));
+  }
+
+  /**
+   * The model a participation speaks with (its override, else its origin's own, else its voice's
+   * current one), and why it can't speak, when it can't.
+   */
+  #voiceOf(
+    participation: Participation,
+    bots: Map<string, BotSummary>,
+  ): {
+    model: AgentModelId;
+    provider: ReturnType<typeof providerOfModel>;
+    unavailableReason: string | null;
+  } {
+    const { origin, identity, modelOverride } = participation;
+    const voice = bots.get(participation.botId);
+    const ownModel = () => {
+      // The other origins have no model of their own: their state is not read for it.
+      if (origin.kind !== "research") return null;
+      const facts = this.#describe(origin);
+      // Once it left the history, a research keeps the model it was invited with.
+      return facts ? facts.defaultModel : this.#ports.usableModel(identity.model);
+    };
+    const model = modelOverride ?? ownModel() ?? voice?.model ?? identity.model;
+    const provider = providerOfModel(model);
+    let unavailableReason: string | null = null;
+    if (!this.#ports.ready()) unavailableReason = AGENTS_LOADING_NOTICE;
+    else if (!voice) unavailableReason = voiceGone(participation);
+    else if (!isVoiceProviderAvailable(provider)) {
+      unavailableReason = GROUP_VOICE_UNAVAILABLE_REASON;
+    }
+    return { model, provider, unavailableReason };
   }
 
   /** The records that provide the voices, by id: whether each is an agent or a thread now. */
@@ -1491,24 +1543,8 @@ function voiceGone(participation: Participation): string {
     : "This agent was deleted.";
 }
 
-/** The model a participation speaks with (its override, else its voice's current model). */
-function voiceOf(
-  participation: Participation,
-  bots: Map<string, BotSummary>,
-  ready: boolean,
-): {
-  model: AgentModelId;
-  provider: ReturnType<typeof providerOfModel>;
-  unavailableReason: string | null;
-} {
-  const voice = bots.get(participation.botId);
-  const model = participation.modelOverride ?? voice?.model ?? participation.identity.model;
-  const provider = providerOfModel(model);
-  let unavailableReason: string | null = null;
-  if (!ready) unavailableReason = AGENTS_LOADING_NOTICE;
-  else if (!voice) unavailableReason = voiceGone(participation);
-  else if (!isVoiceProviderAvailable(provider)) unavailableReason = GROUP_VOICE_UNAVAILABLE_REASON;
-  return { model, provider, unavailableReason };
+function currentExcerpt(group: Group, participation: Participation): Excerpt | undefined {
+  return group.excerpts.find((excerpt) => excerpt.id === participation.excerptId);
 }
 
 /** Tokens the round's calls reported so far (unreported calls count nothing). */

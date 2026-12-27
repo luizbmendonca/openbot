@@ -64,6 +64,8 @@ export const EXCERPT_MAX_EXCHANGES = 5;
 export const GROUP_TITLE_MAX = 120;
 export const DEFAULT_GROUP_TITLE = "New group";
 export const PARTICIPANT_LABEL_MAX = 80;
+/** How much of an excerpt a voice is given, in characters. */
+export const EXCERPT_TEXT_MAX = 8_000;
 
 export const AGENTS_LOADING_NOTICE = "Agents are still loading. Try again in a moment.";
 
@@ -72,9 +74,9 @@ export interface ParticipantIdentity {
   name: string;
   /** What the group calls it: distinct in the group, one line, no [ ] so mentions parse. */
   label: string;
-  /** The agent a thread follows; null for the others. */
+  /** The agent a thread follows, or who asked for a research and who ran it; null for the others. */
   byline: string | null;
-  /** Whether it was an agent's or a standalone thread's when invited. */
+  /** Whether its voice was an agent or a standalone thread when invited. */
   mark: "agent" | "thread";
   role: string;
   /** The agent's instructions (initial prompt). */
@@ -89,7 +91,7 @@ export interface Participation {
   /** Own id inside the group: mentions resolve by it, never by name. */
   id: string;
   origin: OriginRef;
-  /** The record that provides the voice: the agent, or the thread itself. */
+  /** The record that provides the voice: the agent, the thread itself, or who ran the work. */
   botId: string;
   /** groupId + origin: a second invite of the same origin opens review, never a duplicate. */
   inviteKey: string;
@@ -135,6 +137,8 @@ export interface Excerpt {
     threadId: string | null;
     /** The newest finished turn it could take from: changing the selection never goes past it. */
     cutoffTurnId: string | null;
+    /** Who asked for a research: the pages revoked for it support nothing, whenever it is read. */
+    askedBy?: string;
   };
   /** What the origin had finished when this was read: a different one now means something new. */
   fingerprint: string | null;
@@ -144,6 +148,8 @@ export interface Excerpt {
   /** Finished exchanges the conversation had up to the cutoff. */
   availableExchanges: number;
   entries: ExcerptEntry[];
+  /** Whole items of a research or step that did not fit; absent when all of them did. */
+  leftOut?: number;
   /** The approved text, as the voices will see it. */
   text: string;
   createdAt: string;
@@ -436,8 +442,10 @@ export interface GroupPreviewParticipant {
   /** How the origin stands now; null while the agents are still loading. */
   originState: OriginState | null;
   identity: ParticipantIdentity;
-  /** The current excerpt, for a conversation; null for an agent. */
+  /** The current excerpt; null for an agent. */
   excerpt: Excerpt | null;
+  /** Sources of that excerpt the person revoked, whenever it was: they support nothing now. */
+  revokedUrls: string[];
   /** What it will see when the group starts. */
   sees: {
     members: string[];
@@ -528,6 +536,33 @@ export function participantLabel(text: string): string {
   return [...line].slice(0, PARTICIPANT_LABEL_MAX).join("").trimEnd();
 }
 
+/** The text's first line with something in it, at most `max` characters. */
+export function shortLine(text: string, max: number): string {
+  const line = text.split(/\r?\n/).find((candidate) => candidate.trim()) ?? "";
+  const chars = [...line.replace(/\s+/g, " ").trim()];
+  if (chars.length <= max) return chars.join("");
+  return `${chars
+    .slice(0, max - 1)
+    .join("")
+    .trimEnd()}…`;
+}
+
+/** "Bia · Research: support capacity": only the middle is shortened to fit. */
+function childLabel(name: string, before: string, middle: string, after: string): string {
+  const head = `${shortLine(participantLabel(name), 30)}${before}`;
+  const room = PARTICIPANT_LABEL_MAX - [...head].length - [...after].length;
+  return `${head}${shortLine(participantLabel(shortLine(middle, 300)), room)}${after}`;
+}
+
+export function researchLabel(name: string, question: string): string {
+  return childLabel(name, " · Research: ", question, "");
+}
+
+/** "Bia · Invites · attempt 2". */
+export function stepLabel(name: string, title: string, attempt: number): string {
+  return childLabel(name, " · ", title, ` · attempt ${attempt}`);
+}
+
 /** "Bia · conversation": an agent's conversation, apart from the agent. */
 export function conversationLabel(name: string): string {
   const room = PARTICIPANT_LABEL_MAX - CONVERSATION_SUFFIX.length;
@@ -545,14 +580,18 @@ export function distinctLabel(label: string, taken: Iterable<string>): string {
   return candidate;
 }
 
-/** "Bia · Planning, conversation": the label with the agent's role, or with who a thread follows. */
+/**
+ * "Bia · Planning, conversation": the label with the agent's role, or with who a thread follows. A
+ * research's or step's label already says what it is.
+ */
 export function originLabel(participation: Pick<Participation, "origin" | "identity">): string {
   const { label, byline } = participation.identity;
+  const { kind } = participation.origin;
+  if (kind === "research" || kind === "step") return label;
   if (byline) return `${label} · ${byline}`;
   const role = participation.identity.role.trim();
   if (!role) return label;
-  const at =
-    participation.origin.kind === "conversation" ? label.lastIndexOf(CONVERSATION_SUFFIX) : -1;
+  const at = kind === "conversation" ? label.lastIndexOf(CONVERSATION_SUFFIX) : -1;
   if (at < 0) return `${label} · ${role}`;
   return `${label.slice(0, at)} · ${role}, conversation${label.slice(at + CONVERSATION_SUFFIX.length)}`;
 }
@@ -560,6 +599,78 @@ export function originLabel(participation: Pick<Participation, "origin" | "ident
 /** Short member label: "Bia", "Bia · conversation", or a thread's title. */
 export function memberLabel(participation: Pick<Participation, "identity">): string {
   return participation.identity.label;
+}
+
+const RESEARCH_STATUS_LINES: Partial<Record<OriginState, string>> = {
+  working: "Unfinished: this research is still running, and this is not its result yet.",
+  completed: "Result of the research.",
+  partial: "Partial result: the research could not answer everything.",
+  cancelled: "The research was cancelled before it finished.",
+  interrupted: "The research was interrupted before it finished.",
+};
+const STEP_STATUS_LINES: Partial<Record<OriginState, string>> = {
+  working: "Unfinished: this step is still working.",
+  completed: "Result of this attempt.",
+  failed: "This attempt failed.",
+  interrupted: "This attempt was interrupted.",
+};
+
+/** How a research or step stood when its excerpt was built; null for a conversation. */
+export function excerptStatusLine(excerpt: Pick<Excerpt, "source" | "originState">): string | null {
+  const { kind } = excerpt.source.origin;
+  if (kind === "research") return RESEARCH_STATUS_LINES[excerpt.originState] ?? null;
+  if (kind === "step") return STEP_STATUS_LINES[excerpt.originState] ?? null;
+  return null;
+}
+
+export function leftOutLine(count: number): string {
+  return `${count} more ${count === 1 ? "item" : "items"} left out.`;
+}
+
+export const SOURCE_REVOKED_LABEL = "Source revoked, not supported";
+
+/** What an entry says about its revoked sources, or null: which ones, when it has others too. */
+export function revokedLine(
+  entry: Pick<ExcerptEntry, "sourceUrls">,
+  revoked: readonly string[],
+): string | null {
+  const sources = entry.sourceUrls ?? [];
+  const gone = sources.filter((url) => revoked.includes(url));
+  if (gone.length === 0) return null;
+  return gone.length === sources.length
+    ? SOURCE_REVOKED_LABEL
+    : `${SOURCE_REVOKED_LABEL}: ${gone.join(", ")}`;
+}
+
+const ENTRY_PREFIX: Partial<Record<ExcerptEntry["author"], string>> = {
+  question: "Question: ",
+  finding: "Finding: ",
+  contradiction: "Contradiction: ",
+  page: "Page: ",
+};
+
+/**
+ * A research's or step's text, from its entries: `revoked` marks what lost its source since it was
+ * built. It only takes support away; nothing new comes in. A conversation's text is as approved.
+ */
+export function excerptText(
+  excerpt: Pick<Excerpt, "source" | "originState" | "entries" | "leftOut" | "text">,
+  revoked: readonly string[] = [],
+): string {
+  const { kind } = excerpt.source.origin;
+  if (kind !== "research" && kind !== "step") return excerpt.text;
+  const status = excerptStatusLine(excerpt);
+  const blocks = excerpt.entries.map((entry) => {
+    const gap = entry.author !== "gap" ? "" : kind === "step" ? "Reason: " : "Not settled: ";
+    const text = `${ENTRY_PREFIX[entry.author] ?? gap}${entry.text}`;
+    const mark = revokedLine(entry, revoked);
+    return mark ? `[${mark}]\n${text}` : text;
+  });
+  return [
+    ...(status ? [status] : []),
+    ...blocks,
+    ...(excerpt.leftOut ? [leftOutLine(excerpt.leftOut)] : []),
+  ].join("\n\n");
 }
 
 /** The last published utterance of a person or voice, which the Threads preview shows. */

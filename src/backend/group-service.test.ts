@@ -12,7 +12,14 @@ import {
   type Group,
   participantLabel,
 } from "../shared/groups";
-import type { BotSummary, ConversationMessage, ConversationSnapshot } from "../shared/ipc";
+import type {
+  AgentModelId,
+  BotSummary,
+  ConversationMessage,
+  ConversationSnapshot,
+} from "../shared/ipc";
+import type { ResearchRun } from "../shared/research";
+import type { WorkflowRun, WorkflowStepSession } from "../shared/workflows";
 import type { AgentClient } from "./agent-client";
 import { BotStore } from "./bot-store";
 import {
@@ -22,6 +29,8 @@ import {
   conversationExchanges,
   conversationOrigin,
   type GroupPorts,
+  researchOrigin,
+  stepOrigin,
 } from "./group-origins";
 import {
   GroupService,
@@ -108,13 +117,31 @@ function biaConversation(): ConversationSnapshot {
 }
 
 /** The group's ports over a fake reader: the same resolvers the app uses. */
-function portsOf(reader: ConversationReader): GroupPorts {
-  return {
+function portsOf(reader: ConversationReader, work: Work = noWork()): GroupPorts {
+  const shared: Omit<GroupPorts, "origins"> = {
     ready: () => true,
     listBots: () => reader.listBots(),
-    origins: { agent: agentOrigin(reader), conversation: conversationOrigin(reader) },
+    revokedUrls: (botId) => work.revoked[botId] ?? [],
+    usableModel: (model) => model as AgentModelId,
+  };
+  return {
+    ...shared,
+    origins: {
+      agent: agentOrigin(reader),
+      conversation: conversationOrigin(reader),
+      research: researchOrigin({ ...shared, run: (id) => work.runs.get(id) ?? null }),
+      step: stepOrigin({ ...shared, step: (id) => work.steps.get(id) ?? null }),
+    },
   };
 }
+
+/** The researches and step attempts in the history, and the pages revoked for each agent. */
+interface Work {
+  runs: Map<string, ResearchRun>;
+  steps: Map<string, { session: WorkflowStepSession; run: WorkflowRun }>;
+  revoked: Record<string, string[]>;
+}
+const noWork = (): Work => ({ runs: new Map(), steps: new Map(), revoked: {} });
 
 /** A fake agent backend: reading only. Any model call would be a spy that counts. */
 function fakeAgents(
@@ -358,7 +385,7 @@ describe("GroupService", () => {
     ).rejects.toThrow("no longer exists");
     await expect(
       service.invite({ target, origin: { kind: "research", id: "run-1" } }),
-    ).rejects.toThrow("can't join a group yet");
+    ).rejects.toThrow("no longer in the history");
     const added = await service.invite({ target, origin: { kind: "conversation", id: "loose" } });
     expect(added.group.participations[0]).toMatchObject({
       origin: { kind: "conversation", id: "loose" },
@@ -1267,6 +1294,153 @@ describe("GroupService with threads (phase 02)", () => {
     await expect(
       service.setExcerpt(group.id, added.participationId, { exchanges: 1, includeQuestion: true }),
     ).rejects.toThrow("Nothing was shared");
+  });
+});
+
+describe("GroupService with researches and step attempts (phase 02)", () => {
+  const PAGE = "https://a.example/prices";
+  const research = (id: string) => ({ kind: "research" as const, id });
+  const run = (id: string, question: string, patch: Partial<ResearchRun> = {}): ResearchRun => ({
+    id,
+    botId: "caio",
+    question,
+    route: "agent",
+    executorBotId: "bia",
+    reason: "",
+    provider: "claude",
+    model: "claude-opus-5",
+    childThreadId: null,
+    childTurnId: null,
+    status: "completed",
+    pages: [],
+    findings: [{ claim: `Found: ${question}`, url: PAGE, quote: "q", verified: true }],
+    contradictions: [],
+    pending: [],
+    deliveredMessageId: null,
+    createdAt: "2026-12-20T10:00:00.000Z",
+    ...patch,
+  });
+
+  /** Two researches run by the same agent, which itself is not in the group. */
+  async function workSetup(scripts: Record<string, Script> = {}) {
+    const bots = [agent("bia", "Bia"), agent("caio", "Caio")];
+    const work = noWork();
+    work.runs.set("r1", run("r1", "Support capacity"));
+    work.runs.set("r2", run("r2", "Support capacity"));
+    const { reader } = fakeAgents(bots, { bia: biaConversation() });
+    const voices = fakeVoices(scripts);
+    const service = new GroupService(await loadedStore(join(root, "work")), portsOf(reader, work), {
+      voices: voices.port,
+    });
+    const first = await service.invite({
+      target: { newGroupTitle: "Capacity" },
+      origin: research("r1"),
+    });
+    const target = { groupId: first.group.id };
+    const second = await service.invite({ target, origin: research("r2") });
+    return { bots, work, voices, service, target, first, second, groupId: first.group.id };
+  }
+
+  it("keeps two researches of one agent apart: labels, mentions and turns", async () => {
+    const { service, voices, groupId, first, second } = await workSetup();
+    const [one, two] = service.get(groupId).participations;
+    expect(one?.identity.label).toBe("Bia · Research: Support capacity");
+    expect(two?.identity.label).toBe("Bia · Research: Support capacity (2)");
+    expect([one?.botId, two?.botId]).toEqual(["bia", "bia"]);
+    await service.start({ groupId, startKey: "k1" });
+    await service.settle();
+    const speakers = published(service.get(groupId)).map((item) =>
+      item.author.kind === "participant" ? item.author.participationId : null,
+    );
+    expect(new Set(speakers)).toEqual(new Set([first.participationId, second.participationId]));
+    // Each speaks as its executor, with the research's model.
+    expect(voices.requests.every((request) => request.model === "claude-opus-5")).toBe(true);
+    expect(voices.requests[0]?.prompt).toContain("(Asked by Caio · run by Bia)");
+    const before = voices.requests.length;
+    await service.say({
+      groupId,
+      text: `@[Bia · Research: Support capacity (2)](${second.participationId}) sure?`,
+      clientId: "c1",
+    });
+    await service.settle();
+    const asked = voices.requests.slice(before);
+    expect(asked[0]?.rules).toContain("you are Bia · Research: Support capacity (2),");
+  });
+
+  it("marks a page revoked after the invite in the prompt and the preview, with no new version", async () => {
+    const { service, work, voices, groupId } = await workSetup();
+    const told: string[][] = [];
+    service.refreshOrigins();
+    service.onOriginsChanged((change) => told.push(change.groupIds));
+    const before = service.get(groupId);
+    work.revoked.caio = [PAGE, "https://other.example/"];
+    service.refreshOrigins();
+    service.refreshOrigins();
+    expect(told).toEqual([[groupId]]);
+    expect(service.preview(groupId).participants[0]?.revokedUrls).toEqual([PAGE]);
+    // The run leaving the history does not forget the revocation.
+    work.runs.clear();
+    await service.start({ groupId, startKey: "k1" });
+    await service.settle();
+    expect(voices.requests[0]?.prompt).toContain(
+      "[Source revoked, not supported]\nFinding: Found: Support capacity",
+    );
+    expect(service.get(groupId).excerpts).toEqual(before.excerpts);
+  });
+
+  it("keeps speaking from what was shared once the research leaves the history", async () => {
+    const { service, work, voices, bots, target, groupId } = await workSetup();
+    work.runs.clear();
+    expect(service.preview(groupId).participants[0]).toMatchObject({
+      originState: "gone",
+      available: true,
+      model: "claude-opus-5",
+    });
+    await service.start({ groupId, startKey: "k1" });
+    await service.settle();
+    expect(voices.requests[0]?.prompt).toContain("Finding: Found: Support capacity");
+    await expect(service.invite({ target, origin: research("r9") })).rejects.toThrow(
+      "That research is no longer in the history.",
+    );
+    bots.splice(0, 1);
+    expect(service.preview(groupId).participants[0]).toMatchObject({
+      available: false,
+      unavailableReason: "This agent was deleted.",
+    });
+  });
+
+  it("invites each attempt of a step apart, with no exchanges to choose", async () => {
+    const { service, work, target } = await workSetup();
+    const session = (attempt: number, status: WorkflowStepSession["status"]) =>
+      ({
+        id: `s${attempt}`,
+        botId: "bia",
+        attempt,
+        title: "Invites",
+        status,
+      }) as WorkflowStepSession;
+    const workflowRun = {
+      step: { sessionId: "s2" },
+      result: { text: "Sent to 12.", at: "", sessionId: "s2" },
+    } as unknown as WorkflowRun;
+    work.steps.set("s1", { session: session(1, "failed"), run: workflowRun });
+    work.steps.set("s2", { session: session(2, "completed"), run: workflowRun });
+    await service.invite({ target, origin: { kind: "step", id: "s1" } });
+    const { group, participationId } = await service.invite({
+      target,
+      origin: { kind: "step", id: "s2" },
+    });
+    expect(group.participations.slice(2).map((item) => item.identity.label)).toEqual([
+      "Bia · Invites · attempt 1",
+      "Bia · Invites · attempt 2",
+    ]);
+    expect(group.excerpts.slice(2).map((item) => item.entries.map((entry) => entry.text))).toEqual([
+      [],
+      ["Sent to 12."],
+    ]);
+    await expect(
+      service.setExcerpt(group.id, participationId, { exchanges: 1, includeQuestion: true }),
+    ).rejects.toThrow("Only a conversation");
   });
 });
 

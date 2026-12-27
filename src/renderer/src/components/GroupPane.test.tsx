@@ -309,6 +309,7 @@ describe("GroupPane", () => {
         originState,
         identity: thread.identity,
         excerpt,
+        revokedUrls: [],
         sees: { members: ["Agenda"], groupHistory: 0, sharedExcerpts: [] },
         provider: "codex",
         model: "gpt-5.6-luna",
@@ -347,5 +348,72 @@ describe("GroupPane", () => {
     expect(screen.getByText("Unavailable as a voice: This thread was deleted.")).toBeVisible();
     expect(screen.getAllByText("Free on Friday.").length).toBeGreaterThan(0);
     expect(screen.getByLabelText("Exchanges shared")).toBeDisabled();
+  });
+
+  it("shows what a research shares, what lost its source and what was left out", async () => {
+    const PAGE = "https://a.example/prices";
+    const research = participation("p-1", "Bia");
+    research.origin = { kind: "research", id: "run-1" };
+    research.identity = {
+      ...research.identity,
+      label: "Bia · Research: Support capacity",
+      byline: "Asked by Caio · run by Bia",
+    };
+    research.excerptId = "e-1";
+    const entry = { turnId: null, createdAt: AT };
+    const excerpt: Excerpt = {
+      id: "e-1",
+      participationId: "p-1",
+      version: 1,
+      prev: null,
+      source: { origin: research.origin, threadId: null, cutoffTurnId: null, askedBy: "caio" },
+      fingerprint: "completed:1",
+      originState: "completed",
+      selection: { exchanges: 1, includeQuestion: true },
+      availableExchanges: 0,
+      entries: [
+        { ...entry, id: "f", author: "finding", text: "40 per week", sourceUrls: [PAGE] },
+        { ...entry, id: "g", author: "gap", text: "No data for July" },
+      ],
+      leftOut: 3,
+      text: "",
+      createdAt: AT,
+    };
+    vi.mocked(window.openbot.groups.preview).mockImplementation(async () => ({
+      groupId: "g-1",
+      revision: 1,
+      participants: [
+        {
+          participationId: "p-1",
+          origin: research.origin,
+          botId: "bia",
+          originState: "gone",
+          identity: research.identity,
+          excerpt,
+          revokedUrls: [PAGE],
+          sees: { members: [research.identity.label], groupHistory: 0, sharedExcerpts: [] },
+          provider: "codex",
+          model: "gpt-5.6-luna",
+          modelOverridden: false,
+          available: true,
+          unavailableReason: null,
+        },
+      ],
+    }));
+    renderPane(group({ participations: [research], excerpts: [excerpt], rounds: [] }), "p-1");
+    expect(screen.getByText("Research · Asked by Caio · run by Bia")).toBeInTheDocument();
+    const review = screen.getByRole("region", { name: "Participant review" });
+    expect(await within(review).findByText("Source revoked, not supported")).toBeInTheDocument();
+    expect(within(review).getByText("Finding")).toBeInTheDocument();
+    expect(within(review).getByText("Not settled")).toBeInTheDocument();
+    expect(within(review).getByText("3 more items left out.")).toBeInTheDocument();
+    expect(within(review).queryByLabelText("Exchanges shared")).toBeNull();
+    expect(
+      within(review).getByText(/This research is no longer in the history. What it shared stays/),
+    ).toBeInTheDocument();
+    const setup = screen.getByRole("region", { name: "Before you start" });
+    expect(within(setup).getByText("Source revoked, not supported")).toBeInTheDocument();
+    expect(within(setup).getByText("Result of the research.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
   });
 });

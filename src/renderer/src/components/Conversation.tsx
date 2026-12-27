@@ -37,11 +37,13 @@ import { stepSessionsOf, type WorkflowBoard } from "../../../shared/workflows";
 import { AVATAR_SHAPE_NAMES } from "../avatar-art";
 import type { BotMessage, BotProfile } from "../data";
 import { AVATAR_COLORS, AVATAR_SHAPES } from "../data";
+import type { AddToGroupRequest } from "../groups";
 import {
   createResearchConversationStore,
   type ResearchConversationStore,
 } from "../research-conversations";
 import type { WorkflowSessionStore } from "../workflow-sessions";
+import { AddToGroupButton } from "./AddToGroupButton";
 import { AgentAvatar } from "./AgentAvatar";
 import { AgentPanel } from "./AgentPanel";
 import { AgentSetupFlow, type AgentWritingMode } from "./AgentSetupFlow";
@@ -68,6 +70,8 @@ interface ConversationProps {
   hidden?: boolean;
   /** "Add to group…" from this agent's conversation or thread. */
   onAddToGroup?: () => void;
+  /** "Add to group…" from one of its researches or step attempts. */
+  onAddSubagentToGroup?: (request: AddToGroupRequest) => void;
   agentStatus: AgentStatus;
   bot: BotProfile | undefined;
   bots: BotProfile[];
@@ -1379,15 +1383,10 @@ export function Conversation(props: ConversationProps) {
                   />
                 </Show>
                 <Show when={props.bot && props.onAddToGroup}>
-                  <button
-                    type="button"
+                  <AddToGroupButton
                     class="header-panel-toggle add-to-group-button"
-                    aria-label="Add to group…"
-                    title="Add to group…"
                     onClick={() => props.onAddToGroup?.()}
-                  >
-                    <AddToGroupIcon />
-                  </button>
+                  />
                 </Show>
                 <Show when={props.bot}>
                   <button
@@ -2065,6 +2064,7 @@ export function Conversation(props: ConversationProps) {
                     onPreview={(attachment) => void previewAttachment(attachment)}
                     onAttachmentAction={attachmentAction}
                     onBoardChange={props.onResearchBoardChange}
+                    onAddToGroup={props.onAddSubagentToGroup}
                   />
                 ),
               },
@@ -2390,24 +2390,6 @@ export function Conversation(props: ConversationProps) {
         </aside>
       </Show>
     </main>
-  );
-}
-
-/** The group mark drawn like its header neighbors: 14px, no circle behind it. */
-function AddToGroupIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 20 20"
-      class="size-[14px] fill-none stroke-current"
-      stroke-width="1.3"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-    >
-      <circle cx="7" cy="7.5" r="2.6" />
-      <circle cx="13.4" cy="7.5" r="2.6" />
-      <path d="M2.6 15.6c.5-2.4 2.3-3.9 4.4-3.9s3.9 1.5 4.4 3.9M9.6 12.3c.9-.4 1.8-.6 2.9-.6 2.1 0 3.9 1.5 4.4 3.9" />
-    </svg>
   );
 }
 

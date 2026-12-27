@@ -6561,8 +6561,20 @@ textarea {
   list-style: none;
 }
 
+.subagent-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.subagent-row-group {
+  flex: 0 0 auto;
+  margin: 6px 4px 0 0;
+}
+
 .subagent-row {
   display: flex;
+  min-width: 0;
   width: 100%;
   flex-direction: column;
   gap: 4px;
@@ -8410,6 +8422,14 @@ textarea {
 
 .group-excerpt-plain {
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.group-excerpt-revoked {
+  display: block;
+  color: #ffb4a8;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
 }
 
 .group-preview-excerpt {

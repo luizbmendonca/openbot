@@ -133,10 +133,7 @@ describe("group ports on a real AgentService", () => {
     const before = await files();
     const conversationBefore = await agents.readConversation("chief");
     await writeFile(logPath, "");
-    const groups = new GroupService(
-      await loaded(join(root, "groups")),
-      createGroupPorts(agents, mailbox),
-    );
+    const groups = new GroupService(await loaded(join(root, "groups")), portsOf(agents, mailbox));
     const { group, participationId } = await groups.invite({
       target: { newGroupTitle: "Pilot" },
       origin: { kind: "conversation", id: "chief" },
@@ -165,11 +162,9 @@ describe("group ports on a real AgentService", () => {
       if ("botId" in event && event.botId === "chief") events.push(event.type);
     });
     await writeFile(logPath, "");
-    const groups = new GroupService(
-      await loaded(join(root, "groups")),
-      createGroupPorts(agents, mailbox),
-      { voices: agents.attachGroupVoices() },
-    );
+    const groups = new GroupService(await loaded(join(root, "groups")), portsOf(agents, mailbox), {
+      voices: agents.attachGroupVoices(),
+    });
     const { group } = await groups.invite({
       target: { newGroupTitle: "Pilot" },
       origin: { kind: "conversation", id: "chief" },
@@ -245,11 +240,9 @@ describe("a standalone thread in a group, on a real AgentService", () => {
       conversationBefore.messages.findLast((item) => item.author === "assistant")?.turnId,
     );
     await writeFile(logPath, "");
-    const groups = new GroupService(
-      await loaded(join(root, "groups")),
-      createGroupPorts(agents, mailbox),
-      { voices: agents.attachGroupVoices() },
-    );
+    const groups = new GroupService(await loaded(join(root, "groups")), portsOf(agents, mailbox), {
+      voices: agents.attachGroupVoices(),
+    });
     const { group, participationId } = await groups.invite({
       target: { newGroupTitle: "Agenda" },
       origin: { kind: "conversation", id: thread.id },
@@ -275,11 +268,34 @@ describe("a standalone thread in a group, on a real AgentService", () => {
   });
 });
 
+describe("the model of a research", () => {
+  it("is used when a provider lists it, or while no list came yet", () => {
+    const models: Array<{ id: string }> = [];
+    const agents = { listModels: () => models } as unknown as AgentService;
+    const ports = portsOf(agents, {} as MailboxStore);
+    expect(ports.usableModel("gpt-5.6-luna")).toBe("gpt-5.6-luna");
+    expect(ports.usableModel("not a model")).toBeNull();
+    models.push({ id: "claude-opus-5" });
+    expect(ports.usableModel("gpt-5.6-luna")).toBeNull();
+    expect(ports.usableModel("claude-opus-5")).toBe("claude-opus-5");
+  });
+});
+
 /** What the person sees of a conversation; the scripted Codex stamps read times anew. */
 function shape(snapshot: {
   messages: Array<{ id: string; author: string; text: string; status?: string }>;
 }) {
   return snapshot.messages.map(({ id, author, text, status }) => ({ id, author, text, status }));
+}
+
+/** The app's ports with no research or workflow in the history. */
+function portsOf(agents: AgentService, mailbox: MailboxStore) {
+  return createGroupPorts(
+    agents,
+    mailbox,
+    { view: () => null, revokedUrls: () => [] },
+    { session: () => null },
+  );
 }
 
 async function loaded(path: string): Promise<GroupStore> {

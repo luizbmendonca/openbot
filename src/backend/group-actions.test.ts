@@ -18,6 +18,7 @@ import {
   type ConversationReader,
   conversationOrigin,
   type GroupPorts,
+  type OriginResolver,
 } from "./group-origins";
 import { ACTION_INTERRUPTED_DETAIL, ACTION_WITHDRAWN_DETAIL, GroupService } from "./group-service";
 import { GroupStore } from "./group-store";
@@ -86,9 +87,18 @@ function ports(): GroupPorts {
   return {
     ready: () => true,
     listBots: reader.listBots,
-    origins: { agent: agentOrigin(reader), conversation: conversationOrigin(reader) },
+    revokedUrls: () => [],
+    usableModel: () => null,
+    origins: {
+      agent: agentOrigin(reader),
+      conversation: conversationOrigin(reader),
+      research: noOrigin,
+      step: noOrigin,
+    },
   };
 }
+
+const noOrigin: OriginResolver = { describe: () => null, fingerprint: () => null, read: null };
 
 const NO_USAGE = { inputTokens: null, outputTokens: null, costUsd: null };
 
@@ -273,7 +283,7 @@ describe("GroupService proposed actions (S5)", () => {
     expect(utterance?.text).toBe("I proposed sending the plan to the team.");
     expect(action).toMatchObject({
       state: "proposed",
-      proposedBy: "Bia",
+      proposedBy: "Bia · conversation",
       request: { kind: "send_email", to: ["team@example.com"], subject: "Pilot plan" },
       expiresAt: new Date(Date.UTC(2026, 11, 19, 12, 0, 0) + GROUP_ACTION_TTL_MS).toISOString(),
     });
@@ -286,7 +296,10 @@ describe("GroupService proposed actions (S5)", () => {
       service.decideAction({ groupId, actionId: action.id, decision: "confirm" }),
     ]);
     expect(actions.executed).toHaveLength(1);
-    expect(actions.executed[0]).toMatchObject({ groupTitle: "Pilot", proposedBy: "Bia" });
+    expect(actions.executed[0]).toMatchObject({
+      groupTitle: "Pilot",
+      proposedBy: "Bia · conversation",
+    });
     expect([first, second].some((item) => item.actions[0]?.state === "done")).toBe(true);
     await service.decideAction({ groupId, actionId: action.id, decision: "confirm" });
     expect(actions.executed).toHaveLength(1);

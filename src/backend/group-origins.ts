@@ -1,13 +1,19 @@
+import { createHash } from "node:crypto";
 import {
   conversationLabel,
   EXCERPT_MAX_EXCHANGES,
+  EXCERPT_TEXT_MAX,
   type Excerpt,
   type ExcerptEntry,
   type ExcerptSelection,
   type OriginKind,
   type OriginState,
+  excerptText as originText,
   type ParticipantIdentity,
   participantLabel,
+  researchLabel,
+  shortLine,
+  stepLabel,
 } from "../shared/groups";
 import type {
   AgentModelId,
@@ -15,7 +21,16 @@ import type {
   ConversationMessage,
   ConversationSnapshot,
 } from "../shared/ipc";
+import { isAgentModel } from "../shared/ipc";
 import { providerOfModel } from "../shared/providers";
+import {
+  type ResearchRun,
+  resultSections,
+  type SupportedFinding,
+  UNSUPPORTED_LABEL,
+} from "../shared/research";
+import type { WorkflowRun, WorkflowStepSession } from "../shared/workflows";
+import { DEFAULT_AGENT_MODEL } from "./bot-store";
 
 /**
  * What a group participant can come from. Reading only: nothing here starts a turn, calls a model
@@ -59,8 +74,11 @@ export interface GroupPorts {
   ready(): boolean;
   /** Every record that can provide a voice: agents and standalone threads. */
   listBots(): BotSummary[];
-  /** A kind with no resolver can't join a group. */
-  origins: Partial<Record<OriginKind, OriginResolver>>;
+  origins: Record<OriginKind, OriginResolver>;
+  /** The pages the person revoked for an agent, now. */
+  revokedUrls(botId: string): string[];
+  /** The model, when a voice can still be started with it; null otherwise. */
+  usableModel(model: string): AgentModelId | null;
 }
 
 /** What the conversation origin reads; the app's come from AgentService and the mailbox. */
@@ -163,6 +181,252 @@ export function conversationOrigin(reader: ConversationReader): OriginResolver {
         text: excerptText(entries, name),
       };
     },
+  };
+}
+
+/** What the research origin reads; the app's come from ResearchService. Local and synchronous. */
+export interface ResearchReader
+  extends Pick<GroupPorts, "listBots" | "revokedUrls" | "usableModel"> {
+  /** The run, or null once it left the history. Never changed here. */
+  run(runId: string): Readonly<ResearchRun> | null;
+}
+
+/** One delegated research: its sourced findings, contradictions and gaps, never its full request. */
+export function researchOrigin(reader: ResearchReader): OriginResolver {
+  return {
+    describe(id) {
+      const run = reader.run(id);
+      if (!run) return null;
+      const bots = reader.listBots();
+      const named = (botId: string) =>
+        bots.find((bot) => bot.id === botId)?.name ?? REMOVED_AGENT_NAME;
+      const defaultModel = reader.usableModel(run.model);
+      return {
+        identity: workerIdentity(bots, run.executorBotId, {
+          label: (name) => researchLabel(name, run.question),
+          byline: `Asked by ${named(run.botId)} · run by ${named(run.executorBotId)}`,
+          model: isAgentModel(run.model) ? run.model : null,
+        }),
+        state: researchState(run),
+        voiceBotId: run.executorBotId,
+        defaultModel,
+      };
+    },
+    fingerprint(id) {
+      const run = reader.run(id);
+      return run ? researchFingerprint(run) : null;
+    },
+    async read(id, { selection }) {
+      const run = reader.run(id);
+      if (!run) throw new Error("That research is no longer in the history.");
+      const revoked = reader.revokedUrls(run.botId);
+      return boundedExcerpt({
+        source: {
+          origin: { kind: "research", id },
+          threadId: run.childThreadId,
+          cutoffTurnId: null,
+          askedBy: run.botId,
+        },
+        fingerprint: researchFingerprint(run),
+        originState: researchState(run),
+        selection,
+        entries:
+          run.status === "running" ? progressEntries(run, revoked) : resultEntries(run, revoked),
+      });
+    },
+  };
+}
+
+function researchState(run: Pick<ResearchRun, "status">): OriginState {
+  return run.status === "running" ? "working" : run.status;
+}
+
+/**
+ * What the research found, apart from what supports it now: a page revoked later is marked when
+ * the excerpt is read, and is not a new result.
+ */
+function researchFingerprint(run: Readonly<ResearchRun>): string {
+  if (run.status === "running") return "running";
+  const { findings, contradictions, pending } = resultSections(run, []);
+  const hash = createHash("sha256")
+    .update(JSON.stringify([findings, contradictions, pending]))
+    .digest("hex")
+    .slice(0, 16);
+  return `${run.status}:${hash}`;
+}
+
+/** While it runs: what it was asked, in one line, and the pages it has. No page's text. */
+function progressEntries(run: Readonly<ResearchRun>, revoked: string[]): ExcerptEntry[] {
+  const question = shortLine(run.question, RESEARCH_QUESTION_MAX);
+  return [
+    ...(question
+      ? [{ ...entryBase(run, "question"), author: "question" as const, text: question }]
+      : []),
+    ...run.pages
+      .filter((page) => page.state === "available" && !revoked.includes(page.url))
+      .map((page, index) => ({
+        ...entryBase(run, `page-${index + 1}`),
+        author: "page" as const,
+        text: page.title ? `${page.title}\n${page.url}` : page.url,
+        sourceUrls: [page.url],
+      })),
+  ];
+}
+
+function resultEntries(run: Readonly<ResearchRun>, revoked: string[]): ExcerptEntry[] {
+  const sections = resultSections(run, revoked);
+  return [
+    ...sections.findings.map((finding, index) => ({
+      ...entryBase(run, `finding-${index + 1}`),
+      author: "finding" as const,
+      text: findingText(finding),
+      sourceUrls: [finding.url],
+    })),
+    ...sections.contradictions.map((item, index) => ({
+      ...entryBase(run, `contradiction-${index + 1}`),
+      author: "contradiction" as const,
+      text: [item.topic, ...item.sides.map((side) => `- ${findingText(side)}`)].join("\n"),
+      sourceUrls: [...new Set(item.sides.map((side) => side.url))],
+    })),
+    ...sections.pending.map((text, index) => ({
+      ...entryBase(run, `gap-${index + 1}`),
+      author: "gap" as const,
+      text,
+    })),
+  ];
+}
+
+function entryBase(run: Readonly<ResearchRun>, suffix: string) {
+  return { id: `${run.id}:${suffix}`, turnId: null, createdAt: run.finishedAt ?? run.createdAt };
+}
+
+function findingText(finding: SupportedFinding): string {
+  const support = finding.supported ? "" : ` (${UNSUPPORTED_LABEL})`;
+  return `${finding.claim}${support}\nSource: ${finding.url}\nQuote: “${finding.quote}”`;
+}
+
+/** What the step origin reads; the app's come from WorkflowService. Local and synchronous. */
+export interface StepReader extends Pick<GroupPorts, "listBots"> {
+  /** The attempt and its run, or null once they left the history. */
+  step(sessionId: string): { session: WorkflowStepSession; run: WorkflowRun } | null;
+}
+
+/**
+ * One attempt of a workflow step, by its session: a retry is another origin. It brings what that
+ * attempt answered, never what the step was asked, and talking never runs the step again.
+ */
+export function stepOrigin(reader: StepReader): OriginResolver {
+  return {
+    describe(id) {
+      const found = reader.step(id);
+      if (!found) return null;
+      const { session } = found;
+      return {
+        identity: workerIdentity(reader.listBots(), session.botId, {
+          label: (name) => stepLabel(name, session.title, session.attempt),
+          byline: null,
+          model: null,
+        }),
+        state: stepState(session),
+        voiceBotId: session.botId,
+        defaultModel: null,
+      };
+    },
+    fingerprint(id) {
+      const session = reader.step(id)?.session;
+      return session ? stepFingerprint(session) : null;
+    },
+    async read(id, { selection }) {
+      const found = reader.step(id);
+      if (!found) throw new Error("That step attempt is no longer in the history.");
+      const { session, run } = found;
+      const entry = { id, turnId: null, createdAt: session.finishedAt ?? session.createdAt };
+      const entries: ExcerptEntry[] = [];
+      if (session.status === "completed" && run.result?.sessionId === id) {
+        entries.push({ ...entry, author: "reply", text: run.result.text.trim() });
+      } else if (
+        (session.status === "failed" || session.status === "interrupted") &&
+        run.step.sessionId === id &&
+        run.step.reason
+      ) {
+        // The run keeps the reason of its latest attempt only.
+        entries.push({ ...entry, author: "gap", text: run.step.reason });
+      }
+      return boundedExcerpt({
+        source: { origin: { kind: "step", id }, threadId: null, cutoffTurnId: null },
+        fingerprint: stepFingerprint(session),
+        originState: stepState(session),
+        selection,
+        entries,
+      });
+    },
+  };
+}
+
+function stepState(session: WorkflowStepSession): OriginState {
+  return session.status === "running" ? "working" : session.status;
+}
+
+function stepFingerprint(session: WorkflowStepSession): string {
+  return session.status === "running" ? "running" : `${session.status}:${session.finishedAt ?? ""}`;
+}
+
+const REMOVED_AGENT_NAME = "Removed agent";
+const RESEARCH_QUESTION_MAX = 300;
+/** Room kept for "N more items left out.". */
+const LEFT_OUT_ROOM = 40;
+
+/** Whole items, in order, until the text a voice is given is full; the rest is counted. */
+function boundedExcerpt(
+  built: Omit<BuiltExcerpt, "text" | "availableExchanges" | "leftOut">,
+): BuiltExcerpt {
+  const base = { ...built, availableExchanges: 0, text: "" };
+  const fits = (entries: ExcerptEntry[]) =>
+    originText({ ...base, entries }).length <= EXCERPT_TEXT_MAX - LEFT_OUT_ROOM;
+  const entries: ExcerptEntry[] = [];
+  let leftOut = 0;
+  for (const entry of built.entries) {
+    if (fits([...entries, entry])) entries.push(entry);
+    else if (entry.author === "reply") {
+      // One long reply: its paragraphs are the items.
+      const paragraphs = entry.text.split(/\n{2,}/);
+      let kept = paragraphs.length - 1;
+      const cut = () => ({ ...entry, text: paragraphs.slice(0, kept).join("\n\n") });
+      while (kept > 0 && !fits([...entries, cut()])) kept -= 1;
+      if (kept > 0) entries.push(cut());
+      else {
+        const text = `${entry.text.slice(0, EXCERPT_TEXT_MAX - 200).trimEnd()}…`;
+        entries.push({ ...entry, text });
+      }
+      leftOut += paragraphs.length - kept;
+    } else leftOut += 1;
+  }
+  const excerpt = { ...base, entries, ...(leftOut > 0 ? { leftOut } : {}) };
+  return { ...excerpt, text: originText(excerpt) };
+}
+
+/** The identity of a research or step: who ran it, even when that agent was deleted since. */
+function workerIdentity(
+  bots: BotSummary[],
+  botId: string,
+  own: { label: (name: string) => string; byline: string | null; model: AgentModelId | null },
+): ParticipantIdentity {
+  const bot = bots.find((candidate) => candidate.id === botId);
+  const agent = bot?.agentId ? bots.find((candidate) => candidate.id === bot.agentId) : undefined;
+  const name = bot?.name ?? REMOVED_AGENT_NAME;
+  const model = own.model ?? bot?.model ?? DEFAULT_AGENT_MODEL;
+  const profile = agent ?? bot;
+  return {
+    name,
+    label: own.label(name),
+    byline: own.byline,
+    mark: bot?.kind === "thread" ? "thread" : "agent",
+    role: profile?.role ?? "",
+    description: profile?.description ?? "",
+    avatarShape: profile?.avatarShape ?? "cercle",
+    avatarColor: profile?.avatarColor ?? "auto",
+    model,
+    provider: providerOfModel(model),
   };
 }
 
