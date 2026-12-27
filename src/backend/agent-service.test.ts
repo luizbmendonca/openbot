@@ -2,7 +2,17 @@
 
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Query, query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -1895,7 +1905,7 @@ describe.sequential("AgentService a thread's agent", () => {
     const without = async (text: string) => {
       await ask(agents, thread.id, text);
       const last = (await injected()).at(-1)?.text;
-      expect(last).toContain("Notes and files from an agent this conversation followed earlier");
+      expect(last).toContain("Notes and files from agents this conversation no longer follows");
       expect(last).not.toContain("NOTE-LIA");
       expect(last).not.toContain("suggest_note");
       await expect(access(copies)).rejects.toThrow();
@@ -1928,6 +1938,27 @@ describe.sequential("AgentService a thread's agent", () => {
     const saved = await readFile(join(root, "user-data", "agent-context.json"), "utf8");
     expect(JSON.parse(saved)).toMatchObject({ owners: {} });
     expect(saved).not.toContain("NOTE-");
+  });
+
+  it("leaves a turn at work the files it was given, until it ends", async () => {
+    const { agents, store } = await open();
+    await store.getOrCreate("lia", "Lia");
+    const context = await withNotes(agents);
+    const thread = await agents.createThread({ agentId: "lia" });
+    await writeFile(join(root, "a.txt"), "FILE");
+    await context.addFiles("lia", [{ name: "a.txt", path: join(root, "a.txt") }]);
+    const copies = join(store.find(thread.id)?.workspacePath ?? "", "bastion-context");
+    await agents.sendMessage({ botId: thread.id, text: "Read it" });
+    await waitFor(() => agents.listQueue(thread.id).deliveries[0]?.status === "running");
+    const sync = vi.spyOn(context, "sync");
+    await agents.setThreadAgent({ botId: thread.id, agentId: null });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sync).not.toHaveBeenCalled();
+    await access(copies);
+    const turnId = agents.listQueue(thread.id).deliveries[0]?.turnId ?? "";
+    await agents.interrupt(thread.id, turnId);
+    await waitFor(() => sync.mock.calls.length > 0);
+    await waitFor(async () => !(await readdir(join(copies, ".."))).includes("bastion-context"));
   });
 
   it("reaches every thread that follows an edited agent, and the agent itself", async () => {

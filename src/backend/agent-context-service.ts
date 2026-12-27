@@ -223,22 +223,26 @@ export class AgentContextService {
 
   /**
    * What a conversation's instructions say about its context: nothing when it never had any, then
-   * with `suggest`, when to suggest a note. A thread that follows no agent has no context.
+   * with `suggest`, when to suggest a note. A thread that follows no agent has no context; one that
+   * followed another agent before is told that agent's no longer applies.
    */
   instructions(conversation: Conversation, suggest = false): string {
-    const items = this.#items(conversation);
-    if (!suggest || this.#ownerOf(conversation) === null) return items;
-    return items ? `${items}\n${SUGGEST_NOTE_INSTRUCTIONS}` : SUGGEST_NOTE_INSTRUCTIONS;
+    const ownerId = this.#ownerOf(conversation);
+    return [
+      conversation.agentChanges?.some(({ from }) => from && from.id !== ownerId)
+        ? FORMER_CONTEXT_INSTRUCTIONS
+        : "",
+      this.#items(conversation),
+      suggest && ownerId !== null ? SUGGEST_NOTE_INSTRUCTIONS : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
   }
 
   #items(conversation: Conversation): string {
     const ownerId = this.#ownerOf(conversation);
     const owner = ownerId === null ? undefined : this.#store.owner(ownerId);
-    if (!owner) {
-      return conversation.agentChanges?.some((change) => change.from)
-        ? FORMER_CONTEXT_INSTRUCTIONS
-        : "";
-    }
+    if (!owner) return "";
     const synced = this.#unavailable.get(conversation.workspacePath);
     return contextInstructions({
       notes: owner.notes,

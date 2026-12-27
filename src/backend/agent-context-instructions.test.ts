@@ -103,6 +103,9 @@ describe("contextInstructions", () => {
       '- "b.txt": /w/bastion-context/ctx-2/b.txt',
       '- "x.png": currently unavailable; tell the person if you need it.',
     ]);
+    expect(text).toContain(
+      "if you opened a file by that name at another path earlier, open it again",
+    );
     expect(text).not.toContain("Follow these notes");
   });
 });

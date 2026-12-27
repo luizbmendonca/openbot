@@ -73,15 +73,18 @@ describe("AgentContextService", () => {
         agentChanges: [{ at: "2026-12-27T10:00:00.000Z", from, to: null }],
       } as Partial<BotSummary>);
     const former =
-      "Notes and files from an agent this conversation followed earlier no longer apply";
+      "Notes and files from agents this conversation no longer follows do not apply. Do not use, quote or cite";
     expect(service.instructions(followed(undefined, lia), true)).toMatch(new RegExp(`^${former}`));
     expect(service.instructions(followed(undefined, null), true)).toBe("");
-    // Another agent that never had any says it too; one that has some already replaces them.
+    // Whether or not the present agent has any; its own are never the former ones.
     bots.push(conversation("rui"));
     expect(service.instructions(followed("rui", lia), true)).toContain(former);
     await service.addNote("rui", { title: "", text: "Of Rui" });
-    expect(service.instructions(followed("rui", lia), true)).not.toContain(former);
-    expect(service.instructions(followed("rui", lia))).toContain("replaces any earlier version");
+    expect(service.instructions(followed("rui", lia))).toMatch(
+      new RegExp(`^${former}[^\\n]*\\nThe person added this[\\s\\S]*Of Rui`),
+    );
+    await service.addNote("lia", { title: "", text: "Of Lia" });
+    expect(service.instructions(followed("lia", lia), true)).not.toContain(former);
   });
 
   it("refuses a thread as owner of anything, whether it follows an agent or not", async () => {

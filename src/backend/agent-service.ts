@@ -668,6 +668,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /** The notes and files the person adds in the Context tab. */
   #context: AgentContextService | null = null;
   #contextCodex: AgentContextCodex | null = null;
+  /** Conversations whose copies of context files change once their turn ends. */
+  readonly #contextCopiesDue = new Set<string>();
   #turnResultListener: TurnResultListener | null = null;
   /** Per agent: what its provider's latest failure cut off. Never switches anything by itself. */
   readonly #providerFailures = new Map<string, ProviderFailure>();
@@ -988,17 +990,29 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const bot = await this.#store.setThreadAgent(botId, agentId, change);
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
     this.#refreshOpenConversations([botId]);
-    this.#refreshContextCopies(bot);
+    this.#refreshContextCopies(botId);
     return bot;
   }
 
   /**
    * Once a conversation uses another agent's context, or none: its workspace gets the copies of
    * those files, and loses the earlier ones, without waiting for its next message. Best effort and
-   * in the background, as they may be large; that message waits for it, and does it again.
+   * in the background, as they may be large; that message waits for it, and does it again. A turn
+   * at work keeps the files it was given: then it is done when that turn ends.
    */
-  #refreshContextCopies(bot: BotSummary): void {
-    void this.#context?.sync(bot);
+  #refreshContextCopies(botId: string): void {
+    const busy =
+      Boolean(this.#snapshots.get(botId)?.activeTurnId) ||
+      this.#mailbox
+        .listQueue(botId)
+        .deliveries.some(({ status }) => status === "starting" || status === "running");
+    if (busy) {
+      this.#contextCopiesDue.add(botId);
+      return;
+    }
+    this.#contextCopiesDue.delete(botId);
+    const bot = this.#store.find(botId);
+    if (bot) void this.#context?.sync(bot);
   }
 
   /** Shows new notes right away in the conversations already on screen. */
@@ -1526,6 +1540,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#lastConversationSignatures.delete(botId);
     this.#turnAgents.delete(botId);
     this.#drainingBots.delete(botId);
+    this.#contextCopiesDue.delete(botId);
     this.#scheduledDrains.delete(botId);
     if (bot.threadId) {
       this.#threadToBot.delete(bot.threadId);
@@ -4241,6 +4256,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   #emitQueue(botId: string): void {
+    // Every end of a delivery comes through here, also one whose turn never completes.
+    if (this.#contextCopiesDue.has(botId)) this.#refreshContextCopies(botId);
     const queue = this.listQueue(botId);
     this.#offerSignatures.set(botId, JSON.stringify(queue.fallbackOffer ?? null));
     this.#emit({ type: "queue-changed", snapshot: queue });
@@ -4528,6 +4545,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#emit({ type: "turn-completed", botId, threadId, turnId, status });
     // A conversation read during the awaits may have replaced the snapshot taken above.
     this.#emitConversation(this.#ensureSnapshot(botId, threadId));
+    if (this.#contextCopiesDue.has(botId)) this.#refreshContextCopies(botId);
     if (shouldCompact) await this.#requestContextCompaction(botId, threadId);
     else this.#scheduleDrain(botId);
   }
