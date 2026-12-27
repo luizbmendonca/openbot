@@ -72,6 +72,24 @@ describe("AgentContextService", () => {
     await expect(service.get("gone")).rejects.toThrow("no longer exists");
   });
 
+  it("leaves nothing of an agent deleted while its files are added", async () => {
+    const { service, store } = await open();
+    const sources = await Promise.all(
+      ["a.txt", "b.txt", "c.txt"].map(async (name) => {
+        await writeFile(join(root, name), name);
+        return { name, path: join(root, name) };
+      }),
+    );
+    const adding = service.addFiles("lia", sources);
+    const copies = join(root, "user-data", "agent-context");
+    await vi.waitFor(() => readdir(join(copies, "lia")), { interval: 1 });
+    // Still listed until its deletion ends, as in the app.
+    await service.forgetOwner("lia");
+    expect((await adding).refused.length).toBeGreaterThan(0);
+    expect(store.owner("lia")).toBeUndefined();
+    expect(await readdir(copies)).toEqual([]);
+  });
+
   it("says why when its file is unreadable, and still lets an agent be deleted", async () => {
     const { store } = await open();
     await writeFile(join(root, "user-data", "agent-context.json"), "{");

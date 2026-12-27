@@ -868,7 +868,7 @@ async function sha256(path: string): Promise<string> {
     .digest("hex");
 }
 
-export function sanitizeName(path: string): string {
+function sanitizeName(path: string): string {
   const value = basename(path)
     .replace(/[^\p{L}\p{N}._ -]+/gu, "-")
     .replace(/^\.+/, "")

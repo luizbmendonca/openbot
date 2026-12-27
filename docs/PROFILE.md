@@ -73,6 +73,8 @@ A backup never includes:
   `node_modules` and `.git` folders, links (symlinks), and single files over 1 GB. The last four are
   listed in the manifest under `skipped`. A `.git` folder holds a repository's history, which you
   can clone again from its remote; the files checked out next to it are backed up.
+- the copies of context files in each workspace's `bastion-context/`: Bastion makes them again from
+  `agent-context/`, which is in the backup. Other files in that folder are backed up.
 
 A backup larger than 3.5 GB, or with more than 65,534 files and folders, is refused before anything
 is written. Move large files or repositories out of `~/OpenBot/Bots` and `~/OpenBot/Shared` and try

@@ -14,7 +14,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import {
   CONTEXT_LIMITS,
   type ContextFile,
@@ -26,7 +26,7 @@ import {
   noteLength,
 } from "../shared/agent-context";
 import { isNewerStateVersion } from "../shared/state-version";
-import { attachmentMetadata, sanitizeName } from "./mailbox-store";
+import { attachmentMetadata } from "./mailbox-store";
 import { isRecord } from "./protocol";
 
 /** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
@@ -36,6 +36,9 @@ export const AGENT_CONTEXT_FILE = "agent-context.json";
 export const AGENT_CONTEXT_FOLDER = "agent-context";
 /** A copy being written. No file is ever stored under a name that starts with a dot. */
 export const PARTIAL_FILE = ".partial";
+
+const MAX_FILE_NAME = 180;
+const MAX_EXTENSION = 20;
 
 const ITEM_ID = /^ctx-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -84,6 +87,8 @@ export class AgentContextStore {
   readonly #filesRoot: string;
   /** The hash of each copy as last read, for as long as its size and date stay the same. */
   readonly #hashes = new Map<string, { size: number; mtimeMs: number; sha256: string }>();
+  /** Deleted agents and threads: a change that ends after its owner went never brings it back. */
+  readonly #forgotten = new Set<string>();
   #state: AgentContextState = emptyState();
   #queue: Promise<unknown> = Promise.resolve();
   #blocked: Error | null = null;
@@ -146,12 +151,12 @@ export class AgentContextStore {
   }
 
   async addNote(ownerId: string, input: ContextNoteInput): Promise<ContextNote> {
-    return this.#update((state) => insertNote(state, ownerId, input));
+    return this.#update((state) => insertNote(this.#ownerOf(state, ownerId), input));
   }
 
   async updateNote(ownerId: string, noteId: string, input: ContextNoteInput): Promise<void> {
     await this.#update((state) => {
-      const { notes } = ownerOf(state, ownerId);
+      const { notes } = this.#ownerOf(state, ownerId);
       const note = notes.find((candidate) => candidate.id === noteId);
       if (!note) throw new AgentContextError("This note was already removed.");
       const next = checkedNote(
@@ -175,6 +180,8 @@ export class AgentContextStore {
     input: ContextNoteInput,
   ): Promise<StoredContextSuggestion> {
     return this.#update((state) => {
+      this.#refuseForgotten(conversationId);
+      this.#refuseForgotten(ownerId);
       // Alone: whether it still fits with the other notes is judged when it is accepted.
       const note = checkedNote(input, []);
       const same = sameText(note.text);
@@ -206,7 +213,7 @@ export class AgentContextStore {
   async acceptSuggestion(id: string, input: ContextNoteInput): Promise<StoredContextSuggestion> {
     return this.#update((state) => {
       const suggestion = takeSuggestion(state, id);
-      insertNote(state, suggestion.ownerId, input);
+      insertNote(this.#ownerOf(state, suggestion.ownerId), input);
       return suggestion;
     });
   }
@@ -263,10 +270,9 @@ export class AgentContextStore {
     let folder: string | null = null;
     try {
       return await this.#update(async (state) => {
-        const { files } = ownerOf(state, ownerId);
+        const { files } = this.#ownerOf(state, ownerId);
         const source = await realpath(sourcePath);
-        // A name from macOS comes decomposed: its accents would be lost.
-        const name = sanitizeName(source.normalize("NFC"));
+        const name = contextFileName(source);
         const info = await stat(source);
         if (!info.isFile()) {
           throw new AgentContextError(
@@ -312,7 +318,7 @@ export class AgentContextStore {
       );
     }
     await this.#update((state) => {
-      const file = ownerOf(state, ownerId).files.find((candidate) => candidate.id === fileId);
+      const file = this.#ownerOf(state, ownerId).files.find((candidate) => candidate.id === fileId);
       if (!file) throw new AgentContextError("This file was already removed.");
       if (file.description === next) return;
       file.description = next;
@@ -323,7 +329,7 @@ export class AgentContextStore {
   /** Removes a note, or a file with Bastion's copy of it. */
   async remove(ownerId: string, itemId: string): Promise<void> {
     await this.#update((state) => {
-      const owner = ownerOf(state, ownerId);
+      const owner = this.#ownerOf(state, ownerId);
       const other = (item: { id: string }) => item.id !== itemId;
       const notes = owner.notes.filter(other);
       const files = owner.files.filter(other);
@@ -337,8 +343,22 @@ export class AgentContextStore {
     await removeFolder(join(this.#filesRoot, ownerId, itemId));
   }
 
-  /** Forgets everything of a deleted agent or thread. */
+  /**
+   * Forgets everything of an agent or thread that is being deleted. From now on every change for
+   * it is refused, also one that already waits its turn.
+   */
   async forget(ownerId: string): Promise<void> {
+    this.#forgotten.add(ownerId);
+    try {
+      await this.#forget(ownerId);
+    } catch (error) {
+      // It was not deleted, then: it goes on as it was.
+      this.#forgotten.delete(ownerId);
+      throw error;
+    }
+  }
+
+  async #forget(ownerId: string): Promise<void> {
     // A change still being written may be the one that creates its entry.
     await this.#queue;
     const gone = (suggestion: StoredContextSuggestion) =>
@@ -364,12 +384,26 @@ export class AgentContextStore {
     }
   }
 
+  #refuseForgotten(id: string): void {
+    if (this.#forgotten.has(id)) {
+      throw new AgentContextError("This agent or thread no longer exists.");
+    }
+  }
+
+  /** An owner's entry in a state being changed, unless the owner is being deleted. */
+  #ownerOf(state: AgentContextState, ownerId: string): StoredContextOwner {
+    this.#refuseForgotten(ownerId);
+    return ownerOf(state, ownerId);
+  }
+
   /** Runs one change on a copy of the state, writes it, then makes it the state. */
   #update<T>(change: (state: AgentContextState) => T | Promise<T>): Promise<T> {
     const run = this.#queue.then(async () => {
       if (this.#blocked) throw this.#blocked;
       const next = structuredClone(this.#state);
       const result = await change(next);
+      // Never saved as something the next start would refuse to read.
+      if (!isStoredState(next)) throw new Error("Refusing to save unreadable notes and files.");
       await this.#write(next);
       this.#state = next;
       return result;
@@ -404,12 +438,7 @@ function ownerOf(state: AgentContextState, ownerId: string): StoredContextOwner 
   return state.owners[ownerId] as StoredContextOwner;
 }
 
-function insertNote(
-  state: AgentContextState,
-  ownerId: string,
-  input: ContextNoteInput,
-): ContextNote {
-  const { notes } = ownerOf(state, ownerId);
+function insertNote({ notes }: StoredContextOwner, input: ContextNoteInput): ContextNote {
   if (notes.length >= CONTEXT_LIMITS.notes) {
     throw new AgentContextError(
       `There are already ${CONTEXT_LIMITS.notes} notes, the most allowed. Remove one first.`,
@@ -492,6 +521,25 @@ function checkedNote(input: ContextNoteInput, others: readonly ContextNote[]): C
     );
   }
   return note;
+}
+
+/** The name a copy is kept under: always one that `isFolderName` accepts, with its extension. */
+export function contextFileName(path: string): string {
+  // A name from macOS comes decomposed: its accents would be lost.
+  const name = basename(path)
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{N}._ -]+/gu, "-")
+    .replace(/^[.\s]+/, "")
+    .trim();
+  const found = extname(name);
+  const extension = found.length <= MAX_EXTENSION ? found : "";
+  const stem = name
+    .slice(0, name.length - extension.length)
+    .slice(0, MAX_FILE_NAME - extension.length)
+    // Half of a character that takes two units.
+    .replace(/[\uD800-\uDBFF]$/, "");
+  const kept = `${stem}${extension}`.trim();
+  return isFolderName(kept) ? kept : "attachment";
 }
 
 /** A name used as one path segment: never one that leaves its folder. */

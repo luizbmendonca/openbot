@@ -119,6 +119,31 @@ describe("ContextItems notes", () => {
     });
   });
 
+  it("lets nothing replace an open form, nor what is typed in it", async () => {
+    boards.lia?.files.push(file("f1", "politica.pdf"));
+    const { changed } = show();
+    await fireEvent.click(await screen.findByRole("button", { name: "Add note" }));
+    const text = screen.getByLabelText("Note text");
+    await fireEvent.input(text, { target: { value: "Draft" } });
+    const others = ["Add note", "Edit Clientes", "Remove Clientes", "Edit politica.pdf"];
+    for (const name of others) {
+      const button = screen.getByRole("button", { name });
+      expect(button).toBeDisabled();
+      await fireEvent.click(button);
+    }
+    expect(screen.getByLabelText("Note text")).toBe(text);
+    expect(text).toHaveValue("Draft");
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    for (const name of others) expect(screen.getByRole("button", { name })).toBeEnabled();
+
+    // A form whose note is gone holds nothing back.
+    await fireEvent.click(screen.getByRole("button", { name: "Edit Clientes" }));
+    expect(screen.getByRole("button", { name: "Add note" })).toBeDisabled();
+    boards.lia?.notes.shift();
+    changed("lia");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add note" })).toBeEnabled());
+  });
+
   it("asks before it removes a note", async () => {
     show();
     await fireEvent.click(await screen.findByRole("button", { name: "Remove Clientes" }));

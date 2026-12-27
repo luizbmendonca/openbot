@@ -14,7 +14,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MEGABYTE } from "../shared/agent-context";
-import { AGENT_CONTEXT_STATE_VERSION, AgentContextStore } from "./agent-context-store";
+import {
+  AGENT_CONTEXT_STATE_VERSION,
+  AgentContextStore,
+  contextFileName,
+} from "./agent-context-store";
 
 let root: string;
 let statePath: string;
@@ -103,10 +107,58 @@ describe("AgentContextStore notes", () => {
   it("forgets an owner whose first note is still being written", async () => {
     const store = await open();
     const adding = store.addNote("lia", { title: "", text: "late" });
+    await Promise.resolve();
     await store.forget("lia");
     await adding;
     expect(store.owner("lia")).toBeUndefined();
     expect((await open()).owner("lia")).toBeUndefined();
+  });
+
+  it("brings nothing of a deleted owner back, whatever change comes late", async () => {
+    const store = await open();
+    const note = { title: "", text: "x" };
+    const first = await store.addNote("lia", note);
+    const toLia = await store.suggest("thread-1", "lia", { title: "", text: "a" });
+    const source = join(root, "late.txt");
+    await writeFile(source, "late");
+    const forgetting = store.forget("lia");
+    // Asked while it goes, and once it is gone.
+    for (let round = 0; round < 2; round += 1) {
+      const late = await Promise.allSettled([
+        store.addNote("lia", note),
+        store.updateNote("lia", first.id, note),
+        store.addFile("lia", source),
+        store.suggest("thread-1", "lia", note),
+        store.suggest("lia", "rui", note),
+        store.acceptSuggestion(toLia.id, note),
+      ]);
+      expect(late.map((result) => result.status)).toEqual(Array(6).fill("rejected"));
+      expect(String((late[2] as PromiseRejectedResult).reason)).toContain("no longer exists");
+      await forgetting;
+    }
+    const again = await open();
+    expect(again.owner("lia")).toBeUndefined();
+    expect(again.suggestions).toEqual([]);
+    await expect(readdir(join(root, "agent-context", "lia"))).rejects.toThrow();
+  });
+
+  it("goes on with an owner that could not be forgotten", async () => {
+    const store = await open();
+    await store.addNote("lia", { title: "", text: "kept" });
+    await rm(statePath);
+    await mkdir(join(statePath, "x"), { recursive: true });
+    await expect(store.forget("lia")).rejects.toThrow();
+    await rm(statePath, { recursive: true });
+    await store.addNote("lia", { title: "", text: "next" });
+    expect((await open()).owner("lia")?.notes).toHaveLength(2);
+  });
+
+  it("never saves what it could not read again", async () => {
+    const store = await open();
+    await store.addNote("lia", { title: "", text: "kept" });
+    await expect(store.addToolSession(1 as unknown as string)).rejects.toThrow("unreadable");
+    expect(store.hasToolSession(1 as unknown as string)).toBe(false);
+    expect((await open()).owner("lia")?.notes).toHaveLength(1);
   });
 
   it("changes nothing in memory when the write fails", async () => {
@@ -242,6 +294,28 @@ describe("AgentContextStore files", () => {
     await expect(store.addFile("rui", small)).rejects.toThrow("already 20 files, the most allowed");
     expect(await folders()).toHaveLength(4);
     expect(await folders("rui")).toHaveLength(20);
+  });
+
+  it("keeps any name as one it can read again, with its extension", async () => {
+    const store = await open();
+    const long = `${"n".repeat(240)}.pdf`;
+    for (const name of [" .b", ". .pdf", "__proto__", "...", "%.pdf", long]) {
+      await store.addFile("lia", await original(name, "x"));
+    }
+    const names = (await open()).owner("lia")?.files.map((file) => file.name);
+    expect(names).toEqual([
+      "b",
+      "pdf",
+      "attachment",
+      "attachment",
+      "-.pdf",
+      `${"n".repeat(176)}.pdf`,
+    ]);
+    // A character of two units is never cut in half, and an endless extension is only a name.
+    expect(contextFileName(`${"n".repeat(175)}\u{20000}\u{20000}.pdf`)).toBe(
+      `${"n".repeat(175)}.pdf`,
+    );
+    expect(contextFileName(`a.${"x".repeat(200)}`)).toHaveLength(180);
   });
 
   it("leaves no copy and no record when the write fails", async () => {

@@ -13,6 +13,8 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { CONTEXT_FOLDER } from "../backend/agent-context-instructions";
+import { isContextItemId } from "../backend/agent-context-store";
 import { APP_NAME } from "../shared/branding";
 import {
   compactTimestamp,
@@ -101,6 +103,7 @@ export const BACKUP_EXCLUDES = [
   "Full conversation history kept by the provider CLIs (~/.codex, ~/.claude, Copilot, ~/.gemini, ~/.grok) and their sign-ins",
   "Browser cookies, sign-ins and cache",
   "Browser downloads (~/OpenBot/Downloads)",
+  "Copies of context files inside workspaces (bastion-context/): made again from agent-context/",
   "Automatic copies (backups/), node_modules and .git folders",
   "Links (symlinks) and files over 1 GB",
 ] as const;
@@ -302,6 +305,7 @@ async function collectEntry(
   });
   for (const name of children.sort()) {
     const childArchivePath = `${archivePath}/${name}`;
+    if (isContextCopy(childArchivePath)) continue;
     const skipReason = SKIPPED_FOLDER_NAMES.get(name);
     if (skipReason) {
       into.skipped.push({ path: childArchivePath, reason: skipReason });
@@ -313,6 +317,21 @@ async function collectEntry(
     }
     await collectEntry(join(diskPath, name), childArchivePath, limits, into);
   }
+}
+
+/**
+ * A workspace's copy of a context file. The backup holds the original of it (agent-context/), and
+ * the copy is made again before the next message; anything else in that folder is the agent's.
+ */
+function isContextCopy(archivePath: string): boolean {
+  const [prefix, , , folder, name, ...deeper] = archivePath.split("/");
+  return (
+    prefix === WORKSPACE_PREFIX &&
+    folder === CONTEXT_FOLDER &&
+    name !== undefined &&
+    isContextItemId(name) &&
+    deeper.length === 0
+  );
 }
 
 /**

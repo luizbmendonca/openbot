@@ -49,6 +49,13 @@ export function ContextItems(props: {
     return action?.kind === kind && action.itemId === itemId && action.ownerId === props.ownerId;
   };
   const disabled = () => props.settingUp || !board() || busy();
+  /** A form is open: nothing else may take its place, and what is typed in it, until it closes. */
+  const editing = () => {
+    const action = open();
+    if (action?.kind !== "edit" || action.ownerId !== props.ownerId) return false;
+    const { itemId } = action;
+    return itemId === null || [...notes(), ...files()].some((item) => item.id === itemId);
+  };
 
   function close() {
     setOpen(null);
@@ -203,7 +210,7 @@ export function ContextItems(props: {
             type="button"
             class="context-tab-button"
             aria-label={`Edit ${name}`}
-            disabled={disabled()}
+            disabled={disabled() || editing()}
             onClick={onEdit}
           >
             Edit
@@ -212,7 +219,7 @@ export function ContextItems(props: {
             type="button"
             class="context-tab-button"
             aria-label={`Remove ${name}`}
-            disabled={disabled()}
+            disabled={disabled() || editing()}
             onClick={onRemove}
           >
             Remove
@@ -256,7 +263,7 @@ export function ContextItems(props: {
           <button
             type="button"
             class="context-tab-button"
-            disabled={disabled()}
+            disabled={disabled() || editing()}
             onClick={() => start("edit", null)}
           >
             Add note
