@@ -2,17 +2,18 @@
 schema_version: "product-progression/1"
 product_id: "bastion"
 status: "ready_for_deploy"
-updated_at: "2026-12-24T07:00:00Z"
+updated_at: "2026-12-27T14:15:00Z"
 ---
 
 # Product Progression — Workflows
 
-> **Próximo alvo:** [Esperar várias rotinas](progression/esperar-varias-rotinas.md)
+> **Próximo alvo:** [Pesquisa delegada dentro do fluxo](progression/pesquisa-delegada-no-fluxo.md)
 >
-> A fase 01 foi entregue em 15/12/2026. A fase 02 está `delivered`: implementada, testada e
-> validada de forma independente em 24/12/2026, com o roteiro ponta a ponta passando no Mac. O mapa
-> está `ready_for_deploy`. As outras fases seguem `planned`; nenhuma começa sem o owner pedir. As
-> outras evoluções têm lifecycle e alvo próprios.
+> As fases 01 e 02 foram entregues em 15/12/2026 e 24/12/2026 e estão na `main`. O owner pediu a
+> fase 03 em 27/12/2026, mantendo o plano como está. Ela está `delivered`: implementada, testada e
+> validada de forma independente no mesmo dia, com os cenários principais passando no Mac com Codex
+> e Claude reais. O mapa está `ready_for_deploy`. As outras fases seguem `planned`; nenhuma começa
+> sem o owner pedir. As outras evoluções têm lifecycle e alvo próprios.
 
 ## Base da mudança
 
@@ -27,7 +28,7 @@ não remapeia o produto que não muda.
 | --- | --- | --- | --- |
 | 01 | [Depois de uma rotina, um agente continua](progression/depois-de-uma-rotina.md) | Na página Workflows, a pessoa cria um workflow a partir de uma rotina e acrescenta uma etapa com um agente e um pedido. Ela vê a prévia e ativa a versão. Quando a rotina responde, a etapa roda em sessão própria com a resposta como dado. A rodada mostra cada parte, o resultado fica em Resultados e pode ir para o próprio Gmail com recibo. | delivered |
 | 02 | [Esperar várias rotinas](progression/esperar-varias-rotinas.md) | O workflow observa duas ou mais rotinas diárias e espera todas as respostas da mesma rodada, com prazo. A tela mostra "1 de 2" e qual falta, e a pessoa pode rodar de novo a fonte que falhou. | delivered |
-| 03 | [Pesquisa delegada dentro do fluxo](progression/pesquisa-delegada-no-fluxo.md) | Quando o agente de uma rotina ou de uma etapa delega uma pesquisa, o workflow espera o resultado da pesquisa, e não o aviso de que ela começou. | planned |
+| 03 | [Pesquisa delegada dentro do fluxo](progression/pesquisa-delegada-no-fluxo.md) | Quando o agente de uma rotina ou de uma etapa delega uma pesquisa, o workflow espera o resultado da pesquisa, e não o aviso de que ela começou. | delivered |
 | 04 | [Várias etapas e disparo próprio](progression/varias-etapas-e-disparo-proprio.md) | A pessoa encadeia etapas e põe etapas em paralelo, com cada resultado chegando à seguinte por um nome legível. O workflow dispara sozinho, à mão ou pela agenda. Ela refaz a partir da etapa que falhou, cancela uma rodada e vê as chamadas de modelo. | planned |
 | 05 | [Formato, prévia e teste](progression/formato-previa-e-teste.md) | Uma etapa devolve a saída num formato que o app valida. A pessoa vê o que cada agente recebe, testa com amostra, declara as conexões de cada etapa e usa rotinas com vários horários no dia como fonte. | planned |
 | 06 | [Condição e casos](progression/condicao-e-casos.md) | Uma etapa roda só se uma condição simples valer. O workflow dispara por evento assinado, com uma rodada por caso. | planned |

@@ -113,6 +113,12 @@ describe("a research as an origin", () => {
       identity: { name: "Removed agent", byline: "Asked by Chief · run by Removed agent" },
       voiceBotId: "bia",
     });
+    state.bots = [bot("chief", "Chief"), bot("bia", "Bia")];
+    // Asked by a step: its result goes back to the step, not to the agent's conversation.
+    state.run = run({ botId: "bia", originStepSessionId: "w-run-step-1" });
+    expect(origin.describe("run-1")?.identity.byline).toBe(
+      "Asked by a workflow step of Bia · run by Bia",
+    );
     state.run = run({ question: "word ".repeat(100) });
     const label = origin.describe("run-1")?.identity.label ?? "";
     expect(label.length).toBeLessThanOrEqual(PARTICIPANT_LABEL_MAX);
@@ -275,6 +281,7 @@ function stepSetup(sessions: WorkflowStepSession[], patch: Record<string, unknow
   const workflowRun = {
     id: "w-run",
     version: { step: { kind: "ask-agent", botId: "bia", request: "STEP-REQUEST" } },
+    inputs: [],
     step: { botId: "bia", state: last?.status, attempt: last?.attempt, sessionId: last?.id },
     sessions,
     result: null,
@@ -349,6 +356,75 @@ describe("a workflow step attempt as an origin", () => {
     expect(stepSetup([session(1)]).origin.fingerprint("s1")).toBe(`completed:${AT}`);
     expect(running.origin.describe("ghost")).toBeNull();
     await expect(running.read("ghost")).rejects.toThrow("no longer in the history");
+  });
+
+  const WAITED = "2026-12-20T12:00:00.000Z";
+  /** The first session of an attempt that delegated a research and ended its turn. */
+  const delegated = (status: ResearchStatus, result?: string) =>
+    session(1, {
+      note: "STEP-NOTE",
+      research: [{ runId: "r", question: "Q?", status, ...(result ? { result } : {}) }],
+    });
+  const answer = (patch: Partial<WorkflowStepSession> = {}) =>
+    session(1, { id: "s1-answer", kind: "answer", finishedAt: WAITED, ...patch });
+  const waiting = (state: string, patch: Record<string, unknown> = {}) => ({
+    step: { botId: "bia", state, attempt: 1, sessionId: "s1", queuedAt: AT, ...patch },
+  });
+
+  it.each([
+    ["waits for its research", [delegated("running")], waiting("waiting-research")],
+    [
+      "is queued to answer with it",
+      [delegated("completed", "R")],
+      waiting("queued", { phase: "answer", queuedAt: WAITED }),
+    ],
+    [
+      "answers with it",
+      [delegated("completed", "R"), answer({ status: "running", finishedAt: undefined })],
+      waiting("running", { phase: "answer", sessionId: "s1-answer" }),
+    ],
+  ])("is still working while it %s, and never shares its note", async (_name, sessions, patch) => {
+    const { origin, read } = stepSetup(sessions, patch);
+    expect(origin.describe("s1")?.state).toBe("working");
+    expect(origin.fingerprint("s1")).toBe("running");
+    expect((await read("s1")).text).toBe("Unfinished: this step is still working.");
+  });
+
+  it("brings the answer to its research as that attempt's result, from either session", async () => {
+    const { origin, read } = stepSetup([delegated("completed", "R"), answer()], {
+      result: { text: "Gama is cheapest.", at: WAITED, sessionId: "s1-answer" },
+      ...waiting("completed", { phase: "answer", sessionId: "s1-answer", endedAt: WAITED }),
+    });
+    for (const id of ["s1", "s1-answer"]) {
+      expect(origin.describe(id)).toMatchObject({
+        identity: { label: "Bia · Invites · attempt 1" },
+        state: "completed",
+      });
+      expect(origin.fingerprint(id)).toBe(`completed:${WAITED}`);
+      expect((await read(id)).text).toBe("Result of this attempt.\n\nGama is cheapest.");
+    }
+  });
+
+  it("says why the answer to its research failed", async () => {
+    const { read } = stepSetup([delegated("completed", "R"), answer({ status: "failed" })], {
+      ...waiting("failed", {
+        phase: "answer",
+        sessionId: "s1-answer",
+        endedAt: WAITED,
+        reason: "Provider timed out.",
+      }),
+    });
+    expect((await read("s1")).text).toBe("This attempt failed.\n\nReason: Provider timed out.");
+  });
+
+  it("says a result rests on a partial research", async () => {
+    const { read } = stepSetup([delegated("partial", "R"), answer()], {
+      result: { text: "Two of three.", at: WAITED, sessionId: "s1-answer" },
+      ...waiting("completed", { phase: "answer", partial: "accepted", endedAt: WAITED }),
+    });
+    expect((await read("s1")).text).toBe(
+      "Partial: part of the research this attempt depends on is still pending.\n\nTwo of three.",
+    );
   });
 
   it("cuts a long result by paragraphs, and inside one only when it alone is too long", async () => {

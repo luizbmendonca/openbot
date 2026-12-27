@@ -341,6 +341,38 @@ describe("WorkflowEmailBridge", () => {
     });
   });
 
+  it("says first that a result rests on a partial research", async () => {
+    const app = await open();
+    await connect(app);
+    await activate(app);
+    now += 1_000;
+    const [run] = await app.workflows.openRuns({
+      routineId: "routine-1",
+      routineName: "Supplier survey",
+      occurrenceId: "occurrence-partial",
+      trigger: "manual",
+      botId: "chief",
+      createdAt: new Date(now).toISOString(),
+    });
+    await app.workflows.settleInput(run.sourceKey, {
+      state: "needs-review",
+      reason: "Partial.",
+      whoActs: "You",
+      text: "Half an answer.",
+      replyMessageId: "reply-partial",
+    });
+    await app.workflows.continuePartial(run.id, "routine-1");
+    await app.workflows.idle();
+    app.end(app.workflows.getRun(run.id) as WorkflowRun, { status: "completed", text: RESULT });
+    await app.settle();
+    expect(app.publication.sendByKey(run.emailKey as string)?.text).toBe(
+      `Partial result: part of the delegated research is still pending.\n\n${RESULT}`,
+    );
+    expect(gmail.accepted).toHaveLength(1);
+    // The result itself is what the agent wrote.
+    expect(app.workflows.getRun(run.id)?.result?.text).toBe(RESULT);
+  });
+
   it("sends nothing for a run that failed, was interrupted or needs review", async () => {
     const app = await open();
     await connect(app);
@@ -365,6 +397,8 @@ describe("WorkflowEmailBridge", () => {
       state: "needs-review",
       reason: "Delegated a research.",
       whoActs: "You",
+      text: "Partial.",
+      replyMessageId: "reply-review",
     });
     const [routineFailed] = await app.workflows.openRuns({
       routineId: "routine-1",

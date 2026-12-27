@@ -910,6 +910,110 @@ function fakeRoutines() {
   };
 }
 
+describe("WorkflowService rounds and delegated research", () => {
+  const link = { runId: "r-1", question: "Q?", status: "partial" as const };
+  const partial = {
+    state: "needs-review" as const,
+    reason: "Partial.",
+    whoActs: "You",
+    text: "Half the stock.",
+    replyMessageId: "reply-partial",
+    turnId: "turn-origin",
+    research: [{ ...link, result: "Records of r-1" }],
+  };
+
+  /** Monday's round: Stock's agent delegated a research; Prices has not run. */
+  async function waitingStock(routinesFake = fakeRoutines()) {
+    const env = await setup({ routines: routinesFake.port });
+    const workflow = await activated(env.service);
+    now = at("2026-12-21T11:00:00.000Z");
+    const a = slot("routine-a", "2026-12-21 07:00");
+    const b = slot("routine-b", "2026-12-21 08:00");
+    await env.service.openRuns(a);
+    await env.service.openRuns(b);
+    const key = `routine.routine-b.${b.occurrenceId}`;
+    await env.service.linkResearch(key, [{ ...link, status: "running" }]);
+    return { ...env, workflow, a, b, key, routinesFake };
+  }
+
+  it("goes on waiting past the deadline, and the answer that comes then counts", async () => {
+    const { service, steps, a, b } = await waitingStock();
+    await reply(service, a, "Prices.");
+    now = at("2026-12-21T12:30:00.000Z");
+    await service.tickRounds();
+    const [round] = rounds(service);
+    expect(runState(round, false, now)).toBe("incomplete");
+    expect(round.inputs[1]).toMatchObject({ state: "waiting", research: [{ runId: "r-1" }] });
+    await reply(service, b, "Stock.");
+    expect(steps.started).toHaveLength(1);
+    expect(rounds(service)[0].inputs[1].afterDeadline).toBe(true);
+  });
+
+  it("writes and tells nothing when the links did not change", async () => {
+    const { service, key } = await waitingStock();
+    const heard = vi.fn();
+    service.onChanged(heard);
+    await service.linkResearch(key, [{ ...link, status: "running" }]);
+    expect(heard).not.toHaveBeenCalled();
+    await service.linkResearch(key, [{ ...link, status: "completed" as const }]);
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it("only records an answer to a round closed meanwhile, and offers nothing on it", async () => {
+    const { service, steps, a, key } = await waitingStock();
+    await reply(service, a, "Prices.");
+    now = at("2026-12-21T12:30:00.000Z");
+    const [round] = rounds(service);
+    await service.closeRound(round.id);
+    await service.settleInput(key, partial);
+    expect(rounds(service)[0].inputs[1]).toMatchObject({ afterRound: "closed" });
+    await expect(service.continuePartial(round.id, "routine-b")).rejects.toThrow(
+      "no longer waiting",
+    );
+    expect(steps.started).toEqual([]);
+  });
+
+  it("continues with a partial source and still waits for the other one", async () => {
+    const { service, steps, a, key } = await waitingStock();
+    await service.settleInput(key, partial);
+    const [round] = rounds(service);
+    await service.continuePartial(round.id, "routine-b");
+    await service.idle();
+    expect(rounds(service)[0]).toMatchObject({
+      round: { status: "open" },
+      step: { state: "pending" },
+    });
+    expect(steps.started).toEqual([]);
+    await reply(service, a, "Prices.");
+    expect(steps.started).toHaveLength(1);
+    expect(steps.started[0].prompt).toContain("Records of r-1");
+  });
+
+  it("runs a partial source again instead: the choice is gone and the old answer is ignored", async () => {
+    const { service, steps, a, key, routinesFake } = await waitingStock();
+    await reply(service, a, "Prices.");
+    await service.settleInput(key, partial);
+    const [round] = rounds(service);
+    const rerun = await service.rerunSource(round.id, "routine-b");
+    expect(rerun.inputs[1]).toMatchObject({
+      state: "expected",
+      previous: [{ state: "needs-review", researchRunIds: ["r-1"] }],
+    });
+    expect(rerun.inputs[1].research).toBeUndefined();
+    expect(rerun.inputs[1].partial).toBeUndefined();
+    await expect(service.continuePartial(round.id, "routine-b")).rejects.toThrow(
+      "no partial result",
+    );
+    const arrival = rerunArrival(routinesFake.occurrences[0]);
+    await service.openRuns(arrival);
+    await service.settleInput(key, partial);
+    expect(rounds(service)[0].inputs[1].state).toBe("waiting");
+    await reply(service, arrival, "Whole stock.");
+    expect(steps.started).toHaveLength(1);
+    expect(steps.started[0].prompt).not.toContain("Records of r-1");
+  });
+});
+
 /** What the observer passes on when a "Run again" occurrence is delivered. */
 function rerunArrival(occurrence: Occurrence): WorkflowRunSource {
   return {

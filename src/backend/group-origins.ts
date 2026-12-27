@@ -30,7 +30,12 @@ import {
   UNSUPPORTED_LABEL,
   unverifiedFindingNote,
 } from "../shared/research";
-import type { WorkflowRun, WorkflowStepSession } from "../shared/workflows";
+import {
+  isPartialResult,
+  type WorkflowResearchLink,
+  type WorkflowRun,
+  type WorkflowStepSession,
+} from "../shared/workflows";
 import { DEFAULT_AGENT_MODEL } from "./bot-store";
 
 /**
@@ -199,10 +204,12 @@ export function researchOrigin(reader: ResearchReader): OriginResolver {
       const named = (botId: string) =>
         bots.find((bot) => bot.id === botId)?.name ?? REMOVED_AGENT_NAME;
       const defaultModel = reader.usableModel(run.model);
+      // A step's research goes back to that step, never to its agent's conversation.
+      const asker = `${run.originStepSessionId ? "a workflow step of " : ""}${named(run.botId)}`;
       return {
         identity: workerIdentity(bots, run.executorBotId, {
           label: (name) => researchLabel(name, run.question),
-          byline: `Asked by ${named(run.botId)} · run by ${named(run.executorBotId)}`,
+          byline: `Asked by ${asker} · run by ${named(run.executorBotId)}`,
           model: isAgentModel(run.model) ? run.model : null,
         }),
         state: researchState(run),
@@ -319,8 +326,10 @@ export interface StepReader extends Pick<GroupPorts, "listBots"> {
 }
 
 /**
- * One attempt of a workflow step, by its session: a retry is another origin. It brings what that
- * attempt answered, never what the step was asked, and talking never runs the step again.
+ * One attempt of a workflow step, by its session: a retry is another origin. An attempt that
+ * delegated a research has a second session for its answer: either one stands for the attempt. It
+ * brings what that attempt answered, never what the step was asked nor the note it left when it
+ * delegated, and talking never runs the step again.
  */
 export function stepOrigin(reader: StepReader): OriginResolver {
   return {
@@ -334,38 +343,27 @@ export function stepOrigin(reader: StepReader): OriginResolver {
           byline: null,
           model: null,
         }),
-        state: stepState(session),
+        state: attemptOf(found).state,
         voiceBotId: session.botId,
         defaultModel: null,
       };
     },
     fingerprint(id) {
-      const session = reader.step(id)?.session;
-      return session ? stepFingerprint(session) : null;
+      const found = reader.step(id);
+      return found ? attemptOf(found).fingerprint : null;
     },
     async read(id, { selection }) {
       const found = reader.step(id);
       if (!found) throw new Error("That step attempt is no longer in the history.");
-      const { session, run } = found;
-      const entry = { id, turnId: null, createdAt: session.finishedAt ?? session.createdAt };
+      const { state, fingerprint, endedAt, result, reason } = attemptOf(found);
+      const entry = { id, turnId: null, createdAt: endedAt ?? found.session.createdAt };
       const entries: ExcerptEntry[] = [];
-      if (session.status === "completed" && run.result?.sessionId === id) {
-        entries.push({ ...entry, author: "reply", text: run.result.text.trim() });
-      } else if (
-        (session.status === "failed" || session.status === "interrupted") &&
-        run.step.sessionId === id &&
-        // While a retry waits, the run may end for a reason of its own (its workflow was removed):
-        // only one recorded with this attempt's end is this attempt's.
-        run.step.state === session.status &&
-        run.step.endedAt === session.finishedAt &&
-        run.step.reason
-      ) {
-        entries.push({ ...entry, author: "gap", text: oneLine(run.step.reason) });
-      }
+      if (result !== null) entries.push({ ...entry, author: "reply", text: result.trim() });
+      else if (reason) entries.push({ ...entry, author: "gap", text: oneLine(reason) });
       return boundedExcerpt({
         source: { origin: { kind: "step", id }, threadId: null, cutoffTurnId: null },
-        fingerprint: stepFingerprint(session),
-        originState: stepState(session),
+        fingerprint,
+        originState: state,
         selection,
         entries,
       });
@@ -373,12 +371,82 @@ export function stepOrigin(reader: StepReader): OriginResolver {
   };
 }
 
-function stepState(session: WorkflowStepSession): OriginState {
-  return session.status === "running" ? "working" : session.status;
+interface StepAttempt {
+  state: OriginState;
+  /** Null while it goes on with a partial research the group was already told about. */
+  fingerprint: string | null;
+  endedAt: string | null;
+  result: string | null;
+  /** Why it ended without a result, while the run still says so. */
+  reason: string | null;
 }
 
-function stepFingerprint(session: WorkflowStepSession): string {
-  return session.status === "running" ? "running" : `${session.status}:${session.finishedAt ?? ""}`;
+/** How the attempt of a step session stands, through all of its sessions. */
+function attemptOf(found: { session: WorkflowStepSession; run: WorkflowRun }): StepAttempt {
+  const { run } = found;
+  const sessions = run.sessions.filter((item) => item.attempt === found.session.attempt);
+  const asking = sessions.find((item) => item.kind !== "answer") ?? found.session;
+  const answer = sessions.find((item) => item.kind === "answer");
+  const last = answer ?? asking;
+  const wentOnPartial = asking.research?.some((link) => link.status === "partial") ?? false;
+  const working: StepAttempt = {
+    state: "working",
+    fingerprint: wentOnPartial ? null : "running",
+    endedAt: null,
+    result: null,
+    reason: null,
+  };
+  if (last.status === "running") return working;
+  if (!answer && asking.research?.length) {
+    // The session ended, the attempt did not: from here the run's step says how it goes, until a
+    // retry takes the step over. Its fingerprint stays the same after that.
+    const { step } = run;
+    const ours =
+      step.attempt === asking.attempt &&
+      (step.phase === "answer" || (step.queuedAt ?? "") <= (asking.finishedAt ?? ""));
+    const state = ours ? waitingStepState(step.state) : replacedWaitState(asking.research);
+    if (state === "working") return working;
+    return {
+      state,
+      fingerprint: `${state}:${asking.finishedAt ?? ""}`,
+      endedAt: (ours && step.endedAt) || (asking.finishedAt ?? null),
+      result: null,
+      reason: (ours && step.reason) || null,
+    };
+  }
+  const result =
+    last.status === "completed" && run.result?.sessionId === last.id ? run.result.text : null;
+  const state = result !== null && isPartialResult(run) ? "partial" : last.status;
+  // While a retry waits, the run may end for a reason of its own (its workflow was removed): only
+  // one recorded with this attempt's end is this attempt's.
+  const reasoned =
+    last.status !== "completed" &&
+    run.step.sessionId === last.id &&
+    run.step.state === last.status &&
+    run.step.endedAt === last.finishedAt;
+  return {
+    state,
+    fingerprint: `${state}:${last.finishedAt ?? ""}`,
+    endedAt: last.finishedAt ?? null,
+    result,
+    reason: (reasoned && run.step.reason) || null,
+  };
+}
+
+/** The step of an attempt whose research is not answered yet: waiting, queued to answer, or over. */
+function waitingStepState(state: WorkflowRun["step"]["state"]): OriginState {
+  if (state === "needs-review") return "partial";
+  return state === "failed" || state === "interrupted" ? state : "working";
+}
+
+/** How an attempt ended before its answer, from what it waited for, once a retry replaced it. */
+function replacedWaitState(links: readonly WorkflowResearchLink[]): OriginState {
+  const has = (status: WorkflowResearchLink["status"]) =>
+    links.some((link) => link.status === status);
+  // Stopped while a research still ran.
+  if (has("running")) return "interrupted";
+  // What a research left is kept only when the person could go on with it.
+  return has("partial") && links.every((link) => link.result !== undefined) ? "partial" : "failed";
 }
 
 const REMOVED_AGENT_NAME = "Removed agent";

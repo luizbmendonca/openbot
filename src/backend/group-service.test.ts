@@ -1871,12 +1871,14 @@ describe("GroupService with researches and step attempts (phase 02)", () => {
         title: "Invites",
         status,
       }) as WorkflowStepSession;
+    const sessions = [session(1, "failed"), session(2, "completed")];
     const workflowRun = {
+      inputs: [],
       step: { sessionId: "s2" },
+      sessions,
       result: { text: "Sent to 12.", at: "", sessionId: "s2" },
     } as unknown as WorkflowRun;
-    work.steps.set("s1", { session: session(1, "failed"), run: workflowRun });
-    work.steps.set("s2", { session: session(2, "completed"), run: workflowRun });
+    for (const item of sessions) work.steps.set(item.id, { session: item, run: workflowRun });
     await service.invite({ target, origin: { kind: "step", id: "s1" } });
     const { group, participationId } = await service.invite({
       target,

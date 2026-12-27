@@ -131,6 +131,7 @@ export function WorkflowSessionPane(props: WorkflowSessionPaneProps) {
         <section class="child-session-summary" aria-label="Step details">
           <span>
             Workflow step · attempt {props.session.attempt}
+            {props.session.kind === "answer" ? ", answer with the research" : ""}
             <Show when={props.run}>{(run) => <> · {runRoutinesLabel(run())}</>}</Show>
           </span>
           <small class="child-session-model">

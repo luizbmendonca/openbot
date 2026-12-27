@@ -7,14 +7,17 @@
 //   reads A, B and C with read_page, captures A and submits a result that also cites D (never read:
 //   the app must fetch it when the result arrives); or (control file child "hold") reads page A
 //   and waits until it is interrupted, then submits late. With control gate "closed" the child
-//   waits before submitting until the gate is "open".
+//   waits before submitting until the gate is "open". With child "verified" it reads A, B and C
+//   with read_page and submits only what is on them, so the research completes instead of partial.
 // - control "research" ({ path, question, result }): a person's message with that page's URL makes
 //   the parent research it with that question; its child reads the page and submits `result`,
 //   whose findings need no url (it is that page's), under the same gate.
 // - a workflow step session (a thread whose instructions say "Workflow step session"): it answers
 //   its one turn with control "stepReply"; with control step "hold" it waits until the step is
 //   "reply" again or the turn is interrupted; with step "stuck" it never ends, even when
-//   interrupted; with step "fail" the turn ends failed.
+//   interrupted; with step "fail" the turn ends failed. With control stepResearch true, a session
+//   that has openbot.research calls it for pages A, B and C and ends its turn with a note. A step
+//   whose prompt carries a research result ends its reply with the source URLs it was given.
 // For the parent, control "parentReply" replaces the plain "Ok." answer and parent "hold" keeps
 // the turn working until it is interrupted. Control "parentDelay" (ms, 100 by default) is how long
 // the parent works before it answers; parent "wait" keeps it working until the control changes, and
@@ -171,6 +174,16 @@ const AGENT_CHILD_SCRIPT = [
     },
   },
 ];
+const VERIFIED_SCRIPT = [
+  { tool: "read_page", arguments: { url: PAGE.a } },
+  { tool: "read_page", arguments: { url: PAGE.b } },
+  { tool: "read_page", arguments: { url: PAGE.c } },
+  {
+    tool: "submit_result",
+    gate: true,
+    arguments: { ...RESULT, findings: RESULT.findings.slice(0, 3) },
+  },
+];
 const HOLD_SCRIPT = [{ tool: "read_page", arguments: { url: PAGE.a } }];
 /** Control "research" for this text: it holds the page's URL (the person's) or the question. */
 function customResearch(text) {
@@ -206,6 +219,8 @@ const researchThreads = new Set();
 /** threadId -> the config overrides of its thread/start */
 const threadConfigs = new Map();
 const stepThreads = new Set();
+/** Step threads that were given openbot.research. */
+const researchingSteps = new Set();
 /** Group voice threads: threadId -> the voice's { name, label }, from its instructions. */
 const voiceThreads = new Map();
 /** turnId -> { threadId, done } for group voice turns */
@@ -282,6 +297,16 @@ function startStepTurn(message) {
   const turnId = nextId("step-turn");
   const turn = { threadId, done: false };
   stepTurns.set(turnId, turn);
+  const prompt = (message.params.input || []).map((part) => part.text || "").join("\n");
+  const finish = (text) => {
+    if (turn.done) return;
+    turn.done = true;
+    agentMessage(threadId, turnId, text);
+    write({
+      method: "turn/completed",
+      params: { threadId, turn: { id: turnId, status: "completed" } },
+    });
+  };
   write({
     id: message.id,
     result: { turn: { id: turnId, status: "inProgress", items: [] } },
@@ -299,8 +324,8 @@ function startStepTurn(message) {
       setTimeout(poll, 100);
       return;
     }
-    turn.done = true;
     if (mode === "fail") {
+      turn.done = true;
       write({
         method: "turn/completed",
         params: {
@@ -310,11 +335,36 @@ function startStepTurn(message) {
       });
       return;
     }
-    agentMessage(threadId, turnId, now.stepReply || "Step result.");
-    write({
-      method: "turn/completed",
-      params: { threadId, turn: { id: turnId, status: "completed" } },
-    });
+    if (now.stepResearch && researchingSteps.has(threadId)) {
+      const callId = nextId("step-research");
+      parentCalls.set(callId, (result) =>
+        finish(
+          result?.success
+            ? "STEP-NOTE: I asked for a research of the three pages; the comparison is left."
+            : `I could not start the research: ${result?.contentItems?.[0]?.text || "unknown error"}`,
+        ),
+      );
+      write({
+        id: callId,
+        method: "item/tool/call",
+        params: {
+          threadId,
+          turnId,
+          callId,
+          namespace: "openbot",
+          tool: "research",
+          arguments: {
+            question: "Compare the CX-40 box offers of the three suppliers",
+            urls: [PAGE.a, PAGE.b, PAGE.c],
+            route: "ephemeral",
+            reason: ROUTE_REASON,
+          },
+        },
+      });
+      return;
+    }
+    const sources = [...new Set([...prompt.matchAll(/Source: (\S+)/g)].map((match) => match[1]))];
+    finish([now.stepReply || "Step result.", ...sources.map((url) => `Source: ${url}`)].join("\n"));
   };
   setTimeout(poll, 150);
 }
@@ -558,9 +608,11 @@ function startResearchTurn(message) {
       ? customScript(custom)
       : mode === "hold"
         ? HOLD_SCRIPT
-        : forAgent
-          ? AGENT_CHILD_SCRIPT
-          : CHILD_SCRIPT,
+        : mode === "verified"
+          ? VERIFIED_SCRIPT
+          : forAgent
+            ? AGENT_CHILD_SCRIPT
+            : CHILD_SCRIPT,
     ctx: {},
     done: false,
   });
@@ -811,6 +863,9 @@ function handle(message) {
         researchThreads.add(threadId);
       } else if (String(params.developerInstructions || "").includes("Workflow step session")) {
         stepThreads.add(threadId);
+        if ((params.dynamicTools || []).some((tool) => tool.name === "openbot")) {
+          researchingSteps.add(threadId);
+        }
       } else if (String(params.developerInstructions || "").includes("Group voice:")) {
         const text = String(params.developerInstructions);
         const label = /you are (.+?), one voice in the /.exec(text)?.[1].trim() || "Voice";

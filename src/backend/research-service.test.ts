@@ -773,6 +773,32 @@ describe("single delivery", () => {
     expect(ports.deliveries).toEqual([]);
   });
 
+  it("tells a step without a free slot to finish without the research, not to wait", async () => {
+    await service.request(request([A]));
+    await service.request(request([B]));
+    const refused = service.request(request([C], { originStepSessionId: "run-1-step-1" }));
+    await expect(refused).rejects.toThrow(
+      /already has 2 research runs.*Finish the request without/,
+    );
+    await expect(refused).rejects.not.toThrow("Wait or cancel");
+    await expect(service.request(request([C]))).rejects.toThrow("Wait or cancel one.");
+    expect(service.board().runs).toHaveLength(2);
+  });
+
+  it("never delivers the result of a research a workflow step asked for, now or on start", async () => {
+    const { runId } = await service.request(request([A], { originStepSessionId: "run-1-step-1" }));
+    const done = await service.submitResult(runId, {
+      summary: "Done.",
+      findings: [{ claim: "A costs $12.00", url: A, quote: QA }],
+    });
+    expect(done).toMatchObject({ status: "completed", originStepSessionId: "run-1-step-1" });
+    await service.stop();
+    service = await open();
+    await service.stop();
+    expect(service.get(runId)).toMatchObject({ status: "completed", deliveredMessageId: null });
+    expect(ports.deliveries).toEqual([]);
+  });
+
   it("retries a missing delivery once with the same key after reload", async () => {
     const { runId } = await service.request(request([A]));
     await service.readPage(runId, A);

@@ -33,6 +33,7 @@ import {
   OPENBOT_RESEARCH_NAMESPACE,
   OPENBOT_RESEARCH_TOOL,
   RESEARCH_CHILD_DYNAMIC_TOOLS,
+  STEP_RESEARCH_TOOL,
 } from "./research-bridge";
 
 const execFileAsync = promisify(execFile);
@@ -48,8 +49,9 @@ interface ClientEvents {
  * "agent": a person's agent with the OpenBot servers and Claude Code's own tools.
  * "research-child": a delegated research child: the agent's tools and settings plus the
  * `openbot_research` server, without the `openbot` server and without sub-agents (depth 1).
- * "workflow-step": a workflow step session: like a research child (no `openbot` server, no
- * sub-agents, no question to the person) and without the `openbot_research` server.
+ * "workflow-step": a workflow step session: like a research child (no sub-agents, no question to
+ * the person) and without the `openbot_research` server. Its `openbot` server exists only when the
+ * thread's dynamicTools give it `research`, and holds that one tool.
  * "group-voice": a voice of a group chat, safe by construction: Claude Code's default permission
  * mode (never bypass), no settings files, no shell, writes, notebooks, local file reading or
  * sub-agents, and only the tools of GROUP_VOICE_ALLOWED_TOOLS; every other tool is refused.
@@ -102,6 +104,9 @@ export function isGroupVoiceAllowedTool(toolName: string): boolean {
 /** Claude Code's sub-agent tools: a research child does not delegate. */
 export const RESEARCH_CHILD_DISALLOWED_TOOLS = ["Task", "Agent"] as const;
 
+/** The one tool of the `openbot` server a workflow step may have. */
+const STEP_RESEARCH_TOOL_NAME = `mcp__openbot__${STEP_RESEARCH_TOOL.name}`;
+
 /** True for a tool a research child may not use (sub-agents, the `openbot` namespace). */
 export function isResearchChildRefusedTool(toolName: string): boolean {
   return (
@@ -113,7 +118,7 @@ export function isResearchChildRefusedTool(toolName: string): boolean {
 interface ThreadConfig {
   cwd: string;
   toolProfile: ClaudeToolProfile;
-  /** The parent's `openbot.research` tool is attached (it is in the thread's dynamicTools). */
+  /** The agent's, or step's, `openbot.research` tool is attached (it is in dynamicTools). */
   research: boolean;
   model?: string;
   effort?: string;
@@ -391,7 +396,12 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
             "A group voice can only read. Propose actions with effects to the person instead.",
         };
       }
-      if (child && (isResearchChildRefusedTool(toolName) || toolName === "AskUserQuestion")) {
+      const ownResearch = config.research && toolName === STEP_RESEARCH_TOOL_NAME;
+      if (
+        child &&
+        !ownResearch &&
+        (isResearchChildRefusedTool(toolName) || toolName === "AskUserQuestion")
+      ) {
         // Defense in depth: depth 1, and the child does not talk to the person.
         return {
           behavior: "deny",
@@ -408,6 +418,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const mcpServers = child
       ? {
           ...this.#createOpenBotServers(threadId, false, false),
+          ...(step && config.research ? this.#createStepResearchServer(threadId) : {}),
           ...(step ? {} : this.#createResearchChildServers(threadId)),
           ...(voice ? this.#createGroupVoiceServers(threadId) : {}),
         }
@@ -925,6 +936,24 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     return withoutOpenBot;
   }
 
+  /** A workflow step's `openbot` server: only `research`, never list_agents or send_message. */
+  #createStepResearchServer(threadId: string) {
+    return {
+      openbot: createSdkMcpServer({
+        name: "openbot",
+        version: "0.1.0",
+        tools: [
+          tool(
+            STEP_RESEARCH_TOOL.name,
+            STEP_RESEARCH_TOOL.description,
+            zodShape(STEP_RESEARCH_TOOL.inputSchema),
+            (args) => this.#callDynamicTool(threadId, "openbot", STEP_RESEARCH_TOOL.name, args),
+          ),
+        ],
+      }),
+    };
+  }
+
   /** A group voice's own tool: it proposes an action to the person and never runs it. */
   #createGroupVoiceServers(threadId: string) {
     return {
@@ -1110,7 +1139,8 @@ function readThreadConfig(
   return {
     cwd,
     toolProfile,
-    research: toolProfile === "agent" && hasParentResearchTool(params),
+    research:
+      (toolProfile === "agent" || toolProfile === "workflow-step") && hasResearchTool(params),
     model: getString(params, "model") ?? undefined,
     effort: getString(params, "effort") ?? undefined,
     developerInstructions: getString(params, "developerInstructions") ?? "",
@@ -1128,7 +1158,7 @@ function standingConfigChanged(current: ThreadConfig, next: ThreadConfig): boole
 }
 
 /** True when the thread's dynamicTools attach `research` to the `openbot` namespace, as for Codex. */
-function hasParentResearchTool(params: unknown): boolean {
+function hasResearchTool(params: unknown): boolean {
   if (!isRecord(params) || !Array.isArray(params.dynamicTools)) return false;
   return params.dynamicTools.some(
     (entry) =>

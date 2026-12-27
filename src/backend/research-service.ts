@@ -63,6 +63,8 @@ export interface ResearchRequest {
   model: string;
   /** The asking agent's turn that made the request, when the provider names it. */
   originTurnId?: string;
+  /** The workflow step session that asked: the result is never delivered to a conversation. */
+  originStepSessionId?: string;
 }
 
 export interface ResearchRequestReceipt {
@@ -233,7 +235,8 @@ export class ResearchService {
       .filter(
         (run) =>
           (run.status === "completed" || run.status === "partial") &&
-          run.deliveredMessageId === null,
+          run.deliveredMessageId === null &&
+          !run.originStepSessionId,
       )
       .map((run) => run.id);
     await Promise.all(due.map((id) => this.#track(this.#deliver(id))));
@@ -260,7 +263,12 @@ export class ResearchService {
     const stamp = new Date(this.#clock()).toISOString();
     const run = await this.#store.update((state) => {
       const executorBotId = input.executorBotId ?? input.botId;
-      this.#requireRunningSlot(state, input.botId, executorBotId);
+      this.#requireRunningSlot(
+        state,
+        input.botId,
+        executorBotId,
+        input.originStepSessionId !== undefined,
+      );
       const pages: ResearchPage[] = urls.map((url) => ({
         url,
         state: isRevoked(state, input.botId, url) ? "revoked" : "available",
@@ -278,6 +286,7 @@ export class ResearchService {
         childThreadId: null,
         childTurnId: null,
         ...(input.originTurnId ? { originTurnId: input.originTurnId } : {}),
+        ...(input.originStepSessionId ? { originStepSessionId: input.originStepSessionId } : {}),
         status: "running",
         pages,
         findings: [],
@@ -654,11 +663,14 @@ export class ResearchService {
     }
   }
 
-  /** Delivers a finished result once; the store keeps the mailbox message id. */
+  /**
+   * Delivers a finished result once; the store keeps the mailbox message id. The result of a
+   * research a workflow step asked for is read from here by the workflow, never delivered.
+   */
   async #deliver(runId: string): Promise<void> {
     if (this.#delivering.has(runId)) return;
     const run = this.#store.state.runs.find((item) => item.id === runId);
-    if (!run || run.deliveredMessageId !== null) return;
+    if (!run || run.deliveredMessageId !== null || run.originStepSessionId) return;
     if (run.status !== "completed" && run.status !== "partial") return;
     this.#delivering.add(runId);
     try {
@@ -683,14 +695,24 @@ export class ResearchService {
   }
 
   /** At most MAX_RUNNING_PER_BOT running runs per agent, as the asking agent or the executor. */
-  #requireRunningSlot(state: ResearchState, botId: string, executorBotId: string): void {
+  #requireRunningSlot(
+    state: ResearchState,
+    botId: string,
+    executorBotId: string,
+    fromStep: boolean,
+  ): void {
     for (const id of new Set([botId, executorBotId])) {
       const running = state.runs.filter(
         (run) => run.status === "running" && (run.botId === id || run.executorBotId === id),
       );
       if (running.length >= MAX_RUNNING_PER_BOT) {
         throw new ResearchError(
-          `${id === botId ? "This agent" : `Agent ${id}`} already has ${MAX_RUNNING_PER_BOT} research runs in progress. Wait or cancel one.`,
+          `${id === botId ? "This agent" : `Agent ${id}`} already has ${MAX_RUNNING_PER_BOT} research runs in progress. ${
+            // A step session has one turn: it can neither wait for a slot nor free one.
+            fromStep
+              ? "This one was not started. Finish the request without it, and say in your final message what could not be researched."
+              : "Wait or cancel one."
+          }`,
         );
       }
     }

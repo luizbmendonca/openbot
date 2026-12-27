@@ -680,6 +680,7 @@ const RESEARCH_STATUS_LINES: Partial<Record<OriginState, string>> = {
 const STEP_STATUS_LINES: Partial<Record<OriginState, string>> = {
   working: "Unfinished: this step is still working.",
   completed: "Result of this attempt.",
+  partial: "Partial: part of the research this attempt depends on is still pending.",
   failed: "This attempt failed.",
   interrupted: "This attempt was interrupted.",
 };

@@ -212,6 +212,23 @@ describe("workflow step sessions in the Subagents tab", () => {
     expect(onAddToGroup).toHaveBeenLastCalledWith(added("run-1-step-1", 1));
   });
 
+  it("adds the attempt, not its second session, when the answer to its research is added", async () => {
+    const first = session({ status: "completed" });
+    const answer = session({ id: "run-1-step-1-answer", kind: "answer", status: "completed" });
+    const { onAddToGroup } = renderSubagents({
+      workflows: [],
+      runs: [workflowRun([first, answer])],
+    });
+    for (const button of screen.getAllByRole("button", { name: /^Add workflow step / })) {
+      await fireEvent.click(button);
+      expect(onAddToGroup).toHaveBeenLastCalledWith({
+        origin: { kind: "step", id: "run-1-step-1" },
+        name: "After the survey · attempt 1",
+      });
+    }
+    expect(onAddToGroup).toHaveBeenCalledTimes(2);
+  });
+
   it("lists the agent's step sessions next to its research sessions, labelled Workflow step", () => {
     const first = session({ status: "interrupted", createdAt: "2026-12-14T10:00:00.000Z" });
     const second = session({

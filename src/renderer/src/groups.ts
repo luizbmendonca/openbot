@@ -9,7 +9,7 @@ import {
   summarizeGroup,
 } from "../../shared/groups";
 import type { ResearchRun } from "../../shared/research";
-import type { WorkflowStepSession } from "../../shared/workflows";
+import { stepSessionId, type WorkflowStepSession } from "../../shared/workflows";
 
 /** An "Add to group…" request: what the person started from. */
 export interface AddToGroupRequest {
@@ -23,12 +23,13 @@ export function addResearchRequest(run: Pick<ResearchRun, "id" | "question">): A
   return { origin: { kind: "research", id: run.id }, name: shortLine(run.question, 80) };
 }
 
-/** The request for one attempt of a workflow step. */
+/** The request for one attempt of a workflow step: the same one from any of its sessions. */
 export function addStepRequest(
-  session: Pick<WorkflowStepSession, "id" | "title" | "attempt">,
+  session: Pick<WorkflowStepSession, "id" | "runId" | "title" | "attempt" | "kind">,
 ): AddToGroupRequest {
+  const id = session.kind === "answer" ? stepSessionId(session.runId, session.attempt) : session.id;
   return {
-    origin: { kind: "step", id: session.id },
+    origin: { kind: "step", id },
     name: `${shortLine(session.title, 80)} · attempt ${session.attempt}`,
   };
 }

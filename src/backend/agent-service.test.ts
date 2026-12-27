@@ -3293,11 +3293,15 @@ describe.sequential("AgentService delegated research (Codex)", () => {
         },
       },
     ]);
-    const { agent, research, chats, store, fetched, events } = await harness();
+    const { agent, research, chats, store, mailbox, fetched, events } = await harness();
     await agent.sendMessage({ botId: "chief", text: `Pesquise o preço em ${PAGE_A}` });
 
     await waitFor(() => Boolean(research.board().runs[0]?.deliveredMessageId));
     const run = research.board().runs[0];
+    // The research belongs to the turn that asked, by the id the queue knows it by.
+    expect(mailbox.findDeliveryByTurn(run.originTurnId as string)?.delivery).toMatchObject({
+      recipientBotId: "chief",
+    });
     expect(run).toMatchObject({ status: "completed", route: "ephemeral", model: "gpt-5.6-luna" });
     expect(fetched).toEqual([PAGE_A]);
 
@@ -6057,10 +6061,11 @@ describe.sequential("AgentService fallback model", () => {
     await service.setQueuePaused("chief", false);
     // Scout's message, queued before the failure, runs on the fallback.
     await waitFor(() => claude.turns.length === 1);
-    expect(
-      service.listQueue("chief").deliveries.find((delivery) => delivery.id === agentMessageId)
-        ?.status,
-    ).toBe("running");
+    await waitFor(
+      () =>
+        service.listQueue("chief").deliveries.find((d) => d.id === agentMessageId)?.status ===
+        "running",
+    );
     expect(service.listQueue("chief").fallbackOffer).toMatchObject({
       kind: "resend",
       uncertain: { deliveryId },
@@ -6135,6 +6140,11 @@ describe.sequential("AgentService fallback model", () => {
     });
     const deliveryId = receipt.deliveries[0]?.id as string;
     await waitFor(() => claude.turns.length === 1);
+    await waitFor(
+      () =>
+        service.listQueue("chief").deliveries.find((d) => d.id === deliveryId)?.status ===
+        "running",
+    );
     const reply = { id: "reply-1", type: "agentMessage", text: "LUNA AFTER SWITCH OK" };
     claude.client?.emit("notification", {
       method: "item/completed",
@@ -6362,7 +6372,10 @@ describe.sequential("AgentService fallback model", () => {
     await waitFor(() => gate.asked > 0);
     await service.updateBot({ botId: "chief", model: "claude-opus-5" });
     await service.sendMessage({ botId: "chief", text: "On Claude" });
-    await waitFor(() => deliveries()[0]?.status === "running");
+    // "running" is stored a little before the turn has its id, so wait for the turn itself.
+    await waitFor(
+      async () => (await service?.readConversation("chief"))?.activeTurnId === "claude-turn-1",
+    );
     gate.open();
     await retry;
 
@@ -6406,6 +6419,9 @@ describe.sequential("AgentService fallback model", () => {
     // Back on Claude, the replaced choice no longer holds the queue.
     await agents.sendMessage({ botId: "sales", text: "Still on Claude" });
     await waitFor(() => claude.turns.length === 1);
+    await waitFor(
+      async () => (await agents.readConversation("sales")).activeTurnId === "claude-turn-1",
+    );
     await agents.sendMessage({ botId: "scout", text: "On Copilot" });
     gate.open();
     await Promise.all(choices);
@@ -6513,6 +6529,11 @@ describe.sequential("AgentService fallback model", () => {
     const deliveryId = (await service.sendMessage({ botId: "chief", text: "Old question" }))
       .deliveries[0]?.id as string;
     await waitFor(() => claude.turns.length === 1);
+    await waitFor(
+      () =>
+        service.listQueue("chief").deliveries.find((d) => d.id === deliveryId)?.status ===
+        "running",
+    );
     const reply = { id: "reply-1", type: "agentMessage", text: "Old answer" };
     claude.client?.emit("notification", {
       method: "item/completed",
@@ -6704,6 +6725,12 @@ describe.sequential("AgentService history across providers", () => {
     tool?: Record<string, unknown>,
   ) {
     const turnId = `claude-turn-${claude.turns.length}`;
+    // The fake counts the turn before the app has its answer; an answer sent earlier is lost.
+    await waitFor(
+      () =>
+        agents.listQueue("chief").deliveries.find((delivery) => delivery.id === deliveryId)
+          ?.status === "running",
+    );
     if (tool) {
       claude.client?.emit("notification", {
         method: "item/completed",

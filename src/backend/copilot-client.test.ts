@@ -20,6 +20,7 @@ import {
   isGroupVoicePermissionApproved,
 } from "./copilot-client";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
+import { STEP_OPENBOT_DYNAMIC_TOOLS } from "./research-bridge";
 import {
   copilotEvent as event,
   FakeCopilotSdk as FakeSdk,
@@ -274,6 +275,7 @@ describe("CopilotAgentClient", () => {
           name: "openbot_browser",
           tools: [{ name: "open", description: "Open", inputSchema: { type: "object" } }],
         },
+        STEP_OPENBOT_DYNAMIC_TOOLS,
       ],
     });
     const config = sdk.created[0] as SessionConfig;
@@ -283,7 +285,10 @@ describe("CopilotAgentClient", () => {
       includedBuiltinAgents: [],
       customAgents: [],
     });
-    expect(config.tools?.map((tool) => tool.name)).toEqual(["openbot_browser__open"]);
+    expect(config.tools?.map((tool) => tool.name)).toEqual([
+      "openbot_browser__open",
+      "openbot__research",
+    ]);
   });
 
   it("approves only fetching pages and reading inside its own folder for a group voice", async () => {
