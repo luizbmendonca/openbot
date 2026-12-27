@@ -203,6 +203,8 @@ export class WorkflowObserver {
     const { workflows, agents } = this.#ports;
     if (!this.#waiting(key).length) return;
     if (terminal !== "completed") {
+      // Deleting an agent or thread first ends its requests: the deletion is the reason.
+      if (!agents.botExists(botId)) return await this.#agentDeleted(key);
       await workflows.settleInput(key, {
         state: "failed",
         reason: INPUT_ENDED[terminal],

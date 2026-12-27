@@ -82,6 +82,21 @@ describe("TurnIntoAgentDialog", () => {
     expect(onConfirm.mock.calls[0]?.[0].description).toBe("Cite sources.\n\nAnswer in bullets.");
   });
 
+  it("says when the prompt still mentions the followed agent, and never changes it", async () => {
+    open({}, { ...LIA, description: "You are Lia." });
+    const prompt = screen.getByLabelText("Agent prompt");
+    expect(screen.getByText("The prompt still mentions Lia.")).toBeInTheDocument();
+    expect(prompt).toHaveAccessibleDescription("The prompt still mentions Lia.");
+    expect(prompt).toHaveValue("You are Lia.");
+    await fireEvent.input(prompt, { target: { value: "You are Liana, not Júlia or aLia." } });
+    expect(screen.queryByText(/still mentions/)).not.toBeInTheDocument();
+    await fireEvent.input(prompt, { target: { value: "Follow Lia's rules." } });
+    expect(screen.getByText(/still mentions Lia/)).toBeInTheDocument();
+    // Called the same, the mention is right.
+    await fireEvent.input(screen.getByLabelText("Agent name"), { target: { value: "Lia" } });
+    expect(screen.queryByText(/still mentions/)).not.toBeInTheDocument();
+  });
+
   it("refuses a prompt over the limit", async () => {
     open({ description: "x".repeat(AGENT_INSTRUCTIONS_MAX_LENGTH - 5) }, LIA);
     expect(submit()).toBeEnabled();

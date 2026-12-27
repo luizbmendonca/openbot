@@ -163,7 +163,9 @@ export class RoutineEmailBridge {
     const { publication, agents } = this.#ports;
     if (!isWaitingForReply(send)) return;
     if (terminal !== "completed") {
-      await publication.cancel(send.key, ENDED[terminal], "reply");
+      // Deleting an agent or thread first ends its requests: the deletion is the reason.
+      const reason = agents.botExists(send.botId) ? ENDED[terminal] : AGENT_DELETED;
+      await publication.cancel(send.key, reason, "reply");
       return;
     }
     let reply: { messageId: string; text: string } | null = null;

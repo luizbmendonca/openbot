@@ -8227,6 +8227,13 @@ textarea {
   font-size: 13px;
 }
 
+.turn-agent-mention {
+  margin: -6px 8px 13px;
+  color: rgba(255, 255, 255, 0.58);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
 .turn-agent-own-prompt {
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.05);

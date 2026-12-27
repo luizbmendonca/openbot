@@ -30,12 +30,16 @@ import { ClaudeAgentClient } from "./claude-client";
 import { CodexCliError } from "./cli";
 import { CopilotAgentClient } from "./copilot-client";
 import { MailboxStore } from "./mailbox-store";
+import { PublicationService } from "./publication-service";
+import { PublicationStore } from "./publication-store";
 import { ResearchConversations } from "./research-conversations";
 import { ResearchService } from "./research-service";
 import { ResearchConversationStore, ResearchStore } from "./research-store";
+import { RoutineEmailBridge } from "./routine-email";
 import { RoutineService } from "./routine-service";
 import { RoutineStore } from "./routine-store";
 import { copilotEvent, FAKE_COPILOT_MODELS, FakeCopilotSdk } from "./testing/copilot-sdk-fake";
+import { INPUT_AGENT_DELETED, WorkflowObserver } from "./workflow-observer";
 import { WorkflowService } from "./workflow-service";
 import { WorkflowStepConversations } from "./workflow-step-conversations";
 import { WorkflowStore } from "./workflow-store";
@@ -1307,6 +1311,110 @@ describe.sequential("AgentService standalone threads", () => {
     expect(moved).toMatchObject({ botId: "chief" });
     expect(moved.ownerDeleted).toBeFalsy();
     await routines.stop();
+  });
+
+  it("tells a workflow and an email that their thread was deleted, with requests running and queued", async () => {
+    const { store, mailbox } = stores();
+    const agent = new AgentService(store, mailbox, fakeBrowser());
+    service = agent;
+    await agent.initialize();
+    await store.getOrCreate("chief", "Chief");
+    const thread = await agent.createThread();
+    const userData = join(root, "user-data");
+    const agents = {
+      botExists: (botId: string) => agent.hasConversation(botId),
+      turnReply: (botId: string, turnId: string) => agent.turnReply(botId, turnId),
+    };
+    const routineStore = new RoutineStore(userData);
+    const publicationStore = new PublicationStore(userData);
+    const workflowStore = new WorkflowStore(userData);
+    await Promise.all([routineStore.load(), publicationStore.load(), workflowStore.load()]);
+    const routines = new RoutineService(routineStore, {
+      botExists: agents.botExists,
+      enqueue: (input) => agent.enqueueRoutineMessage(input),
+      findDelivered: (key) => mailbox.findByIdempotencyKey(key),
+      onDelivered: async (occurrence) => {
+        await bridge.handleDelivered(occurrence);
+        await observer.handleDelivered(occurrence);
+      },
+    });
+    const publication = new PublicationService(publicationStore, {
+      vault: { kind: () => "os", encrypt: (plain) => plain, decrypt: (cipher) => cipher },
+      smtp: { verify: async () => undefined, send: async () => Promise.reject(new Error("no")) },
+      sentMailbox: () => ({ verify: async () => undefined, findByMessageId: async () => [] }),
+      replies: { assistantReply: async () => null, botName: () => "" },
+    });
+    const workflows = new WorkflowService(workflowStore, {
+      routineExists: () => true,
+      botExists: (botId) => agent.isAgent(botId),
+      steps: {
+        start: async () => Promise.reject(new Error("no step expected")),
+        onEnded: () => undefined,
+        interruptStep: () => undefined,
+      },
+    });
+    const bridge = new RoutineEmailBridge({ publication, routines, mailbox, agents });
+    const observer = new WorkflowObserver({ workflows, routines, mailbox, agents, research: null });
+    agent.setTurnResultListener(async (result) => {
+      await bridge.handleTurnResult(result);
+      await observer.handleTurnResult(result);
+    });
+    // As in the app: it settles a turn that ends on its own while its thread is being deleted.
+    agent.on("event", (event) => {
+      if (event.type !== "bots-changed") return;
+      bridge.ownersChanged();
+      void workflows.ownersChanged().then(() => observer.ownersChanged());
+    });
+    await routines.start();
+    await workflows.start();
+    const routine = await routines.save(null, 0, {
+      name: "Supplier summary",
+      botId: thread.id,
+      text: "Summarize",
+      schedule: null,
+      requiresApproval: false,
+      emailResult: true,
+    });
+    const workflow = await workflows.save({
+      name: "After the summary",
+      definition: {
+        inputs: [{ kind: "routine-result", routineId: routine.id }],
+        step: { kind: "ask-agent", botId: "chief", request: "Review it." },
+        emailResult: false,
+      },
+    });
+    await workflows.activate(workflow.id, workflow.revision);
+    await routines.fire(routine.id, randomUUID());
+    await waitFor(() => agent.listQueue(thread.id).deliveries[0]?.status === "running");
+    await routines.fire(routine.id, randomUUID());
+    await waitFor(() => workflows.board().runs.length === 2);
+    expect(agent.listQueue(thread.id).deliveries.map((item) => item.status)).toEqual([
+      "running",
+      "queued",
+    ]);
+
+    await agent.deleteThread(thread.id);
+
+    await waitFor(
+      () =>
+        workflows.board().runs.every((run) => run.inputs[0]?.state !== "waiting") &&
+        publication.board().sends.every((send) => send.state !== "waiting"),
+    );
+    for (const run of workflows.board().runs) {
+      expect(run.inputs[0]).toMatchObject({
+        state: "failed",
+        reason: INPUT_AGENT_DELETED,
+        whoActs: expect.stringContaining("choose another agent or thread"),
+      });
+    }
+    expect(publication.board().sends.map((send) => [send.state, send.detail])).toEqual(
+      Array(2).fill([
+        "cancelled",
+        "The routine's agent or thread was deleted before it replied; nothing was sent.",
+      ]),
+    );
+    await routines.stop();
+    await workflows.stop();
   });
 
   it("names a new thread from its first routine request, and keeps a title already given", async () => {
@@ -4905,7 +5013,13 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(results).toHaveLength(1);
 
-    // An agent whose delivery awaits recovery can be deleted; that ends the delivery once.
+    // An agent whose delivery awaits recovery can be deleted; that ends the delivery once, and who
+    // hears of it already sees the agent as gone.
+    const seenOwner: boolean[] = [];
+    service.setTurnResultListener((result) => {
+      results.push(result);
+      seenOwner.push(service?.hasConversation("sales") ?? true);
+    });
     await store.getOrCreate("sales");
     await service.updateBot({ botId: "sales", model: "copilot:auto" });
     await service.enqueueRoutineMessage({
@@ -4923,6 +5037,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       idempotencyKey: "routine.r.deleted",
       terminal: "interrupted",
     });
+    expect(seenOwner).toEqual([false]);
   });
 
   async function lazyCopilotStart(text: string) {

@@ -31,6 +31,9 @@ export function TurnIntoAgentDialog(props: TurnIntoAgentDialogProps) {
   const ownPrompt = agent ? thread.description.trim() : "";
   const [ownPromptAdded, setOwnPromptAdded] = createSignal(false);
   const tooLong = () => prompt().trim().length > AGENT_INSTRUCTIONS_MAX_LENGTH;
+  /** The followed agent's name, left in the prompt of an agent called something else. */
+  const mentionsAgent = () =>
+    agent !== undefined && name().trim() !== agent.name && hasWord(prompt(), agent.name);
   let nameField: HTMLInputElement | undefined;
 
   onMount(() => nameField?.focus());
@@ -140,10 +143,16 @@ export function TurnIntoAgentDialog(props: TurnIntoAgentDialogProps) {
                 rows="6"
                 value={prompt()}
                 aria-label="Agent prompt"
+                aria-describedby={mentionsAgent() ? "turn-agent-mention" : undefined}
                 placeholder="Instructions sent with every message"
                 onInput={(event) => setPrompt(event.currentTarget.value)}
               />
             </label>
+            <Show when={mentionsAgent()}>
+              <p id="turn-agent-mention" class="turn-agent-mention">
+                The prompt still mentions {agent?.name}.
+              </p>
+            </Show>
             <Show when={ownPrompt}>
               <section class="turn-agent-own-prompt" aria-label="This thread's own prompt">
                 <strong>This thread also has its own prompt</strong>
@@ -199,4 +208,9 @@ export function TurnIntoAgentDialog(props: TurnIntoAgentDialogProps) {
       </div>
     </Portal>
   );
+}
+
+function hasWord(text: string, word: string): boolean {
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "u").test(text);
 }

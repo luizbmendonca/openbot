@@ -614,6 +614,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    */
   readonly #finishedTurns = new Set<string>();
   readonly #drainingBots = new Set<string>();
+  /** Agents and threads being deleted: their work ends because the owner goes. */
+  readonly #deletingBots = new Set<string>();
   readonly #scheduledDrains = new Set<string>();
   /** Model choices in progress, by agent. */
   readonly #modelChoices = new Map<string, Set<ModelChoice>>();
@@ -1030,9 +1032,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#store.listAgents().some((bot) => bot.id === botId);
   }
 
-  /** Whether this id is an agent or a standalone thread: either can own routines. */
+  /**
+   * Whether this id is an agent or a standalone thread: either can own routines. One being deleted
+   * no longer counts, so what its deletion ends is reported as such and nothing new reaches it.
+   */
   hasConversation(botId: string): boolean {
-    return this.#store.find(botId) !== undefined;
+    return this.#store.find(botId) !== undefined && !this.#deletingBots.has(botId);
   }
 
   /** Gives a new agent or thread the preferred provider's default model. */
@@ -1473,8 +1478,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     if (hasPendingWork || this.#snapshots.get(botId)?.activeTurnId) {
       throw new Error("Stop the agent and cancel its queued messages before deleting it.");
     }
-    await this.#settleAgentAwaitingRecovery(botId);
-    await this.#forgetOwner(bot);
+    this.#deletingBots.add(botId);
+    try {
+      await this.#settleAgentAwaitingRecovery(botId);
+      await this.#forgetOwner(bot);
+    } finally {
+      this.#deletingBots.delete(botId);
+    }
   }
 
   /**
@@ -1487,6 +1497,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const bot = this.#store.list().find((candidate) => candidate.id === botId);
     if (!bot) throw new Error(`Unknown thread: ${botId}`);
     if (!isThread(bot)) throw new Error("Only a thread can be deleted this way.");
+    this.#deletingBots.add(botId);
+    try {
+      await this.#endThread(bot);
+    } finally {
+      this.#deletingBots.delete(botId);
+    }
+  }
+
+  async #endThread(bot: BotSummary): Promise<void> {
+    const botId = bot.id;
     // Nothing new starts while it goes.
     await this.#mailbox.setPaused(botId, true);
     for (const delivery of this.#mailbox.listQueue(botId).deliveries) {
