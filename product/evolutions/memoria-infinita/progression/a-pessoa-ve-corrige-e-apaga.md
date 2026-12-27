@@ -19,8 +19,8 @@ Apagar remove tudo o que deriva, e nada apagado reaparece.
   provedor está fora do alcance do Bastion.
 - A busca do agente passa a respeitar a vigência: o que foi substituído ou venceu volta marcado
   como passado, e o que foi apagado não volta.
-- A seção reúne o consumo do consolidador e o controle de ligar e desligar, que a fase 02 já
-  mostrava.
+- A seção reúne o consumo do trabalho em segundo plano e os dois controles de ligar e desligar, o do
+  nome dos trabalhos e o das notas, que as fases anteriores já mostravam.
 
 ## Como o owner exercita
 

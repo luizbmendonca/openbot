@@ -68,6 +68,8 @@ num documento e compromisso com data que depois é cancelado.
 | Busca e retomada | Mais o aviso de retomada com as ações executadas | Se o aviso evita trabalho perdido e ação repetida |
 | Completo | Mais caderno e consolidador | Se o caderno paga o que custa |
 | Completo com lembranças | Mais lembranças de processos | Se as lembranças ganham da busca crua |
+| Padrão | O que o app dá sem mudar nada: busca, retomada, caderno, lembranças e rótulos, sem notas automáticas | Se as lembranças seguem ganhando sem as notas automáticas |
+| Padrão sem rótulos | O padrão, sem nada em segundo plano | O que os rótulos acrescentam às lembranças |
 | Oráculo | A evidência certa entregue na mão | Separa falha de memória de falha de julgamento |
 
 ## O que cada peça precisa provar
@@ -255,9 +257,9 @@ que segue é o que essas rodadas deixaram para a campanha. O desenho dos roteiro
   [scripts/memory-port/README.md](../../../../scripts/memory-port/README.md): o comando, os eventos
   do roteiro, o rastro campo a campo, o que cada provedor não suporta e os limites conhecidos. Há
   roteiros de exemplo, e `--fake` roda um roteiro sem gastar.
-- Os sete braços existem: `nativo`, `contexto-cheio`, `busca`, `busca-retomada`, `completo`,
-  `completo-lembrancas` e `oraculo`. `contexto-cheio` e `probe` só existem no Codex, e `compact` só
-  no Codex e no Claude.
+- Os nove braços existem: `nativo`, `contexto-cheio`, `busca`, `busca-retomada`, `completo`,
+  `completo-lembrancas`, `padrao`, `padrao-sem-rotulos` e `oraculo`. `contexto-cheio` e `probe` só
+  existem no Codex, e `compact` só no Codex e no Claude.
 - `nativo` e `contexto-cheio` não veem o que é semeado. Para comparar com eles, os fatos vão em
   `turn` ou em resultado de ferramenta de cenário. Num conjunto público, uma saída a experimentar é
   a ferramenta de cenário devolver as conversas, que assim chegam como dado e não como pedido.

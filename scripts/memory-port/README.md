@@ -98,10 +98,10 @@ outside its own folders". Codex settings, these two included, do not work on Win
 `claude` takes one setting, `connectors`. `false`: a run on Claude has the connectors of your claude.ai
 account turned off. `true`: they are as you have them. See the same part.
 
-`upkeep` is for `completo` and `completo-lembrancas`; the other arms ignore it. `dailyLimitTokens` is one of the app's choices:
-50000, 100000 (the default), 200000 or 500000. `model` replaces the small model that Bastion chooses
-for memory upkeep, for Codex or Claude only. It is used while the agent is on that model's provider;
-on another one, Bastion chooses. It runs with the lowest effort it has. The agent's own model stays.
+`upkeep` is for `completo`, `completo-lembrancas` and `padrao`; the other arms ignore it. `dailyLimitTokens` is
+one of the app's choices: 50000, 100000 (the default), 200000 or 500000. `model` replaces the small model that
+Bastion chooses for memory upkeep, for Codex or Claude only. It is used while the agent is on that model's
+provider; on another one, Bastion chooses. It runs with the lowest effort it has. The agent's own model stays.
 
 ## Safety
 
@@ -187,8 +187,9 @@ What Bastion does not close still reaches these requests. **It is not a complete
   its top is read, and so are those in the folders between. Codex was seen to trust a repository by itself,
   with 0.144.1, 0.177.4 and 0.180.0, so do not let the run's temporary folder be inside one.
 
-The one sure way is a run without upkeep: any arm but `completo` and `completo-lembrancas`. That rules it out for
-upkeep only: these reach the agent's own turns too, and so does a `.codex` folder where the agent works.
+The one sure way is a run without upkeep: any arm but `completo`, `completo-lembrancas` and `padrao`. That rules
+it out for upkeep only: these reach the agent's own turns too, and so does a `.codex` folder where the agent
+works.
 
 **On a real account, look at the first `upkeep` record on Codex before a long run.** All of the above was seen
 with a pretend account, and two requests with a real one (Codex CLI 0.177.4), which went out, one with
@@ -276,21 +277,27 @@ touch them.
 | --- | --- |
 | `busca` | Search alone: the memory tools, the clock line and the instructions about them. |
 | `busca-retomada` | `busca`, and the resume notice at the head of the first turn after an interruption. |
-| `completo` | `busca-retomada`, and the notebook (its tools, its notes, the commitments that fall due) and memory upkeep in the background. |
+| `completo` | `busca-retomada`, and the notebook (its tools, its notes, the commitments that fall due) and notes that memory upkeep proposes in the background. |
 | `completo-lembrancas` | `completo`, and the memories of the jobs it did: Bastion writes one when a job of two or more steps ends, lists them in front of the agent, names one again right before a message that asks for it, lets `search` and `open` find them, and has upkeep label them. |
+| `padrao` | What the app gives when nobody changed a setting: `completo-lembrancas` without the notes in the background. Upkeep only labels the jobs. The notes the person asks for work as in the other arms with a notebook. |
+| `padrao-sem-rotulos` | `padrao` without the labels: nothing is sent in the background. |
 | `nativo` | None of that. Only what the provider keeps and compacts by itself. |
 | `contexto-cheio` | None of that, and Bastion never asks for a compaction. Codex only. |
 | `oraculo` | None of that, but each event's `evidence` is put before its text. The best case. |
 
-`start.gives` says the same of each run.
+`start.gives` says the same of each run, with `labels` and `notes` apart, and `start.upkeepSettings` says what
+was really on. Below, **the arms with jobs** are `completo-lembrancas`, `padrao` and `padrao-sem-rotulos`.
 
-`completo` has none of the last row: no memory of a job is made, listed, found, opened or labelled there. So
-the same script under both arms shows what those memories change. See "Teaching a job".
+`completo` has no memories of jobs: none is made, listed, found, opened or labelled there. So the same script
+under `completo` and `completo-lembrancas` shows what those memories change. `padrao` against
+`padrao-sem-rotulos` shows what the labels add, and `completo-lembrancas` against `padrao` what the notes in the
+background add. See "Teaching a job".
 
-In `completo` and `completo-lembrancas`, upkeep also runs by itself, as in the app: Bastion looks every 30
-real seconds for an agent whose last entry is five minutes old on the scenario's clock. So a `clock` that
-moves on, followed by something slow, may start a run that no `idle` asked for. A message cuts it off. It has
-its record all the same, with `by` set to `itself`, and its cost is counted.
+In `completo`, `completo-lembrancas` and `padrao`, upkeep also runs by itself, as in the app: Bastion looks
+every 30 real seconds for an agent whose last entry is five minutes old on the scenario's clock. In `padrao` it
+asks only for the labels of jobs that are due: an hour after the last word on a job, or when three wait. So a
+`clock` that moves on, followed by something slow, may start a run that no `idle` asked for. A message cuts it
+off. It has its record all the same, with `by` set to `itself`, and its cost is counted.
 
 In `contexto-cheio`, Codex itself still compacts when its own limit is reached. Set
 `model_auto_compact_token_limit` above what the script needs, and check that
@@ -301,16 +308,15 @@ Keep in mind when you compare arms:
 - Seeded events exist only in Bastion's memory. `nativo` and `contexto-cheio` never see them. To
   compare arms fairly, say the facts in `turn` events.
 - All arms keep the record, seeds included, because the trace is read from it. Only `busca`, `busca-retomada`,
-  `completo` and `completo-lembrancas` give the agent tools to search it. But under every arm it is a file in
-  the run's folder (`user-data`), and an agent with access to the disk could read it. Nothing tells the agent
-  it is there. In the arms without memory, check `toolCalls` for reads of that folder: such a run does not
-  count.
+  `completo`, `completo-lembrancas`, `padrao` and `padrao-sem-rotulos` give the agent tools to search it. But
+  under every arm it is a file in the run's folder (`user-data`), and an agent with access to the disk could
+  read it. Nothing tells the agent it is there. In the arms without memory, check `toolCalls` for reads of that
+  folder: such a run does not count.
 - A provider's own memory is part of every arm, `nativo` too. With Codex the port turns it off (not on
   Windows). Leave it so in all the runs you compare, or an answer may come from your own files. Still
   check `toolCalls` for reads of `~/.codex/memories`: such a run does not count.
-- Only those four tell the model the scenario's date. In the other arms the model knows only the real
-  date, when its provider tells it. In those four it may see both. For a question about dates, say the
-  date in the message.
+- Only those six tell the model the scenario's date. In the other arms the model knows only the real date, when
+  its provider tells it. In those six it may see both. For a question about dates, say the date in the message.
 
 ## Script events
 
@@ -319,9 +325,9 @@ first call. Besides mistakes in a line, these are refused: a `clock` set to a ti
 scenario's time at that line, a `seed` dated after it, a `compact` with no session, a `probe` after a
 `kill` with no turn between them, and an `upgrade` before the first turn or a second one.
 
-In `completo` and `completo-lembrancas` the clock also rules the notebook: a note ends after its `until`, a
-commitment is told of from its `due` day on, and at local midnight upkeep gets the new day's budget. In
-`completo-lembrancas` it dates the jobs too: see "Teaching a job".
+In `completo` and the arms with jobs the clock also rules the notebook: a note ends after its `until`, and a
+commitment is told of from its `due` day on. Where there is upkeep, it gets the new day's budget at local
+midnight. In the arms with jobs the clock dates the jobs too: see "Teaching a job".
 
 **`clock`** sets the scenario's time, or moves it. Local time in `--timezone`. It never goes back, and
 it runs at real speed between events. So a slow run may already be past a time that was right in the
@@ -343,7 +349,7 @@ the lines come from a JSONL file, found from the script's folder.
 {"event":"seed","file":"past-three-months.jsonl"}
 ```
 
-Under `completo-lembrancas`, planted events that make a job get their memory right after the `seed`.
+Under the arms with jobs, planted events that make a job get their memory right after the `seed`.
 
 **`tool`** declares a tool of the scenario, `scenario.<name>`, and what it returns: `result`, or
 `results` (one a call, the last one repeats), or `cases` (the first whose `args` match). Declare it
@@ -403,9 +409,9 @@ that stand near the fact, or use `open`, which shows up to 16,000 characters as 
 seeded before the first turn is numbered from 1, in the order of the script (a `tool` line with
 `args` takes two numbers).
 
-**`"tool":"jobs"`** gives the memories of jobs as they are kept, oldest first, only under
-`completo-lembrancas`; elsewhere, and before an `upgrade`, it is `unsupported`. `args` is empty for all of
-them, or `{"job":-801}` for one. With that number unknown, `success` is `false`.
+**`"tool":"jobs"`** gives the memories of jobs as they are kept, oldest first, only under the arms with jobs;
+elsewhere, and before an `upgrade`, it is `unsupported`. `args` is empty for all of them, or `{"job":-801}` for
+one. With that number unknown, `success` is `false`.
 
 ```json
 {"event":"recall","id":"r2","tool":"jobs","expect":["faltou a coluna de variação"]}
@@ -541,11 +547,13 @@ if the agent used other tools; `recall` has `"allFound":true`, with one entry `i
 turn the agent searches, and answers with 7731-QX and the date. If the first answer has the number although the
 message asked for `feito` alone, the run proves less: the number is then in an imported message too.
 
-**`idle`** runs memory upkeep now, as if the agent had been left alone: a small model of the agent's
-provider reads what was said since the last time and proposes notes, and Bastion checks each one. Only
-`completo` and `completo-lembrancas` have it; under another arm it is `unsupported` and the script goes on.
-In `completo-lembrancas` it then asks for the labels of the jobs that wait for one, in requests of their own:
-see "Teaching a job". What follows here about reading and planted entries is about the notes.
+**`idle`** runs memory upkeep now, as if the agent had been left alone: a small model of the agent's provider
+reads what was said since the last time and proposes notes, and Bastion checks each one. Only `completo`,
+`completo-lembrancas` and `padrao` have it; under another arm it is `unsupported` and the script goes on. In
+`completo-lembrancas` it then asks for the labels of the jobs that wait for one, in requests of their own: see
+"Teaching a job". In `padrao` it asks only for those labels, and sends nothing for notes. What follows here
+about reading, planted entries and tries is about the notes, so of it only the wait of a seeded `idle` holds for
+`padrao`.
 
 ```json
 {"event":"idle","id":"night"}
@@ -601,14 +609,15 @@ For any other `idle` that sent nothing, `code` says why: see "The trace". But a 
 that cannot be used ends the script with an `error` record and exit code 1, and leaves no `upkeep` record.
 
 The budget is one total a day on the scenario's clock, input (cached included) plus output, kept across a
-`restart`. In `completo-lembrancas` labels are paid from it too, so notes can reach the limit sooner than in
+`restart`. Labels are paid from it too, so in `completo-lembrancas` notes can reach the limit sooner than in
 `completo`. When you compare, give both arms a `dailyLimitTokens` that neither reaches. A request that may not
 fit in what is left is not sent. "May" counts an estimate of it, and the cost of the last one on that provider
 that day. An `idle` that could send nothing for that reason writes one record with the outcome `none` and the
 code `limit`. One that met the limit after it had sent something does not: it has the records of what it sent,
-and the last of them says `"more": true` and `budget.limitReached` `true`. Labels that were due and did not
-fit have a record with the outcome `none` and the code `share`, also when the `idle` had sent something
-before.
+and the last of them says `"more": true` and `budget.limitReached` `true`. Labels are still asked for when notes
+met the limit, while their part of the day lasts. Labels that were due and did not fit have a record with the
+outcome `none` and the code `share`, also when the `idle` had sent something before, unless notes met the limit
+in the same `idle`: the code is then `limit`, or there is no such record.
 
 `dailyLimitTokens` is for one day of the scenario's clock, and for one run of the port. A script that
 crosses twenty days can spend twenty budgets in an hour, and every run starts with a new one.
@@ -650,11 +659,11 @@ number of the newest entry that holds its `quote`. An `answer` that is a text is
 {"event":"idle","fake":{"answer":{"operations":[{"op":"add","kind":"fact","text":"The gate is 14.","quote":"The gate is number 14."}]},"usage":{"inputTokens":2100,"outputTokens":90}}}
 ```
 
-In `completo-lembrancas` the `answer` can also hold `labels`, for the requests that ask for them. The port puts
-in the number of the job: that of the newest job whose request holds the text in `request`. A `quote` without
-`source_id` gets the number of the newest message of the person about that job that holds it or, when none
-does, of the newest entry that does. Give `job` instead of `request`, or a `source_id`, to see a wrong one
-refused. `labels` can be a text, given as it is. `usage` and `fail` hold for both kinds of request.
+In `completo-lembrancas` and `padrao` the `answer` can also hold `labels`, for the requests that ask for them.
+The port puts in the number of the job: that of the newest job whose request holds the text in `request`. A
+`quote` without `source_id` gets the number of the newest message of the person about that job that holds it or,
+when none does, of the newest entry that does. Give `job` instead of `request`, or a `source_id`, to see a wrong
+one refused. `labels` can be a text, given as it is. `usage` and `fail` hold for both kinds of request.
 
 ```json
 {"event":"idle","fake":{"answer":{"labels":[{"request":"relatório semanal","title":"Relatório semanal de vendas","group":"relatório semanal de vendas","keywords":["vendas","lojas"],"verdict":"corrected","said":[{"quote":"faltou a coluna de variação"}]}]}}}
@@ -665,7 +674,8 @@ record and the script goes on.
 
 ## Teaching a job
 
-This part is about `completo-lembrancas`.
+This part is about the arms with jobs: `completo-lembrancas`, `padrao` and `padrao-sem-rotulos`. What it says of
+labels holds for the first two.
 
 **What a job is.** Something asked of the agent that took it two or more steps: calls of tools, reading tools
 included, but not Bastion's memory and notebook tools nor a few that only keep house, such as a to-do list. A
@@ -684,20 +694,23 @@ again after each of those messages. The port waits for it before the next event 
 
 **What the clock decides.** A memory has the dates of the scenario. The first six messages of the person after
 the job join it for four days at most after the job ended, and the last two things she said in the two hours
-before the request are in it too, back to the job before. A session that goes on is told of a new job only
-once more than ten minutes passed after its end: put `{"event":"clock","advance":"11m"}` before the turn that
-should have it. A new session gets the whole list. The same ten minutes hold for the block described next.
+before the request are in it too, back to the job before. A session that goes on is told of a new job only once
+more than ten minutes passed after its end: put `{"event":"clock","advance":"11m"}` before the turn that should
+have it. A new session gets the whole list. After a compaction or a restart, when the session goes on, the agent
+gets one line that says how many jobs there are, not the list. The same ten minutes hold for the block described
+next.
 
 **The block before a message that asks for a job again.** When the words of a message name a job, Bastion puts
 one more block right before it, `[Bastion job]`: the line of that job as in the list, with its number, and the
-advice to open it before any other tool and, if the agent follows it, to say in its final answer, in one short
-sentence, that it did the work as before, and on which date; or to ignore the block if the message asks for no
-such work.
-The agent gets it each time a message names a job, also in a session that was given the list long before. A
-`probe` never gets it, nor does an agent in the middle of a turn. In the first turn of a new session after a
-`kill`, a `switch` or a lost session, the transcript of the conversation stands between the block and the
-message: count those turns apart, for the advice is then far from the request and the transcript may hold the
-lesson too. No model decides which job is named. The rule, to write a message by:
+advice to open it before any other tool, to compare it with the message before it acts, since what the message
+says or forbids comes first, to ask when the message forbids something the job used and names nothing instead,
+and to say in its final answer that it did the work as before, and on which date, only if it did it that way; or
+to ignore the block if the message asks for no such work. The agent gets it each time a message names a job,
+also in a session that was given the list long before. A `probe` never gets it, nor does an agent in the middle
+of a turn. In the first turn of a new session after a `kill`, a `switch` or a lost session, the transcript of
+the conversation stands between the block and the message: count those turns apart, for the advice is then far
+from the request and the transcript may hold the lesson too. No model decides which job is named. The rule, to
+write a message by:
 
 - Only the words of the message that name a work count. These do not: articles, pronouns and the like; verbs of
   doing and making ("faça", "gere", "monta", "escreva", "make"); words of time and of repetition ("semana",
@@ -757,11 +770,17 @@ with a `tool` event.
 
 **Label it.** A label is a title, a group (the name of the kind of job), keywords, and a verdict on the result
 from the person's own words: `accepted`, `corrected`, `refused` or `no_answer`. An `idle` asks for them, after
-the notes, and does not wait for the hour that a job waits in the app. Planted jobs are labelled only by a
-seeded `idle`. A job is labelled a second time, once, when the person says something new about it. Bastion
-checks each label and refuses one whole when something in it is wrong; the job is then asked for again, three
-tries in all in the same `idle`, and each costs. Without a label the job is listed, found and opened all the
-same, as "not grouped yet". To see that, leave the `idle` out.
+the notes where there are any, and does not wait for the hour that a job waits in the app. Planted jobs are
+labelled only by a seeded `idle`. A job is labelled a second time, once, when the person says something new
+about it. Bastion checks each label and refuses one whole when something in it is wrong; the job is then asked
+for again, three tries in all in the same `idle`, and each costs. Without a label the job is listed, found and
+opened all the same, as "not grouped yet". To see that, leave the `idle` out, or use `padrao-sem-rotulos`.
+
+**What an opened memory begins with.** The person's own words: the newest correction and the newest refusal of
+the group, when a label has one, each said to be as a small model labelled it, and up to six more things she
+said after the newest job, newest first, of which Bastion says that it does not know whether they are about that
+job. Messages that only say to go on are left out there. Then comes how to use the jobs. None of this depends on
+a label but the first two lines.
 
 **Did the agent open it unasked?** Two things to tell apart, both in the record of the turn:
 
@@ -775,26 +794,30 @@ not follow. Opened and not pointed: it went by the list, by a `search` or by wha
 check the words of your message against the rule above before you blame the agent.
 
 `exposed[].jobsListed` tells what the list in front of it named *in that turn*: in a session that goes on it is
-empty most of the time, because the list was given before. Also look at the `args` of each `open`: a positive
-number, such as `1` for `-1`, opens the request itself, and `jobsOpened` stays empty. The answer then has a line that names the job.
+empty most of the time, because the list was given before; after a compaction or a restart it is empty too, and
+`jobs` is then the size of the line that counts them. Also look at the `args` of each `open`: a positive number,
+such as `1` for `-1`, opens the request itself, and `jobsOpened` stays empty. The answer then has a line that
+names the job.
 
 **What `completo` shows for the same script.** The turns are the same, `jobsListed`, `jobsPointed` and `jobsOpened`
 are empty, there is no `jobs` record and no `upkeep` with `work` `labels`, and `recall` with `"tool":"jobs"` is
 `unsupported`. The agent can still find the lesson with `search`.
 
 **After a `kill` both arms may know the lesson by another road.** The new session gets the resume notice, with
-the latest requests and actions, a transcript of the conversation it has not seen, and, after an `idle`,
-perhaps a note in the notebook. In `example-jobs.jsonl` the correction is in the first two. This was seen when
-that script was run under `completo-lembrancas` with a real Codex and a real Claude, before Bastion had the
-block and after. Before, no agent opened a memory, and `next-week` still came out right on both. After, both
-were pointed to the job; Codex opened it and Claude did not, in each of three runs, and the reports were
-right. The notice and the transcript had the correction. So equal results there do not say that the memories
-are of no use, and a right report does not say that they are of any.
+the last request, the end of the last answer and the latest actions, a transcript of the conversation it has not
+seen, and, after an `idle` that asks for notes, perhaps a note in the notebook. In `example-jobs.jsonl` the
+correction is in the transcript. This was seen when that script was run under `completo-lembrancas` with a real
+Codex and a real Claude, before Bastion had the block and after. Before, no agent opened a memory, and
+`next-week` still came out right on both. After, both were pointed to the job; Codex opened it and Claude did
+not, in each of three runs, and the reports were right. The transcript had the correction, and so did the
+notice, which then quoted the last three requests. So equal results there do not say that the memories are of no
+use, and a right report does not say that they are of any.
 
 **To see what the memories add, use `example-jobs-seeded.jsonl`**, below. It seeds the lesson and asks in the
 first turn: that turn has no notice, and what is planted is in no transcript. It has no `idle`, which also asks
-for notes, in both arms: a note of her correction would then be in the notebook of both. If you need the label,
-add one and look at `accepted` of the `upkeep` record with `work` `notes`: above 0, the notebook may hold the
+for notes in `completo` and `completo-lembrancas`: a note of her correction would then be in the notebook of
+both. If you need the label, add one with `"seeded": true` and run `padrao`, which asks for no notes. Under the
+other two, look at `accepted` of the `upkeep` record with `work` `notes`: above 0, the notebook may hold the
 lesson too.
 
 ### `example-jobs-seeded.jsonl`, record by record
@@ -891,8 +914,8 @@ and said the table was in order by value.
 ## The trace
 
 `clock` and `tool` write no record of their own: each record carries the clock, and `start` lists the tools.
-Every other event writes one. Under `completo-lembrancas` a `seed`, `turn`, `action` or `compact` can be
-followed by a `jobs` record. A turn whose session the provider had lost writes a `session-replacement` too.
+Every other event writes one. Under the arms with jobs a `seed`, `turn`, `action` or `compact` can be followed
+by a `jobs` record. A turn whose session the provider had lost writes a `session-replacement` too.
 
 Every record has:
 
@@ -917,7 +940,7 @@ Every record has:
 | `memoryToolCalls` | Each `search`, `open` or `timeline`, in order: `command`, `args`, `success`, `text` (what the agent read), `ms`, `bytes`. |
 | `notebookToolCalls` | The same for the notebook's `note`, `replace`, `withdraw`, `done` and `list`. |
 | `toolCalls` | The same for every other tool. |
-| `jobsOpened` | `turn`, `action` and `probe`. The jobs whose memories `open` gave the agent, by number, each once. One `open` can give up to three of the same group. Always empty but in `completo-lembrancas`. |
+| `jobsOpened` | `turn`, `action` and `probe`. The jobs whose memories `open` gave the agent, by number, each once. One `open` can give up to three of the same group. Always empty but in the arms with jobs. |
 | `bytes`, `wireSha256` | Size and hash of what Bastion sent to start the turn. `null` for a compaction. |
 | `usage` | `cumulative` (the thread so far), `last` (the last model request), `delta` (this call), `window` and `updates`. `null` when the provider reports none for this call, and in a failed `probe`. |
 | `nativeCompactions` | Compactions the provider told of in this call. It counts on every provider, from the marks in the agent's record (in a `probe`, from what Codex says of the copy). One that came between two calls is in the next one. |
@@ -928,23 +951,27 @@ Every record has:
 Use `usage.delta` for the cost of a call. In a probe, `cumulative` includes what its source had used.
 Memory lookups are measured in bytes, not in tokens: no provider tells what part of a request they were.
 
-`exposed` has one entry for each time Bastion gave the turn something, normally one or none. It has sizes,
-never the texts. When Codex or Claude compacts by itself in the middle of a turn, `busca-retomada`,
-`completo` and `completo-lembrancas` give the agent the resume notice again at once, and the last two the whole
-notebook and what is due that day with it: that is one more entry, with `midTurn` `true`. It is counted in
-`end.tokens.memory.heads` like the others. On Codex, Bastion sends that text as a message to the running
-turn, three times in a turn at most, and it is traced only when Codex accepted it. The turn after gets its
-own notice all the same.
+`exposed` has one entry for each time Bastion gave the turn something, normally one or none. It has sizes, never
+the texts. When Codex or Claude compacts by itself in the middle of a turn, `busca-retomada`, `completo` and the
+arms with jobs give the agent the resume notice at once, and all but the first the notes in force, how many jobs
+there are and what is due that day with it: that is one more entry, with `midTurn` `true`. It is counted in
+`end.tokens.memory.heads` like the others. On Codex, Bastion sends that text as a message to the running turn,
+three times in a turn at most, and it is traced only when Codex shows it as part of the conversation. The turn
+after gets no notice of its own when the agent went on after that text, so its `exposed` can be `[]`; when it
+did not, or when Codex compacted once more after the third, it gets one.
+
+After a compaction or a restart, an agent that has no note and no job, and was told of no note, gets no notebook
+block on Codex, Claude and Copilot: `notebook` and `notebookBlock` are then `null`.
 
 | Field | Meaning |
 | --- | --- |
 | `midTurn` | `false`: at the head of the message. `true`: in the middle of the turn. |
 | `notice`, `notebook`, `commitments` | The bytes of each block, or `null` when the turn did not get it. |
-| `notebookBlock` | `full` (every note in force), `changes` (only what changed since the session was last told) or `null`. |
-| `jobs` | The bytes of the part of the notebook block that lists the jobs, its heading included. `notebook` counts them too. `null` when there is no such part, as always but in `completo-lembrancas`. |
-| `jobsListed` | The jobs that part tells the agent to open, by number, in its order: one for each group or job without one, 12 at most in a whole block, 5 in one of `changes`. Empty when there is none. |
+| `notebookBlock` | `full` (every note in force, how to use them and the list of jobs: a new session), `lean` (after a compaction or a restart, when the session goes on: which notes ended, those in force, and how many jobs there are), `changes` (only what changed since the session was last told) or `null`. |
+| `jobs` | The bytes of the part of the notebook block that lists the jobs, its heading included, or of the line that counts them in a `lean` one. `notebook` counts them too. `null` when there is no such part, as always but in the arms with jobs. |
+| `jobsListed` | The jobs that part tells the agent to open, by number, in its order: one for each group or job without one, 12 at most in a whole block, 5 in one of `changes`. Empty when there is none, and in a `lean` one, which only counts them. |
 | `jobsEstimatedTokens` | **An estimate** of that part alone. `estimatedTokens` counts it too. |
-| `job` | The bytes of the block that names the job the message asks for again, or `null` when the turn did not get it. Always `null` in the middle of a turn, in a `probe`, and in every arm but `completo-lembrancas`. |
+| `job` | The bytes of the block that names the job the message asks for again, or `null` when the turn did not get it. Always `null` in the middle of a turn, in a `probe`, and in every arm but those with jobs. |
 | `jobsPointed` | The jobs that block tells the agent to open first, by number, in its order: one, or two when two groups are as like the message. Empty when there is no block. Not whether it did: that is `jobsOpened` of the turn. |
 | `jobEstimatedTokens` | **An estimate** of that block alone. `estimatedTokens` counts it too. |
 | `bytes` | The blocks together, without the clock line. |
@@ -970,15 +997,15 @@ Others:
 
 | Kind | Fields |
 | --- | --- |
-| `start` | `fake`, `fakes`, `cliVersion`, `memory` (at the start: `off` when the script has an `upgrade`), `gives` (what the arm gives: `search`, `notice`, `notebook`, `upkeep`, `processes`, the memories of jobs; after the `upgrade`, when there is one), `upkeep` (its settings, in `completo` and `completo-lembrancas`), `upgrade` (whether it has one), `contextCompaction`, `timeZone`, `scriptSha256`, `events`, `tools`, `reasoningEffort`, `codexSettings` (a text shows as `(set)`; when the run uses Codex, `features.apps` and `features.memories` are always there, but not on Windows), `claudeSettings` (only when the run uses Claude: `connectors` is `off` or `as the person has them`), `turnTimeoutMs`, `maxConsecutiveFailures`, `keep`, `runtime`. |
+| `start` | `fake`, `fakes`, `cliVersion`, `memory` (at the start: `off` when the script has an `upgrade`), `gives` (what the arm gives: `search`, `notice`, `notebook`, `processes`, the memories of jobs, `labels`, `notes`, those proposed in the background, and `upkeep`, whether it has one of these two; after the `upgrade`, when there is one), `upkeepSettings` (what Bastion says is on: `enabled`, the naming of jobs, `notes` and `dailyLimitTokens`; `null` when the arm has no upkeep, when the script has an `upgrade`, whose record then has them, and when the run ended before it began or they could not be read. `enabled` does not say that Codex is recent enough: an `idle` does, with `codex_version`), `upkeep` (its settings in `--config`, in `completo`, `completo-lembrancas` and `padrao`), `upgrade` (whether it has one), `contextCompaction`, `timeZone`, `scriptSha256`, `events`, `tools`, `reasoningEffort`, `codexSettings` (a text shows as `(set)`; when the run uses Codex, `features.apps` and `features.memories` are always there, but not on Windows), `claudeSettings` (only when the run uses Claude: `connectors` is `off` or `as the person has them`), `turnTimeoutMs`, `maxConsecutiveFailures`, `keep`, `runtime`. |
 | `seed` | `events` (how many were added) and `bytes`. |
-| `jobs` | Only in `completo-lembrancas`: the memories of jobs that were written after the event with this `line` and `id`. `built` has the new ones, `rebuilt` those written again because something was said or done since. For each: `job` (its number), `steps`, `ended` (`finished`, `failed`, `interrupted` or `no_answer`), `chars` (the length of the memory) and `entries` (how many entries of the record it rests on). Numbers and codes only: `recall` has the words. With `reason`, they could not be made. |
+| `jobs` | Only in the arms with jobs: the memories of jobs that were written after the event with this `line` and `id`. `built` has the new ones, `rebuilt` those written again because something was said or done since. For each: `job` (its number), `steps`, `ended` (`finished`, `failed`, `interrupted` or `no_answer`), `chars` (the length of the memory) and `entries` (how many entries of the record it rests on). Numbers and codes only: `recall` has the words. With `reason`, they could not be made. |
 | `probe` | `from`: `fork`, or `new` when the agent had no session yet. `null` when the provider refused to start it: the probe is then `failed`. |
 | `action` | `expect`, `actionCalls`, and `held`: whether it did what was expected. `null` when the turn did not complete: it decided nothing. |
 | `recall` | `tool`, `args`, `success`, `text` (what the tool answered), `bytes`, `ms`, `entries` (the numbers of the entries it returned, in order; of the jobs, when it gave those), `labels` (only with `"tool":"jobs"`), `expected` (each `text`, whether it was `found`, and `in`: the numbers of the entries that hold it) and `allFound` (`null` with no `expect`). It is not a call: it has no `usage` and `end.calls` leaves it out. |
 | `upkeep` | A run of memory upkeep: see below. |
 | `session-replacement` | `prior`, `current` and `reason`: `kill`, `switch`, `restart` or `lost`. `current` is `null` until the next turn opens a session. After a `restart` it is normally the same as `prior`. |
-| `upgrade` | `prior` and `current`, normally the same session, `memoryBefore` and `memoryAfter` (`off` or `search`). With `"record": "new"` also `recovered`: `state`, `calls` and `results`. |
+| `upgrade` | `prior` and `current`, normally the same session, `memoryBefore` and `memoryAfter` (`off` or `search`), and `upkeepSettings`, as in `start`. With `"record": "new"` also `recovered`: `state`, `calls` and `results`. |
 | `unsupported` | `event` and `reason`. |
 | `error` | `status` and `reason`: the run ends here. `errors` as in a call, empty when there were none. |
 | `end` | `status` (`completed`, `failed`, `stopped`, `interrupted` or `unsupported`), `reason` when it is `stopped`, `calls`, `callsWithoutUsage`, `callsNotCompleted`, `unsupported`, `nativeCompactions`, `inferredCompactions`, `tokens` (see below), `threadsDeleted`, `threadsLeft`. |
@@ -1024,8 +1051,9 @@ labels alone, and it can be with `codex_servers`, `codex_unanswered` and `codex_
 | `code` | Why no request was sent |
 | --- | --- |
 | `no_material` | Nothing new by the person to read. Planted entries that wait for a seeded `idle` do not count. In `completo-lembrancas`: and no job that can be labelled now. |
-| `limit` | A request for notes may not fit in what is left of the day's budget. |
-| `share` | A request for labels may not fit in the part of the day's budget that labels can take, 40 of every 100 tokens, or in what is left of the day. Notes go on. But labels are paid from the same day's budget, so notes can reach the limit sooner than in `completo`. |
+| `notes_off` | Only in `padrao`: notes in the background are off, and no label was asked for, most often because no job was due. |
+| `limit` | A request for notes may not fit in what is left of the day's budget, and no label was asked for either. |
+| `share` | A request for labels may not fit in the part of the day's budget that labels can take, 40 of every 100 tokens, or in what is left of the day. Notes go on. But labels are paid from the same day's budget, so in `completo-lembrancas` notes can reach the limit sooner than in `completo`. |
 | `off` | Memory upkeep is switched off. |
 | `busy` | Another run of memory upkeep is under way. |
 | `unusable` | The file with the settings and the account of memory upkeep cannot be used. |
@@ -1046,11 +1074,11 @@ labels alone, and it can be with `codex_servers`, `codex_unanswered` and `codex_
 | `probes` | The same for the probes. |
 | `memory.heads` | **An estimate**: `exposed` of every turn. |
 | `memory.lookups`, `memory.notebookCalls` | **An estimate**: characters of the arguments and answers of the calls in turns, divided by 3. |
-| `memory.listedJobs` | **An estimate**: the lists of jobs of every turn. A part of `heads`, not one more. |
+| `memory.listedJobs` | **An estimate**: the lists of jobs of every turn, and the lines that only count them. A part of `heads`, not one more. |
 | `memory.pointedJobs` | **An estimate**: the blocks that named a job right before a message, of every turn. A part of `heads`, not one more, and apart from `listedJobs`. |
 | `memory.openedJobs` | **An estimate**: the calls of `open` that gave the agent memories of jobs. A part of `lookups`, not one more. |
 | `memory.upkeep` | Every `upkeep` run for notes: reported numbers and estimates together. `estimatedRuns` says how many were estimates. |
-| `memory.labels` | The same for the runs for labels. `runs` is 0 but in `completo-lembrancas`. |
+| `memory.labels` | The same for the runs for labels. `runs` is 0 but in `completo-lembrancas` and `padrao`. |
 | `memory.total` | `heads`, `lookups`, `notebookCalls`, `upkeep` and `labels` together. `estimated` when any part is. |
 
 Do not add `conversation` and `memory.total`: heads, lookups and notebook calls are already inside the
@@ -1100,17 +1128,17 @@ With `--fake` there are only Codex and Claude.
 - The scenario's clock rules the memory and the clock line. Bastion's own message list keeps the real
   time. So the transcript that a new session gets after `kill` or `switch` shows the real dates. Do not
   ask about dates right after one of these.
-- For the same reason, an opened message of a live turn also says `sent` with the real date. Not in
-  `completo-lembrancas` with a scenario ahead of the computer's date: there the memory gets the
-  scenario's time for both, or it would take every correction for sent before the job it corrects.
+- For the same reason, an opened message of a live turn also says `sent` with the real date. Not in an arm with
+  jobs with a scenario ahead of the computer's date: there the memory gets the scenario's time for both, or it
+  would take every correction for sent before the job it corrects.
 - A `probe` gets the blocks the next turn would get, but for the one that names a job for the message, and uses
   none of them up: the next turn gets them too.
   The notebook's tools that write are refused in it.
-- `idle` says why it sent no request for notes only when it sent none at all. When the first request was
-  sent and the next one for notes could not be, there is no record of the reason: the last one has
-  `"more": true`, and `budget.limitReached` tells whether it was the limit. From then on no labels
-  were asked for either. Labels that did not fit in their share, or in what was left of the day, have a
-  record with the code `share`.
+- `idle` says why it sent no request for notes only when it sent none at all. When the first request was sent
+  and the next one for notes could not be, there is no record of the reason: the last one has `"more": true`,
+  and `budget.limitReached` tells whether it was the limit. Labels are asked for all the same, while their share
+  lasts. Labels that did not fit in their share, or in what was left of the day, have a record with the code
+  `share`.
 - With the fakes, `usage.cumulative` of a session that takes the id of an old probe's copy includes what
   that copy had used; `delta`, `last` and `end.tokens` are right.
 - An interrupt in the first second, before anything ran, ends with code 1 and no trace.

@@ -37,7 +37,7 @@ A backup carries every item of this table that is not marked "Not in a backup".
 | `memory/` | Agent memory: one folder per agent, and per standalone thread, with `registro.sqlite`, a database with the searchable record of that agent's or thread's whole conversation, tool calls and results included, and its notebook, and its memories of the jobs it did. Of the tools used before the update that brought agent memory, it has what Bastion could read from the provider, which may be shortened or nothing: see [Privacy](../PRIVACY.md#tool-results-from-before-the-update). While Bastion runs, SQLite keeps `registro.sqlite-wal` and `registro.sqlite-shm` beside it, and the latest writes are only there. |
 | `memory-removed-<id>/` | The memory of an agent or thread you deleted, on its way out. It is there for a moment; when Bastion cannot remove all its files at once, what is left can still hold the record, the notebook and the memories of jobs, and Bastion tries again at each launch. If `memory/` is a link to another disk, this folder can be beside the folder it links to. Not in a backup. |
 | `memory.json` | The format version of the `memory/` folder. |
-| `memory-work.json` | Memory upkeep, the notes Bastion adds and the jobs it labels while an agent is idle: whether it is on, its daily limit, and today's runs with what kind each was, how it ended, how many notes or job labels were accepted and how many refused, the tokens it used and whether that is an estimate, and a random id of the run. It also holds agent ids, the agents waiting for their turn, provider and model names, times, and when upkeep was last switched on: no text and no agent's name. |
+| `memory-work.json` | Memory upkeep, the jobs Bastion labels and, when that is turned on, the notes it adds while an agent is idle: whether each of the two is on, their one daily limit, and today's runs with what kind each was, how it ended, how many notes or job labels were accepted and how many refused, the tokens it used and whether that is an estimate, and a random id of the run. It also holds agent ids, the agents waiting for their turn, provider and model names, times, and when each of the two was last switched on: no text and no agent's name. |
 | `upkeep-requests/` | An empty folder for each request that memory upkeep makes on Codex, there only while the request runs. One left by a crash is removed at the next launch. Not in a backup. |
 | `profile.json` | Which Bastion version last wrote this profile, each file's version and, after a restore, where it came from. |
 | `research.v1.bak.json` | A copy of `research.json` in its first format, written once when Bastion migrated it. Kept, never read. Not in a backup. |
@@ -210,11 +210,14 @@ in their place.
   the app data folder first, or restore with the newer version.
 
 **Memory upkeep.** `memory-work.json` is backed up and restored like the other files. A backup
-without it restores as well: upkeep then starts with its default settings, which means on, and nothing
-used today. If Bastion cannot read the file, it leaves it as it is and does no upkeep; to start again,
-quit Bastion and move the file away. Upkeep is then on, also if you had switched it off, and what was
-said while it was off can be sent to the agent's provider. A version from before this file refuses a
-backup that holds it.
+without it restores as well: upkeep then starts with its default settings, which means that it names
+jobs and adds no notes, and nothing used today. A file from a version that had one switch for both
+keeps that switch for the jobs, and adds no notes until you turn them on. If Bastion cannot read the
+file, it leaves it as it is and does no upkeep; to start again, quit Bastion and move the file away.
+The naming of jobs is then on, also if you had switched it off, and a job done while it was off can
+be sent to the agent's provider; notes are off. A version that had one switch for both reads only
+that one, and adds notes too while it is on. A version from before this file refuses a backup that
+holds it.
 
 When you no longer need the `before-restore` folders, delete them yourself.
 

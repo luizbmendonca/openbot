@@ -8,10 +8,11 @@ fica lembrado, com vigência, e um valor corrigido não volta como atual.
 
 ## Comportamentos incluídos
 
-- **Aviso de retomada.** Depois de cada interrupção, o turno seguinte começa com um aviso curto
-  que o Bastion monta a partir do registro, sem modelo: o que houve, o último pedido da pessoa, as
-  ações já executadas com o resultado de cada uma, o que faltava, o que mudou no caderno e a
-  orientação de buscar o resto.
+- **Aviso de retomada.** Depois de cada interrupção, o turno seguinte começa com um aviso curto que
+  o Bastion monta a partir do registro, sem modelo: o que houve, o que ficou pendente, os recibos
+  das ações com efeito feitas desde o aviso anterior e a orientação de buscar o resto. O último
+  pedido da pessoa vem quando está pendente, depois de uma sessão perdida ou de uma troca de
+  provedor, ou quando a mensagem nova só manda seguir. O que mudou no caderno vem no bloco dele.
 - O Bastion percebe a compactação no Codex, no Claude e no Copilot. Nos agentes ACP ele a infere.
 - **Caderno.** A pessoa diz "lembre disso", e o agente anota uma nota curta com a frase dela como
   fonte, desde quando vale, até quando e quando ele soube. O agente confirma o que anotou.
@@ -24,9 +25,9 @@ fica lembrado, com vigência, e um valor corrigido não volta como atual.
 - **Compromissos com data.** O agente anota um compromisso com a data, e no começo do turno fica
   sabendo do que vence.
 - **Consolidador.** Fora da conversa, com o agente ocioso, o Bastion propõe notas a partir do que
-  aconteceu. Só entra o que tem fonte no registro e citação literal conferida. O trabalho tem
-  limite diário, roda em modelo e esforço baratos, mostra na tela quanto consumiu e pode ser
-  desligado.
+  aconteceu, se a pessoa ligar isso: vem desligado. As notas que ela pede não dependem dele. Só
+  entra o que tem fonte no registro e citação literal conferida. O trabalho tem limite diário, roda
+  em modelo e esforço baratos, mostra na tela quanto consumiu e pode ser desligado.
 - **Troca de provedor.** O novo provedor recebe, além da transcrição literal de hoje, o caderno, o
   aviso de retomada e as ferramentas de busca.
 

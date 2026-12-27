@@ -104,6 +104,18 @@ mentira). A fase 02 conta com instruções permanentes para o caderno e precisa 
 - **Escolha do desenvolvimento:** nomes, parâmetros, ordenação e tetos.
 - **Falha e degradação:** busca sem resultado diz isso com clareza, para o agente admitir que não
   achou em vez de inventar.
+- `[EVIDENCED]` **Construído em 26/12/2026**, depois da campanha 1: a resposta da busca diz o passo
+  seguinte. Sem resultado sob um filtro, quantas entradas batem sem ele. Sem resultado nenhum, que
+  se tente uma outra forma de escrever antes de dizer que não está na memória. Com resultado sob um
+  filtro, quantas entradas a mais batem com as mesmas palavras fora dele. Com resultado, quantas
+  entradas têm só parte das palavras, para o agente buscar com menos palavras antes de somar ou
+  concluir. Quando nem tudo cabe na resposta, a linha que conta o resto diz ao agente que o veja
+  antes de somar, contar ou dizer que é tudo. A mensagem que o agente está respondendo e o que ele
+  escreveu depois dela no mesmo turno seguem listados, mas não entram na conta do que está fora do
+  filtro nem na de parte das palavras. Quando só eles batem, todos estão listados e não há outra
+  conta nem trabalho a mostrar, a resposta diz isso, pede que o agente leia primeiro o que ele mesmo
+  escreveu, se escreveu, e que tente uma outra forma de escrever. Perguntas e anúncios de turnos
+  anteriores contam como qualquer entrada. Se a conta extra falha, a busca responde sem ela.
 
 ### Relógio
 
@@ -130,6 +142,24 @@ mentira). A fase 02 conta com instruções permanentes para o caderno e precisa 
   manteve em 26/12/2026): um pedido citado no aviso leva uma marca quando uma nota feita daquela
   mensagem foi substituída, retirada ou venceu. A marca vem das notas já lidas para o caderno, sem
   consulta nova e sem modelo. A frase citada não muda.
+- `[EVIDENCED]` **Medido na campanha 1**, no Codex: o que o Bastion põe no começo de um turno segue
+  no contexto depois das compactações seguintes. Nas conversas da janela curta, com o Luna, o que
+  sobrava depois de cada compactação crescia perto de 115 tokens sem memória, e perto de 1.200 com
+  um aviso de cerca de 4.300 bytes, que nesses turnos não trazia pendência nenhuma.
+- `[EVIDENCED]` **Construído em 26/12/2026**, depois da campanha 1: o aviso tem no máximo 1.600
+  caracteres, até 800 deles para as ações; no Codex, no Claude e no Copilot, uma compactação sem
+  nada a contar custa menos de 300. Traz o que houve, as pendências e os recibos desde o último
+  aviso recebido. Depois de um turno cortado, a pendência é o pedido daquele turno, achado pela
+  chave da mensagem que o começou. Uma chamada de resultado desconhecido volta sempre, até o oitavo
+  dos últimos pedidos ou até o pedido do turno cortado, se for mais antigo, e entre as ações é a
+  última a sair por falta de espaço. Mensagens enviadas e arquivos mudados são recibos certos; os
+  comandos de terminal que podem fazer mais que ler ganham uma linha com o começo; as chamadas de
+  uma ferramenta desconhecida vão num grupo, cada uma com o número e o começo dos argumentos, e as
+  que não cabem são contadas. Um aviso dado no meio do turno conta como recebido quando algo do
+  turno vem depois dele. No Codex a conta só começa quando ele mostra o texto como parte da
+  conversa, e não quando o aceita. No Claude, se o texto não cabe no gancho depois da compactação,
+  os últimos blocos ficam de fora inteiros, o aviso vai sempre, e o turno seguinte recebe tudo de
+  novo.
 
 ### Caderno
 
@@ -145,6 +175,12 @@ mentira). A fase 02 conta com instruções permanentes para o caderno e precisa 
   está nas instruções sobrevive com certeza.
 - **Escolha do desenvolvimento:** os tipos de nota, o teto, a ordem quando o caderno enche e a
   forma do acréscimo no meio da sessão.
+- `[EVIDENCED]` **Construído em 26/12/2026:** depois de uma interrupção na mesma sessão, o bloco do
+  caderno diz primeiro quais notas acabaram desde a última vez, traz de novo todas as que valem, até
+  o teto, e só conta os trabalhos. A orientação de uso não se repete no Codex, no Claude e no
+  Copilot, cujas sessões guardam as instruções; no Gemini e no Grok ela vai de novo. Sem nota
+  nenhuma, e sem a sessão ter sabido de alguma, não vai bloco de notas nesses três. Uma sessão nova
+  recebe o bloco inteiro, com a lista dos trabalhos.
 
 ### Consolidador
 
@@ -164,6 +200,12 @@ mentira). A fase 02 conta com instruções permanentes para o caderno e precisa 
   reservar tokens: pasta vazia nova, sem sub-agente, servidores MCP desligados e conferidos na mesma
   sessão que será usada. Sem essa certeza o pedido espera, sem contar tentativa. A conferência só é
   possível a partir do Codex 0.150.0, que é a versão mínima do consolidador ali.
+- `[EVIDENCED]` **Construído em 26/12/2026**, depois da decisão do owner sobre o padrão: o trabalho
+  em segundo plano tem duas configurações. `enabled` liga tudo e, sozinha, só os rótulos dos
+  trabalhos; `notes` acrescenta as notas, está desligada quando o arquivo não a traz e só vale com a
+  primeira. Cada uma guarda desde quando foi ligada, e o que foi dito antes não é enviado para ela.
+  O limite diário é um só, e os rótulos usam no máximo 40 de cada 100 tokens dele, também quando não
+  há notas.
 
 ### Lembranças de processos
 
@@ -181,6 +223,11 @@ mentira). A fase 02 conta com instruções permanentes para o caderno e precisa 
 - **Por quê:** é a receita da condição que venceu no SkillEvolBench. Sem modelo no corpo, não há
   como distorcer o que aconteceu.
 - **Escolha do desenvolvimento:** o que delimita um trabalho, o teto e como a família é comparada.
+- `[EVIDENCED]` **Construído em 26/12/2026**, depois da campanha 1: uma lembrança aberta começa com
+  a correção e a recusa mais novas do grupo, ditas como rotuladas por um modelo pequeno e citadas
+  nas palavras da pessoa, e com até seis falas dela depois do trabalho, da mais nova para a mais
+  antiga, lidas do registro. Sem rótulo, vêm só as falas. Depois vem um parágrafo sobre como lê-las
+  e a orientação de uso. O corpo guardado da lembrança não muda.
 
 ### Ver, corrigir e apagar
 
@@ -239,8 +286,9 @@ estão em [studies/plano-de-teste.md](studies/plano-de-teste.md).
 `[EVIDENCED]` Entregue na fase 01: `bun run memory:port`, com o guia em
 `scripts/memory-port/README.md` e os braços `busca`, `nativo`, `contexto-cheio` e `oraculo`. Os
 outros três entram com as fases 02 e 03. Sondas, compactação pedida, contexto cheio e contagem de
-tokens só existem no Codex. O roteiro do owner no app compilado roda com
-`bun run test:memory-e2e`, sem conta.
+tokens só existem no Codex. O roteiro do owner no app compilado roda com `bun run test:memory-e2e`,
+sem conta. Os outros três entraram, e em 26/12/2026 vieram mais dois: `padrao`, o que o app dá sem
+nenhuma configuração mudada, e `padrao-sem-rotulos`.
 
 ## Implicações para a progressão
 

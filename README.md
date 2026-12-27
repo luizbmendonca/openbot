@@ -28,17 +28,19 @@ messaging in one desktop app.
 - Optional Computer Use integration for macOS through a locally installed Codex plugin.
 - Agent memory on your computer: a searchable record of each conversation, a notebook of decisions,
   facts and commitments, a short memory of how each job of several steps was done, and a notice that
-  tells the agent where it was after an interruption. While an agent is idle, memory upkeep can add
-  notes to its notebook and name those jobs, usually with a small model of the agent's own provider. It
-  is on by default, has a daily limit, and can be turned off. See [Privacy](PRIVACY.md#agent-memory).
+  tells the agent where it was after an interruption. While an agent is idle, memory upkeep names those
+  jobs, usually with a small model of the agent's own provider, and adds notes to its notebook if you
+  turn that on. Naming jobs is on by default, both have one daily limit, and both can be turned off. See
+  [Privacy](PRIVACY.md#agent-memory).
 - Per-agent model, reasoning, profile, notification, browser, and panel state.
 - Complete local backup and restore from the account menu.
 - No OpenBot cloud backend, account system, telemetry service, or copied CLI credentials.
 
 OpenBot is local-first, not offline-only. Codex connects to OpenAI, Claude connects to Anthropic,
 visited pages use the network, and installed plugins may connect to their own services. Memory upkeep
-sends excerpts of an agent's conversation to that agent's own provider in the background: see
-[what it sends, what it costs and how to turn it off](PRIVACY.md#memory-upkeep).
+sends excerpts of the jobs an agent did, and of its conversation if you turn on notes in the background,
+to that agent's own provider in the background: see [what it sends, what it costs and how to turn it
+off](PRIVACY.md#memory-upkeep).
 
 ## Install
 

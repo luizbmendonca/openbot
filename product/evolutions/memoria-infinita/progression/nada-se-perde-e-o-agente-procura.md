@@ -18,8 +18,9 @@ apagado aquilo do contexto do modelo.
   quando usar e pode reformular a busca.
 - A busca acha o texto sem depender de acentos nem de maiúsculas, e aceita período e tipo (o que a
   pessoa disse, o que o agente respondeu, o que uma ferramenta devolveu).
-- A resposta que vem da memória diz quando aquilo aconteceu e de onde veio. Quando a busca não
-  acha, o agente diz que não achou.
+- A resposta que vem da memória diz quando aquilo aconteceu e de onde veio. Quando a busca não acha,
+  o agente tenta outra, mais curta ou com outras palavras, antes de dizer que não achou. Antes de
+  somar ou concluir, confere que achou tudo.
 - A conversa mostra quando o agente consultou a memória.
 - O agente sabe a data e a hora locais em cada turno.
 - Cada agente procura só na própria conversa. Auxiliares de pesquisa delegada e etapas de workflow

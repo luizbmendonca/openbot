@@ -128,14 +128,16 @@ Each agent and each standalone thread also has a small notebook of decisions, fa
 
 - Each note is one short text with its dates, the exact words it rests on, and which entry of the
   record they come from.
-- The agent can write and change notes, for example when you ask it to remember something. Memory upkeep
-  can add, replace and withdraw notes too. The app has no list of the notes: ask the agent for them.
+- The agent can write and change notes, for example when you ask it to remember something. If you turn on
+  notes in the background, which are off at first, [memory upkeep](#memory-upkeep) can add, replace and
+  withdraw notes too. The app has no list of the notes: ask the agent for them.
 - The notebook is in the same file as the record, so what is said above about backups, copies and
   encryption holds for it too. A note that was replaced, was withdrawn or has expired stays in the file
   as a past one. Deleting the agent or the thread removes the notebook with the record.
-- It goes to the agent's provider as part of the agent's turns: the notes in force, as many as fit, in a
-  new session and after an interruption; between those, what changed; commitments that are due or
-  overdue; and any note the agent looks up, past ones included, with the exact words it rests on.
+- It goes to the agent's provider as part of the agent's turns: the notes in force, as many as fit, in a new
+  session and after an interruption; between those, what changed; except in a new session, the numbers of the
+  notes that ended since the agent was last told; commitments that are due or overdue; and any note the agent
+  looks up, past ones included, with the exact words it rests on.
 
 ### Jobs the agent did
 
@@ -157,52 +159,72 @@ are there.
   removes all of it.
 - The app has no list of these memories yet, and one of them cannot be deleted by itself. If one is wrong,
   tell the agent.
-- They go to the agent's provider as part of its turns. A list of the jobs goes with the notebook: the start
-  of what was asked or a group name, who asked when it was not you, the dates, how often it was done and how
-  often you corrected it, whether it was not finished or you refused it, and a number to open it by. When a
-  message that starts a turn, yours, a routine's, another agent's or a research run's, seems to ask for a
-  job the agent did before, the line of that job or its group, written as in the list, can go before the
-  message too, or two such lines. A text with them tells the agent to open that memory first if the message
-  does ask for such work. This can happen each time such a message comes, also for a job that the list did
-  not show. To tell, OpenBot compares the words of the message with the jobs in the agent's memory, by the
-  start of what was asked, the title, the group and the keywords. It does so on your computer and without a
-  model: nothing is sent to find the job, and nothing is kept of the comparison. When the agent searches its
-  record, up to three jobs that match are in the answer, each with its date, its group, how often you
-  corrected jobs of that group, whether it was not finished or you refused it, and the start of what was
-  asked. A whole memory goes when the agent opens it, up to three at a time, with its name and group, what
-  you said of the result, with your words quoted, what you corrected or refused in other jobs of that group,
-  and the numbers and dates of other jobs of it. **After a switch to another provider, the new one gets all
-  this too**, with the start of what tools were given and returned under the earlier one.
+- They go to the agent's provider as part of its turns. In a new session, a list of the jobs goes with the
+  notebook: the start of what was asked or a group name, who asked when it was not you, the dates, how often
+  it was done and how often you corrected it, whether it was not finished or you refused it, and a number to
+  open it by. Later in that session the lines that are new go, and after an interruption that leaves the agent
+  in the same session, only how many jobs there are. When a message that starts a turn, yours, a routine's,
+  another agent's or a research run's, seems to ask for a job the agent did before, the line of that job or
+  its group, written as in the list, can go before the message too, or two such lines. A text with them tells
+  the agent to open that memory first if the message does ask for such work, and to compare it with the
+  message before it acts: what the message says or forbids comes first. This can happen each time such a
+  message comes, also for a job that the list did not show. To tell, OpenBot compares the words of the message
+  with the jobs in the agent's memory, by the start of what was asked, the title, the group and the keywords.
+  It does so on your computer and without a model: nothing is sent to find the job, and nothing is kept of the
+  comparison. When the agent searches its record, up to three jobs that match are in the answer, each with its
+  date, its group, how often you corrected jobs of that group, whether it was not finished or you refused it,
+  and the start of what was asked. OpenBot also tells it how many entries match without the period or the
+  types it asked for, or have only some of its words; that too is counted on your computer. A whole memory
+  goes when the agent opens it, up to three at a time. It starts with your own words: the newest correction
+  and the newest refusal in that group, when a small model labelled one, and up to six more things you said
+  after its newest job, also when they were about something else, up to 400 characters of each. After that
+  come its name and group, what you said of the result, with your words quoted, what you corrected or refused
+  in other jobs of that group, and the numbers and dates of other jobs of it. **After a switch to another
+  provider, the new one gets all this too**, with the start of what tools were given and returned under the
+  earlier one.
 - OpenBot makes them for jobs done since the update that brought them. Old tool results that OpenBot copied from
   the provider make none.
 
 ### Resume notice
 
-After an interruption, OpenBot puts a notice before the next message the agent gets. An interruption is
-when the provider compacts the conversation or stops during a turn, OpenBot is closed and opened again,
-the provider's session is lost, or you switch the agent to another provider. Gemini and Grok do not say
-that they compacted: OpenBot guesses it from the use they report. A message that starts with `/` goes
-without the notice, and so does one for which it is not ready in time; a later message then carries it.
-When Codex or Claude compacts in the middle of a turn, OpenBot can also give the notice during that turn.
+After an interruption, OpenBot puts a notice before the next message the agent gets. An interruption is when
+the provider compacts the conversation or stops during a turn, OpenBot is closed and opened again, the
+provider's session is lost, or you switch the agent to another provider. Gemini and Grok do not say that they
+compacted: OpenBot guesses it from the use they report. A message that starts with `/` goes without the
+notice, and so does one for which it is not ready in time; a later message then carries it. When Codex or
+Claude compacts in the middle of a turn, OpenBot can also give the notice during that turn. Once the agent
+went on after it, the next message normally does not carry it again.
 
-- OpenBot builds it from the agent's record on your computer, without a model. It holds what happened,
-  your latest requests, the newest message from another agent, a routine or research if it came after
-  them, your answer to a question the agent asked, and the actions the agent already took with the start
-  of their results. It also holds what was left open: the open steps of the agent's plan, a question you
-  have not answered, and the end of its last answer.
-- **It quotes your earlier words as you wrote them, also when they hold something you corrected later.** When a
-  note was made from a message it quotes, and that note was since replaced, withdrawn or has expired, the
-  notice says so right after the quote, with the number of the note. The old words stay in it. If the same
+- OpenBot builds it from the agent's record on your computer, without a model. It holds what happened and what
+  is still open: the request of the last turn, yours or that of a routine, another agent or research, if that
+  turn did not come to its end, with your latest answer since then to a question the agent asked; after such a
+  turn, also the newest later message of yours that got no turn, for example because the provider refused it,
+  quoted as not answered, and how many more there were; how many messages wait; the open steps of the agent's
+  plan; and a question you have not answered. It also holds what the agent did since the last notice it
+  received that may have changed something: messages it sent, files it changed, commands and other tool calls,
+  each with the start of what it was given or only counted. A call whose result is not known is told again,
+  also an older one, back to the eighth of your latest requests, or to the request of the turn that was cut
+  off when that is older. After a lost session or a switch, so is all that an earlier notice told of that
+  time.
+- The last request, when it is not open, and the end of the agent's last answer are in it only after a lost
+  session or a switch, or when your new message only says yes or to go on.
+- The whole notice is at most 1,600 characters. What does not fit is cut or only counted, and the agent can
+  look it up in its record.
+- **A request of yours that it quotes is as you wrote it, also when it holds something you corrected later.**
+  When a note was made from a message it quotes, and that note was since replaced, withdrawn or has expired,
+  the notice says so right after the quote, with the number of the note. The old words stay in it. If the same
   message also holds what is true now, there is no such mark. Nor is there one for an old value that was never
   noted or that you said again in another message, in what the notice quotes of the agent's last answer or of
-  what tools returned, or when the notebook could not be read. We have not
-  measured whether a model heeds the mark.
+  what tools were given, or when the notebook could not be read. We have not measured whether a model heeds
+  the mark.
 - It goes to the agent's provider with the message. The conversation on screen does not show it.
-- **After a switch, the new provider gets it.** It then carries short excerpts of what the agent's tools
-  were given and returned under the earlier provider, up to 110 characters of each. The open steps of the
-  plan and the question you have not answered can be longer, up to 400 characters. The notebook goes to
-  the new provider too, with the start of the words its notes rest on, also when a tool returned those
-  words under the earlier provider.
+- **After a switch, the new provider gets it.** It then carries short excerpts of what the agent's tools were
+  given under the earlier provider, up to 70 characters of each call or the names of up to five of its files,
+  the names of up to five files that were changed, and whether a call failed, but not what the tools returned.
+  The last request, a later message of yours that got no turn, the end of the last answer and the open steps
+  of the plan can be longer, up to 300 characters each, and the question you have not answered, or your answer
+  to one, up to 200. The notebook goes to the new provider too, with the start of the words its notes rest on,
+  also when a tool returned those words under the earlier provider.
 - **After a switch, the new provider also gets the conversation it has not seen**, with the next message:
   your messages and those of your routines, what the agent wrote, and the messages between it and other
   agents, with their times and the names of attached files. That is up to 60,000 characters; when there is
@@ -242,22 +264,30 @@ first message, and again with the next one after you change them.
 
 ### Memory upkeep
 
-While an agent is idle, OpenBot can read what was said since the last time and update the agent's
-notebook. It can also give the jobs the agent did a title, a group, keywords and what you said of the
-result. For this it sends excerpts of the conversation to a model of the agent's own provider, usually a
-small one, in a request of its own, outside the conversation. **It is on by default.**
+While an agent is idle, OpenBot can do two kinds of work in the background. For each it sends excerpts of the
+conversation to a model of the agent's own provider, usually a small one, in a request of its own, outside the
+conversation. Each has its switch:
 
-**When.** After you wrote something new and nothing was recorded for the agent for five minutes, with no
-work under way or waiting for it. If a message comes for the agent during a request, OpenBot cuts the
-request off and takes no notes from it and names no jobs; the same excerpts can be sent again later. A
-request for notes that fails is tried again too, and after three failures OpenBot leaves those excerpts out.
+- **Name past jobs in the background** gives the jobs the agent did a title, a group, keywords and what you
+  said of the result. **It is on by default, so excerpts of those jobs are sent unless you switch it off.**
+- **Also add notes in the background** reads what you and the agent said since the last time and updates the
+  agent's notebook. **It is off by default**, and works only while the first one is on. With it off, nothing
+  is sent for notes. A profile from a version that had one switch for both starts with this one off too, also
+  if you had turned that switch on yourself. The first one stays as that switch was: on, unless you had turned
+  it off.
 
-Jobs are sent when an hour passed since the last word on them, or when three wait. That needs the same five
-quiet minutes, but nothing new from you: a job that a routine or another agent asked for is sent too. A job
-can be sent more than once: up to three times until a name for it can be used, and up to three more when you
-say something new after it, which can happen twice. That makes nine at most, not counting what is sent again
-because a request was cut off, because OpenBot could not write down what came of one, or because you
-restored an older backup.
+**When.** Either kind waits until nothing was recorded for the agent for five minutes, with no work under way
+or waiting for it. If a message comes for the agent during a request, OpenBot cuts the request off and takes
+no notes from it and names no jobs; the same excerpts can be sent again later.
+
+With notes on, a request for notes is sent after you wrote something new. One that fails is tried again too,
+and after three failures OpenBot leaves those excerpts out.
+
+Jobs are sent when an hour passed since the last word on them, or when three wait. That needs nothing new from
+you: a job that a routine or another agent asked for is sent too. A job can be sent more than once: up to
+three times until a name for it can be used, and up to three more when you say something new after it, which
+can happen twice. That makes nine at most, not counting what is sent again because a request was cut off,
+because OpenBot could not write down what came of one, or because you restored an older backup.
 
 **With Codex, upkeep needs Codex CLI 0.150.0 or newer**, because an older one cannot tell OpenBot that a tool
 server is off. With an older one the agent works and remembers as before, but upkeep sends nothing for it, and
@@ -277,23 +307,23 @@ A tool server of yours that Codex left on can be started by such a check. OpenBo
 longer needs it. In our tests Codex closed the server within two minutes with 0.177.4 and 0.180.0, and after
 half an hour with 0.150.0.
 
-**What is sent.** Your messages, the agent's answers, what other agents, routines and research sent it, and
-the agent's tool calls with their results. A message is cut at 8,000 characters and anything else at 2,000,
-with about 24,000 in one request; the rest waits for another one. The notes in force and those that start
-later go with them, as many as fit in 6,000 characters. Tool calls and results recorded under another
-provider are left out, but the text of a note made from one still goes.
+**What is sent.** For the notes, only if you turned them on: your messages, the agent's answers, what other
+agents, routines and research sent it, and the agent's tool calls with their results. A message is cut at
+8,000 characters and anything else at 2,000, with about 24,000 in one request; the rest waits for another one.
+The notes in force and those that start later go with them, as many as fit in 6,000 characters. Tool calls and
+results recorded under another provider are left out, but the text of a note made from one still goes.
 
 For the jobs, in a request of its own: who asked and what, how the job ended, the name of each tool with the
 start of what it was given, up to 100 characters, for the first 15 steps, and how many more there were, the
-start of the agent's answer, what you said before it and, once it had ended, after it, whether another job
-had begun by then, the group names in use, and the numbers that the job and your messages after it have in
-the record. **A job done under an earlier provider goes to the current one too**; of each step done under
-another provider, only that there was one is sent. Both kinds of request also carry your local date, time
-and time zone. For a job, the names of attached files can be in what was asked and in what you said before
-it, but are left out of what you said after it. One message can stand after one job and also before another
-or begin another: it then goes with each of them, and with the other one the names of its files can go too.
-What the tools returned is not sent in this request, only whether a step failed; the agent's answer can
-repeat some of it. Part of it may have been sent already for the notes.
+start of the agent's answer, what you said before it and, once it had ended, after it, whether another job had
+begun by then, the group names in use, and the numbers that the job and your messages after it have in the
+record. **A job done under an earlier provider goes to the current one too**; of each step done under another
+provider, only that there was one is sent. Both kinds of request also carry your local date, time and time
+zone. For a job, the names of attached files can be in what was asked and in what you said before it, but are
+left out of what you said after it. One message can stand after one job and also before another or begin
+another: it then goes with each of them, and with the other one the names of its files can go too. What the
+tools returned is not sent in this request, only whether a step failed; the agent's answer can repeat some of
+it. With notes on, part of it may have been sent already for them.
 
 **OpenBot does not remove private text from the excerpts**: a password you typed in a message, or one that a
 tool was given, can be in them.
@@ -385,24 +415,35 @@ saw Codex CLI 0.144.1 write such requests to its log in `~/.codex`. Upkeep no lo
 what it wrote stays, and a newer one may do the same. Deleting the agent does not remove those copies.
 
 **What it costs.** Your provider counts this use like any other use of your account. **Daily limit** is one
-total for all agents and threads, counted in tokens sent and received: 100,000 a day unless you choose
-50,000, 200,000 or 500,000. OpenBot starts a request only when what it expects to use fits in what is left
-of the day. One request can use more than expected, so a day can end over the limit. Requests for the jobs
-count in the same limit: OpenBot starts one only when what it expects them to use together fits in 40 of
-every 100 tokens of it. The count is an estimate, which can be too low, when the provider does not report
-its use: always with Gemini and Grok, and with the others when a request is cut off. The screen then says
-"about". The limit does not cover the notebook, the jobs and the resume notice in the agent's turns.
+total for all agents and threads, counted in tokens sent and received: 100,000 a day unless you choose 50,000,
+200,000 or 500,000. OpenBot starts a request only when what it expects to use fits in what is left of the day.
+One request can use more than expected, so a day can end over the limit. Both kinds of work count in this one
+limit. For the jobs OpenBot starts a request only when what it expects them to use together fits in 40 of
+every 100 tokens of it, also when notes are off: 40,000 a day unless you choose another limit. What does not
+fit waits for the next day or a higher limit. The **Context** tab says so for notes, and does not say when the
+naming of jobs stops for the day. The count is an estimate, which can be too low, when the provider does not
+report its use: always with Gemini and Grok, and with the others when a request is cut off. The screen then
+says "about". The limit does not cover the notebook, the jobs and the resume notice in the agent's turns.
 
-**How to turn it off.** Open an agent's **Context** tab and, under **Memory upkeep**, switch off **Keep
-notes up to date in the background**. The switch is for all your agents and threads. Turning it off also
-cuts off a request under way. Notes you ask an agent for work either way. Jobs are still remembered then,
-without a name or a group.
+**How to turn it off.** Open an agent's **Context** tab and look under **Memory upkeep**. The switches are for
+all your agents and threads.
 
-**What was said while it was off** is not sent later, when you turn it on again; neither is what was said
-before OpenBot had memory upkeep. A job that was asked for or done while it was off, even in part, is never
-sent to be named. The same goes for an agent on Codex while Codex CLI is older than 0.150.0: what was said to
-it by then is not sent after you update, nor after you switch that agent to another provider. There are
-exceptions:
+- Switch off **Name past jobs in the background** to stop all of it, notes included. This also cuts off a
+  request under way. Jobs are still remembered then, without a new name or group.
+- Switch off **Also add notes in the background** to stop only the notes. This cuts off a request for notes
+  under way, and jobs are still named.
+
+Notes you ask an agent for work with both off.
+
+**What was said while it was off** is not sent later, when you turn it on again. This holds for each switch:
+
+- **Notes:** what was said before you turned notes on, or while either switch was off, is not sent for notes.
+  Jobs done while only notes were off are still sent to be named.
+- **Jobs:** one that was asked for or done while the first switch was off, even in part, is never sent to be
+  named.
+
+The same goes for an agent on Codex while Codex CLI is older than 0.150.0: what was said to it by then is not
+sent after you update, nor after you switch that agent to another provider. There are exceptions:
 
 - Notes made in the meantime are part of the notebook and go with the next request.
 - What an agent writes after you turned it on again can be sent, also when it repeats something said while
@@ -414,12 +455,15 @@ exceptions:
 - With Codex too old, OpenBot marks how far the conversation has come each time the agent has been quiet for
   five minutes. What was said after the last mark, for example right before you closed OpenBot to update
   Codex, can be sent afterwards. So can what was said earlier, if you restore a backup from before the marks.
-- OpenBot keeps the switch, and when it was last turned on, in `memory-work.json`. If you remove that file,
-  upkeep is on again and what was said while it was off can be sent. The same can happen if you put an
-  older copy of the file in its place yourself.
+- OpenBot keeps both switches, and when each was last turned on, in `memory-work.json`. If you remove that
+  file, the naming of jobs is on again, notes are off, and a job done while the first switch was off can be
+  sent. If you put an older copy of the file in its place yourself, the switches are as in that copy, and what
+  was said while they were off can be sent.
 
 A backup includes `memory-work.json`, and so do the automatic copies made before an update. **After you
-restore a backup, check the switch**: it is as it was in the backup, and on when the backup has none.
+restore a backup, check both switches**: they are as they were in the backup. When the backup has no such
+file, the naming of jobs is on and notes are off; notes are off too when it is from a version that had one
+switch for both.
 
 When you delete an agent or a thread, its id leaves that file; what it used that day stays in the count.
 
@@ -442,7 +486,7 @@ Network traffic may also occur when:
 - the local Codex App Server connects to OpenAI;
 - the local Claude Agent SDK connects to Anthropic through Claude CLI;
 - [memory upkeep](#memory-upkeep) sends excerpts of a conversation to that agent's own provider while the
-  agent is idle;
+  agent is idle: by default those of the jobs it did;
 - you or an agent visits a page in the embedded browser;
 - a locally installed Codex plugin connects to its service;
 - an installed build checks GitHub Releases for updates; each check sends GitHub a random id of this

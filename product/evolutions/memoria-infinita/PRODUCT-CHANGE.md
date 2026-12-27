@@ -133,17 +133,19 @@ vez", e o agente segue os passos que funcionaram e a correção que ela tinha fe
    avisa o agente dos compromissos anotados que vencem.
 3. **O agente retoma sozinho.** Depois de uma compactação, de um reinício, da perda da sessão ou de
    uma troca de provedor, o turno seguinte começa com um aviso curto que o Bastion monta: o que
-   houve, o último pedido, as ações já executadas com o resultado, o que faltava e o que mudou no
-   caderno. O agente segue sem a pessoa reexplicar e sem repetir o que já fez.
+   houve, o que ficou pendente e os recibos das ações com efeito feitas desde o aviso anterior. O
+   que mudou no caderno vem no bloco do caderno. O agente segue sem a pessoa reexplicar e sem
+   repetir o que já fez.
 4. **"Lembre disso."** O agente anota no caderno uma nota curta, com a frase da pessoa como fonte e
-   a vigência. Uma correção substitui a nota, uma retirada a tira e um prazo a vence. O valor
-   antigo não volta como atual, mas continua consultável como passado. Fora da conversa, um
-   consolidador propõe notas a partir do que aconteceu, e só entra o que tem fonte e citação
-   literal conferidas pelo Bastion.
+   a vigência. Uma correção substitui a nota, uma retirada a tira e um prazo a vence. O valor antigo
+   não volta como atual, mas continua consultável como passado. Fora da conversa, um consolidador,
+   só quando a pessoa o liga para notas, propõe notas a partir do que aconteceu, e só entra o que
+   tem fonte e citação literal conferidas pelo Bastion.
 5. **O agente lembra como fez.** Um trabalho de vários passos que termina deixa uma lembrança
    compacta: o pedido, os passos, os erros, as correções da pessoa e o resultado. Quando um pedido
-   parecido aparece, o agente abre as lembranças da mesma família, segue o que funcionou e
-   reconhece quando o caso novo é uma exceção.
+   parecido aparece, o agente abre as lembranças da mesma família, compara o pedido com elas antes
+   de agir, segue o que funcionou e reconhece quando o caso novo é uma exceção: num conflito, vale a
+   restrição do pedido, e ele pergunta.
 6. **A pessoa manda.** Na aba Context, uma seção de memória mostra o caderno e as lembranças, cada
    item com a fonte. A pessoa corrige, retira e apaga. Apagar remove tudo o que deriva, e nada
    apagado reaparece.
@@ -260,11 +262,14 @@ O detalhe de cada número, com as ressalvas de leitura, está em
   ela. Conferido com os programas reais do Codex e um modelo de mentira; no Copilot, com o programa
   real e um modelo de mentira; nos outros, só com imitações.
 - O que as ferramentas devolvem pode ser sensível, como e-mails e documentos. Tudo fica no
-  computador. Um trecho só sai dele quando o agente o usa numa conversa com o provedor, como já
-  acontece hoje com o que ele lê. A exportação de diagnóstico continua sem dados privados.
-- `[EVIDENCED]` (fase 02) O consolidador também envia trechos da conversa ao provedor do agente,
-  resultados de ferramenta incluídos, com o agente ocioso. A frase acima foi escrita antes e não
-  conta com isso. Corrigi-la é um ponto aberto abaixo.
+  computador. Um trecho sai dele quando o agente o usa numa conversa com o provedor, como já
+  acontece hoje com o que ele lê, e também em segundo plano, com o agente ocioso: por padrão, só
+  trechos dos trabalhos feitos, para dar nome a eles; com as notas em segundo plano ligadas, também
+  o que foi dito desde a última vez. A exportação de diagnóstico continua sem dados privados.
+- `[EVIDENCED]` (fase 02) Com as notas em segundo plano ligadas, o consolidador envia trechos da
+  conversa ao provedor do agente, resultados de ferramenta incluídos, com o agente ocioso. Desde
+  26/12/2026 elas vêm desligadas, e então nada sai para notas. A frase acima foi corrigida depois
+  dessa decisão.
 - `[EVIDENCED]` (fase 02, achado de 25/12/2026, fechado depois: ver o item seguinte) No Codex, o
   pedido do consolidador tinha a ferramenta de sub-agente. Parte do que ela alcançava dependia das
   configurações do Codex da pessoa e das que o Codex aceita da pasta compartilhada, ou do topo de um
@@ -284,20 +289,20 @@ O detalhe de cada número, com as ressalvas de leitura, está em
   guiada e a configuração de conexões só perderam o sub-agente (a partir do 0.145.0) e os servidores
   de nome incomum. O que segue aberto, como as configurações do Codex da própria pessoa, está em
   [PRIVACY.md](../../../PRIVACY.md), parte "Memory upkeep", que diz que a lista não é completa.
-- `[EVIDENCED]` (fase 03) Com o consolidador ligado, um trabalho terminado é enviado ao provedor do
-  agente, com o agente ocioso, para receber o rótulo: o pedido da pessoa, os nomes das ferramentas
-  com até 100 caracteres do que cada uma recebeu, o começo da resposta e o que a pessoa disse em
-  volta do trabalho. O que as ferramentas devolveram não vai, mas a resposta do agente pode
-  repeti-lo. Um trabalho feito sob um provedor anterior vai ao provedor atual. O mesmo trabalho pode
-  ser enviado até nove vezes, e mais quando um pedido é cortado ou um backup é restaurado. Lido no
-  código e conferido com imitações de provedor; ver [PRIVACY.md](../../../PRIVACY.md), partes "Jobs
-  the agent did" e "Memory upkeep".
+- `[EVIDENCED]` (fase 03) Com o nome dos trabalhos ligado, como vem de fábrica, um trabalho
+  terminado é enviado ao provedor do agente, com o agente ocioso, para receber o rótulo: o pedido da
+  pessoa, os nomes das ferramentas com até 100 caracteres do que cada uma recebeu, o começo da
+  resposta e o que a pessoa disse em volta do trabalho. O que as ferramentas devolveram não vai, mas
+  a resposta do agente pode repeti-lo. Um trabalho feito sob um provedor anterior vai ao provedor
+  atual. O mesmo trabalho pode ser enviado até nove vezes, e mais quando um pedido é cortado ou um
+  backup é restaurado. Lido no código e conferido com imitações de provedor; ver
+  [PRIVACY.md](../../../PRIVACY.md), partes "Jobs the agent did" e "Memory upkeep".
 - `[EVIDENCED]` (fase 03) Uma lembrança guarda trechos do que as ferramentas receberam e
   devolveram, sem filtro. Uma senha que a pessoa digitou, ou que uma ferramenta recebeu ou
   imprimiu, pode estar numa lembrança e nos backups; a que ela digitou ou a ferramenta recebeu
   pode ir também num pedido de rótulo.
 - (fase 03) O que as lembranças custam nos turnos do agente. `[EVIDENCED]` Na quarta passada com
-  conta real, com os textos de hoje e pela estimativa da porta de teste (caracteres divididos por
+  conta real, com os textos de então e pela estimativa da porta de teste (caracteres divididos por
   três), o aviso antes da mensagem ficou entre 195 e 242 tokens a cada mensagem que nomeia um
   trabalho, a lista, com um trabalho, entre 152 e 168 tokens quando a sessão a recebe, e uma
   lembrança aberta entre 818 e 915; duas abertas juntas, em passadas anteriores, perto de 1.400. Nas
@@ -332,7 +337,18 @@ pode mudar cada uma. O relato está em
   da própria conversa. O brief da fase falava de agentes. O owner pode reverter.
 - `[ASSUMED]` Os tamanhos são pontos de partida: caderno perto de 1,5 mil tokens, lembrança perto
   de 1,5 mil tokens e no máximo três lembranças da mesma família por consulta.
-- `[ASSUMED]` O consolidador vem ligado, com um limite diário conservador que a pessoa pode mudar.
+- `[DECIDED]` (em 26/12/2026, pelo owner, depois da campanha 1) As notas automáticas do consolidador
+  saem do padrão e ficam no código, desligadas, para serem medidas sozinhas depois. Seguem
+  funcionando as notas que a pessoa pede, a nota trocada por outra e o índice dos trabalhos, com os
+  rótulos (corrigido, recusado).
+- `[ASSUMED]` Como isso foi feito. São dois interruptores: o que já existia, "Name past jobs in the
+  background", vem ligado e governa todo o trabalho em segundo plano; o novo, "Also add notes in the
+  background", vem desligado e só funciona com o primeiro ligado. Um perfil em uso mantém o primeiro
+  como estava e fica com as notas desligadas, também onde a pessoa tinha escolhido "ligado", porque
+  o arquivo não distingue essa escolha do padrão. O que foi dito com as notas desligadas não é
+  enviado para notas depois. O limite diário é um só, conservador, e a pessoa pode mudá-lo. Com o
+  padrão, os rótulos são o único trabalho em segundo plano e usam no máximo 40 de cada 100 tokens
+  dele; a tela não diz quando eles param no dia. O owner pode reverter cada um.
 - `[ASSUMED]` A seção de memória fica na aba Context, como a evolução `contexto-do-agente` previu.
 - `[ASSUMED]` Nos agentes ACP, que não avisam a compactação, o Bastion a infere pela queda no uso
   de tokens.
@@ -352,17 +368,48 @@ pode mudar cada uma. O relato está em
   ora, os arquivos de sessão do próprio Codex, e os comandos das sessões escritas pelo 0.150.0 ou
   anterior seguem sem voltar; no Copilot, no Gemini e no Grok, uma conversa anterior só é
   recuperada quando o agente volta a ela. Ele pode mudar cada uma.
+- `[DECIDED]` (fase 01, em 26/12/2026, pelo owner, depois da campanha 1) O agente tenta uma segunda
+  busca, mais curta, antes de desistir, e confere que achou tudo antes de somar ou concluir.
+  `[ASSUMED]` Quem diz isso ao agente é a resposta da busca, só nos casos em que cabe: nada
+  encontrado, filtro que deixou entradas de fora, também quando há resultado, entradas que só têm
+  parte das palavras, ou resultados que não couberam na resposta. Conforme o caso, o texto pede
+  outra forma de escrever, menos palavras, ou que o agente veja o resto antes de somar, contar ou
+  dizer que é tudo. Na conta do que ficou fora do filtro e na de partes das palavras não entram a
+  mensagem que o agente está respondendo nem o que ele escreveu depois dela no mesmo turno;
+  perguntas e anúncios de turnos anteriores entram. O owner pode reverter.
+- `[DECIDED]` (fase 02, em 26/12/2026, pelo owner, depois da campanha 1) O aviso de retomada traz só
+  recibos de ações com efeito e pendências, tem um teto menor que os 4.800 caracteres de antes e não
+  é mais entregue inteiro de novo a cada compactação.
+- `[ASSUMED]` (fase 02) Como isso foi feito. O teto é de 1.600 caracteres, com até 800 para as
+  ações. Entram as ações feitas desde o último aviso recebido, e de novo as de resultado
+  desconhecido, até o oitavo dos últimos pedidos ou até o pedido do turno cortado, se for mais
+  antigo; depois de uma sessão perdida ou de uma troca de provedor, também as desse período que um
+  aviso anterior já contou. Uma ferramenta que o Bastion não sabe se tem efeito entra num grupo,
+  chamada por chamada. Um aviso dado no meio do turno conta como recebido quando o agente segue
+  depois dele; no Codex, só depois que o próprio Codex mostra o texto na conversa. O último pedido e
+  o fim da última resposta também vão depois de uma sessão perdida ou de uma troca de provedor, ou
+  quando a mensagem nova só diz "sim" ou manda seguir. Depois de um turno cortado, a pendência é o
+  pedido daquele turno, e não a última coisa dita; se mensagens posteriores da pessoa não tiveram
+  turno, por exemplo porque o provedor as recusou, o aviso cita a mais nova, como não respondida,
+  com o mesmo tamanho e a mesma marca, e conta as outras. Em geral não entra uma que a mensagem nova
+  repete com as mesmas palavras. Uma mensagem recusada depois de um turno que terminou não aparece
+  como pendente. Depois de uma interrupção na mesma sessão, o caderno diz quais notas acabaram, traz
+  de novo as que valem e só conta os trabalhos, sem a lista. O owner pode reverter cada um.
 - `[OPEN]` (fase 02) Se o aviso de retomada pode citar uma frase antiga da pessoa. A regra 4 diz que
-  o que foi substituído é filtrado antes de chegar ao modelo. O caderno filtra. O aviso cita os três
-  últimos pedidos dela ao pé da letra, cortados quando longos, com a data, e um valor depois
-  corrigido pode estar numa dessas frases. Em 25/12/2026, antes da resposta do owner, como o
-  resultado da fase 02 avisou, foi construída a marca: ao lado de um pedido citado, o aviso diz
-  quando uma nota feita daquela mensagem foi substituída, retirada ou venceu. A frase antiga
-  continua ali. A marca é mais fraca que o filtro da regra 4, então o texto da regra ainda não é
-  cumprido pelo aviso. Um valor que nunca virou nota, ou repetido em outra mensagem, fica sem marca.
-  Em 26/12/2026 o owner manteve a marca, como um dos três reparos, e aceitou, em conjunto com as
-  outras recomendações, que a campanha meça se o modelo a respeita. Segue aberto se a marca basta
-  ou se a frase antiga deve sair do aviso: é dele, com os números da campanha.
+  o que foi substituído é filtrado antes de chegar ao modelo. O caderno filtra. O aviso citava os
+  três últimos pedidos dela ao pé da letra. Agora cita um pedido, cortado quando longo, só em três
+  casos: quando ele não foi respondido por inteiro, depois de uma sessão perdida ou de uma troca de
+  provedor, e quando a mensagem nova só manda seguir ou diz "sim". Depois de um turno cortado, cita
+  também a mais nova das mensagens posteriores dela que não tiveram turno. Um valor depois corrigido
+  ainda pode estar numa dessas frases, ou na resposta dela a uma pergunta do agente num turno
+  cortado. Em 25/12/2026, antes da resposta do owner, como o resultado da fase 02 avisou, foi
+  construída a marca: ao lado de um pedido citado, o aviso diz quando uma nota feita daquela
+  mensagem foi substituída, retirada ou venceu. A frase antiga continua ali. A marca é mais fraca
+  que o filtro da regra 4, então o texto da regra ainda não é cumprido pelo aviso. Um valor que
+  nunca virou nota, ou repetido em outra mensagem, fica sem marca. Em 26/12/2026 o owner manteve a
+  marca, como um dos três reparos, e aceitou, em conjunto com as outras recomendações, que a
+  campanha meça se o modelo a respeita, o que ainda não foi medido. Segue aberto se a marca basta ou
+  se a frase antiga deve sair do aviso: é dele, com números.
 - `[OPEN]` (fase 02) Se uma sessão do Claude perdida pede reenvio automático. Hoje a mensagem que
   encontra a sessão recusada pelo provedor falha à vista, a pessoa reenvia e a conversa segue com o
   aviso de retomada. O resultado da fase diz "sem a pessoa reexplicar"; reenviar não é reexplicar,
@@ -378,10 +425,9 @@ pode mudar cada uma. O relato está em
   foi testado; e se a rodada deve ser repetida no `gpt-5.6-luna`, o modelo da falha, o que cria
   outra automação de verdade. As outras saídas seguem sendo aceitar como está, ou o Bastion
   desligar `apps` nos agentes.
-- `[OPEN]` (fase 02) Se o consolidador segue ligado por padrão, com 100 mil tokens por dia para
-  todos os agentes, sabendo que ele envia trechos da conversa com o agente ocioso. A frase de
-  "Capacidades e consequências" sobre quando um trecho sai do computador é corrigida depois da
-  decisão.
+- `[OPEN]` (fase 02) Se as notas automáticas voltam ao padrão depois de medidas sozinhas. Por ora
+  estão fora dele, por decisão do owner de 26/12/2026, acima. A frase de "Capacidades e
+  consequências" sobre quando um trecho sai do computador foi corrigida depois dela.
 - `[DECIDED]` (fase 02, em 26/12/2026) O pedido do consolidador no Codex é fechado em código: roda
   numa pasta própria em vez de `~/OpenBot/Shared`, sem a ferramenta de sub-agente onde a versão do
   Codex aceita, com uma versão mínima do Codex e com a conferência, antes de enviar, de que nenhum
@@ -424,14 +470,28 @@ pode mudar cada uma. O relato está em
   feito uma única vez já aparece na lista, embora o brief fale de "processos que se repetem". O
   nome do grupo na lista vem do modelo pequeno, sem citação da pessoa, e a lista diz isso; a regra 2
   pede citação para o que entra no caderno. O owner pode mudar cada um.
-- `[OPEN]` (fase 03) Se, numa exceção, o agente deve sempre perguntar. O comportamento do brief diz
-  "pergunta ou adapta" e o exercício diz que ele "pergunta antes de aplicar o mesmo formato". A
-  orientação, que só chega com a lembrança aberta, manda dizer o que difere e perguntar, salvo
-  quando a pessoa já disse como fazer. Nos 22 turnos relatados com conta real, 13 deles com a
-  lembrança já aberta, os agentes fizeram uma versão sem os valores, sem perguntar. Em 26/12/2026,
-  no `gpt-6.3-astra`, o agente perguntou antes de adaptar em duas rodadas de duas. As saídas são
-  manter, ou mandar sempre perguntar, o que ainda não garante que o modelo pergunte. Decisão do
-  owner pendente; enquanto ela não vem, a orientação fica como está.
+- `[DECIDED]` (fase 03, em 26/12/2026, pelo owner, depois da campanha 1) Uma lembrança abre com a
+  última correção, o alcance dela e o motivo de uma recusa. O agente compara o pedido com a
+  lembrança antes de agir. Num conflito, vale a restrição do pedido, e ele pergunta. Ele só diz que
+  fez como antes quando fez.
+- `[ASSUMED]` (fase 03) Como isso foi feito. A lembrança aberta começa com a correção mais nova e a
+  recusa mais nova do grupo, nas palavras da pessoa e ditas como rotuladas por um modelo pequeno, e
+  com até seis falas dela depois do trabalho, que o Bastion diz não saber se são sobre ele. As
+  mensagens que só mandam seguir ficam de fora. O Bastion não julga até onde vale uma correção: diz
+  ao agente como ler. A orientação, com a lembrança aberta: se o pedido proíbe algo que o trabalho
+  usou e não diz o que usar no lugar, não fazer aquele passo e perguntar; se difere em outro ponto
+  que muda como fazer ou o que pode ser mostrado, e não diz como, dizer o que difere e perguntar
+  antes de começar; não perguntar o que o pedido ou a lembrança já dá. O aviso do trabalho já feito
+  traz uma forma curta disso antes de a lembrança ser aberta. O owner pode reverter cada um.
+- `[ASSUMED]` (fase 03) Uma leitura que saiu da validação independente: uma correção, ou o que uma
+  recusa diz que estava errado, vale também para um pedido novo, a não ser que as palavras da pessoa
+  a limitem àquela vez ou que o pedido novo diga outra coisa. O agente só pergunta quando as
+  palavras podem ser lidas dos dois jeitos e a resposta muda o que ele faz. O owner pode reverter.
+- `[OPEN]` (fase 03) Se os modelos seguem essa regra. Com a orientação anterior, nos 22 turnos
+  relatados com conta real, 13 deles com a lembrança já aberta, os agentes fizeram uma versão sem os
+  valores, sem perguntar; em 26/12/2026, no `gpt-6.3-astra`, o agente perguntou antes de adaptar em
+  duas rodadas de duas. A nova medição vai contar as exceções perdidas e também as perguntas
+  desnecessárias.
 - `[OPEN]` (fase 03) Onde fica o aviso do trabalho já feito depois de uma sessão perdida ou de uma
   troca de provedor. Hoje fica antes da transcrição da conversa, longe do pedido. Com a sessão
   perdida, o Claude não abriu a lembrança em 3 de 3 rodadas e o Codex abriu em 3 de 3; a troca não
@@ -440,7 +500,8 @@ pode mudar cada uma. O relato está em
 - `[OPEN]` (fase 03) Se a comparação deve ler um trecho maior de uma mensagem longa. Um pedido que
   vem depois de algumas frases não ganha aviso; ler mais nomeia mais trabalhos por acaso. Decisão do
   owner, com os números da campanha.
-- `[OPEN]` (fase 03) Se a frase "fiz como antes" basta. Ela diz o que o agente quis fazer: saiu em
+- `[OPEN]` (fase 03) Se a frase "fiz como antes" basta. O agente deve dizê-la só quando fez, por
+  decisão do owner de 26/12/2026, acima. Ela diz o que o agente quis fazer: antes disso, saiu em
   respostas cujo relatório não seguiu uma das correções. Nada confere o resultado contra cada
   correção. Também não se sabe se a troca da frase teve parte no erro de ordem do Codex, 3 de 3
   certas antes e 2 de 5 depois: são poucas rodadas.
