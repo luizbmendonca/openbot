@@ -21,10 +21,17 @@
 // and delete it, and the thread continues; see Lia's prompt in Context with its warning; relaunch
 // and find the choice, the notes and their order.
 //
+// Then phase 03 (rotinas e transformar): a new thread gets a routine in its Routines tab, fired by
+// hand and by a signed webhook, which names the thread; Routines shows its current name; no
+// workflow step offers it; deleting it warns about the routine. "Turn into agent" is refused
+// during a turn, then makes the agent Nina with the same session, folder, routine and history, and
+// makes another agent from the thread that follows Lia, who does not change. Relaunch: all stays.
+//
 // Needs Playwright. On a headless Linux host the script re-runs itself under `xvfb-run`. As
 // root, Electron runs as `nobody`. Screenshots go to OPENBOT_E2E_SCREENSHOTS, else
 // /tmp/threads-e2e-shots.
 import { spawnSync } from "node:child_process";
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import {
   chmodSync,
   chownSync,
@@ -128,6 +135,17 @@ interface BotView {
   updatedAt?: string | null;
   workspacePath: string;
   description: string;
+  threadId?: string | null;
+}
+interface RoutineView {
+  id: string;
+  name: string;
+  botId: string;
+}
+interface RoutineBoardView {
+  routines: RoutineView[];
+  occurrences: Array<{ trigger: string; state: string; botId: string }>;
+  webhook: { origin: string | null };
 }
 interface MessageView {
   id: string;
@@ -138,8 +156,13 @@ interface MessageView {
 interface OpenbotWindow {
   openbot: {
     research: { board(): Promise<BoardView> };
+    routines: {
+      board(): Promise<RoutineBoardView>;
+      configureWebhook(routineId: string, key: string): Promise<unknown>;
+    };
     agent: {
       listBots(): Promise<BotView[]>;
+      updateBot(input: { botId: string; description: string }): Promise<BotView>;
       readConversation(botId: string): Promise<{ messages: MessageView[] }>;
     };
   };
@@ -551,6 +574,53 @@ async function openThread(page: Page, title: string): Promise<void> {
   await page.getByRole("button", { name: "Rename thread" }).waitFor();
 }
 
+async function routines(page: Page): Promise<RoutineBoardView> {
+  return page.evaluate(() => (window as unknown as OpenbotWindow).openbot.routines.board());
+}
+
+/** The open conversation's Routines tab. */
+async function openRoutinesTab(page: Page): Promise<Locator> {
+  const panel = await openSubagents(page);
+  await panel.getByRole("tab", { name: /^Routines/ }).click();
+  return panel;
+}
+
+/** Runs `probe` with a rail panel open (Routines, Workflows), then closes it. */
+async function inPanel(
+  page: Page,
+  name: string,
+  probe: (panel: Locator) => Promise<void>,
+): Promise<void> {
+  await navButton(page, name).click();
+  const panel = page.getByRole("dialog", { name, exact: true });
+  await panel.waitFor();
+  await probe(panel);
+  await panel.getByRole("button", { name: "Close", exact: true }).click();
+  await panel.waitFor({ state: "detached" });
+}
+
+/** Opens "Turn into agent" from a thread's row. */
+async function openTurnIntoAgent(page: Page, title: string): Promise<Locator> {
+  await rowsOf(await openSection(page, "Threads"))
+    .filter({ hasText: title })
+    .first()
+    .click({ button: "right" });
+  await page
+    .getByRole("menu", { name: "Thread actions" })
+    .getByRole("menuitem", { name: "Turn into agent…" })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "Turn into agent" });
+  await dialog.waitFor();
+  return dialog;
+}
+
+/** The session of the last turn with this message. */
+function sessionOf(text: string): unknown {
+  return codexMessages().findLast(
+    (message) => message.method === "turn/start" && JSON.stringify(message.params).includes(text),
+  )?.params?.threadId;
+}
+
 /** The open conversation's messages, without the sidebar's previews. */
 function chat(page: Page): Locator {
   return page.locator(".conversation-scroll").first();
@@ -592,6 +662,23 @@ function instructionsAt(text: string, workspacePath: string): string {
   return String(start?.params?.developerInstructions ?? "");
 }
 
+/** The same for the last turn with this message, in a session this Codex has injected into. */
+function instructionsAtLast(text: string): string {
+  const messages = codexMessages();
+  const turn = messages.findLastIndex(
+    (message) => message.method === "turn/start" && JSON.stringify(message.params).includes(text),
+  );
+  return injectedText(
+    messages
+      .slice(0, turn)
+      .findLast(
+        (message) =>
+          message.method === "thread/inject_items" &&
+          message.params?.threadId === messages[turn]?.params?.threadId,
+      )?.params,
+  );
+}
+
 function injectedText(params: Record<string, unknown> | undefined): string {
   const items = (params?.items ?? []) as Array<{ content?: Array<{ text?: string }> }>;
   return items.flatMap((item) => (item.content ?? []).map((part) => part.text ?? "")).join("\n");
@@ -628,6 +715,18 @@ const NOTES = [
   "Teste was deleted. This thread continues without an agent.",
   "Now following Lia",
 ];
+// Phase 03.
+const ROUTINE_NAME = "Notícias de IA";
+const ROUTINE_ASK = "resuma as notícias de IA";
+const ROUTINE_REPLIES = [
+  "Hoje: um modelo aberto novo e duas rodadas de investimento.",
+  "Pelo webhook: saiu a versão final do modelo aberto.",
+  "| Notícia | Data |\nNina resume em tabela.",
+];
+const NEWS_THREAD = "Radar de IA";
+const NINA_PROMPT = "Responda sempre em tabela.";
+const NINA_NOTE = "This thread became the agent Nina.";
+const BIA_NOTE = "This thread became the agent Bia.";
 const knownRuns = new Set<string>();
 let app: ElectronApplication | null = null;
 
@@ -1041,6 +1140,253 @@ try {
     "after the relaunch the next message goes with Lia's instructions",
   );
   await shot(page, "15-agente-apos-reinicio.png");
+
+  // --- 16: a routine of a new thread, by hand and by webhook; it names the thread. ---
+  await openSection(page, "Threads");
+  await page.getByRole("button", { name: "New thread or group" }).click();
+  await page.getByRole("menuitem", { name: "New thread", exact: true }).click();
+  const news = await waitUntil("the thread for the routine", async () =>
+    (await listBots(page)).find((bot) => bot.kind === "thread" && bot.id !== followed.id),
+  );
+  let tab = await openRoutinesTab(page);
+  await tab.getByRole("button", { name: "New routine" }).click();
+  const routineForm = tab.getByRole("form", { name: "New routine" });
+  await routineForm.getByLabel("Name", { exact: true }).fill(ROUTINE_NAME);
+  await routineForm.getByLabel("Request", { exact: true }).fill(ROUTINE_ASK);
+  await routineForm.getByLabel(/^Schedule/).selectOption("daily");
+  await routineForm.getByRole("button", { name: "Save routine" }).click();
+  setControl("script", "open", { parentReply: ROUTINE_REPLIES[0] });
+  await tab.getByRole("button", { name: `Fire ${ROUTINE_NAME} now` }).click();
+  await chat(page).getByText(ROUTINE_REPLIES[0], { exact: true }).waitFor({ timeout: 20_000 });
+  const routineTitle = titleFromText(ROUTINE_ASK);
+  await waitUntil("the title from the routine", async () =>
+    (await listBots(page)).find((bot) => bot.id === news.id && bot.name === routineTitle),
+  );
+  check(
+    await shownInOrder(page, [ROUTINE_ASK, ROUTINE_REPLIES[0]]),
+    `the routine's request and reply are in the thread, titled "${routineTitle}"`,
+  );
+  await shot(page, "16-rotina-da-thread.png");
+
+  const keys = generateKeyPairSync("ed25519");
+  const routine = (await routines(page)).routines[0];
+  await page.evaluate(
+    ([id, key]) => (window as unknown as OpenbotWindow).openbot.routines.configureWebhook(id, key),
+    [routine.id, keys.publicKey.export({ type: "spki", format: "pem" }).toString()],
+  );
+  const event = JSON.stringify({ id: randomUUID(), routineId: routine.id });
+  setControl("script", "open", { parentReply: ROUTINE_REPLIES[1] });
+  const answer = await fetch(`${(await routines(page)).webhook.origin}/routines/${routine.id}`, {
+    method: "POST",
+    body: event,
+    headers: {
+      "x-openbot-signature": sign(null, Buffer.from(event), keys.privateKey).toString("hex"),
+    },
+  });
+  check(answer.status === 200, `the thread's webhook accepts a signed event (${answer.status})`);
+  await chat(page).getByText(ROUTINE_REPLIES[1], { exact: true }).waitFor({ timeout: 20_000 });
+  check(true, "the webhook's reply is in the thread too");
+  await closeSubagents(page);
+
+  await inPanel(page, "Routines", async (panel) => {
+    await panel.getByText(`Thread: ${routineTitle}`, { exact: true }).waitFor();
+  });
+  await page.getByRole("button", { name: "Rename thread" }).click();
+  await page.getByRole("textbox", { name: "Thread title" }).fill(NEWS_THREAD);
+  await page.keyboard.press("Enter");
+  await waitUntil("the rename to be saved", async () =>
+    (await listBots(page)).find((bot) => bot.id === news.id && bot.name === NEWS_THREAD),
+  );
+  await inPanel(page, "Routines", async (panel) => {
+    await panel.getByText(`Thread: ${NEWS_THREAD}`, { exact: true }).waitFor();
+    await shot(page, "17-pagina-de-rotinas.png");
+  });
+  check(true, "Routines shows the thread's name, before and after the rename");
+
+  // --- 17: no workflow step for a thread; deleting it warns about its routine. ---
+  await inPanel(page, "Workflows", async (panel) => {
+    await panel.getByRole("button", { name: "New workflow" }).click();
+    const offered = await panel
+      .getByRole("form", { name: "New workflow" })
+      .getByLabel("Agent", { exact: true })
+      .innerText();
+    check(
+      offered.includes("Lia") && !offered.includes(NEWS_THREAD),
+      "a workflow step offers Lia and never the thread",
+    );
+    await panel.getByRole("button", { name: "Cancel", exact: true }).click();
+  });
+  await rowsOf(await openSection(page, "Threads"))
+    .filter({ hasText: NEWS_THREAD })
+    .first()
+    .click({ button: "right" });
+  await page
+    .getByRole("menu", { name: "Thread actions" })
+    .getByRole("menuitem", { name: "Delete thread" })
+    .click();
+  const warning = page.getByRole("alertdialog");
+  check(
+    (await warning.innerText()).includes("Its routine stops; you can point it to another agent"),
+    "deleting the thread warns that its routine stops",
+  );
+  await shot(page, "18-aviso-ao-apagar.png");
+  await warning.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  // --- 18: turn into agent: refused during a turn, cancelled, then done. ---
+  await openThread(page, NEWS_THREAD);
+  setControl("script", "open", { parentReply: "Pronto.", parent: "wait" });
+  await sendMessage(page, "Procure mais uma notícia");
+  await page.getByRole("status", { name: /is working$/ }).waitFor();
+  let turning = await openTurnIntoAgent(page, NEWS_THREAD);
+  await turning.getByRole("button", { name: "Turn into agent", exact: true }).click();
+  await turning
+    .getByText("Stop the current reply before turning this thread into an agent.")
+    .waitFor();
+  check(
+    (await listBots(page)).find((bot) => bot.id === news.id)?.kind === "thread",
+    "during a turn it is refused, and the thread stays",
+  );
+  await turning.getByRole("button", { name: "Cancel", exact: true }).click();
+  setControl("script", "open", { parentReply: "Pronto." });
+  await chat(page).getByText("Pronto.", { exact: true }).waitFor({ timeout: 20_000 });
+  await page.getByRole("status", { name: /is working$/ }).waitFor({ state: "detached" });
+  const beforeTurning = (await listBots(page)).find((bot) => bot.id === news.id);
+  await (await openTurnIntoAgent(page, NEWS_THREAD))
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  check(
+    JSON.stringify((await listBots(page)).find((bot) => bot.id === news.id)) ===
+      JSON.stringify(beforeTurning),
+    "cancelling changes nothing",
+  );
+  await page.getByRole("button", { name: "Turn into agent…" }).click();
+  turning = page.getByRole("dialog", { name: "Turn into agent" });
+  await turning.getByLabel("Agent name").fill("Nina");
+  await turning.getByLabel("Agent title").fill("Radar de notícias");
+  await turning.getByLabel("Agent prompt").fill(NINA_PROMPT);
+  await shot(page, "19-dialogo-avulsa.png");
+  await turning.getByRole("button", { name: "Edit agent avatar" }).click();
+  await turning.getByRole("button", { name: "Blue character color" }).click();
+  await shot(page, "20-dialogo-avatar.png");
+  await turning.getByRole("button", { name: "Turn into agent", exact: true }).click();
+  await turning.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "View agent settings" }).waitFor();
+  const nina = await agentNamed(page, "Nina");
+  check(
+    nina.id === news.id &&
+      nina.workspacePath === news.workspacePath &&
+      existsSync(nina.workspacePath) &&
+      nina.threadId === beforeTurning?.threadId,
+    "Nina keeps the thread's id, folder and session",
+  );
+  check(
+    (await navButton(page, "Agents").getAttribute("aria-current")) === "page" &&
+      (await rowNames(page.getByRole("navigation", { name: "Bot list" }))).filter(
+        (name) => name === "Nina",
+      ).length === 1,
+    "Nina is open in Agents, once",
+  );
+  await chat(page).getByText(NINA_NOTE, { exact: true }).waitFor();
+  check((await agentNotes(page, nina.id)).join("|") === NINA_NOTE, "with a single note");
+  tab = await openRoutinesTab(page);
+  await tab.getByRole("button", { name: `Fire ${ROUTINE_NAME} now` }).waitFor();
+  await shot(page, "21-agente-convertido.png");
+  check(
+    !(await rowNames(await openSection(page, "Threads"))).includes(NEWS_THREAD),
+    "the thread left Threads",
+  );
+
+  // --- 19: the routine goes on, in the same session, with Nina's profile. ---
+  await rowsOf(await openSection(page, "Agents"))
+    .filter({ hasText: "Nina" })
+    .first()
+    .click();
+  tab = await openRoutinesTab(page);
+  setControl("script", "open", { parentReply: ROUTINE_REPLIES[2] });
+  await tab.getByRole("button", { name: `Fire ${ROUTINE_NAME} now` }).click();
+  await chat(page).getByText("Nina resume em tabela.").waitFor({ timeout: 20_000 });
+  const asNina = instructionsAtLast(ROUTINE_ASK);
+  check(
+    sessionOf(ROUTINE_ASK) === beforeTurning?.threadId &&
+      asNina.includes(NINA_PROMPT) &&
+      asNina.includes('"name": "Nina"') &&
+      asNina.includes("Use openbot.send_message"),
+    "the routine runs in the same session with Nina's profile",
+  );
+  const newsStart = codexMessages().find(
+    (message) => message.method === "thread/start" && message.params?.cwd === news.workspacePath,
+  );
+  check(
+    JSON.stringify(newsStart?.params?.dynamicTools).includes('"send_message"'),
+    "that session had send_message since it was a thread",
+  );
+  await closeSubagents(page);
+
+  // --- 20: the thread that follows Lia: her prompt is the start, and she does not change. ---
+  await page.evaluate(
+    (botId) =>
+      (window as unknown as OpenbotWindow).openbot.agent
+        .updateBot({ botId, description: "Cite sempre o prazo de entrega." })
+        .then(() => undefined),
+    followed.id,
+  );
+  const liaNow = async () =>
+    JSON.stringify((await listBots(page)).find((bot) => bot.id === lia.id));
+  const liaKept = await liaNow();
+  turning = await openTurnIntoAgent(page, titleFromText(ASKS.lia));
+  await turning.getByText(/Lia itself does not change/).waitFor();
+  await turning.getByLabel("Agent name").fill("Bia");
+  await shot(page, "22-dialogo-com-agente.png");
+  await turning.getByRole("button", { name: "Add to the prompt" }).click();
+  await turning.getByRole("button", { name: "Turn into agent", exact: true }).click();
+  await turning.waitFor({ state: "detached" });
+  const bia = await agentNamed(page, "Bia");
+  check(
+    bia.id === followed.id &&
+      bia.description.includes("Pesquisa de fornecedores") &&
+      bia.description.endsWith("Cite sempre o prazo de entrega."),
+    "Bia starts from Lia's prompt plus the thread's own",
+  );
+  check((await liaNow()) === liaKept, "Lia is identical");
+  const biaNotes = [...NOTES, BIA_NOTE].join("|");
+  check((await agentNotes(page, bia.id)).join("|") === biaNotes, "the earlier notes stay");
+
+  // --- 21: relaunch: agents, notes, routine and history stay, nothing repeated. ---
+  const said = async (botId: string) =>
+    JSON.stringify((await conversation(page, botId)).map((message) => message.text));
+  const saidBefore = [await said(nina.id), await said(bia.id)];
+  await quit(app);
+  app = null;
+  launched = await launch();
+  app = launched.app;
+  page = launched.page;
+  const names = await rowNames(await openSection(page, "Agents"));
+  check(
+    ["Lia", "Nina", "Bia"].every((name) => names.filter((other) => other === name).length === 1),
+    `after the relaunch each agent is listed once (${names})`,
+  );
+  await rowsOf(page.getByRole("navigation", { name: "Bot list" }))
+    .filter({ hasText: "Nina" })
+    .first()
+    .click();
+  await chat(page).getByText(NINA_NOTE, { exact: true }).waitFor({ timeout: 20_000 });
+  check(
+    (await agentNotes(page, nina.id)).join("|") === NINA_NOTE &&
+      (await agentNotes(page, bia.id)).join("|") === biaNotes,
+    "the notes are the same",
+  );
+  const saidAfter = [await said(nina.id), await said(bia.id)];
+  check(saidAfter.join() === saidBefore.join(), "both histories are the same");
+  const kept = await routines(page);
+  check(
+    kept.routines.length === 1 &&
+      kept.routines[0].botId === nina.id &&
+      kept.occurrences
+        .map((occurrence) => occurrence.trigger)
+        .sort()
+        .join() === "manual,manual,webhook",
+    "the routine and its runs are Nina's",
+  );
 } catch (error) {
   failures.push(error instanceof Error ? (error.stack ?? error.message) : String(error));
 } finally {

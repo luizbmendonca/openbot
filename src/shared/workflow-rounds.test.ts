@@ -652,7 +652,11 @@ describe("round words and the source view", () => {
 
     it("never claims a closed-app miss, nor offers Run again, for a routine that cannot run", () => {
       const cases: Array<[ReturnType<typeof routineWith>, string, string]> = [
-        [routineWith({ ownerDeleted: true }), "Agent deleted", "agent was deleted"],
+        [
+          routineWith({ ownerDeleted: true }),
+          "Agent or thread deleted",
+          "agent or thread was deleted",
+        ],
         [
           routineWith({ endsAt: at("2026-12-21T08:30:00.000Z") }),
           "Schedule ended",

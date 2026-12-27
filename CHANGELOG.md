@@ -16,6 +16,13 @@ All notable changes to Bastion will be documented here. The project follows
   agent…**. From the next message the thread answers with that agent's name, role and prompt, keeps
   its own history, folder and model, and marks each change with a note. The agent's own conversation
   does not change. Deleting the agent leaves the thread without one.
+- A thread can have routines, in its **Routines** tab or in Routines, by hand, on a schedule or from a
+  webhook, and a workflow can continue from their result. Deleting the thread stops them; they can be
+  pointed to another agent or thread.
+- **Turn into agent…** makes an agent out of a thread, with a name, avatar, title and prompt of its
+  own. It keeps its history, folder, model, queue and routines, and an agent it followed does not
+  change. On Codex, an agent made from a thread started by an earlier version cannot message other
+  agents in that conversation, and says so.
 
 ### Changed
 

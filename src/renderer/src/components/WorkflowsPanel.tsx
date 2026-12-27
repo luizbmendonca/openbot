@@ -45,7 +45,10 @@ interface WorkflowAgent {
 }
 
 interface WorkflowsPanelProps {
+  /** Agents only: what a step can ask. */
   bots: WorkflowAgent[];
+  /** The name of an agent or thread, which can own a routine; null when it was deleted. */
+  ownerName: (botId: string) => string | null;
   /** Every routine; null while they load. */
   routines: Routine[] | null;
   /**
@@ -610,7 +613,7 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                   <WorkflowRunView
                     run={run()}
                     runs={allRuns()}
-                    agentName={agentName}
+                    agentName={props.ownerName}
                     busy={busy()}
                     emailSend={
                       (run().emailKey ? props.emailSends?.[run().emailKey as string] : null) ?? null

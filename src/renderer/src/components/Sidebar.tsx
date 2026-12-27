@@ -46,6 +46,8 @@ interface SidebarProps {
   createError?: string | null;
   onEditBot: (botId: string) => void;
   onDeleteBot: (botId: string) => Promise<void>;
+  /** How many routines a thread owns: deleting it stops them. */
+  routineCount?: (botId: string) => number;
   onRefreshUsage: () => Promise<AccountUsage>;
   onUpdateAction: () => Promise<void>;
   onOpenExternal: (destination: ExternalDestination) => Promise<void>;
@@ -62,6 +64,8 @@ interface SidebarProps {
   onCreateGroup?: () => void;
   /** "Add to group…" on an agent row. */
   onAddToGroup?: (botId: string) => void;
+  /** "Turn into agent…" on a thread row. */
+  onTurnIntoAgent?: (threadId: string) => void;
   /** Every agent: the ones a thread can follow, and the avatars of the ones threads follow. */
   agents?: BotProfile[];
   /** "New thread with an agent…" in the threads list's "+". */
@@ -269,6 +273,22 @@ function DeleteIcon() {
         stroke-linecap="round"
         stroke-linejoin="round"
       />
+    </svg>
+  );
+}
+
+/** A person with a plus: a thread becomes an agent. */
+export function TurnIntoAgentIcon(props: { class?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      class={`fill-none stroke-current ${props.class ?? ""}`}
+      stroke-width="1.4"
+      stroke-linecap="round"
+    >
+      <circle cx="8" cy="7" r="2.9" />
+      <path d="M2.8 16c.6-2.8 2.7-4.4 5.2-4.4s4.6 1.6 5.2 4.4M15.3 6v5M12.8 8.5h5" />
     </svg>
   );
 }
@@ -998,6 +1018,20 @@ export function Sidebar(props: SidebarProps) {
                   <span>Add to group…</span>
                 </button>
               </Show>
+              <Show when={threads() && props.onTurnIntoAgent}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const botId = menu().botId;
+                    setContextMenu(null);
+                    props.onTurnIntoAgent?.(botId);
+                  }}
+                >
+                  <TurnIntoAgentIcon class="bot-context-icon size-4" />
+                  <span>Turn into agent…</span>
+                </button>
+              </Show>
               <div class="bot-context-separator" />
               <button
                 type="button"
@@ -1058,6 +1092,13 @@ export function Sidebar(props: SidebarProps) {
                   <p id="bot-delete-description">
                     This stops the thread's work and removes its conversation, its research and its
                     workspace folder.
+                    <Show when={props.routineCount?.(bot().id)}>
+                      {(count) =>
+                        count() === 1
+                          ? " Its routine stops; you can point it to another agent or thread in Routines."
+                          : ` Its ${count()} routines stop; you can point them to another agent or thread in Routines.`
+                      }
+                    </Show>
                   </p>
                 </Show>
                 <Show when={deleteError()}>
