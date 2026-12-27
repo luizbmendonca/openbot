@@ -7368,6 +7368,8 @@ describe.sequential("AgentService history across providers", () => {
       name: "Bash",
       input: { command: "cat TOOL OUTPUT NEVER SENT" },
     });
+    // Written once the queue has the turn's start on disk, which may be after its end is told.
+    await waitFor(() => chiefOf(agents)?.providerSeenUntil?.claude !== undefined);
     expect(chiefOf(agents)?.providerSeenUntil?.claude).toEqual(expect.any(String));
 
     // The next message on Claude goes alone.
