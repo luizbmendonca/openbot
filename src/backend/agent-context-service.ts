@@ -7,7 +7,11 @@ import type {
   ContextNoteInput,
 } from "../shared/agent-context";
 import type { BotSummary } from "../shared/ipc";
-import { contextInstructions, SUGGEST_NOTE_INSTRUCTIONS } from "./agent-context-instructions";
+import {
+  contextInstructions,
+  FORMER_CONTEXT_INSTRUCTIONS,
+  SUGGEST_NOTE_INSTRUCTIONS,
+} from "./agent-context-instructions";
 import { AgentContextMirror } from "./agent-context-mirror";
 import {
   AgentContextError,
@@ -20,7 +24,7 @@ import { NOTE_SUGGESTED, readSuggestedNote } from "./agent-context-tool";
 import { isRecord } from "./protocol";
 
 export interface AgentContextPorts {
-  /** Every agent and standalone thread. */
+  /** Every agent and thread. */
   conversations: () => BotSummary[];
 }
 
@@ -30,19 +34,19 @@ export interface ContextFileSource {
   path: string;
 }
 
-type Conversation = Pick<BotSummary, "id" | "kind" | "agentId" | "workspacePath">;
+type Conversation = Pick<BotSummary, "id" | "kind" | "agentId" | "agentChanges" | "workspacePath">;
 
 /**
- * The notes and files the person adds to an agent or a standalone thread. Only the person's own
- * actions change them: what an agent suggests waits for the person's answer. A thread that follows an agent uses the agent's, and keeps its own for when
- * it stops following it.
+ * The notes and files the person adds to an agent. Only the person's own actions change them: what
+ * an agent suggests waits for the person's answer. A thread has none of its own: it uses those of
+ * the agent it follows, and none when it follows no agent.
  */
 export class AgentContextService {
   readonly #store: AgentContextStore;
   readonly #ports: AgentContextPorts;
   readonly #mirror: AgentContextMirror;
   /** Per workspace: the files the latest sync could not give it, and whose files they are. */
-  readonly #unavailable = new Map<string, { ownerId: string; files: Set<string> }>();
+  readonly #unavailable = new Map<string, { ownerId: string | null; files: Set<string> }>();
   /** Digests of the texts declined during this run, by owner. Nothing about them is stored. */
   readonly #declined = new Set<string>();
   readonly #listeners = new Set<(ownerId: string) => void>();
@@ -61,7 +65,7 @@ export class AgentContextService {
   async get(conversationId: string): Promise<AgentContextBoard> {
     if (this.#store.blocked) throw this.#store.blocked;
     const ownerId = this.#ownerOf(this.#conversation(conversationId));
-    const owner = this.#store.owner(ownerId);
+    const owner = ownerId === null ? undefined : this.#store.owner(ownerId);
     const names = new Map(this.#ports.conversations().map((bot) => [bot.id, bot.name]));
     return {
       conversationId,
@@ -70,7 +74,7 @@ export class AgentContextService {
       files: await Promise.all(
         (owner?.files ?? []).map(async (file) => ({
           ...publicFile(file),
-          ...((await this.#store.isIntact(ownerId, file)) ? {} : { missing: true as const }),
+          ...((await this.#store.isIntact(ownerId ?? "", file)) ? {} : { missing: true as const }),
         })),
       ),
       suggestions: this.#store.suggestions
@@ -85,6 +89,9 @@ export class AgentContextService {
    */
   async suggestNote(conversation: Conversation, input: unknown): Promise<string> {
     const ownerId = this.#ownerOf(conversation);
+    if (ownerId === null) {
+      return "Not suggested: only agents keep notes, and this conversation follows none.";
+    }
     try {
       const note = readSuggestedNote(input);
       if (this.#declined.has(declinedKey(ownerId, note.text))) {
@@ -102,6 +109,9 @@ export class AgentContextService {
 
   /** Saves a suggestion, as the person left it, in the context it was made for. */
   async acceptSuggestion(suggestionId: string, note: ContextNoteInput): Promise<void> {
+    const { ownerId } =
+      this.#store.suggestions.find((suggestion) => suggestion.id === suggestionId) ?? {};
+    if (ownerId) this.#requireAgent(ownerId);
     this.#answered(await this.#store.acceptSuggestion(suggestionId, note));
   }
 
@@ -118,19 +128,19 @@ export class AgentContextService {
   }
 
   async addNote(ownerId: string, note: ContextNoteInput): Promise<void> {
-    this.#conversation(ownerId);
+    this.#requireAgent(ownerId);
     await this.#store.addNote(ownerId, note);
     this.#changed(ownerId);
   }
 
   async updateNote(ownerId: string, noteId: string, note: ContextNoteInput): Promise<void> {
-    this.#conversation(ownerId);
+    this.#requireAgent(ownerId);
     await this.#store.updateNote(ownerId, noteId, note);
     this.#changed(ownerId);
   }
 
   async remove(ownerId: string, itemId: string): Promise<void> {
-    this.#conversation(ownerId);
+    this.#requireAgent(ownerId);
     await this.#store.remove(ownerId, itemId);
     this.#changed(ownerId);
     // The copies go now, not only with the next message.
@@ -141,7 +151,7 @@ export class AgentContextService {
     ownerId: string,
     sources: readonly ContextFileSource[],
   ): Promise<AddContextFilesResult> {
-    this.#conversation(ownerId);
+    this.#requireAgent(ownerId);
     if (this.#store.blocked) throw this.#store.blocked;
     const added: ContextFile[] = [];
     const refused: AddContextFilesResult["refused"] = [];
@@ -165,7 +175,7 @@ export class AgentContextService {
   }
 
   async describeFile(ownerId: string, fileId: string, description: string): Promise<void> {
-    this.#conversation(ownerId);
+    this.#requireAgent(ownerId);
     await this.#store.describeFile(ownerId, fileId, description);
     this.#changed(ownerId);
   }
@@ -188,12 +198,12 @@ export class AgentContextService {
     await this.#syncWorkspace(this.#ownerOf(conversation), conversation.workspacePath);
   }
 
-  async #syncWorkspace(ownerId: string, workspacePath: string): Promise<void> {
+  async #syncWorkspace(ownerId: string | null, workspacePath: string): Promise<void> {
     const files = await this.#mirror.sync(ownerId, workspacePath);
     this.#unavailable.set(workspacePath, { ownerId, files });
   }
 
-  /** Every conversation that follows this context: its owner and, for an agent, its threads. */
+  /** Every conversation that uses this context: the agent's own and the threads that follow it. */
   async #syncAll(ownerId: string): Promise<void> {
     await Promise.all(
       this.#ports
@@ -213,18 +223,22 @@ export class AgentContextService {
 
   /**
    * What a conversation's instructions say about its context: nothing when it never had any, then
-   * with `suggest`, when to suggest a note.
+   * with `suggest`, when to suggest a note. A thread that follows no agent has no context.
    */
   instructions(conversation: Conversation, suggest = false): string {
     const items = this.#items(conversation);
-    if (!suggest) return items;
+    if (!suggest || this.#ownerOf(conversation) === null) return items;
     return items ? `${items}\n${SUGGEST_NOTE_INSTRUCTIONS}` : SUGGEST_NOTE_INSTRUCTIONS;
   }
 
   #items(conversation: Conversation): string {
     const ownerId = this.#ownerOf(conversation);
-    const owner = this.#store.owner(ownerId);
-    if (!owner) return "";
+    const owner = ownerId === null ? undefined : this.#store.owner(ownerId);
+    if (!owner) {
+      return conversation.agentChanges?.some((change) => change.from)
+        ? FORMER_CONTEXT_INSTRUCTIONS
+        : "";
+    }
     const synced = this.#unavailable.get(conversation.workspacePath);
     return contextInstructions({
       notes: owner.notes,
@@ -235,8 +249,8 @@ export class AgentContextService {
   }
 
   /**
-   * Forgets a deleted agent's or thread's context; call it while the threads that follow the agent
-   * still do. A store that cannot be read or written never keeps an agent from being deleted.
+   * Forgets a deleted agent's context, or the suggestions of a deleted thread; call it while the
+   * threads that follow the agent still do. A store that cannot be read or written never keeps an agent from being deleted.
    */
   async forgetOwner(ownerId: string): Promise<void> {
     if (this.#store.blocked) {
@@ -249,17 +263,20 @@ export class AgentContextService {
       .map((bot) => bot.workspacePath);
     await this.#store.forget(ownerId);
     // Nothing is left to copy: this only takes the copies away.
-    await Promise.all(workspaces.map((workspace) => this.#mirror.sync(ownerId, workspace)));
+    await Promise.all(workspaces.map((workspace) => this.#mirror.sync(null, workspace)));
     for (const workspace of workspaces) this.#unavailable.delete(workspace);
   }
 
-  /** The agent a thread follows, or the conversation itself. */
-  #ownerOf(conversation: Conversation): string {
-    const { agentId } = conversation;
-    if (conversation.kind !== "thread" || !agentId) return conversation.id;
-    return this.#ports.conversations().some((bot) => bot.id === agentId)
-      ? agentId
-      : conversation.id;
+  /** The agent itself, or the one a thread follows. Null in a thread that follows none. */
+  #ownerOf({ id, kind, agentId }: Conversation): string | null {
+    if (kind !== "thread") return id;
+    return this.#ports.conversations().find((bot) => bot.id === agentId)?.id ?? null;
+  }
+
+  #requireAgent(id: string): void {
+    if (this.#conversation(id).kind === "thread") {
+      throw new AgentContextError("Only agents keep notes and files, not threads.");
+    }
   }
 
   #conversation(id: string): Conversation {

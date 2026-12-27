@@ -20,7 +20,7 @@ export interface AgentContextStore {
 
 export function createAgentContext(options: {
   conversationId: Accessor<string | undefined>;
-  /** The agent the conversation follows, or itself. */
+  /** The agent itself, or the one a thread follows; none in a thread without an agent. */
   ownerId: Accessor<string | undefined>;
   change: Accessor<AgentContextChange | null | undefined>;
 }): AgentContextStore {

@@ -1850,6 +1850,23 @@ describe.sequential("AgentService a thread's agent", () => {
     expect((await resumes()).map((resume) => Boolean(resume.config))).toEqual([true, true]);
   });
 
+  it("keeps the tool in a thread without an agent, which may get one, but refuses it there", async () => {
+    suggestFromCodex(NEW_RULE);
+    const { agents } = await withAgents();
+    const context = await withNotes(agents);
+    const thread = await agents.createThread();
+    await ask(agents, thread.id, "Hi");
+    expect(await toolAnswer()).toContain("Not suggested: only agents keep notes");
+    expect((await context.get(thread.id)).suggestions).toEqual([]);
+    const start = (await protocolMessages()).findLast((item) => item.method === "thread/start")
+      ?.params as { developerInstructions: string; dynamicTools: Array<{ name: string }> };
+    expect(start.dynamicTools.map((tool) => tool.name)).toContain("bastion_context");
+    expect(start.developerInstructions).not.toContain("suggest_note");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await ask(agents, thread.id, "With Lia");
+    expect((await injected()).at(-1)?.text).toContain("If bastion_context.suggest_note");
+  });
+
   it("adds no server to a session that started with the tool, also after a restart", async () => {
     const { agents } = await withAgents();
     await withNotes(agents);
@@ -1865,18 +1882,32 @@ describe.sequential("AgentService a thread's agent", () => {
     expect((await state()).toolSessions).toEqual([]);
   });
 
-  it("deletes an agent's notes with it, and leaves its threads on their own", async () => {
-    const { agents } = await withAgents();
+  it("tells a thread that its former agent's notes and files no longer apply, removed or deleted", async () => {
+    const { agents, store } = await withAgents();
     const context = await withNotes(agents);
     const thread = await agents.createThread({ agentId: "lia" });
     await context.addNote("lia", { title: "", text: "NOTE-LIA" });
-    await context.addNote(thread.id, { title: "", text: "NOTE-THREAD" });
+    await writeFile(join(root, "a.txt"), "FILE");
+    await context.addFiles("lia", [{ name: "a.txt", path: join(root, "a.txt") }]);
+    const copies = join(store.find(thread.id)?.workspacePath ?? "", "bastion-context");
+    const without = async (text: string) => {
+      await ask(agents, thread.id, text);
+      const last = (await injected()).at(-1)?.text;
+      expect(last).toContain("Notes and files from an agent this conversation followed earlier");
+      expect(last).not.toContain("NOTE-LIA");
+      expect(last).not.toContain("suggest_note");
+      await expect(access(copies)).rejects.toThrow();
+    };
     await ask(agents, thread.id, "Hi");
+    await access(copies);
+    await agents.setThreadAgent({ botId: thread.id, agentId: null });
+    await without("On your own");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await ask(agents, thread.id, "With Lia again");
+    expect((await injected()).at(-1)?.text).toContain("NOTE-LIA");
+    await access(copies);
     await agents.deleteBot("lia");
-    await ask(agents, thread.id, "Still there?");
-    const last = (await injected()).at(-1)?.text;
-    expect(last).toContain("NOTE-THREAD");
-    expect(last).not.toContain("NOTE-LIA");
+    await without("Still there?");
     await agents.deleteThread(thread.id);
     const saved = await readFile(join(root, "user-data", "agent-context.json"), "utf8");
     expect(JSON.parse(saved)).toMatchObject({ owners: {} });

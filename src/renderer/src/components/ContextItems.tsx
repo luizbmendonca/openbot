@@ -20,9 +20,9 @@ interface OpenAction {
   itemId: string | null;
 }
 
-/** The notes and files the person adds to the context, below the prompt in the Context tab. */
+/** The notes and files the person adds to an agent's context, below the prompt in the Context tab. */
 export function ContextItems(props: {
-  /** Whose items these are: the agent's, the standalone thread's, or the followed agent's. */
+  /** Whose items these are: the open agent's, or the one the open thread follows. */
   ownerId: string;
   context: AgentContextStore;
   /** The agent is still being created: nothing can be added or changed yet. */
@@ -380,10 +380,13 @@ export function ContextItems(props: {
 
 /**
  * The Context tab's scrolling area. Files dropped anywhere on it join the context, and never the
- * message being written: the drop goes no further than here.
+ * message being written: the drop goes no further than here. In a thread without an agent there is
+ * no context to join, and a drop is left to the conversation.
  */
 export function ContextDropZone(props: {
   context: AgentContextStore;
+  /** A thread that follows no agent: files dropped here attach to the message, as anywhere. */
+  disabled?: boolean;
   settingUp?: boolean;
   /** Files are over the tab: the conversation's own drop message goes away. */
   onEnter: () => void;
@@ -391,7 +394,7 @@ export function ContextDropZone(props: {
 }) {
   const [over, setOver] = createSignal(false);
   const claim = (event: DragEvent) => {
-    if (!event.dataTransfer?.types.includes("Files")) return false;
+    if (props.disabled || !event.dataTransfer?.types.includes("Files")) return false;
     event.preventDefault();
     event.stopPropagation();
     return true;
@@ -400,7 +403,7 @@ export function ContextDropZone(props: {
     // biome-ignore lint/a11y/noStaticElementInteractions: "Add file" does the same by keyboard.
     <div
       class="agent-panel-scroll"
-      classList={{ "context-drop-active": over() && !props.settingUp }}
+      classList={{ "context-drop-active": over() && !props.settingUp && !props.disabled }}
       data-testid="context-drop-zone"
       onDragEnter={(event) => {
         if (!claim(event)) return;

@@ -10,11 +10,11 @@ remote conversation store.
 - `~/OpenBot/Downloads` contains files downloaded by the embedded browser.
 - `~/Library/Application Support/OpenBot` contains agent metadata, message queues, attachment drafts,
   the shared browser profile, cookies, and application preferences.
-- `agent-context.json` in that folder holds the notes you add to an agent or a thread in its Context
-  tab. They are part of its instructions, so its AI provider receives them with every message, until
-  you remove them. What was already sent stays in the provider's history. Deleting the agent or
-  thread deletes them. A backup includes them. A note an agent suggests waits there for your answer;
-  dismissing it deletes it.
+- `agent-context.json` in that folder holds the notes you add to an agent in its Context tab. They
+  are part of the instructions of the agent and of each thread that follows it, so the AI provider of
+  each receives them with every message, until you remove them. What was already sent stays in the
+  provider's history. Deleting the agent deletes them. A thread without an agent has none. A backup
+  includes them. A note an agent suggests waits there for your answer; dismissing it deletes it.
 - `agent-context/` in that folder holds a copy of each file you add there; your original is never
   changed. A second copy goes into the agent's own workspace, and into the one of each thread that
   follows it, in `bastion-context/`, where the agent can read it. Its AI provider receives what the

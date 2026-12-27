@@ -2378,8 +2378,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   /**
-   * Gives agents and threads, and the workflow steps of agents, the notes and files of their
-   * Context tab. Research children and group voices get none. Call before initialize().
+   * Gives agents, the threads that follow them and their workflow steps the notes and files of the
+   * agent's Context tab. Research children and group voices get none. Call before initialize().
    */
   attachContext(context: AgentContextService): void {
     this.#context = context;

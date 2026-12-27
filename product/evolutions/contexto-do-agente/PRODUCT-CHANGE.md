@@ -171,6 +171,12 @@ notas e arquivos de contexto por agente, e ajuste do prompt conversando com o ag
   pessoa aprova, podendo editar antes. Recusar não grava nada. Decidido pelo owner em 14/12/2026.
   Isso não é memória própria: o agente não grava sozinho e a nota não guarda fonte, retirada nem
   prazo, que continuam na issue #27.
+- `[DECIDED]` Threads soltas não levam notas nem arquivos, só agentes: uma thread sem agente tem
+  apenas o próprio prompt. Decidido pelo owner em 27/12/2026.
+- `[ASSUMED]` Uma thread que segue um agente usa as notas e os arquivos dele, porque é o agente que
+  responde. O que se muda ali vale para o agente em todo lugar, com o aviso que a aba já mostra, e a
+  nota sugerida ali vai para o agente. Quando a thread deixa de seguir o agente, tudo isso para de
+  valer a partir da próxima mensagem.
 
 ## Decisão do owner
 

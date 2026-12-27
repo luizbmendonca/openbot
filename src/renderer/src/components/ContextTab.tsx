@@ -17,7 +17,7 @@ export function ContextTab(props: {
   /** Set in a thread that follows an agent: the prompt shown is that agent's. */
   followedAgent?: { name: string; threadHasPrompt: boolean };
   onSave: (botId: string, prompt: string) => Promise<void>;
-  /** What follows the prompt: the notes and files. */
+  /** What follows the prompt: an agent's notes and files. */
   children?: JSX.Element;
 }) {
   /** Whose prompt is being edited: a draft is only ever shown for, and saved to, that one. */
@@ -108,8 +108,7 @@ export function ContextTab(props: {
           <div class="context-tab-warning" role="note">
             <p>
               This thread follows {agent().name}. Editing here changes {agent().name} everywhere.
-              The same goes for its notes and files below; this thread keeps any of its own for when
-              you remove the agent.
+              The same goes for its notes and files below.
             </p>
             <Show when={agent().threadHasPrompt}>
               <p>This thread's own prompt is kept and returns when you remove the agent.</p>

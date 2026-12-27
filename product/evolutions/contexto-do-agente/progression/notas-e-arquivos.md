@@ -12,6 +12,8 @@ de usar o que foi removido.
 - **Add file**: a pessoa escolhe ou arrasta um arquivo dos tipos que a conversa já aceita como
   anexo (imagem, PDF, texto). O Bastion guarda uma cópia junto com o agente. A pessoa pode dar uma
   linha de descrição ao arquivo.
+- Só agentes têm notas e arquivos. Uma thread que segue um agente usa os dele; uma thread sem agente
+  tem apenas o prompt.
 - Cada item mostra quando entrou e quando foi alterado.
 - O agente sabe quais notas e arquivos existem. As notas entram em todo turno; os arquivos ele lê
   quando a tarefa pede, não em todo turno.

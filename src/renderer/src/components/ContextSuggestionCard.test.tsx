@@ -33,7 +33,7 @@ function suggested(id: string, extra: Partial<ContextSuggestion> = {}): ContextS
   };
 }
 
-function show(suggestions: ContextSuggestion[], isThread = false) {
+function show(suggestions: ContextSuggestion[]) {
   const board = (items: ContextSuggestion[]): AgentContextBoard => ({
     conversationId: "lia",
     ownerId: "lia",
@@ -43,7 +43,7 @@ function show(suggestions: ContextSuggestion[], isThread = false) {
     suggestions: structuredClone(items),
   });
   const [current, setCurrent] = createSignal<AgentContextBoard | null>(board(suggestions));
-  render(() => <ContextSuggestions board={current()} isThread={isThread} />);
+  render(() => <ContextSuggestions board={current()} />);
   return (items: ContextSuggestion[]) => setCurrent(board(items));
 }
 
@@ -112,7 +112,7 @@ describe("ContextSuggestions", () => {
       const context = createAgentContext({ conversationId, ownerId, change: () => null });
       return (
         <>
-          <ContextSuggestions board={context.board()} isThread />
+          <ContextSuggestions board={context.board()} />
           <ContextItems ownerId={ownerId()} context={context} />
         </>
       );
@@ -135,13 +135,10 @@ describe("ContextSuggestions", () => {
     expect(text).not.toBeInTheDocument();
   });
 
-  it("dismisses a thread's own suggestion, and names what a followed agent's applies to", async () => {
-    const own = suggested("s1", { conversationId: "t1", ownerId: "t1", ownerName: "New thread" });
-    show([own, suggested("s2", { conversationId: "t1" })], true);
+  it("dismisses a suggestion made in a thread, which names the agent it applies to", async () => {
+    show([suggested("s1", { conversationId: "t1" })]);
     expect(card()).toHaveTextContent("Applies to Lia everywhere.");
-    const mine = card("Add this to this thread's context?");
-    expect(mine).not.toHaveTextContent("everywhere");
-    await fireEvent.click(within(mine).getByRole("button", { name: "Dismiss" }));
+    await fireEvent.click(button("Dismiss"));
     expect(api().dismissSuggestion).toHaveBeenCalledWith("s1");
     expect(api().acceptSuggestion).not.toHaveBeenCalled();
   });

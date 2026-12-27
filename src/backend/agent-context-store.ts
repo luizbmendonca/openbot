@@ -60,7 +60,7 @@ export type StoredContextSuggestion = Omit<ContextSuggestion, "ownerName">;
 
 export interface AgentContextState {
   version: typeof AGENT_CONTEXT_STATE_VERSION;
-  /** By agent or standalone thread. An emptied owner stays: it once had items. */
+  /** By agent. An emptied owner stays: it once had items. */
   owners: Record<string, StoredContextOwner>;
   /** In creation order. */
   suggestions: StoredContextSuggestion[];
@@ -76,7 +76,7 @@ function emptyState(): AgentContextState {
 }
 
 /**
- * Keeps the notes and files of every agent and standalone thread in userData/agent-context.json,
+ * Keeps the notes and files of every agent in userData/agent-context.json,
  * and a copy of each file in userData/agent-context/. The originals are never touched.
  * Every change runs alone (one serialized queue) on a copy of the state, which becomes the state
  * only once it was written. A corrupt file, or one from a newer Bastion, is neither read nor

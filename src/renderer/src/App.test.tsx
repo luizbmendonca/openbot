@@ -5831,6 +5831,41 @@ describe("OpenBot connected desktop shell", () => {
       }
     });
 
+    it("has only the prompt in a thread without an agent, where a drop attaches to the message", async () => {
+      useThreadAgentBackend(following("chief"));
+      const agentContext = {
+        get: vi.fn(async (conversationId: string) => ({
+          conversationId,
+          ownerId: null,
+          notes: [],
+          files: [],
+          suggestions: [],
+        })),
+        addFiles: vi.fn(),
+      };
+      Object.assign(window.openbot, { agentContext });
+      const reached = vi.fn();
+      window.addEventListener("drop", reached);
+      try {
+        await openThreads();
+        const context = await openContext();
+        expect(within(context).getByRole("region", { name: "Notes" })).toBeInTheDocument();
+        await choose("No agent");
+        await within(context).findByText("Thread prompt");
+        for (const name of ["Notes", "Files"]) {
+          expect(within(context).queryByRole("region", { name })).not.toBeInTheDocument();
+        }
+        const dataTransfer = { types: ["Files"], files: [new File(["x"], "politica.pdf")] };
+        await fireEvent.dragEnter(context, { dataTransfer });
+        expect(screen.getByText("Drop files to attach")).toBeInTheDocument();
+        await fireEvent.drop(context, { dataTransfer });
+        expect(reached).toHaveBeenCalledTimes(1);
+        expect(agentContext.addFiles).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener("drop", reached);
+      }
+    });
+
     it("drops a Context draft when the agent changes, and a save in progress stays its own", async () => {
       useThreadAgentBackend(following("chief"));
       await openThreads();

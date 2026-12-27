@@ -587,10 +587,11 @@ export function Conversation(props: ConversationProps) {
   const agentBots = createMemo(() => props.bots.filter((bot) => bot.kind !== "thread"));
   /** The agent the open thread follows. */
   const threadAgent = createMemo(() => threadAgentOf(props.bot, props.bots));
-  /** The notes and files this conversation follows: its agent's, or its own. */
+  /** Whose notes and files this conversation uses: a thread without an agent has none. */
+  const contextOwner = () => (isThreadBot() ? threadAgent() : props.bot);
   const agentContext = createAgentContext({
     conversationId: () => props.bot?.id,
-    ownerId: () => (threadAgent() ?? props.bot)?.id,
+    ownerId: () => contextOwner()?.id,
     change: () => props.contextChange,
   });
   /** The thread the sidebar's "Rename thread" asked to rename, until its title field opens. */
@@ -1644,7 +1645,7 @@ export function Conversation(props: ConversationProps) {
               <PromptCard questions={prompt().questions} onSubmit={props.onAnswerPrompt} />
             )}
           </Show>
-          <ContextSuggestions board={agentContext.board()} isThread={isThreadBot()} />
+          <ContextSuggestions board={agentContext.board()} />
         </Show>
       </div>
 
@@ -2102,6 +2103,7 @@ export function Conversation(props: ConversationProps) {
                 content: () => (
                   <ContextDropZone
                     context={agentContext}
+                    disabled={!contextOwner()}
                     settingUp={Boolean(bot().setup)}
                     onEnter={() => setDropActive(false)}
                   >
@@ -2116,11 +2118,15 @@ export function Conversation(props: ConversationProps) {
                         props.onUpdateBot(botId, { description }, bot().id)
                       }
                     >
-                      <ContextItems
-                        ownerId={(threadAgent() ?? bot()).id}
-                        context={agentContext}
-                        settingUp={Boolean(bot().setup)}
-                      />
+                      <Show when={contextOwner()?.id} keyed>
+                        {(ownerId) => (
+                          <ContextItems
+                            ownerId={ownerId}
+                            context={agentContext}
+                            settingUp={Boolean(bot().setup)}
+                          />
+                        )}
+                      </Show>
                     </ContextTab>
                   </ContextDropZone>
                 ),

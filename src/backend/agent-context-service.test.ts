@@ -41,11 +41,10 @@ async function open() {
 }
 
 describe("AgentContextService", () => {
-  it("gives a thread its agent's notes, and its own once it follows none", async () => {
+  it("gives a thread its agent's notes, and none once it follows no agent", async () => {
     const { service, changes } = await open();
     await service.addNote("lia", { title: "Agent", text: "Of Lia" });
-    await service.addNote("thread-1", { title: "Own", text: "Of the thread" });
-    expect(changes).toEqual(["lia", "thread-1"]);
+    expect(changes).toEqual(["lia"]);
     expect(await service.get("thread-1")).toMatchObject({
       conversationId: "thread-1",
       ownerId: "lia",
@@ -53,14 +52,60 @@ describe("AgentContextService", () => {
       files: [],
     });
     expect(service.instructions(bot("thread-1"))).toContain("Of Lia");
-    expect(service.instructions(bot("thread-1"))).not.toContain("Of the thread");
-    // Never had any: the instructions stay as they were before this feature.
-    expect(service.instructions(bot("thread-2"))).toBe("");
 
-    // A dangling agent falls back to the thread itself, as its prompt does.
+    const none = { ownerId: null, notes: [], files: [], suggestions: [] };
+    expect(await service.get("thread-2")).toMatchObject(none);
+    // Never followed one: the instructions stay as they were before this feature.
+    expect(service.instructions(bot("thread-2"), true)).toBe("");
+    // Nor with a dangling agent.
     bots = bots.filter((candidate) => candidate.id !== "lia");
-    expect((await service.get("thread-1")).ownerId).toBe("thread-1");
-    expect(service.instructions(bot("thread-1"))).toContain("Of the thread");
+    expect(await service.get("thread-1")).toMatchObject(none);
+    expect(service.instructions(bot("thread-1"), true)).toBe("");
+  });
+
+  it("says that a former agent's notes and files no longer apply", async () => {
+    const { service } = await open();
+    const lia = { id: "lia", name: "lia" };
+    const followed = (agentId: string | undefined, from: typeof lia | null) =>
+      conversation("thread-1", {
+        kind: "thread",
+        agentId,
+        agentChanges: [{ at: "2026-12-27T10:00:00.000Z", from, to: null }],
+      } as Partial<BotSummary>);
+    const former =
+      "Notes and files from an agent this conversation followed earlier no longer apply";
+    expect(service.instructions(followed(undefined, lia), true)).toMatch(new RegExp(`^${former}`));
+    expect(service.instructions(followed(undefined, null), true)).toBe("");
+    // Another agent that never had any says it too; one that has some already replaces them.
+    bots.push(conversation("rui"));
+    expect(service.instructions(followed("rui", lia), true)).toContain(former);
+    await service.addNote("rui", { title: "", text: "Of Rui" });
+    expect(service.instructions(followed("rui", lia), true)).not.toContain(former);
+    expect(service.instructions(followed("rui", lia))).toContain("replaces any earlier version");
+  });
+
+  it("refuses a thread as owner of anything, whether it follows an agent or not", async () => {
+    const { service, store, changes } = await open();
+    const note = { title: "", text: "x" };
+    for (const id of ["thread-1", "thread-2"]) {
+      for (const change of [
+        () => service.addNote(id, note),
+        () => service.updateNote(id, "ctx-1", note),
+        () => service.addFiles(id, [{ name: "a", path: "/a" }]),
+        () => service.describeFile(id, "ctx-1", "x"),
+        () => service.remove(id, "ctx-1"),
+      ]) {
+        await expect(change()).rejects.toThrow("Only agents keep notes and files, not threads.");
+      }
+      expect(store.owner(id)).toBeUndefined();
+    }
+    expect(await service.suggestNote(bot("thread-2"), { text: "x" })).toBe(
+      "Not suggested: only agents keep notes, and this conversation follows none.",
+    );
+    expect(store.suggestions).toEqual([]);
+    const kept = await store.suggest("thread-2", "thread-2", note);
+    await expect(service.acceptSuggestion(kept.id, note)).rejects.toThrow("Only agents keep");
+    expect(changes).toEqual([]);
   });
 
   it("forgets a deleted owner, and refuses one that is gone", async () => {
@@ -154,20 +199,21 @@ describe("AgentContextService", () => {
     expect(store.owner("lia")?.files).toEqual([]);
   });
 
-  it("deletes every copy of a deleted agent's files, and keeps its threads' own", async () => {
+  it("takes the copies away from a thread that stops following the agent, and on deletion", async () => {
     const { service } = await open();
     for (const { workspacePath } of bots) await mkdir(workspacePath, { recursive: true });
     const source = join(root, "a.txt");
     await writeFile(source, "x");
     await service.addFiles("lia", [{ name: "a.txt", path: source }]);
-    await service.addFiles("thread-1", [{ name: "a.txt", path: source }]);
     expect(await readdir(bot("thread-1").workspacePath)).toEqual(["bastion-context"]);
+    await service.sync({ ...bot("thread-1"), agentId: undefined });
+    expect(await readdir(bot("thread-1").workspacePath)).toEqual([]);
+    expect(await readdir(bot("lia").workspacePath)).toEqual(["bastion-context"]);
+
+    await service.sync(bot("thread-1"));
     await service.forgetOwner("lia");
     for (const { workspacePath } of bots) expect(await readdir(workspacePath)).toEqual([]);
-    expect(await readdir(join(root, "user-data", "agent-context"))).toEqual(["thread-1"]);
-    bots = bots.filter((candidate) => candidate.id !== "lia");
-    await service.sync(bot("thread-1"));
-    expect(await readdir(bot("thread-1").workspacePath)).toEqual(["bastion-context"]);
+    expect(await readdir(join(root, "user-data", "agent-context"))).toEqual([]);
   });
 });
 
@@ -215,9 +261,10 @@ describe("AgentContextService suggestions", () => {
     expect(await service.suggestNote(bot("thread-1"), { text: "em  tópicos." })).toContain(
       "The person declined this note.",
     );
-    expect(await service.suggestNote(bot("thread-2"), { text: "Em tópicos." })).toBe(SHOWN);
+    bots.push(conversation("rui"));
+    expect(await service.suggestNote(bot("rui"), { text: "Em tópicos." })).toBe(SHOWN);
     const saved = await readFile(join(root, "user-data", "agent-context.json"), "utf8");
-    expect(JSON.parse(saved)).toMatchObject({ owners: {}, suggestions: [{ ownerId: "thread-2" }] });
+    expect(JSON.parse(saved)).toMatchObject({ owners: {}, suggestions: [{ ownerId: "rui" }] });
     const again = await open();
     expect(await again.service.suggestNote(bot("lia"), { text: "Em tópicos." })).toBe(SHOWN);
   });
@@ -289,7 +336,8 @@ describe("AgentContextService suggestions", () => {
     const { service, store } = await open();
     await service.suggestNote(bot("thread-1"), { text: "Da thread para a Lia." });
     await service.suggestNote(bot("lia"), { text: "Da Lia." });
-    await service.suggestNote(bot("thread-2"), { text: "Fica." });
+    bots.push(conversation("rui"));
+    await service.suggestNote(bot("rui"), { text: "Fica." });
     await service.forgetOwner("thread-1");
     expect(store.suggestions.map(({ text }) => text)).toEqual(["Da Lia.", "Fica."]);
     await service.suggestNote(bot("thread-1"), { text: "Outra para a Lia." });

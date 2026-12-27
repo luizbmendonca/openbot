@@ -1,4 +1,4 @@
-/** Notes and files the person adds to an agent's (or a standalone thread's) context. */
+/** Notes and files the person adds to an agent's context. */
 
 export const MEGABYTE = 1024 * 1024;
 
@@ -64,11 +64,11 @@ export interface AddContextFilesResult {
   refused: { name: string; reason: string }[];
 }
 
-/** What a conversation follows: its own context, or the one of the agent it follows. */
+/** What a conversation goes by: the agent's own context, or the one of the agent it follows. */
 export interface AgentContextBoard {
   conversationId: string;
-  /** The agent, or the standalone thread, the notes and files belong to. */
-  ownerId: string;
+  /** The agent the notes and files belong to; null in a thread that follows none. */
+  ownerId: string | null;
   notes: ContextNote[];
   files: ContextFile[];
   /** The conversation's own, also when it follows an agent. */

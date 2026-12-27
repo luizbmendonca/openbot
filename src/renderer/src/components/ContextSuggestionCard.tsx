@@ -8,16 +8,14 @@ import {
 import { errorMessage } from "../errors";
 
 /** The notes the agent suggested in this conversation, each waiting for the person's answer. */
-export function ContextSuggestions(props: { board: AgentContextBoard | null; isThread: boolean }) {
+export function ContextSuggestions(props: { board: AgentContextBoard | null }) {
   // By id: a refreshed list never rebuilds a card, so an open edit stays.
   const ids = createMemo(() => props.board?.suggestions.map(({ id }) => id) ?? []);
   return (
     <For each={ids()}>
       {(id) => (
         <Show when={props.board?.suggestions.find((suggestion) => suggestion.id === id)}>
-          {(suggestion) => (
-            <ContextSuggestionCard suggestion={suggestion()} isThread={props.isThread} />
-          )}
+          {(suggestion) => <ContextSuggestionCard suggestion={suggestion()} />}
         </Show>
       )}
     </For>
@@ -25,11 +23,7 @@ export function ContextSuggestions(props: { board: AgentContextBoard | null; isT
 }
 
 /** One suggested note. Nothing is saved until the person adds it. */
-function ContextSuggestionCard(props: {
-  suggestion: ContextSuggestion;
-  /** The conversation is a thread; the note is its own unless it followed an agent. */
-  isThread: boolean;
-}) {
+function ContextSuggestionCard(props: { suggestion: ContextSuggestion }) {
   const [editing, setEditing] = createSignal(false);
   const [title, setTitle] = createSignal("");
   const [text, setText] = createSignal("");
@@ -37,11 +31,9 @@ function ContextSuggestionCard(props: {
   const [error, setError] = createSignal<string | null>(null);
   let textField: HTMLTextAreaElement | undefined;
 
+  /** Suggested in a thread: the agent's own conversation and its other threads get it too. */
   const elsewhere = () => props.suggestion.ownerId !== props.suggestion.conversationId;
-  const question = () =>
-    props.isThread && !elsewhere()
-      ? "Add this to this thread's context?"
-      : `Add this to ${props.suggestion.ownerName}'s context?`;
+  const question = () => `Add this to ${props.suggestion.ownerName}'s context?`;
 
   function edit() {
     setTitle(props.suggestion.title);

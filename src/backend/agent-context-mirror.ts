@@ -35,15 +35,16 @@ export class AgentContextMirror {
   }
 
   /**
-   * Makes a workspace hold exactly the owner's files, as they are when it runs. Resolves to the
+   * Makes a workspace hold exactly the owner's files, as they are when it runs; none without an
+   * owner. Resolves to the
    * ids of the files that have no readable copy there; never rejects.
    */
-  sync(ownerId: string, workspacePath: string): Promise<Set<string>> {
+  sync(ownerId: string | null, workspacePath: string): Promise<Set<string>> {
     const previous = this.#queues.get(workspacePath) ?? Promise.resolve();
     const run = previous.then(async () => {
-      const files = this.#store.owner(ownerId)?.files ?? [];
+      const files = (ownerId && this.#store.owner(ownerId)?.files) || [];
       try {
-        return await this.#sync(ownerId, files, workspacePath);
+        return await this.#sync(ownerId ?? "", files, workspacePath);
       } catch (error) {
         console.error(`Unable to copy context files into ${workspacePath}:`, error);
         return new Set(files.map((file) => file.id));
