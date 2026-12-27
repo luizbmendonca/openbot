@@ -72,7 +72,9 @@ describe("TurnIntoAgentDialog", () => {
 
   it("starts from the followed agent and never drops the thread's own prompt silently", async () => {
     const { onConfirm } = open({}, LIA);
-    expect(screen.getByText(/Lia itself does not change\. Its notes and files are not copied/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Lia itself does not change\. Its notes and files are not copied/),
+    ).toBeInTheDocument();
     expect(screen.getByLabelText("Agent title")).toHaveValue("Analyst");
     expect(screen.getByLabelText("Agent prompt")).toHaveValue("Cite sources.");
     expect(screen.getByText(/gets it only if you add it/)).toBeInTheDocument();
