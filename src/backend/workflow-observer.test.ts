@@ -458,6 +458,53 @@ describe.sequential("an input whose routine delegated a research", () => {
     expect(current.started).toHaveLength(1);
   });
 
+  it("takes a turn's result while its queue still shows the turn working", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    await current.createWorkflow(routineId);
+    const occurrence = await current.fire(routineId);
+    /** Reports the end of a message's turn before the queue records it. */
+    const report = async (messageId: string, text: string) => {
+      const delivery = current.mailbox.deliveryForMessage(messageId);
+      if (!delivery) throw new Error("No delivery.");
+      const turnId = `turn-${delivery.id}`;
+      await current.mailbox.markStarting(delivery.id);
+      await current.mailbox.markRunning(delivery.id, turnId);
+      // Heard while the turn works: the queue alone decides nothing yet.
+      await changed(current);
+      expect(input(current).state).toBe("waiting");
+      await current.observer.handleTurnResult({
+        botId: delivery.recipientBotId,
+        turnId,
+        mailboxMessageId: messageId,
+        idempotencyKey: current.mailbox.idempotencyKeyFor(messageId),
+        terminal: "completed",
+        text,
+        replyMessageId: `message-${turnId}`,
+      });
+      await current.settle();
+      expect(current.mailbox.deliveryForMessage(messageId)?.status).toBe("running");
+      return delivery.id;
+    };
+    const origin = current.messageOf(occurrence);
+    current.research.push(researchRun("r-1", turnOf(current, origin)));
+    const first = await report(origin, RESEARCH_NOTICE);
+    expect(input(current)).toMatchObject({ state: "waiting", research: [{ runId: "r-1" }] });
+    await current.mailbox.markTerminal(first, "completed");
+
+    await update(current, "r-1", found("r-1"));
+    const second = await report(await deliver(current, "r-1"), "Prices rose 4%.");
+    expect(input(current)).toMatchObject({ state: "completed", text: "Prices rose 4%." });
+    expect(current.started).toHaveLength(1);
+
+    // The queue catches up later: nothing starts again.
+    await current.mailbox.markTerminal(second, "completed");
+    await changed(current);
+    await current.observer.sweep();
+    await current.settle();
+    expect(current.started).toHaveLength(1);
+  });
+
   it("links the research while the routine's turn still works", async () => {
     const current = await open();
     const routineId = await current.createRoutine();

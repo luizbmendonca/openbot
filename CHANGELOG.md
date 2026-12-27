@@ -21,6 +21,10 @@ All notable changes to Bastion will be documented here. The project follows
   step receives the findings, their sources and what is still pending. A research that was cancelled
   or interrupted stops the run and says why. After a partial one, choose **Continue with partial
   result** or run the routine again; Results and the result's e-mail then say it is partial.
+- A workflow step can delegate a research. The step shows "Waiting for research" without holding its
+  agent's other steps, then answers in a second session with the findings and their sources: one
+  result and one e-mail, after the research. The research never enters the agent's conversation.
+  Stopping the step cancels it; closing Bastion while it runs stops the step with the reason.
 
 ### Changed
 

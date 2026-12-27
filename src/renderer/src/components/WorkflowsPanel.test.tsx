@@ -1079,6 +1079,53 @@ describe("WorkflowsPanel runs", () => {
     expect(within(view).queryByRole("button", { name: /Continue with partial/ })).toBeNull();
   });
 
+  it("shows a step that waits for its research, stops it, and tells its two sessions apart", async () => {
+    stored = [workflow()];
+    const asking = {
+      ...stepSession(1, "completed"),
+      research: [{ runId: "research-2", question: "Which prices?", status: "running" as const }],
+    };
+    const step = {
+      botId: "writer",
+      state: "waiting-research" as const,
+      attempt: 1,
+      sessionId: asking.id,
+      threadId: null,
+    };
+    runs = [run({ step, sessions: [asking], result: null })];
+    const { setBoard, onOpenResearch } = renderPanel();
+    const view = await openRun();
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent(
+      "Waiting for research",
+    );
+    const line = within(view).getByTestId("workflow-run-step");
+    expect(line).toHaveTextContent("Waiting for research");
+    await fireEvent.click(within(line).getByRole("button", { name: /^Open research/ }));
+    expect(onOpenResearch).toHaveBeenCalledWith("writer", "research-2");
+    const stop = within(line).getByRole("button", { name: "Stop step" });
+    expect(stop).toHaveAttribute("title", expect.stringContaining("Cancels the research"));
+    await fireEvent.click(stop);
+    await waitFor(() => expect(window.openbot.workflows.stopStep).toHaveBeenCalledWith("run-1"));
+
+    const answer = {
+      ...stepSession(1, "running"),
+      id: "run-1-step-1-answer",
+      kind: "answer" as const,
+    };
+    setBoard({
+      workflows: structuredClone(stored),
+      runs: [
+        run({
+          step: { ...step, state: "failed", attempt: 2, sessionId: "run-1-step-2" },
+          sessions: [asking, { ...answer, status: "failed" }, stepSession(2, "failed")],
+          result: null,
+        }),
+      ],
+    });
+    await screen.findByRole("button", { name: "Open attempt 1 answer" });
+    expect(screen.getByRole("button", { name: "Open attempt 1" })).toBeInTheDocument();
+  });
+
   it("opens the step session and retries only a failed or interrupted step", async () => {
     stored = [workflow()];
     const interrupted = run({

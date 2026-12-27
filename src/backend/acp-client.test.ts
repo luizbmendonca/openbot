@@ -16,6 +16,7 @@ import {
 import { LoopbackMcpBridge } from "./acp-mcp-bridge";
 import { GEMINI_ACP_PROFILE } from "./gemini-agent";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
+import { STEP_OPENBOT_DYNAMIC_TOOLS } from "./research-bridge";
 import { FakeAcpAgent, textChunk, toolCallUpdate, userChunk } from "./testing/acp-agent-fake";
 
 const CLI = { executable: "/Users/person/.local/bin/agy", version: "1.5.28", args: ["acp"] };
@@ -628,11 +629,12 @@ describe("AcpAgentClient", () => {
           name: "openbot_browser",
           tools: [{ name: "open", inputSchema: { type: "object", properties: {} } }],
         },
+        STEP_OPENBOT_DYNAMIC_TOOLS,
       ],
     });
     await h.client.request("turn/start", turnStart(threadId, "Summarize this", "turn-1"));
     await waitFor(() => h.agent.requests.some((request) => request.method === "session/close"));
-    expect(tools).toEqual(["openbot_browser__open"]);
+    expect(tools).toEqual(["openbot_browser__open", "openbot__research"]);
     expect(completion(h, "turn-1")?.params).toMatchObject({ turn: { status: "completed" } });
   });
 

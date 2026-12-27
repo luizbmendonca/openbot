@@ -92,6 +92,11 @@ A round gives at most one step session, one result and one e-mail.
 - When the routine's agent delegates a research, the input shows **Waiting for research** and links
   to it (**Open research**). The input is ready once the research ended and the agent answered with
   its result. The step receives that answer with the findings, their sources and what is pending.
+- The step's agent can delegate a research too, always to a temporary helper. Its session ends, the
+  step shows **Waiting for research**, and other steps of that agent run meanwhile. When the
+  research ends, a second session of the same attempt answers with the findings and their sources.
+  That answer is the result: nothing is sent before it, and the agent's conversation receives
+  neither the research nor the answer. **Stop step** also cancels the research.
 - The agent's final message is the result. It appears in **Results**, with links to the routine's
   reply and to the step session.
 - With **Send the result by email**, the result is sent once per run and its receipt shows on the
@@ -109,6 +114,7 @@ A round gives at most one step session, one result and one e-mail.
 | Input **Failed**: "A research this result depends on was cancelled" or "was interrupted" | The research ended without a result. The step does not run. | Run the routine again: with **Run again** in a round, otherwise its next reply starts a new run. |
 | Step **Interrupted** after reopening Bastion | Bastion closed while the step worked. The step is never run again on its own. | Click **Retry step**. |
 | Step **Failed** | The step's turn failed or ended without a reply. | Click **Retry step**. |
+| Step **Failed** or **Needs review** after a research | The research the step delegated was cancelled, interrupted or left nothing to use; or it ended partial and waits for you. | Click **Retry step** (the whole step runs again), or **Continue with partial result**. |
 | A step that does not end | The agent is stuck. Other steps for that agent wait in line. | Click **Stop step**, then **Retry step** if you still want it. |
 | Workflow **Needs review** | The routine or the agent of the active version was deleted. No run opens. | Edit the workflow, choose another, and activate. |
 | Workflow **Needs review**: "A routine this workflow waits for no longer runs once a day at one time." | A routine of a workflow that waits for several was changed to several times, intervals or random times, or its schedule ended. No round opens, and an open one is closed. | Change the routine's schedule, or choose another and activate. |

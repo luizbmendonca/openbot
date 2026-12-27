@@ -2366,9 +2366,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   /**
    * Enables workflow steps and returns what runs them: each step is an ephemeral session with
    * the step agent's instructions, browser and connections, routed to the bridge like a research
-   * child. Nothing is enqueued in the agent's mailbox and its conversation receives nothing.
+   * child. Nothing is enqueued in the agent's mailbox and its conversation receives nothing. A step
+   * may delegate a research when attachResearch was called before.
    */
   attachWorkflowSteps(conversations: WorkflowStepConversations): WorkflowStepBridge {
+    const research = this.#research;
     this.#steps = new WorkflowStepBridge({
       clientFor: async (provider) => {
         await this.ensureProvider(provider, { implicit: true });
@@ -2376,7 +2378,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       },
       // A workflow step is always run by an agent, never by a standalone thread.
       bots: () => this.#store.listAgents(),
-      // The agent's own thread setup, without the research route rules: a step does not delegate.
+      // The agent's own thread setup, without the research route rules: a step has its own.
       childThreadParams: (agent) => ({
         ...this.#threadParams(agent),
         developerInstructions: developerInstructions(agent, this.#store.sharedRoot),
@@ -2384,6 +2386,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       browser: this.#browser,
       connections: this.#connections,
       conversations,
+      ...(research
+        ? {
+            research: {
+              request: (botId, sessionId, params) =>
+                research.handleStepTool(botId, sessionId, params),
+              cancel: (runId) => research.service.cancel(runId),
+            },
+          }
+        : {}),
     });
     return this.#steps;
   }
@@ -3145,7 +3156,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       return;
     }
     if (this.#steps?.isStepThread(getString(request.params, "threadId"))) {
-      // Neither is a workflow step: it gets the agent's browser and connections, nothing else.
+      // Neither is a workflow step: it gets the agent's browser and connections, and research.
       await this.#steps.handleServerRequest(client, request);
       return;
     }

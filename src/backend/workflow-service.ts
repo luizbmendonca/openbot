@@ -1,4 +1,10 @@
 import { randomUUID } from "node:crypto";
+import {
+  hasResearchContent,
+  type ResearchBoard,
+  type ResearchRun,
+  researchCarryTexts,
+} from "../shared/research";
 import type { RoutineBoard } from "../shared/routines";
 import { minuteOfDay } from "../shared/schedule-time";
 import {
@@ -25,6 +31,9 @@ import {
   isRunFinished,
   observingSince,
   partialOffered,
+  RESEARCH_STEP_PARTIAL_WHO,
+  RESEARCH_STEP_WHO,
+  RESEARCH_STOPPED,
   retryStepBlock,
   reviewReason,
   roundSourceKey,
@@ -32,6 +41,7 @@ import {
   runInputKey,
   sameDefinition,
   stepQueueOrder,
+  stepResearch,
   stepSessionId,
   stepSessionPrompt,
   WORKFLOW_INPUTS_MAX,
@@ -56,7 +66,13 @@ import {
 import { isRecord } from "./protocol";
 import { STEP_RETRY_WHO, type WorkflowStore, type WorkflowStoreState } from "./workflow-store";
 
-/** How a step session ended. */
+/** Longest text of a session that delegated a research kept for the one that answers. */
+const STEP_NOTE_MAX = 8_000;
+
+/**
+ * How a step session ended. A completed one without a text is a failure, unless it delegated a
+ * research: then a later session of the same attempt answers.
+ */
 export type WorkflowStepOutcome =
   | { status: "completed"; text: string }
   | { status: "failed" | "interrupted"; reason: string };
@@ -98,6 +114,14 @@ export interface WorkflowPorts {
   };
   /** Runs the steps. Without it a step stays queued. */
   steps?: WorkflowStepRunner;
+  /**
+   * The researches step sessions delegate, each with its originStepSessionId. Without it a step
+   * that delegated is not told apart from any other.
+   */
+  research?: {
+    board(): ResearchBoard;
+    cancel(runId: string): Promise<unknown>;
+  };
   /**
    * Deletes what is kept of these step sessions: their runs left the history. Best effort: a
    * failure here never fails, or undoes, the update that dropped the runs.
@@ -277,6 +301,8 @@ export class WorkflowService {
     // Nothing is caught up: no routine is triggered, and no older round opens.
     await this.tickRounds();
     await this.#reconcileReruns();
+    // A research that ended while the app was closed, or with it, moves its step on now.
+    await this.#reconcileStepResearch();
     if (!this.#roundTimer) {
       this.#roundTimer = setInterval(() => {
         void this.tickRounds().catch((error) =>
@@ -911,7 +937,7 @@ export class WorkflowService {
   }
 
   /**
-   * Stops the step working now. It ends interrupted at once, even if the provider never answers:
+   * Stops the step working now, or waiting for a research it delegated, which is cancelled. It ends interrupted at once, even if the provider never answers:
    * no result, no e-mail, the next step queued for its agent starts, and the step can be retried.
    * This is not a cancellation of the run.
    */
@@ -921,6 +947,7 @@ export class WorkflowService {
     if (!run) throw new Error("Unknown run.");
     const sessionId = run.step.sessionId;
     if (!canStopStep(run) || !sessionId) throw new Error("This step is not working now.");
+    if (run.step.state === "waiting-research") return await this.#stopWaitingStep(runId);
     try {
       this.#ports.steps?.interruptStep(sessionId);
     } catch (error) {
@@ -931,6 +958,25 @@ export class WorkflowService {
     const stopped = this.getRun(runId);
     if (!stopped) throw new Error("Unknown run.");
     return stopped;
+  }
+
+  /** Its session already ended: only the step does, and the researches it waited for. */
+  async #stopWaitingStep(runId: string): Promise<WorkflowRun> {
+    const stamp = this.#stamp();
+    const stopped = await this.#store.update((state) => {
+      const found = state.runs.find((candidate) => candidate.id === runId);
+      if (found?.step.state !== "waiting-research") {
+        throw new Error("This step is not working now.");
+      }
+      stopStepOn(found, "interrupted", STEP_STOPPED, STEP_RETRY_WHO, stamp);
+      const copy = structuredClone(found);
+      this.#prune(state);
+      return copy;
+    });
+    this.#changed();
+    const links = new Set(stepResearch(stopped).map((link) => link.runId));
+    await this.#cancelResearch((run) => links.has(run.id));
+    return this.getRun(runId) ?? stopped;
   }
 
   /**
@@ -944,6 +990,70 @@ export class WorkflowService {
     // The tick applies the reviews first; a routine's schedule may have changed, so the round due
     // now may differ.
     await this.tickRounds();
+    await this.#reconcileStepResearch();
+  }
+
+  /**
+   * Call when the research board changed: a step whose researches all ended goes on, or stops
+   * with the reason.
+   */
+  researchChanged(): Promise<void> {
+    const task = this.#reconcileStepResearch();
+    this.#track(task);
+    return task;
+  }
+
+  /**
+   * Works out where every step waiting for its research stands, from the research board and the
+   * stored links, and records it, however often it is called: once all of a step's researches
+   * ended, the step is queued to answer with them, waits for the person to decide on a partial
+   * one, or fails with the reason. A research the board no longer has counts as interrupted. A
+   * step whose agent was deleted fails at once.
+   */
+  async #reconcileStepResearch(): Promise<void> {
+    const research = this.#ports.research;
+    if (!this.#started || !research) return;
+    const waiting = (run: WorkflowRun) => run.step.state === "waiting-research";
+    if (!this.#store.state.runs.some(waiting)) return;
+    const stamp = this.#stamp();
+    const orphaned: string[] = [];
+    const changed = await this.#store.update(
+      (state) => {
+        const board = research.board();
+        let any = false;
+        for (const run of state.runs.filter(waiting)) {
+          if (!this.#ports.botExists(run.step.botId)) {
+            orphaned.push(...stepResearch(run).map((link) => link.runId));
+            stopStepOn(run, "failed", STEP_AGENT_DELETED_WAITING, REVIEW_WHO, stamp);
+            any = true;
+          } else if (settleStepResearch(run, board, stamp)) any = true;
+        }
+        if (any) this.#prune(state);
+        return any;
+      },
+      (any) => any,
+    );
+    if (!changed) return;
+    this.#changed();
+    await this.#cancelResearch((run) => orphaned.includes(run.id));
+    this.#pump();
+  }
+
+  /** Cancels the researches still running among these; one that ended meanwhile is left as is. */
+  async #cancelResearch(matches: (run: ResearchRun) => boolean): Promise<void> {
+    const research = this.#ports.research;
+    if (!research) return;
+    const running = () =>
+      research.board().runs.filter((run) => run.status === "running" && matches(run));
+    for (const { id } of running()) {
+      try {
+        await research.cancel(id);
+      } catch (error) {
+        if (running().some((run) => run.id === id)) {
+          console.error("Workflow step research could not be cancelled:", error);
+        }
+      }
+    }
   }
 
   /**
@@ -1099,21 +1209,26 @@ export class WorkflowService {
     if (running) this.#changed();
   }
 
-  /** Records how a step session ended, once; a second end for the same session changes nothing. */
+  /**
+   * Records how a step session ended, once; a second end for the same session changes nothing. A
+   * session that completed after delegating a research leaves no result: the step waits for it,
+   * its agent free for other steps. One that did not complete takes its researches with it.
+   */
   async #endStep(sessionId: string, outcome: WorkflowStepOutcome): Promise<void> {
     const working = (run: WorkflowRun) =>
       run.step.sessionId === sessionId &&
       (run.step.state === "starting" || run.step.state === "running");
     if (!this.#store.state.runs.some(working)) return;
     const stamp = this.#stamp();
-    const result: WorkflowStepOutcome =
-      outcome.status === "completed" && !outcome.text.trim()
-        ? { status: "failed", reason: STEP_NO_REPLY }
-        : outcome;
     const ended = await this.#store.update(
       (state) => {
         const run = state.runs.find(working);
         if (!run) return null;
+        const links = outcome.status === "completed" ? this.#delegatedBy(sessionId) : [];
+        const result: WorkflowStepOutcome =
+          outcome.status === "completed" && !outcome.text.trim() && !links.length
+            ? { status: "failed", reason: STEP_NO_REPLY }
+            : outcome;
         run.step.state = result.status;
         run.step.endedAt = stamp;
         const session = run.sessions.find((candidate) => candidate.id === sessionId);
@@ -1121,7 +1236,13 @@ export class WorkflowService {
           session.status = result.status;
           session.finishedAt = stamp;
         }
-        if (result.status === "completed") {
+        if (result.status === "completed" && session && links.length) {
+          const note = result.text.trim();
+          run.step.state = "waiting-research";
+          delete run.step.endedAt;
+          session.research = links;
+          if (note) session.note = note.slice(0, STEP_NOTE_MAX);
+        } else if (result.status === "completed") {
           // The result and the step's end are one write: a completed step always has its result.
           run.result = { text: result.text, at: stamp, sessionId };
         } else {
@@ -1136,6 +1257,12 @@ export class WorkflowService {
     );
     if (!ended) return;
     this.#changed();
+    if (ended.step.state === "waiting-research") {
+      // A research may have ended before the session did.
+      await this.#reconcileStepResearch();
+    } else if (!ended.result) {
+      await this.#cancelResearch((run) => run.originStepSessionId === sessionId);
+    }
     if (ended.result) {
       for (const listener of this.#completedListeners) {
         try {
@@ -1153,6 +1280,14 @@ export class WorkflowService {
     const tracked = task.catch((error) => console.error("Workflow run update failed:", error));
     this.#tasks.add(tracked);
     void tracked.finally(() => this.#tasks.delete(tracked));
+  }
+
+  /** The researches a step session delegated, oldest first. */
+  #delegatedBy(sessionId: string): WorkflowResearchLink[] {
+    return (this.#ports.research?.board().runs ?? [])
+      .filter((run) => run.originStepSessionId === sessionId)
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+      .map((run) => ({ runId: run.id, question: run.question, status: run.status }));
   }
 
   /**
@@ -1249,6 +1384,64 @@ function releaseStep(run: WorkflowRun, stamp: string): void {
   if (run.round) run.round.status = "ready";
   run.step.state = "queued";
   run.step.queuedAt = stamp;
+}
+
+/** Ends a step without a result, with the reason and who has to act. */
+function stopStepOn(
+  run: WorkflowRun,
+  state: "failed" | "interrupted" | "needs-review",
+  reason: string,
+  whoActs: string,
+  stamp: string,
+): void {
+  run.step.state = state;
+  run.step.reason = reason;
+  run.step.whoActs = whoActs;
+  run.step.endedAt = stamp;
+}
+
+/**
+ * Updates the researches a waiting step depends on and, once all of them ended, the step: the
+ * worst of them decides (cancelled, interrupted, partial, completed). What they left is frozen
+ * with the decision. False when nothing changed.
+ */
+function settleStepResearch(run: WorkflowRun, board: ResearchBoard, stamp: string): boolean {
+  const links = stepResearch(run);
+  const found = links.map((link) => board.runs.find((item) => item.id === link.runId));
+  let changed = false;
+  links.forEach((link, index) => {
+    const status = found[index]?.status ?? "interrupted";
+    if (link.status === status) return;
+    link.status = status;
+    changed = true;
+  });
+  const has = (status: ResearchRun["status"]) => links.some((link) => link.status === status);
+  if (has("running")) return changed;
+  const researches = found.flatMap((item) => item ?? []);
+  const bad = has("cancelled")
+    ? RESEARCH_STOPPED.cancelled
+    : has("interrupted") || !links.length
+      ? RESEARCH_STOPPED.interrupted
+      : has("partial") && !researches.some(hasResearchContent)
+        ? RESEARCH_STOPPED.empty
+        : null;
+  if (bad) {
+    stopStepOn(run, "failed", bad, RESEARCH_STEP_WHO, stamp);
+    return true;
+  }
+  const results = researchCarryTexts(researches, board.revocations[run.step.botId] ?? []);
+  links.forEach((link, index) => {
+    link.result = results[index];
+  });
+  if (has("partial")) {
+    stopStepOn(run, "needs-review", RESEARCH_STOPPED.partial, RESEARCH_STEP_PARTIAL_WHO, stamp);
+    run.step.partial = "offered";
+  } else {
+    run.step.state = "queued";
+    run.step.phase = "answer";
+    run.step.queuedAt = stamp;
+  }
+  return true;
 }
 
 /**

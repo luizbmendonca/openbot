@@ -3,12 +3,19 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ResearchRun } from "../shared/research";
 import type { DailySchedule } from "../shared/routines";
 import {
   draftProblem,
+  RESEARCH_STEP_PARTIAL_WHO,
+  RESEARCH_STEP_WHO,
+  RESEARCH_STOPPED,
   RETRY_WORKFLOW_REMOVED,
   retryStepBlock,
+  runState,
+  runStateLabel,
   stepQueuePosition,
+  stepResearch,
   WORKFLOW_REVIEW_REASONS,
   type WorkflowBoard,
   type WorkflowDefinition,
@@ -20,6 +27,7 @@ import {
   MAX_FINISHED_RUNS,
   STALE_REVISION_MESSAGE,
   STEP_AGENT_DELETED,
+  STEP_AGENT_DELETED_WAITING,
   STEP_NO_REPLY,
   STEP_STOPPED,
   WORKFLOW_REMOVED,
@@ -611,7 +619,64 @@ function fakeSteps(options: { fail?: string; hold?: boolean; endOnInterrupt?: bo
   };
 }
 
-async function setupRuns(steps: ReturnType<typeof fakeSteps> | null = fakeSteps()) {
+/** The research board, and what was cancelled on it. */
+function fakeResearch() {
+  const runs: ResearchRun[] = [];
+  const cancelled: string[] = [];
+  let changed: () => Promise<void> = async () => undefined;
+  const update = async (id: string, patch: Partial<ResearchRun>) => {
+    const run = runs.find((item) => item.id === id);
+    if (!run) throw new Error("Unknown research.");
+    Object.assign(run, patch);
+    await changed();
+  };
+  return {
+    runs,
+    cancelled,
+    update,
+    /** Who hears that the board changed. */
+    listen: (listener: () => Promise<void>) => {
+      changed = listener;
+    },
+    port: {
+      board: () => ({ runs, revocations: {} }),
+      cancel: async (id: string) => {
+        cancelled.push(id);
+        await update(id, { status: "cancelled" });
+      },
+    },
+    /** A step session delegates a research. */
+    ask: (id: string, stepSessionId: string | null, patch: Partial<ResearchRun> = {}) => {
+      now += 1_000;
+      runs.push({
+        id,
+        botId: "writer",
+        question: `Question of ${id}`,
+        route: "ephemeral",
+        executorBotId: "writer",
+        reason: "long",
+        provider: "codex",
+        model: "m",
+        childThreadId: null,
+        childTurnId: null,
+        ...(stepSessionId ? { originStepSessionId: stepSessionId } : {}),
+        status: "running",
+        pages: [],
+        findings: [],
+        contradictions: [],
+        pending: [],
+        deliveredMessageId: null,
+        createdAt: new Date(now).toISOString(),
+        ...patch,
+      });
+    },
+  };
+}
+
+async function setupRuns(
+  steps: ReturnType<typeof fakeSteps> | null = fakeSteps(),
+  research?: ReturnType<typeof fakeResearch>,
+) {
   const store = new WorkflowStore(root);
   await store.load();
   const service = new WorkflowService(
@@ -620,10 +685,12 @@ async function setupRuns(steps: ReturnType<typeof fakeSteps> | null = fakeSteps(
       routineExists: (id) => routines.has(id),
       botExists: (id) => bots.has(id),
       ...(steps ? { steps: steps.runner } : {}),
+      ...(research ? { research: research.port } : {}),
     },
     { clock: () => now },
   );
   await service.start();
+  research?.listen(() => service.researchChanged());
   return { store, service, steps: steps ?? fakeSteps() };
 }
 
@@ -791,6 +858,238 @@ describe("WorkflowService partial results", () => {
     expect(stored.step.partial).toBeUndefined();
     expect(steps.started[1].session.id).toBe(`${run.id}-step-2`);
     expect(steps.started[1].prompt).not.toContain("Records of r-9");
+  });
+});
+
+describe("WorkflowService steps that delegate a research", () => {
+  const NOTE = "I read the survey and asked for a research.";
+  const found = (id: string): Partial<ResearchRun> => ({
+    status: "completed",
+    findings: [
+      { claim: `Finding of ${id}`, url: `https://a.example/${id}`, quote: "q", verified: true },
+    ],
+  });
+
+  /** A run whose step delegated `ids` and ended its turn; it waits for them. */
+  async function waitingStep(ids = ["r-1"], steps = fakeSteps()) {
+    const research = fakeResearch();
+    const { service, store } = await setupRuns(steps, research);
+    const workflow = await activated(service, { emailResult: true });
+    const completed: WorkflowRun[] = [];
+    service.onRunCompleted((run) => void completed.push(run));
+    const run = await replied(service);
+    const sessionId = run.step.sessionId as string;
+    for (const id of ids) research.ask(id, sessionId);
+    // An ordinary research of the same agent is not this step's.
+    research.ask("other", null);
+    steps.end(sessionId, { status: "completed", text: NOTE });
+    await service.idle();
+    const current = () => service.getRun(run.id) as WorkflowRun;
+    return { research, service, store, steps, workflow, completed, run, sessionId, current };
+  }
+
+  it("leaves no result at first, frees the agent, and answers once with the research", async () => {
+    const { research, service, steps, completed, sessionId, current, run } = await waitingStep();
+    expect(current()).toMatchObject({
+      step: { state: "waiting-research", attempt: 1, sessionId },
+      result: null,
+      sessions: [{ status: "completed", note: NOTE, research: [{ runId: "r-1" }] }],
+    });
+    expect(stepResearch(current()).map((link) => link.status)).toEqual(["running"]);
+    expect(runStateLabel(current(), runState(current()))).toBe("Waiting for research");
+    expect(completed).toEqual([]);
+    // The same end heard again changes nothing.
+    steps.end(sessionId, { status: "completed", text: NOTE });
+    await service.idle();
+    expect(current().step.state).toBe("waiting-research");
+
+    // Another step of the same agent runs meanwhile.
+    const other = await replied(service);
+    expect(other.step.state).toBe("running");
+    steps.end(other.step.sessionId as string, { status: "completed", text: "Other." });
+    await service.idle();
+    expect(completed.map((item) => item.id)).toEqual([other.id]);
+
+    await research.update("r-1", found("r-1"));
+    await Promise.all([service.researchChanged(), service.researchChanged()]);
+    await service.idle();
+    expect(steps.started).toHaveLength(3);
+    const { session, prompt } = steps.started[2];
+    expect(session).toMatchObject({ id: `${run.id}-step-1-answer`, attempt: 1, kind: "answer" });
+    expect(prompt).toContain("Finding of r-1");
+    expect(prompt).toContain("https://a.example/r-1");
+    expect(prompt).toContain(NOTE);
+    expect(prompt).toContain("Do not repeat actions");
+    steps.end(session.id, { status: "completed", text: "Final, with sources." });
+    await service.idle();
+    await service.researchChanged();
+    expect(current()).toMatchObject({
+      step: { state: "completed" },
+      result: { text: "Final, with sources.", sessionId: session.id },
+    });
+    expect(completed.map((item) => item.id)).toEqual([other.id, run.id]);
+    expect(steps.started).toHaveLength(3);
+    expect(research.cancelled).toEqual([]);
+  });
+
+  it("waits for a session that delegated and ended without a word, and for every research", async () => {
+    const steps = fakeSteps();
+    const research = fakeResearch();
+    const { service } = await setupRuns(steps, research);
+    await activated(service);
+    const run = await replied(service);
+    const sessionId = run.step.sessionId as string;
+    research.ask("r-1", sessionId, found("r-1"));
+    research.ask("r-2", sessionId);
+    steps.end(sessionId, { status: "completed", text: "" });
+    await service.idle();
+    expect(service.getRun(run.id)?.step.state).toBe("waiting-research");
+    await research.update("r-2", found("r-2"));
+    await service.idle();
+    expect(steps.started).toHaveLength(2);
+    expect(steps.started[1].prompt).toContain("Finding of r-1");
+    expect(steps.started[1].prompt).toContain("Finding of r-2");
+  });
+
+  it("goes on at once when the research ended before the session did", async () => {
+    const steps = fakeSteps();
+    const research = fakeResearch();
+    const { service } = await setupRuns(steps, research);
+    await activated(service);
+    const run = await replied(service);
+    research.ask("r-1", run.step.sessionId as string, found("r-1"));
+    steps.end(run.step.sessionId as string, { status: "completed", text: NOTE });
+    await service.idle();
+    expect(steps.started[1]?.session.kind).toBe("answer");
+  });
+
+  it.each([
+    ["cancelled", { status: "cancelled" }, RESEARCH_STOPPED.cancelled],
+    ["interrupted", { status: "interrupted" }, RESEARCH_STOPPED.interrupted],
+    ["partial with nothing usable", { status: "partial" }, RESEARCH_STOPPED.empty],
+  ] as const)(
+    "stops with the reason when the research is %s, and can be retried whole",
+    async (_name, patch, reason) => {
+      const { research, service, steps, completed, current, run } = await waitingStep();
+      await research.update("r-1", patch);
+      await service.idle();
+      expect(current()).toMatchObject({
+        step: { state: "failed", reason, whoActs: RESEARCH_STEP_WHO },
+        result: null,
+      });
+      expect(completed).toEqual([]);
+      expect(steps.started).toHaveLength(1);
+      await service.retryStep(run.id);
+      await service.idle();
+      expect(steps.started[1].session).toMatchObject({ id: `${run.id}-step-2`, attempt: 2 });
+      expect(stepResearch(current())).toEqual([]);
+    },
+  );
+
+  it("waits for the person on a partial research, and answers with it when they continue", async () => {
+    const { research, service, steps, current, run } = await waitingStep();
+    await research.update("r-1", { ...found("r-1"), status: "partial", pending: ["Page closed."] });
+    await service.idle();
+    expect(current().step).toMatchObject({
+      state: "needs-review",
+      partial: "offered",
+      reason: RESEARCH_STOPPED.partial,
+      whoActs: RESEARCH_STEP_PARTIAL_WHO,
+    });
+    expect(steps.started).toHaveLength(1);
+    await service.continuePartial(run.id);
+    await service.idle();
+    expect(steps.started).toHaveLength(2);
+    expect(steps.started[1].prompt).toContain("Page closed.");
+    expect(steps.started[1].prompt).toContain("chose to continue with a partial research");
+  });
+
+  it("stops a waiting step and cancels its research, and only its own", async () => {
+    const { research, service, steps, current, run } = await waitingStep(["r-1", "r-2"]);
+    await research.update("r-2", found("r-2"));
+    const stopped = await service.stopStep(run.id);
+    await service.idle();
+    expect(stopped.step).toMatchObject({
+      state: "interrupted",
+      reason: STEP_STOPPED,
+      whoActs: STEP_RETRY_WHO,
+    });
+    expect(research.cancelled).toEqual(["r-1"]);
+    expect(current().step.reason).toBe(STEP_STOPPED);
+    expect(steps.interrupted).toEqual([]);
+    expect(steps.started).toHaveLength(1);
+    await expect(service.stopStep(run.id)).rejects.toThrow("not working now");
+  });
+
+  it.each(["failed", "interrupted", "stopped"] as const)(
+    "cancels the research of a session that %s",
+    async (how) => {
+      const steps = fakeSteps();
+      const research = fakeResearch();
+      const { service } = await setupRuns(steps, research);
+      await activated(service);
+      const run = await replied(service);
+      const sessionId = run.step.sessionId as string;
+      research.ask("r-1", sessionId);
+      research.ask("other", null);
+      if (how === "stopped") await service.stopStep(run.id);
+      else steps.end(sessionId, { status: how, reason: "It broke." });
+      await service.idle();
+      expect(research.cancelled).toEqual(["r-1"]);
+      expect(service.getRun(run.id)?.step).toMatchObject({
+        state: how === "failed" ? "failed" : "interrupted",
+        reason: how === "stopped" ? STEP_STOPPED : "It broke.",
+      });
+    },
+  );
+
+  it("fails a waiting step whose agent was deleted and cancels its research", async () => {
+    const { research, service, current } = await waitingStep();
+    bots.delete("writer");
+    await service.ownersChanged();
+    await service.idle();
+    expect(current().step).toMatchObject({ state: "failed", reason: STEP_AGENT_DELETED_WAITING });
+    expect(research.cancelled).toEqual(["r-1"]);
+  });
+
+  it.each([
+    ["finished", found("r-1"), "running", 1],
+    // The research store marks as interrupted what was running when the app closed.
+    ["running", { status: "interrupted" }, "failed", 0],
+  ] as const)(
+    "after a restart, a research that was %s decides the step once",
+    async (_name, patch, state, starts) => {
+      const first = await waitingStep();
+      await first.service.stop();
+      first.research.listen(async () => undefined);
+      await first.research.update("r-1", patch);
+
+      const steps = fakeSteps();
+      const { service } = await setupRuns(steps, first.research);
+      await service.idle();
+      await service.researchChanged();
+      await service.ownersChanged();
+      await service.idle();
+      expect(service.getRun(first.run.id)?.step.state).toBe(state);
+      expect(steps.started).toHaveLength(starts);
+      if (starts) expect(steps.started[0].session.kind).toBe("answer");
+      else {
+        expect(service.getRun(first.run.id)?.step.reason).toBe(RESEARCH_STOPPED.interrupted);
+      }
+    },
+  );
+
+  it("treats a research the board no longer has as interrupted, and does nothing before start", async () => {
+    const { research, service, current } = await waitingStep();
+    await service.stop();
+    research.runs.length = 0;
+    await service.researchChanged();
+    expect(current().step.state).toBe("waiting-research");
+    await service.start();
+    expect(current().step).toMatchObject({
+      state: "failed",
+      reason: RESEARCH_STOPPED.interrupted,
+    });
   });
 });
 

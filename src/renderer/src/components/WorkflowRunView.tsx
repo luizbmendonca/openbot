@@ -493,7 +493,11 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                 type="button"
                 class="mac-permission-action"
                 disabled={props.busy}
-                title="Ends this step as interrupted: no result and no e-mail. You can retry it afterwards."
+                title={
+                  run().step.state === "waiting-research"
+                    ? "Cancels the research and ends this step as interrupted: no result and no e-mail. You can retry it afterwards."
+                    : "Ends this step as interrupted: no result and no e-mail. You can retry it afterwards."
+                }
                 onClick={() => props.onStopStep?.(run())}
               >
                 Stop step
@@ -524,8 +528,9 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                 {(session) => (
                   <li>
                     <span>
-                      Attempt {session.attempt} · {session.status} ·{" "}
-                      {formatRunTime(session.createdAt)}
+                      Attempt {session.attempt}
+                      {session.kind === "answer" ? ", answer with the research" : ""} ·{" "}
+                      {session.status} · {formatRunTime(session.createdAt)}
                     </span>
                     <button
                       type="button"
@@ -534,6 +539,7 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                       onClick={() => props.onOpenStepSession?.(run(), session.id)}
                     >
                       Open attempt {session.attempt}
+                      {session.kind === "answer" ? " answer" : ""}
                     </button>
                   </li>
                 )}

@@ -29,10 +29,16 @@
  *    answer), the first reply leaves "1 of 2" and no step, and the last one releases one step that
  *    receives both replies in order: one run, one result, one e-mail. This step waits for the
  *    clock, so it takes a few minutes.
+ * 8. Phase 03, with three supplier pages on a local HTTP server: an observed routine delegates a
+ *    research; its run waits, the research opens from the run, and the step starts once with the
+ *    findings. Then a step delegates one itself: the step waits, its agent's conversation receives
+ *    nothing, and a second session gives the one result, with sources. Then a step's research is
+ *    cancelled by the person: the step stops and says why, with no result and no e-mail.
  */
 import { spawnSync } from "node:child_process";
 import { chownSync, existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createRequire } from "node:module";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -42,6 +48,7 @@ import { _electron, type ElectronApplication, type Locator, type Page } from "pl
 import { SMTPServer } from "smtp-server";
 import type { EmailBoard, EmailSend } from "../src/shared/email";
 import type { ConversationSnapshot } from "../src/shared/ipc";
+import type { ResearchBoard, ResearchRun } from "../src/shared/research";
 import type { WorkflowBoard, WorkflowRun } from "../src/shared/workflows";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -83,6 +90,8 @@ const NEW_REQUEST = "List only the risks of the survey (request NEW-REQUEST-B2).
 const STEP_STOPPED = "You stopped this step. It left no result and sent no e-mail.";
 const STEP_RESTARTED = "The app restarted while this step was working.";
 const ROUTINE_INTERRUPTED = "The routine's turn was interrupted.";
+const RESEARCH_ROUTINE = "Supplier prices";
+const RESEARCH_CANCELLED = "A research this result depends on was cancelled.";
 const surveyReply = (n: number) =>
   `SURVEY-${n}: three suppliers answered; Beta is cheapest. (fake routine reply ${n})`;
 const stepReply = (n: number) =>
@@ -355,6 +364,12 @@ interface Control {
   /** A step session's turn: answers with stepReply, waits, or never ends. */
   step: "reply" | "hold" | "stuck";
   stepReply: string;
+  /** A step session that has openbot.research delegates one instead of answering. */
+  stepResearch?: boolean;
+  /** The research child: reads the pages and submits what they say, or works until interrupted. */
+  child?: "verified" | "hold";
+  /** Closed: the research child waits before it submits. */
+  gate?: "open" | "closed";
 }
 
 let control: Control = { parent: "reply", parentReply: "Ok.", step: "reply", stepReply: "Ok." };
@@ -451,6 +466,7 @@ type OpenbotWindow = {
   openbot: {
     workflows: { board(): Promise<WorkflowBoard> };
     email: { board(): Promise<EmailBoard> };
+    research: { board(): Promise<ResearchBoard> };
     agent: { readConversation(botId: string): Promise<ConversationSnapshot> };
   };
 };
@@ -459,6 +475,8 @@ const workflowBoard = (page: Page) =>
   page.evaluate(() => (window as unknown as OpenbotWindow).openbot.workflows.board());
 const emailBoard = (page: Page) =>
   page.evaluate(() => (window as unknown as OpenbotWindow).openbot.email.board());
+const researchBoard = (page: Page) =>
+  page.evaluate(() => (window as unknown as OpenbotWindow).openbot.research.board());
 const conversation = (page: Page, botId: string) =>
   page.evaluate(
     (id) => (window as unknown as OpenbotWindow).openbot.agent.readConversation(id),
@@ -532,16 +550,20 @@ async function closePanel(page: Page, item: Panel): Promise<void> {
 }
 
 /** Triggers the routine by hand, as the person does in Routines. */
-async function fireRoutine(page: Page): Promise<void> {
+async function fireRoutine(page: Page, name = ROUTINE_NAME): Promise<void> {
   const routines = await openPanel(page, "Routines");
-  await routines.getByRole("button", { name: `Fire ${ROUTINE_NAME} now` }).click();
+  await routines.getByRole("button", { name: `Fire ${name} now` }).click();
   await closePanel(page, "Routines");
 }
 
 /** Opens Workflows on one run's view. */
-async function openRunView(page: Page, runId: string): Promise<Locator> {
+async function openRunView(
+  page: Page,
+  runId: string,
+  workflowName = WORKFLOW_NAME,
+): Promise<Locator> {
   const workflows = await openPanel(page, "Workflows");
-  await workflows.getByRole("button", { name: `Runs of ${WORKFLOW_NAME}` }).click();
+  await workflows.getByRole("button", { name: `Runs of ${workflowName}`, exact: true }).click();
   await workflows
     .locator(`li[data-run-id="${runId}"]`)
     .getByRole("button", { name: /^Open the run of / })
@@ -574,6 +596,53 @@ async function openSubagents(page: Page): Promise<Locator> {
 async function closeSubagents(page: Page): Promise<void> {
   const toggle = page.getByTestId("subagents-toggle");
   if ((await toggle.getAttribute("aria-expanded")) === "true") await toggle.click();
+}
+
+/** The supplier pages of the research scenario, on a local port. */
+async function startSupplierPages(): Promise<{
+  origin: string;
+  urls: string[];
+  close(): Promise<void>;
+}> {
+  const names = ["fornecedor-a", "fornecedor-b", "fornecedor-c"];
+  const server = createHttpServer((request, response) => {
+    const name = names.find((candidate) => request.url === `/${candidate}`);
+    response.writeHead(name ? 200 : 404, { "content-type": "text/html; charset=utf-8" });
+    response.end(
+      name ? readFileSync(join(ROOT, "scripts", "e2e", "fixtures", `${name}.html`)) : "not found",
+    );
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Supplier pages did not start.");
+  const origin = `http://127.0.0.1:${address.port}`;
+  return {
+    origin,
+    urls: names.map((name) => `${origin}/${name}`),
+    close: () =>
+      new Promise((done) => {
+        server.close(() => done());
+        server.closeAllConnections();
+      }),
+  };
+}
+
+/** The research a run waits for, once its helper session works. */
+async function workingResearch(page: Page, runId: string, of: "input" | "step") {
+  return await waitFor(`the ${of}'s research to work`, async () => {
+    const run = await runById(page, runId);
+    const [link] = (of === "input" ? run?.inputs[0] : run?.sessions.at(-1))?.research ?? [];
+    const research = (await researchBoard(page)).runs.find((item) => item.id === link?.runId);
+    return research?.childTurnId ? research : undefined;
+  });
+}
+
+/** Opens a run's research from its line; returns the research session shown beside the agent. */
+async function openResearch(page: Page, line: Locator, research: ResearchRun): Promise<Locator> {
+  await line.getByRole("button", { name: /^Open research/ }).click();
+  const pane = page.locator(`[data-testid="child-session-pane"][data-run-id="${research.id}"]`);
+  await pane.waitFor();
+  return pane;
 }
 
 /** A new run, opened after `known` was filled. */
@@ -637,6 +706,7 @@ async function main(): Promise<void> {
   await mkdir(shotsDir, { recursive: true });
   const smtp = await startSmtp();
   const imap = await startImap();
+  const pages = await startSupplierPages();
   const context: Context = {
     root,
     userData,
@@ -657,6 +727,7 @@ async function main(): Promise<void> {
       OPENBOT_USER_DATA_DIR: userData,
       OPENBOT_CODEX_PATH: FAKE_CODEX,
       OPENBOT_CLAUDE_PATH: join(root, "no-claude-cli"),
+      OPENBOT_E2E_ORIGIN: pages.origin,
       OPENBOT_E2E_CONTROL: join(root, "control.json"),
       OPENBOT_E2E_CODEX_LOG: join(root, "codex.jsonl"),
       OPENBOT_GMAIL_SMTP: `127.0.0.1:${smtp.port}`,
@@ -1389,6 +1460,205 @@ async function main(): Promise<void> {
     );
     await shot(context, page, "20-rodada-resultado.png");
     await closePanel(page, "Results");
+
+    // --- 8. Phase 03: delegated research. First, an observed routine whose agent delegates.
+    const researchRoutines = await openPanel(page, "Routines");
+    await researchRoutines.getByRole("button", { name: "New routine" }).click();
+    const pricesForm = researchRoutines.getByRole("form", { name: "New routine" });
+    await pricesForm.getByLabel("Name").fill(RESEARCH_ROUTINE);
+    await pricesForm.getByLabel("Agent").selectOption({ label: AGENT_A.name });
+    await pricesForm
+      .getByLabel("Request")
+      .fill(`Compare the CX-40 box on these pages: ${pages.urls.join(" ")}`);
+    await pricesForm.getByLabel("Schedule").selectOption({ label: "At set times" });
+    await pricesForm.getByLabel("Time 1", { exact: true }).fill(hhmm(later));
+    await pricesForm.getByRole("button", { name: "Save routine" }).click();
+    await pricesForm.waitFor({ state: "detached" });
+    await researchRoutines
+      .getByRole("button", { name: `Use ${RESEARCH_ROUTINE} in a workflow` })
+      .click();
+    const pricesPanel = page.getByRole("dialog", { name: "Workflows" });
+    const pricesEditor = pricesPanel.getByRole("form", { name: "New workflow" });
+    await pricesEditor.getByLabel("Agent").selectOption({ label: AGENT_B.name });
+    await pricesEditor.getByLabel("Request").fill("Write the price brief (request PRICES-D4).");
+    await pricesEditor.getByLabel("Send the result by email").check();
+    await pricesEditor.getByRole("button", { name: "Activate" }).click();
+    await pricesEditor.waitFor({ state: "detached" });
+    await closePanel(page, "Workflows");
+    for (const run of (await workflowBoard(page)).runs) known.add(run.id);
+
+    let stepsStarted = stepThreadStarts(context);
+    let emails = totalEmails();
+    const conversationB = (await conversation(page, AGENT_B.id)).messages.length;
+    await setControl(context, { child: "verified", gate: "closed", stepReply: stepReply(8) });
+    await fireRoutine(page, RESEARCH_ROUTINE);
+    const observed = await newRun(page, known, "the run of the routine that delegates");
+    const routineResearch = await workingResearch(page, observed.id, "input");
+    // The routine's turn has ended by now: its text only says the research started.
+    await waitFor("the routine's turn to announce the research", async () =>
+      (await conversation(page, AGENT_A.id)).messages.some((message) =>
+        message.text.includes("Route I chose"),
+      ),
+    );
+    await sleep(1_000);
+    const pricesName = `After ${RESEARCH_ROUTINE}`;
+    view = await openRunView(page, observed.id, pricesName);
+    check(
+      (await view.getByTestId("workflow-run-state").innerText()) === "Waiting for research" &&
+        (await view.getByTestId("workflow-run-input-state").innerText()) ===
+          "Waiting for research" &&
+        stepThreadStarts(context) === stepsStarted &&
+        totalEmails() === emails,
+      "the routine's agent delegated: the run waits for the research, with no step and no e-mail",
+    );
+    await view.getByTestId("workflow-run-input").scrollIntoViewIfNeeded();
+    await shot(context, page, "21-aguardando-pesquisa.png");
+    let research = await openResearch(
+      page,
+      view.getByTestId("workflow-run-input"),
+      routineResearch,
+    );
+    await research.getByText("fornecedor-a").first().waitFor();
+    check(
+      true,
+      "“Open research” on the input's line opens that research beside the routine's agent",
+    );
+    await shot(context, page, "22-pesquisa-aberta-pela-linha.png");
+    await setControl(context, { gate: "open" });
+    const observedDone = await waitForRun(
+      page,
+      "the run to complete after its research",
+      (run) => run.id === observed.id && run.result !== null,
+    );
+    const observedInput = stepInputs(context).at(-1) ?? "";
+    check(
+      observedDone.inputs[0].research?.[0]?.status === "completed" &&
+        stepThreadStarts(context) === stepsStarted + 1 &&
+        observedInput.includes("Beta sells the CX-40 box for R$ 3,90") &&
+        pages.urls.every((url) => observedInput.includes(url)) &&
+        observedInput.includes("The research result arrived.") &&
+        !observedInput.includes("Route I chose"),
+      "the step started once, with the agent's answer, the findings and their pages, never the announcement",
+    );
+    check(
+      pages.urls.every((url) => observedDone.result?.text.includes(`Source: ${url}`)),
+      "the result cites the three source pages",
+    );
+    await waitForSend(page, observedDone, "the result's e-mail", (send) => send.state === "sent");
+    check(totalEmails() === emails + 1, "the run sent one e-mail");
+    view = await openRunView(page, observed.id, pricesName);
+    await view.getByRole("region", { name: "Result" }).scrollIntoViewIfNeeded();
+    await shot(context, page, "23-resultado-com-fontes.png");
+    await closeRunView(page);
+
+    // A step that delegates: its first session leaves no result, a second one answers.
+    stepsStarted = stepThreadStarts(context);
+    emails = totalEmails();
+    await setControl(context, {
+      parentReply: surveyReply(9),
+      stepReply: stepReply(9),
+      stepResearch: true,
+      gate: "closed",
+    });
+    await fireRoutine(page);
+    const delegating = await newRun(page, known, "the run whose step delegates");
+    const ownResearch = await workingResearch(page, delegating.id, "step");
+    const paused = await waitForRun(
+      page,
+      "the step to wait for its research",
+      (run) => run.id === delegating.id && run.step.state === "waiting-research",
+    );
+    await sleep(1_000);
+    check(
+      paused.result === null &&
+        paused.sessions.length === 1 &&
+        paused.sessions[0].status === "completed" &&
+        ownResearch.originStepSessionId === paused.sessions[0].id &&
+        stepThreadStarts(context) === stepsStarted + 1 &&
+        (await sendFor(page, paused)) === undefined &&
+        totalEmails() === emails,
+      "the step delegated and ended its turn: it waits, with no result and no e-mail",
+    );
+    view = await openRunView(page, delegating.id);
+    check(
+      (await view.getByTestId("workflow-run-state").innerText()) === "Waiting for research" &&
+        (await view.getByRole("button", { name: "Stop step" }).isVisible()),
+      "the run shows the step waiting for its research, and offers to stop it",
+    );
+    await view.getByTestId("workflow-run-step").scrollIntoViewIfNeeded();
+    await shot(context, page, "24-etapa-aguardando-pesquisa.png");
+    await setControl(context, { gate: "open" });
+    const delegatingDone = await waitForRun(
+      page,
+      "the step to answer with its research",
+      (run) => run.id === delegating.id && run.result !== null,
+    );
+    const answerInput = stepInputs(context).at(-1) ?? "";
+    check(
+      delegatingDone.step.attempt === 1 &&
+        delegatingDone.sessions.length === 2 &&
+        delegatingDone.sessions[1].kind === "answer" &&
+        delegatingDone.result?.sessionId === delegatingDone.sessions[1].id &&
+        stepThreadStarts(context) === stepsStarted + 2 &&
+        answerInput.includes("STEP-NOTE") &&
+        answerInput.includes("Gama sells the CX-40 box for R$ 5,10") &&
+        pages.urls.every((url) => delegatingDone.result?.text.includes(`Source: ${url}`)),
+      "a second session of the same attempt received the note and the findings; its answer is the result, with sources",
+    );
+    await waitForSend(page, delegatingDone, "the step's e-mail", (send) => send.state === "sent");
+    const messagesB = (await conversation(page, AGENT_B.id)).messages;
+    check(
+      totalEmails() === emails + 1 &&
+        messagesB.length === conversationB &&
+        (await researchBoard(page)).runs.find((item) => item.id === ownResearch.id)
+          ?.deliveredMessageId === null,
+      "one e-mail, and agent B's conversation received neither the research nor the answer",
+    );
+    await view.getByRole("region", { name: "Result" }).scrollIntoViewIfNeeded();
+    await shot(context, page, "25-etapa-respondeu-com-fontes.png");
+    await closeRunView(page);
+
+    // The person cancels a step's research: the step stops and says why.
+    stepsStarted = stepThreadStarts(context);
+    emails = totalEmails();
+    await setControl(context, { parentReply: surveyReply(10), child: "hold" });
+    await fireRoutine(page);
+    const cancelledRun = await newRun(page, known, "the run whose research is cancelled");
+    const heldResearch = await workingResearch(page, cancelledRun.id, "step");
+    await waitForRun(
+      page,
+      "the step to wait for the research to be cancelled",
+      (run) => run.id === cancelledRun.id && run.step.state === "waiting-research",
+    );
+    view = await openRunView(page, cancelledRun.id);
+    research = await openResearch(page, view.getByTestId("workflow-run-step"), heldResearch);
+    await research.getByRole("button", { name: "Cancel research" }).click();
+    const afterCancel = await waitForRun(
+      page,
+      "the step to stop with its cancelled research",
+      (run) => run.id === cancelledRun.id && run.step.state === "failed",
+    );
+    // The helper answers late, after it was told to stop: nothing changes.
+    await sleep(1_500);
+    check(
+      afterCancel.step.reason === RESEARCH_CANCELLED &&
+        (await runById(page, cancelledRun.id))?.step.state === "failed" &&
+        (await runById(page, cancelledRun.id))?.result === null &&
+        stepThreadStarts(context) === stepsStarted + 1 &&
+        (await sendFor(page, afterCancel)) === undefined &&
+        totalEmails() === emails,
+      "a cancelled research stops the step with its reason: no second session, no result, no e-mail",
+    );
+    view = await openRunView(page, cancelledRun.id);
+    await view.getByText(RESEARCH_CANCELLED).waitFor();
+    check(
+      (await view.getByRole("button", { name: "Retry step" }).isVisible()) &&
+        (await view.getByRole("button", { name: "Continue with partial result" }).count()) === 0,
+      "the run offers to retry the step, not to continue",
+    );
+    await view.getByTestId("workflow-run-step").scrollIntoViewIfNeeded();
+    await shot(context, page, "26-pesquisa-cancelada-etapa-parada.png");
+    await closeRunView(page);
   } catch (error) {
     failed = true;
     if (running) {
@@ -1404,6 +1674,7 @@ async function main(): Promise<void> {
     }
     await smtp.close();
     await imap.close();
+    await pages.close();
     if (failed) {
       process.stderr.write(`${appOutput.join("").slice(-6_000)}\n`);
       process.stderr.write(`Temporary files kept in ${root}\n`);

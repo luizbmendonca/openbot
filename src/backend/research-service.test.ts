@@ -773,6 +773,20 @@ describe("single delivery", () => {
     expect(ports.deliveries).toEqual([]);
   });
 
+  it("never delivers the result of a research a workflow step asked for, now or on start", async () => {
+    const { runId } = await service.request(request([A], { originStepSessionId: "run-1-step-1" }));
+    const done = await service.submitResult(runId, {
+      summary: "Done.",
+      findings: [{ claim: "A costs $12.00", url: A, quote: QA }],
+    });
+    expect(done).toMatchObject({ status: "completed", originStepSessionId: "run-1-step-1" });
+    await service.stop();
+    service = await open();
+    await service.stop();
+    expect(service.get(runId)).toMatchObject({ status: "completed", deliveredMessageId: null });
+    expect(ports.deliveries).toEqual([]);
+  });
+
   it("retries a missing delivery once with the same key after reload", async () => {
     const { runId } = await service.request(request([A]));
     await service.readPage(runId, A);

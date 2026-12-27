@@ -993,6 +993,10 @@ const RUN_ROUTINE_AGAIN =
 export const RESEARCH_INPUT_WHO = `You: ${RUN_ROUTINE_AGAIN}`;
 export const RESEARCH_INPUT_PARTIAL_WHO = `You: continue with the partial result, or ${RUN_ROUTINE_AGAIN}`;
 
+export const RESEARCH_STEP_WHO = "You: retry the step.";
+export const RESEARCH_STEP_PARTIAL_WHO =
+  "You: continue with the partial result, or retry the step.";
+
 export const RETRY_WORKFLOW_REMOVED =
   "This workflow was removed, so its step cannot be retried. The result of a past run stays in Results.";
 
@@ -1013,9 +1017,13 @@ export function retryStepBlock(
   return null;
 }
 
-/** True while the step is working: it can be stopped. */
+/** True while the step is working, or waits for a research it delegated: it can be stopped. */
 export function canStopStep(run: Pick<WorkflowRun, "step">): boolean {
-  return run.step.state === "starting" || run.step.state === "running";
+  return (
+    run.step.state === "starting" ||
+    run.step.state === "running" ||
+    run.step.state === "waiting-research"
+  );
 }
 
 /**

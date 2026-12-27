@@ -62,6 +62,8 @@ export interface ResearchRequest {
   model: string;
   /** The asking agent's turn that made the request, when the provider names it. */
   originTurnId?: string;
+  /** The workflow step session that asked: the result is never delivered to a conversation. */
+  originStepSessionId?: string;
 }
 
 export interface ResearchRequestReceipt {
@@ -227,7 +229,8 @@ export class ResearchService {
       .filter(
         (run) =>
           (run.status === "completed" || run.status === "partial") &&
-          run.deliveredMessageId === null,
+          run.deliveredMessageId === null &&
+          !run.originStepSessionId,
       )
       .map((run) => run.id);
     await Promise.all(due.map((id) => this.#track(this.#deliver(id))));
@@ -272,6 +275,7 @@ export class ResearchService {
         childThreadId: null,
         childTurnId: null,
         ...(input.originTurnId ? { originTurnId: input.originTurnId } : {}),
+        ...(input.originStepSessionId ? { originStepSessionId: input.originStepSessionId } : {}),
         status: "running",
         pages,
         findings: [],
@@ -648,11 +652,14 @@ export class ResearchService {
     }
   }
 
-  /** Delivers a finished result once; the store keeps the mailbox message id. */
+  /**
+   * Delivers a finished result once; the store keeps the mailbox message id. The result of a
+   * research a workflow step asked for is read from here by the workflow, never delivered.
+   */
   async #deliver(runId: string): Promise<void> {
     if (this.#delivering.has(runId)) return;
     const run = this.#store.state.runs.find((item) => item.id === runId);
-    if (!run || run.deliveredMessageId !== null) return;
+    if (!run || run.deliveredMessageId !== null || run.originStepSessionId) return;
     if (run.status !== "completed" && run.status !== "partial") return;
     this.#delivering.add(runId);
     try {

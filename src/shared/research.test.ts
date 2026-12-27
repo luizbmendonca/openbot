@@ -75,6 +75,43 @@ describe("researchCarryText", () => {
     expect(text).toContain("https://closed.example/");
   });
 
+  it("shortens long pending items before it leaves out a single finding", () => {
+    const findings = Array.from({ length: 10 }, (_, index) =>
+      finding(index + 1, { quote: `Quote ${index + 1}.` }),
+    );
+    const pending = Array.from({ length: 40 }, (_, index) => `Pending ${index} ${"p".repeat(700)}`);
+    const text = researchCarryText(run({ findings, contradictions: [], pending }), []);
+    expect(text.length).toBeLessThanOrEqual(RESEARCH_CARRY_MAX);
+    expect(text.match(/^ {2}Source: /gm)).toHaveLength(10);
+    expect(text.match(/^- Pending \d+ p+…$/gm)).toHaveLength(40);
+    expect(text).not.toContain("not included");
+  });
+
+  it("then leaves out the last pending items and contradictions, counted, and keeps the findings", () => {
+    const findings = Array.from({ length: 10 }, (_, index) =>
+      finding(index + 1, { quote: `Quote ${index + 1}.` }),
+    );
+    const text = researchCarryText(
+      run({
+        findings,
+        pending: Array.from({ length: 300 }, (_, index) => `Pending ${index} ${"p".repeat(700)}`),
+        contradictions: Array.from({ length: 30 }, (_, index) => ({
+          topic: `Topic ${index} ${"t".repeat(1_500)}`,
+          sides: [finding(1), finding(2)],
+        })),
+      }),
+      [],
+    );
+    expect(text.length).toBeLessThanOrEqual(RESEARCH_CARRY_MAX);
+    expect(text.match(/^ {2}Source: /gm)).toHaveLength(10);
+    const pending = text.match(/^- Pending \d+ /gm) ?? [];
+    expect(pending.length).toBeGreaterThan(0);
+    expect(text).toContain(`- ${300 - pending.length} more pending items not included.`);
+    const topics = text.match(/^- Topic \d+ /gm) ?? [];
+    expect(topics.length).toBeGreaterThan(0);
+    expect(text).toContain(`- ${30 - topics.length} more contradictions not included.`);
+  });
+
   it("stays bounded whatever is long", () => {
     const huge = "x".repeat(4_000);
     const text = researchCarryText(

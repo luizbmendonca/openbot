@@ -782,6 +782,7 @@ if (!hasSingleInstanceLock) {
         },
         botExists,
         steps: service.attachWorkflowSteps(stepSessions),
+        research: { board: () => research.board(), cancel: (runId) => research.cancel(runId) },
         forgetSessions: (sessionIds) => stepSessions.forget(sessionIds),
       });
       const workflows = workflowService;
@@ -814,7 +815,11 @@ if (!hasSingleInstanceLock) {
       const workflowOwnersChanged = () => workflowStart.ownersChanged();
       // Before that the sweep on start covers what the research did.
       research.onChanged((board) => {
-        if (workflowStart.started) void observer.researchChanged(board);
+        if (!workflowStart.started) return;
+        void observer.researchChanged(board);
+        void workflows
+          .researchChanged()
+          .catch((error) => console.error("Workflow step research update failed:", error));
       });
       // Group chat: its own store and owner, never a bot. Inviting and previewing only read.
       const groupStore = new GroupStore(app.getPath("userData"));

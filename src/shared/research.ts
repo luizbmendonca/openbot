@@ -198,7 +198,8 @@ export function researchResultText(run: ResearchRun, revoked: readonly string[])
 /** Most characters of delegated research one workflow input, or step, hands forward. */
 export const RESEARCH_CARRY_MAX = 24_000;
 const CARRY_QUOTE_MAX = 200;
-/** What is left of a question only when nothing else can be left out. */
+/** A pending item, and a question, once there is no room for them whole. */
+const CARRY_PENDING_MAX = 200;
 const CARRY_QUESTION_MAX = 300;
 
 function clip(text: string, max: number): string {
@@ -215,8 +216,10 @@ export function hasResearchContent(
 /**
  * A research's result as a workflow hands it forward: the question, what was pending and each
  * finding with its page and quote. Plain text, for a caller that frames it as data. Within `max`
- * characters: quotes get shorter first, then the contradictions lose theirs, then the last items
- * are left out and counted. An item is never cut in the middle.
+ * characters the findings and their sources go last: quotes get shorter first, then the
+ * contradictions lose theirs, then long pending items get shorter, then the last pending items,
+ * the last contradictions, a long question and a long summary give way, and only then the last
+ * findings are left out. What is left out is counted; a finding is never cut in the middle.
  */
 export function researchCarryText(
   run: Pick<
@@ -232,6 +235,7 @@ export function researchCarryText(
     summary: sections.summary,
     quoteMax: Number.POSITIVE_INFINITY,
     contradictionQuotes: true,
+    pendingMax: Number.POSITIVE_INFINITY,
     findings: sections.findings.length,
     contradictions: sections.contradictions.length,
     pending: sections.pending.length,
@@ -243,6 +247,22 @@ export function researchCarryText(
     `${indent}  Source: ${finding.url}`,
     ...(quote ? [`${indent}  Quote: “${clip(finding.quote, kept.quoteMax)}”`] : []),
   ];
+  const pendingLines = (): string[] => [
+    "Pending:",
+    ...(sections.pending.length ? [] : ["- None."]),
+    ...sections.pending.slice(0, kept.pending).map((item) => `- ${clip(item, kept.pendingMax)}`),
+    ...left(sections.pending.length, kept.pending, "pending item", "pending items"),
+  ];
+  const contradictionLines = (): string[] => [
+    ...(sections.contradictions.length ? ["Contradictions:"] : []),
+    ...sections.contradictions
+      .slice(0, kept.contradictions)
+      .flatMap((item) => [
+        `- ${item.topic}`,
+        ...item.sides.flatMap((side) => cite(side, "  ", kept.contradictionQuotes)),
+      ]),
+    ...left(sections.contradictions.length, kept.contradictions, "contradiction", "contradictions"),
+  ];
   const render = (): string =>
     [
       `Delegated research: ${kept.question}`,
@@ -252,27 +272,12 @@ export function researchCarryText(
         : sections.summary
           ? ["Summary: too long to include."]
           : []),
-      "Pending:",
-      ...(sections.pending.length ? [] : ["- None."]),
-      ...sections.pending.slice(0, kept.pending).map((item) => `- ${item}`),
-      ...left(sections.pending.length, kept.pending, "pending item", "pending items"),
+      ...pendingLines(),
       "Findings:",
       ...(sections.findings.length ? [] : ["- None."]),
       ...sections.findings.slice(0, kept.findings).flatMap((finding) => cite(finding, "", true)),
       ...left(sections.findings.length, kept.findings, "finding", "findings"),
-      ...(sections.contradictions.length ? ["Contradictions:"] : []),
-      ...sections.contradictions
-        .slice(0, kept.contradictions)
-        .flatMap((item) => [
-          `- ${item.topic}`,
-          ...item.sides.flatMap((side) => cite(side, "  ", kept.contradictionQuotes)),
-        ]),
-      ...left(
-        sections.contradictions.length,
-        kept.contradictions,
-        "contradiction",
-        "contradictions",
-      ),
+      ...contradictionLines(),
     ].join("\n");
   let text = render();
   const shorten = (step: () => void) => {
@@ -280,23 +285,41 @@ export function researchCarryText(
     step();
     text = render();
   };
+  /** Leaves out the last items of a list until the text fits, or the list is down to `share`. */
+  const trim = (
+    list: "pending" | "contradictions" | "findings",
+    lines: () => string[] = () => [],
+    share = -1,
+  ) => {
+    while (text.length > max && kept[list] > 0 && lines().join("\n").length > share) {
+      kept[list] -= 1;
+      text = render();
+    }
+  };
+  // What the lists around the findings may keep while findings would be left out.
+  const share = Math.floor(max / 8);
   shorten(() => {
     kept.quoteMax = CARRY_QUOTE_MAX;
   });
   shorten(() => {
     kept.contradictionQuotes = false;
   });
-  for (const list of ["findings", "contradictions", "pending"] as const) {
-    while (text.length > max && kept[list] > 0) {
-      kept[list] -= 1;
-      text = render();
-    }
-  }
   shorten(() => {
-    kept.summary = "";
+    kept.pendingMax = CARRY_PENDING_MAX;
   });
+  trim("pending", pendingLines, share);
+  trim("contradictions", contradictionLines, share);
   shorten(() => {
     kept.question = clip(run.question, CARRY_QUESTION_MAX);
+  });
+  shorten(() => {
+    if (kept.summary.length > share) kept.summary = "";
+  });
+  trim("findings");
+  trim("contradictions");
+  trim("pending");
+  shorten(() => {
+    kept.summary = "";
   });
   return text;
 }
