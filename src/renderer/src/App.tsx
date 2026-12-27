@@ -1302,7 +1302,14 @@ export function App() {
                     setThreadCreateError(error instanceof Error ? error.message : String(error)),
                   );
               }}
-              onAddToGroup={(botId) => groups.setAddRequest({ botId, kind: "agent" })}
+              onAddToGroup={(botId) =>
+                groups.setAddRequest({
+                  origin: {
+                    kind: threads().some((bot) => bot.id === botId) ? "conversation" : "agent",
+                    id: botId,
+                  },
+                })
+              }
               groupsNotice={groups.notice()}
               appInfo={appInfo()}
               agentStatus={agentStatus()}
@@ -1346,7 +1353,7 @@ export function App() {
             hidden={Boolean(shownGroupId())}
             onAddToGroup={() => {
               const botId = activeBot()?.id;
-              if (botId) groups.setAddRequest({ botId, kind: "agent-conversation" });
+              if (botId) groups.setAddRequest({ origin: { kind: "conversation", id: botId } });
             }}
             agentStatus={agentStatus()}
             bot={activeBot()}
@@ -1415,6 +1422,8 @@ export function App() {
                 group={groups.activeGroup()}
                 error={groups.error()}
                 agents={agents()}
+                threads={threads()}
+                originsVersion={groups.originsVersion()}
                 modelOptions={modelOptions()}
                 reviewParticipationId={groups.reviewParticipationId()}
                 leftSidebarCollapsed={leftPanelCollapsed()}
@@ -1423,7 +1432,7 @@ export function App() {
                 onGroupChanged={groups.applyGroup}
                 onRename={(title) => groups.rename(groupId, title)}
                 onDelete={() => groups.remove(groupId)}
-                onInvite={(kind, botId) => groups.invite({ groupId }, kind, botId)}
+                onInvite={(origin) => groups.invite({ groupId }, origin)}
                 onOpenLink={(url) => void window.openbot.openUrl(url).catch(() => undefined)}
               />
             )}
@@ -1431,11 +1440,12 @@ export function App() {
           <Show when={groups.addRequest()}>
             {(request) => (
               <AddToGroupDialog
-                agentName={agents().find((bot) => bot.id === request().botId)?.name ?? "Agent"}
-                kind={request().kind}
+                name={botList().find((bot) => bot.id === request().origin.id)?.name ?? "Agent"}
+                origin={request().origin}
+                isThread={threads().some((bot) => bot.id === request().origin.id)}
                 groups={groups.groups()}
-                onConfirm={async (target, kind) => {
-                  await groups.invite(target, kind, request().botId);
+                onConfirm={async (target, origin) => {
+                  await groups.invite(target, origin);
                   batch(() => {
                     setAgentPickerOpen(false);
                     setSidebarMode("threads");

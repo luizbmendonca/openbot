@@ -2,7 +2,7 @@ import type { AgentModelId, AgentProviderId, BotAvatarColor, BotAvatarShape } fr
 import { AGENT_PROVIDER_IDS, AGENT_PROVIDERS } from "./providers";
 
 /**
- * Group chat of agents (Chat em grupo, phase 01). A group is its own conversation owner, kept in
+ * Group chat of agents (Chat em grupo, phases 01 and 02). A group is its own conversation owner, kept in
  * userData/groups.json: it is never a bot, never listed as an agent, and never offered to agent,
  * recipient, mention, research or workflow step pickers.
  */
@@ -11,13 +11,34 @@ export const GROUP_STATES = ["idle", "running", "paused", "waiting"] as const;
 /** idle: nothing running; running: a round is speaking; paused: stopped by the person or a restart; waiting: a voice waits on the person (a confirmation). */
 export type GroupState = (typeof GROUP_STATES)[number];
 
-export const PARTICIPATION_KINDS = ["agent", "agent-conversation"] as const;
+export const ORIGIN_KINDS = ["agent", "conversation", "research", "step"] as const;
 /**
- * agent: the agent's identity only (name, avatar, role, instructions, model), never its private
- * conversation. agent-conversation: a continuation of that agent's conversation, with an approved
- * excerpt of it.
+ * What a participant comes from. agent: the agent's identity only (name, avatar, role,
+ * instructions, model), never its private conversation. conversation: a continuation of an agent's
+ * conversation or of a standalone thread, with an approved excerpt of it. research and step: one
+ * delegated research, one attempt of a workflow step.
  */
-export type ParticipationKind = (typeof PARTICIPATION_KINDS)[number];
+export type OriginKind = (typeof ORIGIN_KINDS)[number];
+
+/**
+ * An origin by its own id: the agent or thread for agent and conversation (a thread turned into an
+ * agent keeps its id, so it stays the same origin), the run for research, the session for step.
+ */
+export interface OriginRef {
+  kind: OriginKind;
+  id: string;
+}
+
+/** How an origin's own work stands; gone: it was deleted. */
+export type OriginState =
+  | "idle"
+  | "working"
+  | "completed"
+  | "partial"
+  | "failed"
+  | "cancelled"
+  | "interrupted"
+  | "gone";
 
 /**
  * Providers that cannot yet be limited to read-only tools: unavailable as a voice. Every provider
@@ -42,10 +63,19 @@ export const NO_RESPONSE_LABEL = "Didn't respond";
 export const EXCERPT_MAX_EXCHANGES = 5;
 export const GROUP_TITLE_MAX = 120;
 export const DEFAULT_GROUP_TITLE = "New group";
+export const PARTICIPANT_LABEL_MAX = 80;
 
-/** Who a participant is, as the person saw it when inviting. Renaming the agent never changes it. */
+export const AGENTS_LOADING_NOTICE = "Agents are still loading. Try again in a moment.";
+
+/** Who a participant is, as the person saw it when inviting. Renaming the origin never changes it. */
 export interface ParticipantIdentity {
   name: string;
+  /** What the group calls it: distinct in the group, one line, no [ ] so mentions parse. */
+  label: string;
+  /** The agent a thread follows; null for the others. */
+  byline: string | null;
+  /** Whether it was an agent's or a standalone thread's when invited. */
+  mark: "agent" | "thread";
   role: string;
   /** The agent's instructions (initial prompt). */
   description: string;
@@ -58,15 +88,15 @@ export interface ParticipantIdentity {
 export interface Participation {
   /** Own id inside the group: mentions resolve by it, never by name. */
   id: string;
-  kind: ParticipationKind;
-  /** The agent this participation represents. */
+  origin: OriginRef;
+  /** The record that provides the voice: the agent, or the thread itself. */
   botId: string;
-  /** groupId + kind + botId: a second invite of the same origin opens review, never a duplicate. */
+  /** groupId + origin: a second invite of the same origin opens review, never a duplicate. */
   inviteKey: string;
   identity: ParticipantIdentity;
-  /** A model the person chose for this participation only; null keeps the agent's model. */
+  /** A model the person chose for this participation only; null keeps the voice's own model. */
   modelOverride: AgentModelId | null;
-  /** The current excerpt (agent-conversation only). */
+  /** The current excerpt; null for an agent. */
   excerptId: string | null;
   createdAt: string;
   updatedAt: string;
@@ -83,14 +113,17 @@ export interface ExcerptSelection {
 }
 
 export interface ExcerptEntry {
-  messageId: string;
-  turnId: string;
-  author: "question" | "reply";
+  /** The message it came from, in a conversation. */
+  id: string;
+  turnId: string | null;
+  author: "question" | "reply" | "finding" | "contradiction" | "gap" | "page";
   text: string;
+  /** Where a research entry comes from. */
+  sourceUrls?: string[];
   createdAt: string;
 }
 
-/** A versioned, approved slice of an origin conversation, built by the main process. */
+/** A versioned, approved slice of an origin's work, built by the main process. */
 export interface Excerpt {
   id: string;
   participationId: string;
@@ -98,14 +131,17 @@ export interface Excerpt {
   /** The excerpt this version replaced; null for the first. */
   prev: string | null;
   source: {
-    kind: "agent-conversation";
-    botId: string;
+    origin: OriginRef;
     threadId: string | null;
-    /** The messages the text came from, in order. */
-    messageIds: string[];
+    /** The newest finished turn it could take from: changing the selection never goes past it. */
+    cutoffTurnId: string | null;
   };
+  /** What the origin had finished when this was read: a different one now means something new. */
+  fingerprint: string | null;
+  /** How the origin stood when this version was built. */
+  originState: OriginState;
   selection: ExcerptSelection;
-  /** Finished exchanges the conversation had when this version was built. */
+  /** Finished exchanges the conversation had up to the cutoff. */
   availableExchanges: number;
   entries: ExcerptEntry[];
   /** The approved text, as the voices will see it. */
@@ -383,8 +419,7 @@ export type InviteTarget = { groupId: string } | { newGroupTitle: string };
 
 export interface InviteInput {
   target: InviteTarget;
-  kind: ParticipationKind;
-  botId: string;
+  origin: OriginRef;
 }
 
 export interface InviteResult {
@@ -396,8 +431,10 @@ export interface InviteResult {
 
 export interface GroupPreviewParticipant {
   participationId: string;
-  kind: ParticipationKind;
+  origin: OriginRef;
   botId: string;
+  /** How the origin stands now; null while the agents are still loading. */
+  originState: OriginState | null;
   identity: ParticipantIdentity;
   /** The current excerpt, for a conversation; null for an agent. */
   excerpt: Excerpt | null;
@@ -418,6 +455,11 @@ export interface GroupPreview {
   groupId: string;
   revision: number;
   participants: GroupPreviewParticipant[];
+}
+
+/** Origins of these groups changed (started, finished, deleted…): read their preview again. */
+export interface GroupOriginsChange {
+  groupIds: string[];
 }
 
 /** What the Threads list says about the groups file. */
@@ -447,11 +489,11 @@ export interface GroupsDesktopApi {
   create(title?: string): Promise<Group>;
   rename(groupId: string, title: string): Promise<Group>;
   remove(groupId: string): Promise<GroupSummary[]>;
-  /** Adds an agent or its conversation; no model is called. */
+  /** Adds an agent, or a conversation or thread with its excerpt; no model is called. */
   invite(input: InviteInput): Promise<InviteResult>;
-  /** Rebuilds a conversation's excerpt as a new version from the selection; no model is called. */
+  /** Rebuilds an excerpt as a new version, up to what was already shared; no model is called. */
   setExcerpt(groupId: string, participationId: string, selection: ExcerptSelection): Promise<Group>;
-  /** null goes back to the agent's model. */
+  /** null goes back to the voice's own model. */
   setParticipantModel(
     groupId: string,
     participationId: string,
@@ -475,21 +517,49 @@ export interface GroupsDesktopApi {
   /** Why each proposed action can't be confirmed now (Gmail not connected…); null when it can. */
   checkActions(groupId: string): Promise<Record<string, string | null>>;
   onChanged(listener: (change: GroupsChange) => void): () => void;
+  onOriginsChanged(listener: (change: GroupOriginsChange) => void): () => void;
 }
 
-/** "Bia · Planning, conversation": name, role, and whether it is the agent's conversation. */
-export function originLabel(participation: Pick<Participation, "kind" | "identity">): string {
-  const { name, role } = participation.identity;
-  const head = role.trim() ? `${name} · ${role.trim()}` : name;
-  if (participation.kind !== "agent-conversation") return head;
-  return role.trim() ? `${head}, conversation` : `${head} · conversation`;
+const CONVERSATION_SUFFIX = " · conversation";
+
+/** A participant's name as the group shows it: one line, no [ ] (mentions are @[label](id)). */
+export function participantLabel(text: string): string {
+  const line = text.replace(/\[/g, "(").replace(/]/g, ")").replace(/\s+/g, " ").trim();
+  return [...line].slice(0, PARTICIPANT_LABEL_MAX).join("").trimEnd();
 }
 
-/** Short member label: "Bia", or "Bia · conversation" for the agent's conversation. */
-export function memberLabel(participation: Pick<Participation, "kind" | "identity">): string {
-  return participation.kind === "agent-conversation"
-    ? `${participation.identity.name} · conversation`
-    : participation.identity.name;
+/** "Bia · conversation": an agent's conversation, apart from the agent. */
+export function conversationLabel(name: string): string {
+  const room = PARTICIPANT_LABEL_MAX - CONVERSATION_SUFFIX.length;
+  return `${[...participantLabel(name)].slice(0, room).join("")}${CONVERSATION_SUFFIX}`;
+}
+
+/** The label, with " (2)", " (3)"… when another participant of the group already has it. */
+export function distinctLabel(label: string, taken: Iterable<string>): string {
+  const used = new Set([...taken].map((item) => item.toLowerCase()));
+  let candidate = label;
+  for (let copy = 2; used.has(candidate.toLowerCase()); copy += 1) {
+    const suffix = ` (${copy})`;
+    candidate = `${[...label].slice(0, PARTICIPANT_LABEL_MAX - suffix.length).join("")}${suffix}`;
+  }
+  return candidate;
+}
+
+/** "Bia · Planning, conversation": the label with the agent's role, or with who a thread follows. */
+export function originLabel(participation: Pick<Participation, "origin" | "identity">): string {
+  const { label, byline } = participation.identity;
+  if (byline) return `${label} · ${byline}`;
+  const role = participation.identity.role.trim();
+  if (!role) return label;
+  const at =
+    participation.origin.kind === "conversation" ? label.lastIndexOf(CONVERSATION_SUFFIX) : -1;
+  if (at < 0) return `${label} · ${role}`;
+  return `${label.slice(0, at)} · ${role}, conversation${label.slice(at + CONVERSATION_SUFFIX.length)}`;
+}
+
+/** Short member label: "Bia", "Bia · conversation", or a thread's title. */
+export function memberLabel(participation: Pick<Participation, "identity">): string {
+  return participation.identity.label;
 }
 
 /** The last published utterance of a person or voice, which the Threads preview shows. */

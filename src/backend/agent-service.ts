@@ -809,6 +809,38 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return reply ? { messageId: message.id, text: reply.text } : null;
   }
 
+  /** True once the stored agents, threads and messages were read. */
+  get loaded(): boolean {
+    return this.#initialized;
+  }
+
+  /**
+   * The turn of the conversation's last completed delivery whose reply is in the local log, or
+   * null. Reads local state only: it never opens the conversation, unlike turnReply.
+   */
+  lastSettledTurn(botId: string): string | null {
+    const answered = new Set<string>();
+    for (const entry of this.#conversationLog.entries(botId)) {
+      if (entry.author === "assistant" && entry.turnId) answered.add(entry.turnId);
+    }
+    if (answered.size === 0) return null;
+    const settled = this.#mailbox
+      .conversationMessages(botId)
+      .findLast(
+        ({ delivery, turnId }) =>
+          delivery?.status === "completed" && turnId !== undefined && answered.has(turnId),
+      );
+    return settled?.turnId ?? null;
+  }
+
+  /** Whether the conversation is answering, or starting to. Reads local state only. */
+  isConversationWorking(botId: string): boolean {
+    if (this.#snapshots.get(botId)?.activeTurnId) return true;
+    return this.#mailbox
+      .conversationMessages(botId)
+      .some(({ delivery }) => delivery?.status === "starting" || delivery?.status === "running");
+  }
+
   getStatus(): AgentStatus {
     return structuredClone(this.#status);
   }
@@ -2390,7 +2422,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   /**
    * Enables group voices and returns what runs them: each utterance is an ephemeral thread with
-   * the agent's instructions and read-only tools, routed to the bridge like a workflow step.
+   * the agent's (or thread's) instructions and read-only tools, routed to the bridge like a workflow step.
    * Nothing is enqueued in the agent's mailbox and its conversation receives nothing.
    */
   attachGroupVoices(groupTools?: GroupVoiceBridgeOptions["groupTools"]): GroupVoiceBridge {
@@ -2401,7 +2433,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       },
       childThreadParams: (agent) => ({
         ...this.#threadParams(agent),
-        developerInstructions: developerInstructions(agent, this.#store.sharedRoot),
+        // A thread speaks with the profile of the agent it follows, as in its own conversation.
+        developerInstructions: this.#baseInstructions(agent),
       }),
       // An empty folder per group under the app's data: a voice reads no one's files.
       voiceCwd: async (groupId) => {

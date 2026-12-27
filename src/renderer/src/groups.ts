@@ -4,14 +4,13 @@ import {
   type GroupSummary,
   type InviteResult,
   type InviteTarget,
-  type ParticipationKind,
+  type OriginRef,
   summarizeGroup,
 } from "../../shared/groups";
 
-/** An "Add to group…" request: which agent, and which participation the person started from. */
+/** An "Add to group…" request: the agent, conversation or thread the person started from. */
 export interface AddToGroupRequest {
-  botId: string;
-  kind: ParticipationKind;
+  origin: OriginRef;
 }
 
 /**
@@ -29,6 +28,9 @@ export function createGroupsState() {
   /** What the list says about the groups file (set aside, unreadable); null when it is fine. */
   const [notice, setNotice] = createSignal<string | null>(null);
 
+  /** Counts changes in where the open group's participants come from: its preview is read again. */
+  const [originsVersion, setOriginsVersion] = createSignal(0);
+
   const api = () => window.openbot.groups;
 
   void Promise.resolve()
@@ -40,6 +42,7 @@ export function createGroupsState() {
     .then((status) => setNotice(status?.notice ?? null))
     .catch(() => undefined);
   let unsubscribe: (() => void) | undefined;
+  let unsubscribeOrigins: (() => void) | undefined;
   try {
     unsubscribe = api()?.onChanged?.((change) => {
       setGroups(change.groups);
@@ -47,10 +50,18 @@ export function createGroupsState() {
       if (change.group) setActiveGroup(change.group);
       else close();
     });
+    unsubscribeOrigins = api()?.onOriginsChanged?.((change) => {
+      if (change.groupIds.includes(activeGroupId() ?? "")) {
+        setOriginsVersion((version) => version + 1);
+      }
+    });
   } catch {
-    unsubscribe = undefined;
+    // Without the groups API (tests, an older preload) nothing changes on its own.
   }
-  onCleanup(() => unsubscribe?.());
+  onCleanup(() => {
+    unsubscribe?.();
+    unsubscribeOrigins?.();
+  });
 
   function applyGroup(group: Group) {
     // A late answer never replaces a newer version of the open group.
@@ -105,12 +116,8 @@ export function createGroupsState() {
     if (activeGroupId() === groupId) close();
   }
 
-  async function invite(
-    target: InviteTarget,
-    kind: ParticipationKind,
-    botId: string,
-  ): Promise<InviteResult> {
-    const result = await api().invite({ target, kind, botId });
+  async function invite(target: InviteTarget, origin: OriginRef): Promise<InviteResult> {
+    const result = await api().invite({ target, origin });
     applyGroup(result.group);
     await open(result.group.id, result.participationId);
     return result;
@@ -127,6 +134,7 @@ export function createGroupsState() {
     control,
     activeGroupId,
     activeGroup,
+    originsVersion,
     reviewParticipationId,
     setReviewParticipationId,
     addRequest,

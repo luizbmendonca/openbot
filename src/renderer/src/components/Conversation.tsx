@@ -66,7 +66,7 @@ interface ConversationProps {
    * hidden and inert, so nothing of it can be read, focused or typed into.
    */
   hidden?: boolean;
-  /** "Add to group…" from this agent's conversation; absent for a thread. */
+  /** "Add to group…" from this agent's conversation or thread. */
   onAddToGroup?: () => void;
   agentStatus: AgentStatus;
   bot: BotProfile | undefined;
@@ -1378,7 +1378,7 @@ export function Conversation(props: ConversationProps) {
                     onRetryProvider={props.onRetryProvider}
                   />
                 </Show>
-                <Show when={props.bot && !isThreadBot() && props.onAddToGroup}>
+                <Show when={props.bot && props.onAddToGroup}>
                   <button
                     type="button"
                     class="header-panel-toggle add-to-group-button"

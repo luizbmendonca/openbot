@@ -12,11 +12,14 @@ import {
 function participation(id: string, name: string, role: string): Participation {
   return {
     id,
-    kind: "agent",
+    origin: { kind: "agent", id },
     botId: id,
     inviteKey: id,
     identity: {
       name,
+      label: name,
+      byline: null,
+      mark: "agent",
       role,
       description: "",
       avatarShape: "cercle",
@@ -132,5 +135,25 @@ describe("group voice prompt", () => {
       questionUtteranceId: null,
     });
     expect(none).toContain("Proposed actions: none.");
+  });
+
+  it("says when a participant's work has nothing finished yet, and never to make it up", () => {
+    const bia = participation("p1", "Bia", "Planner");
+    const thread = participation("p2", "Agenda", "");
+    thread.origin = { kind: "conversation", id: "t1" };
+    const group = {
+      id: "g",
+      title: "Pilot",
+      participations: [bia, thread],
+      excerpts: [],
+      utterances: [],
+    } as unknown as Group;
+    const asked = { group, question: "When?", questionUtteranceId: null };
+    const own = voicePrompt({ ...asked, self: thread });
+    expect(own).toContain("- Agenda (you): the work you come from has no finished result yet.");
+    expect(own).toContain("never make up a result");
+    expect(voicePrompt({ ...asked, self: bia })).toContain("- Agenda: no finished result yet.");
+    // An agent brings its identity only: nothing is missing.
+    expect(own).not.toContain("- Bia: no finished result");
   });
 });

@@ -90,7 +90,7 @@ export function voicePrompt(input: VoicePromptInput): string {
     const role = roleText ? `, role: ${roleText}` : "";
     return `- ${item.id}: ${neutralizeLine(originLabel(item))}${role}${you}`;
   });
-  const excerpts = active
+  const withExcerpt = active
     .map((item) => ({
       item,
       excerpt: item.excerptId
@@ -99,14 +99,24 @@ export function voicePrompt(input: VoicePromptInput): string {
     }))
     .filter((entry): entry is { item: Participation; excerpt: Excerpt } =>
       Boolean(entry.excerpt && entry.excerpt.entries.length > 0),
-    )
-    .map(({ item, excerpt }) =>
-      material(
-        `${originLabel(item)} (shared excerpt v${excerpt.version})`,
-        excerpt.id,
-        excerpt.text.slice(0, EXCERPT_CHARS),
-      ),
     );
+  const shared = new Set(withExcerpt.map(({ item }) => item.id));
+  const excerpts = withExcerpt.map(({ item, excerpt }) =>
+    material(
+      `${originLabel(item)} (shared excerpt v${excerpt.version})`,
+      excerpt.id,
+      excerpt.text.slice(0, EXCERPT_CHARS),
+    ),
+  );
+  // Continues some work that has nothing finished to share: said so, never filled in.
+  const withoutResult = active
+    .filter((item) => item.origin.kind !== "agent" && !shared.has(item.id))
+    .map((item) => {
+      const name = neutralizeLine(originLabel(item));
+      return item.id === self.id
+        ? `- ${name} (you): the work you come from has no finished result yet. Say so when it matters; never make up a result, a number or a finding of it.`
+        : `- ${name}: no finished result yet. Do not assume or make up one.`;
+    });
   const history = recentHistory(group).map((utterance) =>
     material(speakerName(group, utterance), utterance.id, utterance.text),
   );
@@ -122,6 +132,7 @@ export function voicePrompt(input: VoicePromptInput): string {
     "",
     excerpts.length ? "Shared excerpts:" : "Shared excerpts: none.",
     ...excerpts,
+    ...(withoutResult.length ? ["Nothing to share yet:", ...withoutResult] : []),
     "",
     history.length ? "Recent group messages, oldest first:" : "Recent group messages: none yet.",
     ...history,

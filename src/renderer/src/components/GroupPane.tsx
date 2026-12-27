@@ -3,6 +3,7 @@ import { Portal } from "solid-js/web";
 import {
   EXCERPT_MAX_EXCHANGES,
   type Excerpt,
+  type ExcerptEntry,
   type Group,
   type GroupPreview,
   type GroupPreviewParticipant,
@@ -10,9 +11,11 @@ import {
   isVoiceProviderAvailable,
   memberLabel,
   NO_RESPONSE_LABEL,
+  type OriginKind,
+  type OriginRef,
   originLabel,
+  type ParticipantIdentity,
   type Participation,
-  type ParticipationKind,
   type PendingAction,
   type Round,
   type Utterance,
@@ -25,14 +28,18 @@ import { ComposerEditor } from "./ComposerEditor";
 import { GroupActionCard } from "./GroupActionCard";
 import { MessageList, safeBrowserUrl } from "./MessageList";
 import { MessageMarkdown, markdownPlainText } from "./MessageMarkdown";
-import { GroupMark, groupStateLabel, SidebarToggleIcon } from "./Sidebar";
+import { GroupMark, groupStateLabel, SidebarToggleIcon, ThreadMark } from "./Sidebar";
 
 interface GroupPaneProps {
   groupId: string;
   group: Group | null;
   error: string | null;
-  /** Agents only: a group never lists threads or other groups as participants. */
+  /** Agents only: each can join as itself or with its conversation. */
   agents: BotProfile[];
+  /** Standalone threads, which join with their conversation. */
+  threads: BotProfile[];
+  /** Changes when a participant's origin does: the preview is read again. */
+  originsVersion: number;
   modelOptions: AgentModelOption[];
   reviewParticipationId: string | null;
   leftSidebarCollapsed: boolean;
@@ -41,15 +48,34 @@ interface GroupPaneProps {
   onGroupChanged: (group: Group) => void;
   onRename: (title: string) => Promise<void>;
   onDelete: () => Promise<void>;
-  onInvite: (kind: ParticipationKind, botId: string) => Promise<InviteResult>;
+  onInvite: (origin: OriginRef) => Promise<InviteResult>;
   onOpenLink?: (url: string) => void;
 }
 
-function kindLabel(kind: ParticipationKind): string {
-  return kind === "agent-conversation" ? "Conversation" : "Agent";
+/** "Agent", "Conversation", "Thread", or "Thread · Bia" when it follows an agent. */
+function kindLabel(participation: Pick<Participation, "origin" | "identity">): string {
+  const { mark, byline } = participation.identity;
+  if (mark === "thread") return byline ? `Thread · ${byline}` : "Thread";
+  return participation.origin.kind === "conversation" ? "Conversation" : "Agent";
 }
 
-const participantLabel = memberLabel;
+/** Like the Threads list: a thread's own mark, or the avatar of the agent it follows. */
+function ParticipantAvatar(props: { identity: ParticipantIdentity }) {
+  return (
+    <Show
+      when={props.identity.mark === "thread" && !props.identity.byline}
+      fallback={
+        <AgentAvatar shape={props.identity.avatarShape} color={props.identity.avatarColor} />
+      }
+    >
+      <ThreadMark />
+    </Show>
+  );
+}
+
+function originGoneText(identity: ParticipantIdentity): string {
+  return identity.mark === "thread" ? "This thread was deleted." : "This agent was deleted.";
+}
 
 /** The round still open (running or paused), if any. */
 function openRoundOf(group: Group | null): Round | null {
@@ -250,11 +276,15 @@ export function GroupPane(props: GroupPaneProps) {
   );
 
   // The preview is built in main from the stored group: it reads nothing and calls no model.
+  let previewRequest = 0;
   createEffect(
     on(
-      () => `${props.groupId}:${props.group?.revision ?? ""}`,
+      () => `${props.groupId}:${props.group?.revision ?? ""}:${props.originsVersion}`,
       () => {
         const groupId = props.groupId;
+        // Only the last answer counts: an earlier one may tell how an origin stood before.
+        previewRequest += 1;
+        const request = previewRequest;
         if (props.group?.revision === undefined) {
           setPreview(null);
           return;
@@ -262,9 +292,11 @@ export function GroupPane(props: GroupPaneProps) {
         void Promise.resolve()
           .then(() => window.openbot.groups.preview(groupId))
           .then((next) => {
-            if (props.groupId === groupId) setPreview(next);
+            if (previewRequest === request) setPreview(next);
           })
-          .catch(() => setPreview(null));
+          .catch(() => {
+            if (previewRequest === request) setPreview(null);
+          });
       },
     ),
   );
@@ -415,9 +447,7 @@ export function GroupPane(props: GroupPaneProps) {
     return (
       <div class="group-speaker">
         <Show when={participation}>
-          {(item) => (
-            <AgentAvatar shape={item().identity.avatarShape} color={item().identity.avatarColor} />
-          )}
+          {(item) => <ParticipantAvatar identity={item().identity} />}
         </Show>
         <strong class="group-speaker-name">
           {participation ? originLabel(participation) : utterance.author.name}
@@ -463,13 +493,27 @@ export function GroupPane(props: GroupPaneProps) {
   }
 
   function addParticipant() {
-    const [kind, botId] = addChoice().split("|") as [ParticipationKind, string];
-    if (!botId) return;
+    const [kind, id] = addChoice().split("|") as [OriginKind, string];
+    if (!id) return;
     void run(async () => {
-      const result = await props.onInvite(kind, botId);
+      const result = await props.onInvite({ kind, id });
       setAddChoice("");
       props.onReview(result.participationId);
     });
+  }
+
+  function originStateOf(participationId: string) {
+    return preview()?.participants.find((entry) => entry.participationId === participationId)
+      ?.originState;
+  }
+
+  /** A deleted origin keeps what it shared: it can't be picked again. */
+  function selectionLocked(excerpt: Excerpt): boolean {
+    return (
+      busy() ||
+      excerpt.availableExchanges === 0 ||
+      originStateOf(excerpt.participationId) === "gone"
+    );
   }
 
   function excerptOf(participation: Participation): Excerpt | null {
@@ -651,8 +695,8 @@ export function GroupPane(props: GroupPaneProps) {
               when={active().length > 0}
               fallback={
                 <p class="group-empty">
-                  No participants yet. Add agents, or their conversations, to start talking as a
-                  group.
+                  No participants yet. Add agents, their conversations or threads to start talking
+                  as a group.
                 </p>
               }
             >
@@ -666,24 +710,24 @@ export function GroupPane(props: GroupPaneProps) {
                           props.reviewParticipationId === participation.id,
                       }}
                     >
-                      <AgentAvatar
-                        shape={participation.identity.avatarShape}
-                        color={participation.identity.avatarColor}
-                      />
+                      <ParticipantAvatar identity={participation.identity} />
                       <span class="group-participant-copy">
                         <strong>{participation.identity.name}</strong>
-                        <small>{kindLabel(participation.kind)}</small>
+                        <small>
+                          {kindLabel(participation)}
+                          {originStateOf(participation.id) === "working" ? " · Still working" : ""}
+                        </small>
                       </span>
                       <button
                         type="button"
-                        aria-label={`Review ${participantLabel(participation)}`}
+                        aria-label={`Review ${memberLabel(participation)}`}
                         onClick={() => props.onReview(participation.id)}
                       >
                         Review
                       </button>
                       <button
                         type="button"
-                        aria-label={`Remove ${participantLabel(participation)}`}
+                        aria-label={`Remove ${memberLabel(participation)}`}
                         disabled={busy()}
                         onClick={() => removeParticipant(participation.id)}
                       >
@@ -705,12 +749,21 @@ export function GroupPane(props: GroupPaneProps) {
                   {(agent) => (
                     <>
                       <option value={`agent|${agent.id}`}>{agent.name}</option>
-                      <option value={`agent-conversation|${agent.id}`}>
+                      <option value={`conversation|${agent.id}`}>
                         {agent.name} · conversation
                       </option>
                     </>
                   )}
                 </For>
+                <Show when={props.threads.length > 0}>
+                  <optgroup label="Threads">
+                    <For each={props.threads}>
+                      {(thread) => (
+                        <option value={`conversation|${thread.id}`}>{thread.name}</option>
+                      )}
+                    </For>
+                  </optgroup>
+                </Show>
               </select>
               <button type="button" disabled={!addChoice() || busy()} onClick={addParticipant}>
                 Add
@@ -721,9 +774,9 @@ export function GroupPane(props: GroupPaneProps) {
           <Show when={reviewed()}>
             {(participation) => (
               <section class="group-section group-review" aria-label="Participant review">
-                <h2>Review {participantLabel(participation())}</h2>
+                <h2>Review {memberLabel(participation())}</h2>
                 <Show
-                  when={participation().kind === "agent-conversation"}
+                  when={participation().origin.kind === "conversation"}
                   fallback={
                     <div class="group-identity">
                       <p>
@@ -739,6 +792,11 @@ export function GroupPane(props: GroupPaneProps) {
                     </div>
                   }
                 >
+                  <Show when={originStateOf(participation().id) === "gone"}>
+                    <p class="group-muted" role="note">
+                      {originGoneText(participation().identity)} What it shared stays here.
+                    </p>
+                  </Show>
                   <Show
                     when={excerptOf(participation())}
                     fallback={<p class="group-muted">No excerpt yet.</p>}
@@ -751,7 +809,7 @@ export function GroupPane(props: GroupPaneProps) {
                             <select
                               aria-label="Exchanges shared"
                               value={String(excerpt().selection.exchanges)}
-                              disabled={busy() || excerpt().availableExchanges === 0}
+                              disabled={selectionLocked(excerpt())}
                               onChange={(event) =>
                                 changeExcerpt(
                                   participation(),
@@ -779,7 +837,7 @@ export function GroupPane(props: GroupPaneProps) {
                             <input
                               type="checkbox"
                               checked={excerpt().selection.includeQuestion}
-                              disabled={busy() || excerpt().availableExchanges === 0}
+                              disabled={selectionLocked(excerpt())}
                               onChange={(event) =>
                                 changeExcerpt(
                                   participation(),
@@ -930,7 +988,7 @@ export function GroupPane(props: GroupPaneProps) {
           placeholder="Message the group. Type @ to ask someone."
           mentionTag={(bot) => {
             const participation = props.group?.participations.find((item) => item.id === bot.id);
-            return participation ? kindLabel(participation.kind) : "Agent";
+            return participation ? kindLabel(participation) : "Agent";
           }}
           ariaLabel="Message the group"
           disabled={busy() || active().length === 0}
@@ -959,8 +1017,8 @@ export function GroupPane(props: GroupPaneProps) {
               <GroupMark class="thread-mark-large" />
               <h2 id="group-delete-title">Delete {props.group?.title ?? "this group"}?</h2>
               <p>
-                This removes the group and what was said in it. The agents and their conversations
-                stay as they are.
+                This removes the group and what was said in it. The agents, their conversations and
+                the threads stay as they are.
               </p>
               <div class="bot-delete-actions">
                 <button type="button" disabled={busy()} onClick={() => setConfirmDelete(false)}>
@@ -996,10 +1054,7 @@ function PreviewRow(props: {
   onChangeModel: (model: AgentModelId | null) => void;
   onOpenLink?: (url: string) => void;
 }) {
-  const label = () =>
-    props.entry.kind === "agent-conversation"
-      ? `${props.entry.identity.name} · conversation`
-      : props.entry.identity.name;
+  const label = () => memberLabel(props.entry);
   return (
     <li class="group-preview-row" aria-label={`Preview of ${label()}`}>
       <div class="group-preview-head">
@@ -1063,12 +1118,26 @@ function PreviewRow(props: {
           </Show>
         </dd>
       </dl>
-      <Show when={!props.entry.available}>
-        <p class="group-preview-unavailable" role="note">
-          Unavailable as a voice: {props.entry.unavailableReason}
+      <Show when={props.entry.originState === "working"}>
+        <p class="group-muted" role="note">
+          Still working. You can start now with what is shared above, or wait for it to finish.
         </p>
       </Show>
-      <Show when={!props.entry.available || props.entry.modelOverridden}>
+      <Show when={!props.entry.available}>
+        <p class="group-preview-unavailable" role="note">
+          <Show when={props.entry.originState !== null} fallback={<>Agents are still loading.</>}>
+            Unavailable as a voice: {props.entry.unavailableReason}
+          </Show>
+        </p>
+      </Show>
+      <Show
+        when={
+          props.entry.modelOverridden ||
+          (!props.entry.available &&
+            props.entry.originState !== null &&
+            props.entry.originState !== "gone")
+        }
+      >
         <label class="group-preview-model">
           <span>Model in this group</span>
           <select
@@ -1080,7 +1149,9 @@ function PreviewRow(props: {
               props.onChangeModel(value ? (value as AgentModelId) : null);
             }}
           >
-            <option value="">Agent's model</option>
+            <option value="">
+              {props.entry.identity.mark === "thread" ? "Thread's model" : "Agent's model"}
+            </option>
             <For each={props.voiceModels}>
               {(option) => (
                 <option value={option.id}>
@@ -1100,7 +1171,7 @@ function PreviewRow(props: {
  * from Markdown like in its conversation (tokenized, never inserted as HTML).
  */
 function ExcerptEntryText(props: {
-  author: "question" | "reply";
+  author: ExcerptEntry["author"];
   text: string;
   onOpenLink?: (url: string) => void;
 }) {

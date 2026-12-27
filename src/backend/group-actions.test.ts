@@ -14,11 +14,12 @@ import {
   parseActionRequest,
 } from "./group-actions";
 import {
-  ACTION_INTERRUPTED_DETAIL,
-  ACTION_WITHDRAWN_DETAIL,
-  type GroupAgentPorts,
-  GroupService,
-} from "./group-service";
+  agentOrigin,
+  type ConversationReader,
+  conversationOrigin,
+  type GroupPorts,
+} from "./group-origins";
+import { ACTION_INTERRUPTED_DETAIL, ACTION_WITHDRAWN_DETAIL, GroupService } from "./group-service";
 import { GroupStore } from "./group-store";
 import type { GroupVoiceOutcome, GroupVoicePort, GroupVoiceRequest } from "./group-voice-bridge";
 import type { DynamicToolCallParams } from "./protocol";
@@ -64,9 +65,9 @@ function message(turnId: string, author: ConversationMessage["author"], text: st
   } as ConversationMessage;
 }
 
-function ports(): GroupAgentPorts {
-  return {
-    listAgents: () => [agent("bia", "Bia"), agent("caio", "Caio")],
+function ports(): GroupPorts {
+  const reader: ConversationReader = {
+    listBots: () => [agent("bia", "Bia"), agent("caio", "Caio")],
     readConversation: async (botId) => ({
       botId,
       threadId: `thread-${botId}`,
@@ -79,6 +80,13 @@ function ports(): GroupAgentPorts {
       ],
     }),
     isTurnSettled: () => true,
+    lastSettledTurn: () => "t1",
+    isWorking: () => false,
+  };
+  return {
+    ready: () => true,
+    listBots: reader.listBots,
+    origins: { agent: agentOrigin(reader), conversation: conversationOrigin(reader) },
   };
 }
 
@@ -166,10 +174,9 @@ async function setup(
   });
   const { group } = await service.invite({
     target: { newGroupTitle: "Pilot" },
-    kind: "agent-conversation",
-    botId: "bia",
+    origin: { kind: "conversation", id: "bia" },
   });
-  await service.invite({ target: { groupId: group.id }, kind: "agent", botId: "caio" });
+  await service.invite({ target: { groupId: group.id }, origin: { kind: "agent", id: "caio" } });
   return { service, store, actions, clock, groupId: group.id, directory };
 }
 

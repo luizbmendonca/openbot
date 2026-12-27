@@ -4,16 +4,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  AGENTS_LOADING_NOTICE,
+  conversationLabel,
+  distinctLabel,
   GROUP_VOICE_UNAVAILABLE_REASON,
   GROUPS_QUARANTINE_NOTICE,
   type Group,
+  participantLabel,
 } from "../shared/groups";
 import type { BotSummary, ConversationMessage, ConversationSnapshot } from "../shared/ipc";
 import type { AgentClient } from "./agent-client";
 import { BotStore } from "./bot-store";
 import {
+  agentOrigin,
+  type ConversationReader,
+  CUTOFF_GONE_ERROR,
   conversationExchanges,
-  type GroupAgentPorts,
+  conversationOrigin,
+  type GroupPorts,
+} from "./group-origins";
+import {
   GroupService,
   ROUND_TOKEN_LIMIT,
   ROUND_USAGE_LIMIT_NOTICE,
@@ -97,6 +107,15 @@ function biaConversation(): ConversationSnapshot {
   };
 }
 
+/** The group's ports over a fake reader: the same resolvers the app uses. */
+function portsOf(reader: ConversationReader): GroupPorts {
+  return {
+    ready: () => true,
+    listBots: () => reader.listBots(),
+    origins: { agent: agentOrigin(reader), conversation: conversationOrigin(reader) },
+  };
+}
+
 /** A fake agent backend: reading only. Any model call would be a spy that counts. */
 function fakeAgents(
   agents: BotSummary[],
@@ -104,15 +123,22 @@ function fakeAgents(
   unsettled = new Set<string>(),
 ) {
   const modelCalls = { sendMessage: vi.fn(), startTurn: vi.fn(), request: vi.fn() };
-  const ports: GroupAgentPorts & typeof modelCalls = {
+  const reader = {
     ...modelCalls,
-    listAgents: vi.fn(() => agents),
+    listBots: vi.fn(() => agents),
     readConversation: vi.fn(async (botId: string) =>
       structuredClone(conversations[botId] as ConversationSnapshot),
     ),
-    isTurnSettled: vi.fn((botId: string, turnId: string) => !unsettled.has(`${botId}:${turnId}`)),
+    isTurnSettled: vi.fn((turnId: string) => !unsettled.has(turnId)),
+    lastSettledTurn: vi.fn(
+      (botId: string) =>
+        conversationExchanges(conversations[botId] as ConversationSnapshot)
+          .filter((exchange) => !unsettled.has(exchange.turnId))
+          .at(-1)?.turnId ?? null,
+    ),
+    isWorking: vi.fn((botId: string) => Boolean(conversations[botId]?.activeTurnId)),
   };
-  return { ports, modelCalls };
+  return { reader, ports: portsOf(reader), modelCalls };
 }
 
 async function setup(agents = [agent("bia", "Bia"), agent("caio", "Caio")]) {
@@ -164,13 +190,12 @@ describe("GroupService", () => {
     const { service } = await setup();
     const result = await service.invite({
       target: { newGroupTitle: "Pilot" },
-      kind: "agent-conversation",
-      botId: "bia",
+      origin: { kind: "conversation", id: "bia" },
     });
     expect(result.review).toBe(false);
     expect(result.group.title).toBe("Pilot");
     const conversation = result.group.participations[0];
-    expect(conversation?.kind).toBe("agent-conversation");
+    expect(conversation?.origin).toEqual({ kind: "conversation", id: "bia" });
     const excerpt = result.group.excerpts.find((item) => item.id === conversation?.excerptId);
     // Last question + last finished final reply; the running turn and its partial text stay out.
     expect(excerpt?.entries.map((entry) => entry.text)).toEqual([
@@ -181,15 +206,19 @@ describe("GroupService", () => {
     expect(excerpt?.text).not.toContain("Checking the calendar");
     expect(excerpt?.text).not.toContain("calendar.read");
     expect(excerpt).toMatchObject({ version: 1, prev: null, availableExchanges: 2 });
-    expect(excerpt?.source.messageIds).toHaveLength(2);
+    expect(excerpt?.source).toEqual({
+      origin: { kind: "conversation", id: "bia" },
+      threadId: "thread-bia",
+      cutoffTurnId: "t2",
+    });
+    expect(excerpt).toMatchObject({ fingerprint: "t2", originState: "working" });
 
     const identity = await service.invite({
       target: { groupId: result.group.id },
-      kind: "agent",
-      botId: "caio",
+      origin: { kind: "agent", id: "caio" },
     });
     const caio = identity.group.participations.find((item) => item.botId === "caio");
-    expect(caio?.kind).toBe("agent");
+    expect(caio?.origin.kind).toBe("agent");
     expect(caio?.excerptId).toBeNull();
     expect(caio?.identity).toMatchObject({ name: "Caio", role: "Caio role", provider: "codex" });
   });
@@ -198,13 +227,11 @@ describe("GroupService", () => {
     const { service } = await setup();
     const first = await service.invite({
       target: { newGroupTitle: "Pilot" },
-      kind: "agent-conversation",
-      botId: "bia",
+      origin: { kind: "conversation", id: "bia" },
     });
     const again = await service.invite({
       target: { groupId: first.group.id },
-      kind: "agent-conversation",
-      botId: "bia",
+      origin: { kind: "conversation", id: "bia" },
     });
     expect(again).toMatchObject({ review: true, participationId: first.participationId });
     expect(again.group.participations).toHaveLength(1);
@@ -212,8 +239,7 @@ describe("GroupService", () => {
     // The agent and its conversation are two participations.
     const asAgent = await service.invite({
       target: { groupId: first.group.id },
-      kind: "agent",
-      botId: "bia",
+      origin: { kind: "agent", id: "bia" },
     });
     expect(asAgent.review).toBe(false);
     expect(asAgent.group.participations).toHaveLength(2);
@@ -223,8 +249,7 @@ describe("GroupService", () => {
     const { service } = await setup();
     const { group, participationId } = await service.invite({
       target: { newGroupTitle: "Pilot" },
-      kind: "agent-conversation",
-      botId: "bia",
+      origin: { kind: "conversation", id: "bia" },
     });
     const first = group.excerpts[0];
     const reduced = await service.setExcerpt(group.id, participationId, {
@@ -259,17 +284,15 @@ describe("GroupService", () => {
     ]);
     const { group } = await service.invite({
       target: { newGroupTitle: "Pilot" },
-      kind: "agent-conversation",
-      botId: "bia",
+      origin: { kind: "conversation", id: "bia" },
     });
     const added = await service.invite({
       target: { groupId: group.id },
-      kind: "agent",
-      botId: "gem",
+      origin: { kind: "agent", id: "gem" },
     });
     const preview = service.preview(group.id);
     const [bia, gem] = preview.participants;
-    expect(bia).toMatchObject({ available: true, provider: "codex", kind: "agent-conversation" });
+    expect(bia).toMatchObject({ available: true, provider: "codex", originState: "working" });
     expect(bia?.excerpt?.entries).toHaveLength(2);
     expect(bia?.sees.members).toEqual(["Bia · conversation", "Gema"]);
     expect(gem).toMatchObject({
@@ -291,17 +314,15 @@ describe("GroupService", () => {
   });
 
   it("never calls a model from invite, excerpt changes or preview, and never writes the origin", async () => {
-    const { service, ports, modelCalls } = await setup();
+    const { service, reader, modelCalls } = await setup();
     const { group, participationId } = await service.invite({
       target: { newGroupTitle: "Pilot" },
-      kind: "agent-conversation",
-      botId: "bia",
+      origin: { kind: "conversation", id: "bia" },
     });
-    await service.invite({ target: { groupId: group.id }, kind: "agent", botId: "caio" });
+    await service.invite({ target: { groupId: group.id }, origin: { kind: "agent", id: "caio" } });
     await service.invite({
       target: { groupId: group.id },
-      kind: "agent-conversation",
-      botId: "bia",
+      origin: { kind: "conversation", id: "bia" },
     });
     await service.setExcerpt(group.id, participationId, { exchanges: 2, includeQuestion: false });
     service.preview(group.id);
@@ -309,21 +330,43 @@ describe("GroupService", () => {
     expect(modelCalls.startTurn).not.toHaveBeenCalled();
     expect(modelCalls.request).not.toHaveBeenCalled();
     // Preview builds from the stored group: no conversation is read for it.
-    const reads = vi.mocked(ports.readConversation).mock.calls.length;
+    const reads = reader.readConversation.mock.calls.length;
     service.preview(group.id);
-    expect(vi.mocked(ports.readConversation).mock.calls.length).toBe(reads);
+    expect(reader.readConversation.mock.calls.length).toBe(reads);
   });
 
-  it("refuses a standalone thread or an unknown id as a participant", async () => {
+  it("takes a standalone thread as a conversation, never as an agent, and no unknown id", async () => {
     const thread = { ...agent("loose", "Loose"), kind: "thread" as const };
-    const { service } = await setup([agent("bia", "Bia"), thread]);
+    const store = new GroupStore(root);
+    await store.load();
+    const service = new GroupService(
+      store,
+      fakeAgents([agent("bia", "Bia"), thread], {
+        loose: { ...biaConversation(), botId: "loose", threadId: "thread-loose" },
+      }).ports,
+    );
     const group = await service.create("Pilot");
+    const target = { groupId: group.id };
     await expect(
-      service.invite({ target: { groupId: group.id }, kind: "agent", botId: "loose" }),
+      service.invite({ target, origin: { kind: "agent", id: "loose" } }),
     ).rejects.toThrow("Only an agent");
     await expect(
-      service.invite({ target: { groupId: group.id }, kind: "agent", botId: "ghost" }),
+      service.invite({ target, origin: { kind: "agent", id: "ghost" } }),
     ).rejects.toThrow("Only an agent");
+    await expect(
+      service.invite({ target, origin: { kind: "conversation", id: "ghost" } }),
+    ).rejects.toThrow("no longer exists");
+    await expect(
+      service.invite({ target, origin: { kind: "research", id: "run-1" } }),
+    ).rejects.toThrow("can't join a group yet");
+    const added = await service.invite({ target, origin: { kind: "conversation", id: "loose" } });
+    expect(added.group.participations[0]).toMatchObject({
+      origin: { kind: "conversation", id: "loose" },
+      botId: "loose",
+      inviteKey: `${group.id}:conversation:loose`,
+      identity: { name: "Loose", label: "Loose", byline: null, mark: "thread", role: "" },
+    });
+    expect(added.group.excerpts[0]?.entries).toHaveLength(2);
   });
 
   it("keeps groups out of the agents: bots.json and listAgents never see them", async () => {
@@ -337,17 +380,22 @@ describe("GroupService", () => {
     );
     const store = new GroupStore(userData);
     await store.load();
-    const service = new GroupService(store, {
-      listAgents: () => bots.listAgents(),
-      readConversation: async (botId) => ({
-        botId,
-        threadId: null,
-        activeTurnId: null,
-        revision: 0,
-        messages: [],
+    const service = new GroupService(
+      store,
+      portsOf({
+        listBots: () => bots.list(),
+        readConversation: async (botId) => ({
+          botId,
+          threadId: null,
+          activeTurnId: null,
+          revision: 0,
+          messages: [],
+        }),
+        isTurnSettled: () => true,
+        lastSettledTurn: () => null,
+        isWorking: () => false,
       }),
-      isTurnSettled: () => true,
-    });
+    );
     const group = await service.create("Pilot");
     expect(bots.listAgents().map((bot) => bot.id)).toEqual(before);
     expect(bots.list().some((bot) => bot.id === group.id)).toBe(false);
@@ -361,13 +409,12 @@ describe("GroupService", () => {
 
 describe("GroupService (S1/S2 fixes)", () => {
   it("creates no group when the invite into a new group fails", async () => {
-    const { service, ports } = await setup();
-    vi.mocked(ports.readConversation).mockRejectedValueOnce(new Error("provider down"));
+    const { service, reader } = await setup();
+    reader.readConversation.mockRejectedValueOnce(new Error("provider down"));
     await expect(
       service.invite({
         target: { newGroupTitle: "Pilot" },
-        kind: "agent-conversation",
-        botId: "bia",
+        origin: { kind: "conversation", id: "bia" },
       }),
     ).rejects.toThrow("provider down");
     expect(service.list()).toEqual([]);
@@ -380,15 +427,14 @@ describe("GroupService (S1/S2 fixes)", () => {
       [agent("bia", "Bia")],
       { bia: biaConversation() },
       // t2's delivery has not completed yet: its reply is not shared.
-      new Set(["bia:t2"]),
+      new Set(["t2"]),
     );
     const service = new GroupService(store, fake.ports);
     const { group } = await service.invite({
       target: { newGroupTitle: "Pilot" },
-      kind: "agent-conversation",
-      botId: "bia",
+      origin: { kind: "conversation", id: "bia" },
     });
-    expect(fake.ports.readConversation).toHaveBeenCalledTimes(1);
+    expect(fake.reader.readConversation).toHaveBeenCalledTimes(1);
     expect(group.excerpts[0]?.entries.map((entry) => entry.text)).toEqual([
       "Who are our first customers?",
       "Ten retailers in Lisbon.",
@@ -400,8 +446,7 @@ describe("GroupService (S1/S2 fixes)", () => {
     const { service } = await setup();
     const { group, participationId } = await service.invite({
       target: { newGroupTitle: "Pilot" },
-      kind: "agent-conversation",
-      botId: "bia",
+      origin: { kind: "conversation", id: "bia" },
     });
     await service.removeParticipant(group.id, participationId);
     await expect(
@@ -416,8 +461,14 @@ describe("GroupService (S1/S2 fixes)", () => {
     const { service } = await setup();
     const group = await service.create("Pilot");
     const [first, second] = await Promise.all([
-      service.invite({ target: { groupId: group.id }, kind: "agent-conversation", botId: "bia" }),
-      service.invite({ target: { groupId: group.id }, kind: "agent-conversation", botId: "bia" }),
+      service.invite({
+        target: { groupId: group.id },
+        origin: { kind: "conversation", id: "bia" },
+      }),
+      service.invite({
+        target: { groupId: group.id },
+        origin: { kind: "conversation", id: "bia" },
+      }),
     ]);
     expect([first.review, second.review].sort()).toEqual([false, true]);
     expect(first.participationId).toBe(second.participationId);
@@ -429,8 +480,7 @@ describe("GroupService (S1/S2 fixes)", () => {
     const { service } = await setup(agents);
     const { group } = await service.invite({
       target: { newGroupTitle: "Pilot" },
-      kind: "agent",
-      botId: "bia",
+      origin: { kind: "agent", id: "bia" },
     });
     (agents[0] as BotSummary).model = "claude-sonnet-5";
     expect(service.preview(group.id).participants[0]).toMatchObject({
@@ -529,13 +579,11 @@ async function roundSetup(scripts: Record<string, Script>) {
   });
   const { group } = await service.invite({
     target: { newGroupTitle: "Pilot" },
-    kind: "agent-conversation",
-    botId: "bia",
+    origin: { kind: "conversation", id: "bia" },
   });
   const caio = await service.invite({
     target: { groupId: group.id },
-    kind: "agent",
-    botId: "caio",
+    origin: { kind: "agent", id: "caio" },
   });
   const bia = group.participations[0]?.id as string;
   return {
@@ -590,7 +638,7 @@ describe("GroupService rounds (S3)", () => {
     expect(group.rounds).toHaveLength(1);
     const said = published(group);
     expect(said.map((item) => item.author)).toEqual([
-      { kind: "participant", participationId: bia, name: "Bia" },
+      { kind: "participant", participationId: bia, name: "Bia · conversation" },
       { kind: "participant", participationId: caio, name: "Caio" },
     ]);
     expect(said[1]?.quoteUtteranceId).toBe(said[0]?.id);
@@ -870,8 +918,7 @@ describe("GroupService (validation fixes)", () => {
     );
     const { group } = await service.invite({
       target: { newGroupTitle: "Pilot" },
-      kind: "agent",
-      botId: "bia",
+      origin: { kind: "agent", id: "bia" },
     });
     await service.start({ groupId: group.id, startKey: "k" });
     await until(() => service.get(group.id).state === "waiting");
@@ -895,13 +942,11 @@ describe("GroupService (validation fixes)", () => {
     );
     const { group } = await service.invite({
       target: { newGroupTitle: "Pilot" },
-      kind: "agent",
-      botId: "bia",
+      origin: { kind: "agent", id: "bia" },
     });
     const gia = await service.invite({
       target: { groupId: group.id },
-      kind: "agent",
-      botId: "gia",
+      origin: { kind: "agent", id: "gia" },
     });
     const after = await service.say({
       groupId: group.id,
@@ -1009,5 +1054,230 @@ describe("GroupService (validation fixes)", () => {
     const store = await loadedStore(directory);
     const round = store.state.groups.find((item) => item.id === groupId)?.rounds[0];
     expect(round?.usage).toMatchObject({ utterances: 1, unreportedCalls: 1 });
+  });
+});
+
+describe("GroupService with threads (phase 02)", () => {
+  const conversation = (id: string) => ({ kind: "conversation" as const, id });
+
+  async function threadSetup(scripts: Record<string, Script> = {}) {
+    const bots: BotSummary[] = [
+      agent("bia", "Bia"),
+      { ...agent("agenda", "Agenda [2026]\nda equipe"), role: "", kind: "thread", agentId: "bia" },
+    ];
+    const snapshot: ConversationSnapshot = {
+      ...biaConversation(),
+      botId: "agenda",
+      activeTurnId: null,
+    };
+    snapshot.messages = snapshot.messages.filter((item) => item.turnId !== "t3");
+    const conversations: Record<string, ConversationSnapshot> = {
+      agenda: snapshot,
+      bia: biaConversation(),
+    };
+    const fake = fakeAgents(bots, conversations);
+    const voices = fakeVoices(scripts);
+    const state = { ready: true };
+    const store = await loadedStore(join(root, "threads"));
+    const service = new GroupService(
+      store,
+      { ...fake.ports, ready: () => state.ready },
+      { voices: voices.port },
+    );
+    const { group, participationId } = await service.invite({
+      target: { newGroupTitle: "Agenda" },
+      origin: conversation("agenda"),
+    });
+    return {
+      ...fake,
+      bots,
+      conversations,
+      snapshot,
+      voices,
+      state,
+      service,
+      group,
+      participationId,
+    };
+  }
+
+  it("shows a thread by its title with the agent it follows, in a label mentions can carry", async () => {
+    const { service, group, voices, participationId } = await threadSetup();
+    expect(group.participations[0]?.identity).toMatchObject({
+      label: "Agenda (2026) da equipe",
+      byline: "Bia",
+      mark: "thread",
+      role: "",
+    });
+    await service.say({
+      groupId: group.id,
+      text: `@[Agenda (2026) da equipe](${participationId}) free on Friday?`,
+      clientId: "c1",
+    });
+    await service.settle();
+    // The thread itself is the voice: its record says which profile it follows.
+    expect(voices.requests[0]?.agent).toMatchObject({ id: "agenda", agentId: "bia" });
+    const said = published(service.get(group.id));
+    expect(said[0]?.mentions).toEqual([participationId]);
+    expect(said[1]?.author).toMatchObject({ name: "Agenda (2026) da equipe" });
+  });
+
+  it("gives participants with the same name distinct labels", async () => {
+    const { service, group, bots, conversations } = await threadSetup();
+    bots.push({ ...agent("other", "Bia"), kind: "thread" });
+    conversations.other = biaConversation();
+    const target = { groupId: group.id };
+    await service.invite({ target, origin: { kind: "agent", id: "bia" } });
+    const { group: after } = await service.invite({ target, origin: conversation("other") });
+    expect(after.participations.map((item) => item.identity.label)).toEqual([
+      "Agenda (2026) da equipe",
+      "Bia",
+      "Bia (2)",
+    ]);
+  });
+
+  it("keeps the participant when its thread becomes an agent: same voice, no second invite", async () => {
+    const { service, group, bots, participationId, voices } = await threadSetup();
+    const { kind: _kind, agentId: _agentId, ...record } = bots[1] as BotSummary;
+    bots[1] = { ...record, name: "Agenda", role: "Scheduling", description: "Keep the agenda." };
+    const again = await service.invite({
+      target: { groupId: group.id },
+      origin: conversation("agenda"),
+    });
+    expect(again).toMatchObject({ review: true, participationId });
+    expect(again.group.participations).toHaveLength(1);
+    expect(service.preview(group.id).participants[0]).toMatchObject({
+      available: true,
+      originState: "completed",
+    });
+    await service.start({ groupId: group.id, startKey: "k" });
+    await service.settle();
+    expect(voices.requests[0]?.agent).toMatchObject({ id: "agenda", role: "Scheduling" });
+    // As an agent it is another origin, which it now can be.
+    const asAgent = await service.invite({
+      target: { groupId: group.id },
+      origin: { kind: "agent", id: "agenda" },
+    });
+    expect(asAgent.review).toBe(false);
+  });
+
+  it("changes the selection only up to what was shared, whatever the thread answered since", async () => {
+    const { service, group, snapshot, participationId } = await threadSetup();
+    snapshot.messages.push(
+      message("t4", "user", "And for 5?"),
+      message("t4", "assistant", "One week."),
+    );
+    const wide = await service.setExcerpt(group.id, participationId, {
+      exchanges: 5,
+      includeQuestion: false,
+    });
+    const excerpt = wide.excerpts.at(-1);
+    expect(excerpt?.entries.map((entry) => entry.text)).toEqual([
+      "Ten retailers in Lisbon.",
+      "Pilot plan: 4 weeks, 40 customers.",
+    ]);
+    // Still marked by what the person last approved, not by what the thread has now.
+    expect(excerpt).toMatchObject({
+      version: 2,
+      availableExchanges: 2,
+      fingerprint: "t2",
+      source: { cutoffTurnId: "t2" },
+    });
+
+    // The shared turn left the history: the change is refused and the version in use stays.
+    snapshot.messages = snapshot.messages.filter((item) => item.turnId === "t4");
+    await expect(
+      service.setExcerpt(group.id, participationId, { exchanges: 1, includeQuestion: true }),
+    ).rejects.toThrow(CUTOFF_GONE_ERROR);
+    expect(service.get(group.id).participations[0]?.excerptId).toBe(excerpt?.id);
+  });
+
+  it("does not take a deleted thread for one still loading, and keeps what it shared", async () => {
+    const { service, group, state, bots, participationId } = await threadSetup();
+    const [record] = bots.splice(1, 1);
+    state.ready = false;
+    const loading = service.preview(group.id).participants[0];
+    expect(loading).toMatchObject({ originState: null, available: false });
+    expect(loading?.unavailableReason).toBe(AGENTS_LOADING_NOTICE);
+    await expect(service.start({ groupId: group.id, startKey: "k" })).rejects.toThrow("loading");
+    await expect(service.say({ groupId: group.id, text: "Hi", clientId: "c1" })).rejects.toThrow(
+      "loading",
+    );
+    state.ready = true;
+    expect(service.preview(group.id).participants[0]).toMatchObject({
+      originState: "gone",
+      available: false,
+      unavailableReason: "This thread was deleted.",
+      excerpt: { version: 1 },
+    });
+    await expect(
+      service.setExcerpt(group.id, participationId, { exchanges: 1, includeQuestion: true }),
+    ).rejects.toThrow("no longer exists");
+    bots.push(record as BotSummary);
+    expect(service.preview(group.id).participants[0]?.available).toBe(true);
+  });
+
+  it("tells when an origin starts, finishes or is deleted, once each, without changing the group", async () => {
+    const { service, group, snapshot, state, bots, reader } = await threadSetup();
+    const empty = await service.create("Empty");
+    const told: string[][] = [];
+    service.onOriginsChanged(({ groupIds }) => told.push(groupIds));
+    const before = service.get(group.id);
+    const reads = reader.readConversation.mock.calls.length;
+    state.ready = false;
+    service.refreshOrigins();
+    expect(told).toEqual([]);
+    state.ready = true;
+    service.refreshOrigins();
+    service.refreshOrigins();
+    expect(told).toHaveLength(1);
+    snapshot.activeTurnId = "t4";
+    service.refreshOrigins();
+    expect(service.preview(group.id).participants[0]?.originState).toBe("working");
+    snapshot.activeTurnId = null;
+    service.refreshOrigins();
+    bots.splice(1, 1);
+    service.refreshOrigins();
+    expect(told).toEqual([[group.id], [group.id], [group.id], [group.id]]);
+    expect(told.flat()).not.toContain(empty.id);
+    expect(service.get(group.id)).toEqual(before);
+    expect(reader.readConversation.mock.calls.length).toBe(reads);
+  });
+
+  it("joins a thread with no finished reply, which has nothing to pick", async () => {
+    const { service, group, bots, conversations } = await threadSetup();
+    bots.push({ ...agent("empty", "Empty"), kind: "thread" });
+    conversations.empty = {
+      botId: "empty",
+      threadId: null,
+      activeTurnId: null,
+      revision: 0,
+      messages: [],
+    };
+    const added = await service.invite({
+      target: { groupId: group.id },
+      origin: conversation("empty"),
+    });
+    expect(added.group.excerpts.at(-1)).toMatchObject({
+      entries: [],
+      fingerprint: null,
+      source: { cutoffTurnId: null },
+      originState: "idle",
+    });
+    await expect(
+      service.setExcerpt(group.id, added.participationId, { exchanges: 1, includeQuestion: true }),
+    ).rejects.toThrow("Nothing was shared");
+  });
+});
+
+describe("participant labels", () => {
+  it("are one line, without brackets, at most 80 characters and distinct", () => {
+    expect(participantLabel(" [A]\n b ")).toBe("(A) b");
+    const long = conversationLabel("x".repeat(200));
+    expect(long).toHaveLength(80);
+    expect(long.endsWith(" · conversation")).toBe(true);
+    expect(distinctLabel("Bia", ["Caio"])).toBe("Bia");
+    expect(distinctLabel("Bia", ["bia", "Bia (2)"])).toBe("Bia (3)");
+    expect(distinctLabel(long, [long])).toHaveLength(80);
   });
 });

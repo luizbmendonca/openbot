@@ -9,7 +9,7 @@ import type { BrowserHost } from "../backend/browser-host";
 import { GroupService } from "../backend/group-service";
 import { GroupStore } from "../backend/group-store";
 import { MailboxStore } from "../backend/mailbox-store";
-import { createGroupAgentPorts } from "./group-ports";
+import { createGroupPorts } from "./group-ports";
 
 /**
  * The production ports and voice bridge on a real AgentService, driven by the scripted Codex of
@@ -135,16 +135,15 @@ describe("group ports on a real AgentService", () => {
     await writeFile(logPath, "");
     const groups = new GroupService(
       await loaded(join(root, "groups")),
-      createGroupAgentPorts(agents, mailbox),
+      createGroupPorts(agents, mailbox),
     );
     const { group, participationId } = await groups.invite({
       target: { newGroupTitle: "Pilot" },
-      kind: "agent-conversation",
-      botId: "chief",
+      origin: { kind: "conversation", id: "chief" },
     });
     expect(group.excerpts[0]?.entries.map((entry) => entry.author)).toEqual(["question", "reply"]);
     await groups.setExcerpt(group.id, participationId, { exchanges: 1, includeQuestion: false });
-    await groups.invite({ target: { groupId: group.id }, kind: "agent", botId: "chief" });
+    await groups.invite({ target: { groupId: group.id }, origin: { kind: "agent", id: "chief" } });
     groups.preview(group.id);
     const methods = (await protocol()).map((message) => message.method).filter(Boolean);
     expect(methods.every((method) => method === "thread/read" || method === "thread/resume")).toBe(
@@ -168,13 +167,12 @@ describe("group ports on a real AgentService", () => {
     await writeFile(logPath, "");
     const groups = new GroupService(
       await loaded(join(root, "groups")),
-      createGroupAgentPorts(agents, mailbox),
+      createGroupPorts(agents, mailbox),
       { voices: agents.attachGroupVoices() },
     );
     const { group } = await groups.invite({
       target: { newGroupTitle: "Pilot" },
-      kind: "agent-conversation",
-      botId: "chief",
+      origin: { kind: "conversation", id: "chief" },
     });
     await groups.start({ groupId: group.id, startKey: "k1" });
     await groups.settle();
@@ -226,6 +224,54 @@ describe("group ports on a real AgentService", () => {
     expect(shape(await agents.readConversation("chief"))).toEqual(shape(conversationBefore));
     await Promise.all([store.flush(), mailbox.flush()]);
     expect(await files()).toEqual(before);
+  });
+});
+
+describe("a standalone thread in a group, on a real AgentService", () => {
+  it("joins by its excerpt and speaks with its agent's profile, leaving the thread as it was", async () => {
+    const { agents, store, mailbox, files } = await agentWithConversation();
+    const chief = agents.listAgents().find((bot) => bot.id === "chief");
+    const thread = await agents.createThread({ agentId: "chief" });
+    expect(agents.lastSettledTurn(thread.id)).toBeNull();
+    await agents.sendMessage({ botId: thread.id, text: "When is the team free?" });
+    expect(agents.isConversationWorking(thread.id)).toBe(true);
+    await waitFor(() => agents.lastSettledTurn(thread.id) !== null);
+    await waitFor(() => !agents.isConversationWorking(thread.id));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await Promise.all([store.flush(), mailbox.flush()]);
+    const before = await files();
+    const conversationBefore = await agents.readConversation(thread.id);
+    expect(agents.lastSettledTurn(thread.id)).toBe(
+      conversationBefore.messages.findLast((item) => item.author === "assistant")?.turnId,
+    );
+    await writeFile(logPath, "");
+    const groups = new GroupService(
+      await loaded(join(root, "groups")),
+      createGroupPorts(agents, mailbox),
+      { voices: agents.attachGroupVoices() },
+    );
+    const { group, participationId } = await groups.invite({
+      target: { newGroupTitle: "Agenda" },
+      origin: { kind: "conversation", id: thread.id },
+    });
+    expect(group.participations[0]?.identity).toMatchObject({ mark: "thread", byline: "Chief" });
+    expect(group.excerpts[0]?.entries[0]?.text).toBe("When is the team free?");
+    expect(group.excerpts[0]?.fingerprint).toBe(agents.lastSettledTurn(thread.id));
+    await groups.start({ groupId: group.id, startKey: "k1" });
+    await groups.settle();
+    expect(groups.get(group.id).utterances.map((item) => [item.state, item.author])).toEqual([
+      ["published", expect.objectContaining({ kind: "participant", participationId })],
+    ]);
+    const starts = (await protocol()).filter((message) => message.method === "thread/start");
+    expect(starts).toHaveLength(1);
+    const instructions = String(starts[0]?.params?.developerInstructions);
+    expect(instructions).toContain("You are Chief, a local Bastion agent");
+    expect(instructions).toContain(chief?.description);
+    expect(instructions).toContain("Group voice:");
+    // The thread stays a thread that got no message.
+    await Promise.all([store.flush(), mailbox.flush()]);
+    expect(await files()).toEqual(before);
+    expect(shape(await agents.readConversation(thread.id))).toEqual(shape(conversationBefore));
   });
 });
 

@@ -1,7 +1,16 @@
 import { render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Call, Group, Participation, Round, Utterance } from "../../../shared/groups";
+import type {
+  Call,
+  Excerpt,
+  Group,
+  GroupPreviewParticipant,
+  OriginState,
+  Participation,
+  Round,
+  Utterance,
+} from "../../../shared/groups";
 import { GroupPane, roundUsageText, splitToolsUsed } from "./GroupPane";
 import { markdownPlainText } from "./MessageMarkdown";
 
@@ -10,11 +19,14 @@ const AT = "2026-12-19T12:00:00.000Z";
 function participation(id: string, name: string): Participation {
   return {
     id,
-    kind: "agent",
+    origin: { kind: "agent", id },
     botId: id,
     inviteKey: id,
     identity: {
       name,
+      label: name,
+      byline: null,
+      mark: "agent",
       role: "",
       description: "",
       avatarShape: "cercle",
@@ -180,16 +192,19 @@ describe("GroupPane", () => {
     for (const callback of frames.splice(0)) callback(0);
   };
 
-  function renderPane(initial: Group) {
+  function renderPane(initial: Group, reviewParticipationId: string | null = null) {
     const [current, setCurrent] = createSignal(initial);
+    const [originsVersion, setOriginsVersion] = createSignal(0);
     render(() => (
       <GroupPane
         groupId="g-1"
         group={current()}
         error={null}
         agents={[]}
+        threads={[]}
+        originsVersion={originsVersion()}
         modelOptions={[]}
-        reviewParticipationId={null}
+        reviewParticipationId={reviewParticipationId}
         leftSidebarCollapsed={false}
         onToggleLeftSidebar={() => undefined}
         onReview={() => undefined}
@@ -206,6 +221,7 @@ describe("GroupPane", () => {
     return {
       body,
       setCurrent,
+      setOriginsVersion,
       grow: (next: number) => {
         height = next;
       },
@@ -264,5 +280,72 @@ describe("GroupPane", () => {
     });
     flushFrames();
     expect(body.scrollTop).toBe(200);
+  });
+
+  it("says a thread is still working, then that it was deleted, keeping what it shared", async () => {
+    const thread = participation("p-1", "Agenda");
+    thread.origin = { kind: "conversation", id: "t-1" };
+    thread.identity = { ...thread.identity, mark: "thread", byline: "Bia" };
+    thread.excerptId = "e-1";
+    const excerpt: Excerpt = {
+      id: "e-1",
+      participationId: "p-1",
+      version: 1,
+      prev: null,
+      source: { origin: thread.origin, threadId: null, cutoffTurnId: "t1" },
+      fingerprint: "t1",
+      originState: "working",
+      selection: { exchanges: 1, includeQuestion: true },
+      availableExchanges: 1,
+      entries: [{ id: "a", turnId: "t1", author: "reply", text: "Free on Friday.", createdAt: AT }],
+      text: "Agenda: Free on Friday.",
+      createdAt: AT,
+    };
+    const entry = (originState: OriginState | null, reason: string | null) =>
+      ({
+        participationId: "p-1",
+        origin: thread.origin,
+        botId: "t-1",
+        originState,
+        identity: thread.identity,
+        excerpt,
+        sees: { members: ["Agenda"], groupHistory: 0, sharedExcerpts: [] },
+        provider: "codex",
+        model: "gpt-5.6-luna",
+        modelOverridden: false,
+        available: reason === null,
+        unavailableReason: reason,
+      }) satisfies GroupPreviewParticipant;
+    const answers = [
+      entry(null, "Agents are still loading."),
+      entry("working", null),
+      entry("gone", "This thread was deleted."),
+    ];
+    const preview = vi.mocked(window.openbot.groups.preview);
+    preview.mockImplementation(async () => ({
+      groupId: "g-1",
+      revision: 1,
+      participants: [answers.shift() as GroupPreviewParticipant],
+    }));
+    const { setOriginsVersion } = renderPane(
+      group({ participations: [thread], excerpts: [excerpt], rounds: [] }),
+      "p-1",
+    );
+    const setup = await screen.findByRole("region", { name: "Before you start" });
+    expect(within(setup).getByText("Agents are still loading.")).toBeInTheDocument();
+    expect(screen.queryByText(/deleted/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+
+    // The group did not change: its revision is the same, only an origin did.
+    setOriginsVersion(1);
+    expect(await screen.findByText(/start now with what is shared above, or wait/)).toBeVisible();
+    expect(screen.getByText("Thread · Bia · Still working")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
+
+    setOriginsVersion(2);
+    expect(await screen.findByText(/This thread was deleted. What it shared stays/)).toBeVisible();
+    expect(screen.getByText("Unavailable as a voice: This thread was deleted.")).toBeVisible();
+    expect(screen.getAllByText("Free on Friday.").length).toBeGreaterThan(0);
+    expect(screen.getByLabelText("Exchanges shared")).toBeDisabled();
   });
 });

@@ -1179,6 +1179,32 @@ textarea {
   padding: 8px 11px 6px;
 }
 
+.thread-filter {
+  display: flex;
+  gap: 4px;
+  margin: 8px 0 0;
+  border: 0;
+  padding: 0;
+}
+
+.thread-filter button {
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  padding: 3px 9px;
+  color: var(--openbot-muted);
+  font-size: 12px;
+}
+
+.thread-filter button:hover {
+  background: var(--openbot-hover);
+}
+
+.thread-filter button[aria-pressed="true"] {
+  background: var(--openbot-active);
+  color: var(--openbot-white);
+}
+
 .search-field {
   display: flex;
   height: 32px;

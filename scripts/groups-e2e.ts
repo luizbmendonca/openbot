@@ -112,7 +112,12 @@ interface GroupView {
   id: string;
   title: string;
   state: string;
-  participations: Array<{ id: string; kind: string; botId: string; removedAt: string | null }>;
+  participations: Array<{
+    id: string;
+    origin: { kind: string };
+    botId: string;
+    removedAt: string | null;
+  }>;
   utterances: UtteranceView[];
   actions: Array<{
     id: string;
@@ -695,14 +700,14 @@ try {
   await pane.getByRole("button", { name: "Add", exact: true }).click();
   await waitUntil("Caio in the group", async () =>
     (await api.group(page, groupId)).participations.some(
-      (item) => item.kind === "agent" && item.botId === caio.id,
+      (item) => item.origin.kind === "agent" && item.botId === caio.id,
     ),
   );
-  await add.selectOption(`agent-conversation|${caio.id}`);
+  await add.selectOption(`conversation|${caio.id}`);
   await pane.getByRole("button", { name: "Add", exact: true }).click();
   await waitUntil("Caio's conversation in the group", async () =>
     (await api.group(page, groupId)).participations.some(
-      (item) => item.kind === "agent-conversation" && item.botId === caio.id,
+      (item) => item.origin.kind === "conversation" && item.botId === caio.id,
     ),
   );
   const done = pane.getByRole("button", { name: "Done" });
@@ -773,9 +778,11 @@ try {
     "after Start the participants and preview fold away and the conversation is in view",
   );
   const firstRound = shown(group);
-  const biaLine = firstRound.find((item) => item.author.name === "Bia");
+  const biaLine = firstRound.find((item) => item.author.name === "Bia · conversation");
   const caioQuote = firstRound.find(
-    (item) => item.author.name === "Caio" && item.quoteUtteranceId === biaLine?.id,
+    (item) =>
+      /^Caio( · conversation)?$/.test(item.author.name ?? "") &&
+      item.quoteUtteranceId === biaLine?.id,
   );
   check(biaLine && caioQuote, "a Caio utterance quotes Bia's");
   await pane.getByText("Replying to Bia").first().waitFor();
@@ -843,7 +850,7 @@ try {
 
   // --- 7: "@caio, dá para atender?": only Caio answers. ---
   const caioAgent = group.participations.find(
-    (item) => item.kind === "agent" && item.botId === caio.id,
+    (item) => item.origin.kind === "agent" && item.botId === caio.id,
   );
   const composer = page.getByRole("textbox", { name: "Message the group" });
   await composer.click();
