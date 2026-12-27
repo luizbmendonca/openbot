@@ -73,7 +73,7 @@ export function ContextItems(props: {
     setText(item && "text" in item ? item.text : "");
     setDescription(item && "description" in item ? item.description : "");
     setOpen({ kind, ownerId: props.ownerId, itemId: item?.id ?? null });
-    requestAnimationFrame(() => firstField?.focus());
+    firstField?.focus();
   }
 
   /** Runs what the open form or question asks. One that ends after it was closed changes nothing. */

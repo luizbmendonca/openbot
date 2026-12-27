@@ -48,7 +48,7 @@ function ContextSuggestionCard(props: {
     setText(props.suggestion.text);
     setError(null);
     setEditing(true);
-    requestAnimationFrame(() => textField?.focus());
+    textField?.focus();
   }
 
   /** Once answered, the buttons stay locked until the card goes with the next list. */

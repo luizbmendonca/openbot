@@ -1,7 +1,7 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "in_development"
+status: "ready_for_deploy"
 updated_at: "2026-12-27T13:00:00Z"
 ---
 
@@ -10,8 +10,8 @@ updated_at: "2026-12-27T13:00:00Z"
 > **Próximo alvo:** [Notas e arquivos como contexto](progression/notas-e-arquivos.md)
 >
 > A fase 01 está `delivered` desde 14/12/2026. Em 27/12/2026 o owner pediu para continuar a
-> evolução, e a fase 02 está `in_development`. Uma tarefa de Development executa uma fase por vez.
-> As outras evoluções têm lifecycle e alvo próprios.
+> evolução. A fase 02 está `delivered` e a linha está `ready_for_deploy`. Uma tarefa de Development
+> executa uma fase por vez. As outras evoluções têm lifecycle e alvo próprios.
 
 ## Base da mudança
 
@@ -23,7 +23,7 @@ Este mapa cobre só a mudança descrita em [PRODUCT-CHANGE.md](PRODUCT-CHANGE.md
 | Ordem | Fase | O que fica usável e testável | Estado |
 | --- | --- | --- | --- |
 | 01 | [Criação guiada e prompt na aba Context](progression/criacao-guiada-e-prompt.md) | A pessoa cria um agente com nome e propósito, responde a até três perguntas, revisa o prompt proposto e salva. Na aba Context, ao lado de Subagents, ela vê e edita esse prompt, e a próxima resposta já segue a versão nova. | delivered |
-| 02 | [Notas e arquivos como contexto](progression/notas-e-arquivos.md) | Na aba Context a pessoa acrescenta notas e arquivos ao agente. O agente segue as notas, lê um arquivo quando a tarefa pede, diz qual item usou, para de usar o que foi removido, e sugere notas que só entram com aprovação. | in_development |
+| 02 | [Notas e arquivos como contexto](progression/notas-e-arquivos.md) | Na aba Context a pessoa acrescenta notas e arquivos ao agente. O agente segue as notas, lê um arquivo quando a tarefa pede, diz qual item usou, para de usar o que foi removido, e sugere notas que só entram com aprovação. | delivered |
 | 03 | [Ajustar o agente conversando](progression/ajustar-conversando.md) | Da aba, a pessoa pede ao agente para refinar o prompt. Ele pergunta, mostra o que muda, e ela aceita, edita ou descarta. | planned |
 
 ## Cobertura da mudança
