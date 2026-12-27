@@ -1,9 +1,5 @@
 import type { ConversationMessage, ConversationSnapshot } from "../shared/ipc";
-import {
-  type WorkflowRun,
-  type WorkflowStepSession,
-  workflowStepPrompt,
-} from "../shared/workflows";
+import { stepSessionPrompt, type WorkflowRun, type WorkflowStepSession } from "../shared/workflows";
 import {
   applyAgentDelta,
   applyAgentItem,
@@ -212,7 +208,7 @@ export class WorkflowStepConversations {
     if (!found) throw new Error("Step session not found.");
     const saved =
       (await this.#store?.read(sessionId)) ??
-      openingSnapshot(found.session, workflowStepPrompt(found.run));
+      openingSnapshot(found.session, stepSessionPrompt(found.run, found.session));
     endStreaming(saved);
     return saved;
   }

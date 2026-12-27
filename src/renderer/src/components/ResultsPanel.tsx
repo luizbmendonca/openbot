@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import type { EmailSend } from "../../../shared/email";
 import { roundProgressLabel, roundState, roundTitle } from "../../../shared/workflow-rounds";
 import {
+  isPartialResult,
   retryStepBlock,
   runState,
   runStateLabel,
@@ -150,6 +151,15 @@ export function ResultsPanel(props: ResultsPanelProps) {
                         {removed(run) ? " · workflow removed" : ""}
                       </small>
                     </div>
+                    <Show when={run.result && isPartialResult(run)}>
+                      <span
+                        class="connection-state workflow-run-state-needs-action"
+                        data-testid="result-partial"
+                        title="Part of the research this result depends on was still pending."
+                      >
+                        Partial result
+                      </span>
+                    </Show>
                     <span class={`connection-state workflow-run-state-${stateOf(run)}`}>
                       {runStateLabel(run, stateOf(run))}
                     </span>

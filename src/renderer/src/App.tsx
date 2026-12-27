@@ -196,6 +196,12 @@ export function App() {
     sessionId: string;
     nonce: number;
   } | null>(null);
+  /** The research "Open research" was clicked on in a run: its agent's Subagents tab opens on it. */
+  const [researchRequest, setResearchRequest] = createSignal<{
+    botId: string;
+    runId: string;
+    nonce: number;
+  } | null>(null);
   /**
    * A step session opened after its agent was deleted: there is no agent to open it beside, so
    * it shows on its own, as saved. `fromResults` tells where Back returns to.
@@ -788,6 +794,14 @@ export function App() {
     closeWorkflows();
     selectBot(botId);
     setStepSessionRequest({ botId, sessionId, nonce: Date.now() });
+  }
+
+  /** A run's "Open research": the asking agent's Subagents tab, on that research. */
+  function openWorkflowResearch(botId: string, runId: string) {
+    if (!botList().some((bot) => bot.id === botId)) return;
+    closeWorkflows();
+    selectBot(botId);
+    setResearchRequest({ botId, runId, nonce: Date.now() });
   }
 
   function closeSavedStepSession() {
@@ -1415,6 +1429,7 @@ export function App() {
             workflowBoard={workflowBoard()}
             workflowSessions={workflowSessions}
             stepSessionRequest={stepSessionRequest()}
+            researchRequest={researchRequest()}
             routineBoard={routineBoard()}
             onRoutineBoardChange={applyRoutineBoard}
             renderRoutineEmailStatus={(occurrence) => (
@@ -1557,6 +1572,7 @@ export function App() {
               startFromRunId={workflowRunId()}
               onOpenSourceReply={openWorkflowSourceReply}
               onOpenStepSession={openWorkflowStepSession}
+              onOpenResearch={openWorkflowResearch}
               onClose={closeWorkflows}
             />
           </Show>

@@ -26,7 +26,11 @@ import { snapshotFromThread } from "./conversation-snapshots";
 import { recoveredEvents } from "./memory/recovered-tools";
 import { composeTurnHead, instructionsBlock, turnHeadBlock } from "./memory/turn-head";
 import { getRecord, getString, type ThreadResponse } from "./protocol";
-import { OPENBOT_RESEARCH_TOOL, RESEARCH_CHILD_DYNAMIC_TOOLS } from "./research-bridge";
+import {
+  OPENBOT_RESEARCH_TOOL,
+  RESEARCH_CHILD_DYNAMIC_TOOLS,
+  STEP_RESEARCH_TOOL,
+} from "./research-bridge";
 
 let root: string | null = null;
 
@@ -1602,6 +1606,78 @@ describe("ClaudeAgentClient tool profiles", () => {
     await expect(canUseTool("Bash", { command: "ls" }, context)).resolves.toMatchObject({
       behavior: "allow",
     });
+    await client.stop();
+  });
+
+  it("gives a workflow step that may research an openbot server with that one tool", async () => {
+    const harness = await createProfileHarness();
+    const { client, options, requests } = harness;
+    const base = {
+      cwd: harness.root,
+      model: "claude-sonnet-5",
+      developerInstructions: "Summarize.",
+      ephemeral: true,
+      // More than the bridge ever sends: only research may come through.
+      dynamicTools: [
+        {
+          type: "namespace",
+          name: "openbot",
+          tools: [{ name: "list_agents" }, { name: "send_message" }, STEP_RESEARCH_TOOL],
+        },
+      ],
+    };
+    const step = await client.request<{ thread: { id: string } }>("thread/start", {
+      ...base,
+      toolProfile: "workflow-step",
+    });
+    await client.request("thread/start", { ...base, toolProfile: "research-child" });
+
+    const [started, child] = options;
+    expect(Object.keys(started.mcpServers as object).sort()).toEqual([
+      "bastion_connections",
+      "openbot",
+      "openbot_browser",
+    ]);
+    expect(Object.keys(child.mcpServers as object)).not.toContain("openbot");
+    expect(started.disallowedTools).toEqual(["Task", "Agent"]);
+    const mcp = await connect(started, "openbot");
+    const { tools } = await mcp.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual(["research"]);
+    expect(tools[0].description).toBe(STEP_RESEARCH_TOOL.description);
+    expect(Object.keys(tools[0].inputSchema.properties ?? {})).not.toContain("agentId");
+    const args = { question: "Price?", route: "ephemeral", reason: "long pages" };
+    await mcp.callTool({ name: "research", arguments: args });
+    expect(requests).toEqual([
+      expect.objectContaining({
+        method: "item/tool/call",
+        params: expect.objectContaining({
+          threadId: step.thread.id,
+          namespace: "openbot",
+          tool: "research",
+          arguments: args,
+        }),
+      }),
+    ]);
+
+    const canUseTool = started.canUseTool as NonNullable<Options["canUseTool"]>;
+    const context = { signal: new AbortController().signal } as never;
+    await expect(canUseTool("mcp__openbot__research", args, context)).resolves.toMatchObject({
+      behavior: "allow",
+    });
+    for (const refused of [
+      "Task",
+      "Agent",
+      "mcp__openbot__send_message",
+      "mcp__openbot__list_agents",
+      "AskUserQuestion",
+    ]) {
+      await expect(canUseTool(refused, {}, context)).resolves.toMatchObject({ behavior: "deny" });
+    }
+    const childCanUse = child.canUseTool as NonNullable<Options["canUseTool"]>;
+    await expect(childCanUse("mcp__openbot__research", args, context)).resolves.toMatchObject({
+      behavior: "deny",
+    });
+    await mcp.close();
     await client.stop();
   });
 

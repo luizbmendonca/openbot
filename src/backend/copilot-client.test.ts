@@ -34,7 +34,7 @@ import { BASTION_MEMORY_NAMESPACE } from "./memory/memory-tools";
 import { BASTION_NOTEBOOK_NAMESPACE } from "./memory/notebook-tools";
 import { recoveredEvents, type StoredTurn } from "./memory/recovered-tools";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
-import { OPENBOT_RESEARCH_NAMESPACE } from "./research-bridge";
+import { OPENBOT_RESEARCH_NAMESPACE, STEP_OPENBOT_DYNAMIC_TOOLS } from "./research-bridge";
 import {
   copilotCompaction as compaction,
   copilotEvent as event,
@@ -294,6 +294,7 @@ describe("CopilotAgentClient", () => {
           name: "openbot_browser",
           tools: [{ name: "open", description: "Open", inputSchema: { type: "object" } }],
         },
+        STEP_OPENBOT_DYNAMIC_TOOLS,
       ],
     });
     const config = sdk.created[0] as SessionConfig;
@@ -303,7 +304,10 @@ describe("CopilotAgentClient", () => {
       includedBuiltinAgents: [],
       customAgents: [],
     });
-    expect(config.tools?.map((tool) => tool.name)).toEqual(["openbot_browser__open"]);
+    expect(config.tools?.map((tool) => tool.name)).toEqual([
+      "openbot_browser__open",
+      "openbot__research",
+    ]);
   });
 
   it("approves only fetching pages and reading inside its own folder for a group voice", async () => {

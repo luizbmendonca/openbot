@@ -187,6 +187,17 @@ beforeEach(() => {
 });
 
 describe("ResultsPanel", () => {
+  it("marks a result that rests on a partial research", async () => {
+    const partial = stored.runs[0];
+    partial.inputs[0].partial = "accepted";
+    renderPanel();
+    await items();
+    const marked = screen.getAllByTestId("result-partial");
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toHaveTextContent("Partial result");
+    expect(marked[0].closest("[data-run-id]")).toHaveAttribute("data-run-id", "run-a");
+  });
+
   it("lists each run's result, newest first, with its workflow, time and state", async () => {
     renderPanel();
     expect(await screen.findByRole("dialog", { name: "Results" })).toBeVisible();

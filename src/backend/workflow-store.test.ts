@@ -3,7 +3,14 @@ import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { StepState, Workflow, WorkflowRun, WorkflowVersion } from "../shared/workflows";
+import type {
+  StepState,
+  Workflow,
+  WorkflowResearchLink,
+  WorkflowRun,
+  WorkflowRunInput,
+  WorkflowVersion,
+} from "../shared/workflows";
 import { STEP_RESTART_REASON, WorkflowStore } from "./workflow-store";
 
 let root: string;
@@ -117,11 +124,25 @@ function v1Run(id: string) {
   };
 }
 
+const LINK: WorkflowResearchLink = {
+  runId: "research-1",
+  question: "Which suppliers raised prices?",
+  status: "partial",
+  answer: { state: "completed", turnId: "turn-2", messageId: "message-2", text: "Two did." },
+  result: "Delegated research: Which suppliers raised prices?",
+};
+
+/** A run whose input rests on a delegated research. */
+function withResearch(patch: Partial<WorkflowRunInput>): WorkflowRun {
+  const base = run("run-1", "pending");
+  return { ...base, inputs: [{ ...base.inputs[0], research: [LINK], ...patch }] };
+}
+
 describe("WorkflowStore", () => {
   it("writes workflows.json atomically with mode 0600", async () => {
     const store = new WorkflowStore(root);
     await store.load();
-    expect(store.state).toEqual({ version: 2, workflows: [], runs: [] });
+    expect(store.state).toEqual({ version: 3, workflows: [], runs: [] });
     await store.update((state) => {
       state.workflows.push(structuredClone(WORKFLOW));
       state.runs.push(run("run-1", "completed"));
@@ -188,11 +209,27 @@ describe("WorkflowStore", () => {
           },
         ],
       },
-      // A version 1 file that is corrupt stays corrupt once read as version 2.
+      {
+        version: 3,
+        workflows: [],
+        runs: [{ ...run("run-1", "queued"), step: { ...run("run-1", "queued").step, phase: "x" } }],
+      },
+      {
+        version: 3,
+        workflows: [],
+        runs: [withResearch({ research: [{ ...LINK, status: "odd" as never }] })],
+      },
+      { version: 3, workflows: [], runs: [withResearch({ partial: "maybe" as never })] },
+      {
+        version: 3,
+        workflows: [],
+        runs: [withResearch({ research: [{ ...LINK, answer: { state: "odd" as never } }] })],
+      },
+      // A version 1 file that is corrupt stays corrupt once read as version 3.
       { version: 1, workflows: [1], runs: [] },
       { version: 1, workflows: [{ ...v1Workflow(), paused: "no" }], runs: [] },
       { version: 1, workflows: [], runs: [{ ...v1Run("run-1"), input: { state: "odd" } }] },
-      { version: 3, workflows: [], runs: [] },
+      { version: 4, workflows: [], runs: [] },
     ]) {
       const serialized = JSON.stringify(content);
       await writeFile(path, serialized);
@@ -201,7 +238,7 @@ describe("WorkflowStore", () => {
     }
   });
 
-  it("reads a version 1 file as one input each, and writes it as version 2 on the next change", async () => {
+  it("reads a version 1 file as one input each, and writes it as version 3 on the next change", async () => {
     const path = join(root, "workflows.json");
     const v1 = {
       version: 1,
@@ -214,7 +251,7 @@ describe("WorkflowStore", () => {
     const store = new WorkflowStore(root);
     await store.load();
     expect(store.state).toEqual({
-      version: 2,
+      version: 3,
       workflows: [{ ...WORKFLOW, draft: { ...DEFINITION_ONLY, emailResult: false } }],
       runs: [run("run-1", "completed")],
       prunedThrough: STAMP,
@@ -223,7 +260,7 @@ describe("WorkflowStore", () => {
     expect(await readFile(path, "utf8")).toBe(serialized);
     await store.update(() => undefined);
     const persisted = JSON.parse(await readFile(path, "utf8"));
-    expect(persisted.version).toBe(2);
+    expect(persisted.version).toBe(3);
     expect(persisted.workflows[0].active.inputs).toEqual([
       { kind: "routine-result", routineId: "routine-1" },
     ]);
@@ -239,10 +276,52 @@ describe("WorkflowStore", () => {
     expect(reopened.state).toEqual(store.state);
   });
 
-  it("drops a stray single input next to the list of inputs, in either version", async () => {
+  it("reads a version 2 file as it is, a run that already asked for review included", async () => {
+    const path = join(root, "workflows.json");
+    const legacy = run("run-1", "pending");
+    legacy.inputs[0] = {
+      ...legacy.inputs[0],
+      state: "needs-review",
+      reason: "The routine's agent delegated a research in this turn.",
+      whoActs: "You: read the research result in the agent's conversation.",
+    };
+    await writeFile(path, JSON.stringify({ version: 2, workflows: [WORKFLOW], runs: [legacy] }));
+    const store = new WorkflowStore(root);
+    await store.load();
+    expect(store.state).toEqual({ version: 3, workflows: [WORKFLOW], runs: [legacy] });
+    await store.update(() => undefined);
+    expect(JSON.parse(await readFile(path, "utf8")).version).toBe(3);
+  });
+
+  it("keeps what a run waits for, and a step waiting for its research on load", async () => {
+    const waiting = run("run-2", "waiting-research");
+    waiting.sessions[0] = { ...waiting.sessions[0], note: "I asked.", research: [LINK] };
+    const answering = run("run-3", "needs-review");
+    answering.step = { ...answering.step, phase: "answer", partial: "offered" };
+    answering.sessions.push({ ...answering.sessions[0], id: "run-3-answer", kind: "answer" });
+    const runs = [
+      withResearch({
+        state: "needs-review",
+        partial: "offered",
+        previous: [{ occurrenceId: "before", state: "failed", researchRunIds: ["research-0"] }],
+      }),
+      waiting,
+      answering,
+    ];
+    const store = new WorkflowStore(root);
+    await store.load();
+    await store.update((state) => {
+      state.runs.push(...structuredClone(runs));
+    });
+    const reopened = new WorkflowStore(root);
+    await reopened.load();
+    expect(reopened.state.runs).toEqual(runs);
+  });
+
+  it("drops a stray single input next to the list of inputs, in any version", async () => {
     const path = join(root, "workflows.json");
     const stray = { kind: "routine-result", routineId: "routine-9" };
-    for (const version of [1, 2]) {
+    for (const version of [1, 2, 3]) {
       await writeFile(
         path,
         JSON.stringify({

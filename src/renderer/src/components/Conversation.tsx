@@ -111,6 +111,8 @@ interface ConversationProps {
   workflowSessions?: WorkflowSessionStore;
   /** "Open step session" from a run: opens the Subagents tab on that session. */
   stepSessionRequest?: { botId: string; sessionId: string; nonce: number } | null;
+  /** "Open research" from a run: opens the Subagents tab on that research. */
+  researchRequest?: { botId: string; runId: string; nonce: number } | null;
   /** Live routine board; the agent panel's Routines tab shows this agent's part of it. */
   routineBoard?: RoutineBoard | null;
   onRoutineBoardChange?: (board: RoutineBoard) => void;
@@ -509,6 +511,7 @@ export function Conversation(props: ConversationProps) {
     Record<string, string | null>
   >({});
   let lastHandledStepSessionNonce = 0;
+  let lastHandledResearchNonce = 0;
   const [settingsName, setSettingsName] = createSignal("");
   const [settingsTitle, setSettingsTitle] = createSignal("");
   const [settingsNotifications, setSettingsNotifications] = createSignal(true);
@@ -921,6 +924,15 @@ export function Conversation(props: ConversationProps) {
     selectStepSession(request.sessionId);
     setAgentPanelTab("subagents");
     setActiveRightPanel("subagents");
+  });
+
+  createEffect(() => {
+    const request = props.researchRequest;
+    if (!request || props.bot?.id !== request.botId || request.nonce === lastHandledResearchNonce) {
+      return;
+    }
+    lastHandledResearchNonce = request.nonce;
+    openResearchRun(request.runId);
   });
 
   createEffect(() => {

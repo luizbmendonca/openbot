@@ -175,6 +175,9 @@ export class Bastion {
   helpers: { research: ResearchService; workflows: WorkflowService } | null = null;
 }
 
+/** What every page says to a research child: long enough to be quoted. */
+export const PAGE_TEXT = "The box costs ten.";
+
 /** Research and workflows for a Bastion about to start: pass it as `before`. */
 export async function attachHelpers(bastion: Bastion): Promise<void> {
   const { bench, agents, store } = bastion;
@@ -182,7 +185,7 @@ export async function attachHelpers(bastion: Bastion): Promise<void> {
   await researchStore.load();
   const research = new ResearchService(researchStore, {
     ...agents.researchPorts(),
-    readPage: async ({ url }) => ({ text: "A page.", title: url }),
+    readPage: async ({ url }) => ({ text: PAGE_TEXT, title: url }),
     capturePage: async ({ runId }) => ({ path: join(bench.root, `${runId}.png`) }),
   });
   bench.onClose(() => research.stop());
@@ -202,8 +205,11 @@ export async function attachHelpers(bastion: Bastion): Promise<void> {
     routineExists: () => true,
     botExists: (botId) => store.list().some((bot) => bot.id === botId),
     steps: agents.attachWorkflowSteps(chats),
+    // As the app wires it: a step waits for the research it delegated.
+    research: { board: () => research.board(), cancel: (runId) => research.cancel(runId) },
   });
   service = workflows;
+  research.onChanged(() => void workflows.researchChanged());
   bastion.helpers = { research, workflows };
 }
 

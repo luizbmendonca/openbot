@@ -28,7 +28,7 @@ import {
   type StoredTurn,
 } from "./memory/recovered-tools";
 import type { AppServerNotification, AppServerRequest } from "./protocol";
-import { OPENBOT_RESEARCH_NAMESPACE } from "./research-bridge";
+import { OPENBOT_RESEARCH_NAMESPACE, STEP_OPENBOT_DYNAMIC_TOOLS } from "./research-bridge";
 import {
   contextUse,
   FakeAcpAgent,
@@ -710,11 +710,12 @@ describe("AcpAgentClient", () => {
           name: "openbot_browser",
           tools: [{ name: "open", inputSchema: { type: "object", properties: {} } }],
         },
+        STEP_OPENBOT_DYNAMIC_TOOLS,
       ],
     });
     await h.client.request("turn/start", turnStart(threadId, "Summarize this", "turn-1"));
     await waitFor(() => h.agent.requests.some((request) => request.method === "session/close"));
-    expect(tools).toEqual(["openbot_browser__open"]);
+    expect(tools).toEqual(["openbot_browser__open", "openbot__research"]);
     expect(completion(h, "turn-1")?.params).toMatchObject({ turn: { status: "completed" } });
   });
 

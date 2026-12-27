@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INSTRUCTIONS_UPDATED_ITEM_TYPE } from "../shared/ipc";
@@ -19,6 +19,7 @@ import {
   type Bastion,
   lookupLines,
   MemoryBench,
+  PAGE_TEXT,
   runWorkflowStep,
 } from "./testing/memory-bench";
 import {
@@ -125,6 +126,64 @@ describe.sequential("AgentService memory tools", () => {
       expect(await lastAnswer(bastion)).toMatchObject({ success: true });
       await waitFor(async () => (await provider.sessions()).length === 4);
       expect((await provider.sessions()).at(-1)?.memoryTools).toEqual([]);
+    });
+
+    it("gives none to a workflow step that delegates a research, and keeps nothing of either", async () => {
+      const url = "https://shop.example/box";
+      const submit = {
+        tool: "submit_result",
+        arguments: { findings: [{ claim: "It costs CLAIM-MARK ten", url, quote: PAGE_TEXT }] },
+      };
+      // The fake Codex plays a research child by this, which it reads as it starts, and not by the script.
+      process.env.OPENBOT_FAKE_RESEARCH_CALLS = JSON.stringify([submit]);
+      const provider = await bench.provider(name);
+      const bastion = await bench.start(provider, fixed, attachHelpers);
+      await bastion.agent("chief");
+      await bastion.turn("chief", "Good morning");
+      const said = async () =>
+        (await bench.record("chief")).filter(({ kind }) => kind !== "marker");
+      await waitFor(async () => (await said()).length === 2);
+      const own = await said();
+
+      const request = "Report the STEP-MARK price.";
+      const question = "How much is the QUESTION-MARK box?";
+      await provider.script({
+        when: request,
+        calls: [
+          {
+            namespace: "openbot",
+            tool: "research",
+            arguments: { question, urls: [url], route: "ephemeral", reason: "one page" },
+          },
+        ],
+        answer: "I asked for a research.",
+      });
+      await provider.script({
+        when: question,
+        calls: [{ namespace: "openbot_research", ...submit }],
+        answer: "Submitted.",
+      });
+      // The session that answers has the request too, and the result: the last script wins.
+      await provider.script({ when: "CLAIM-MARK", answer: "The report is done." });
+      await runWorkflowStep(bastion, "chief", request);
+
+      const [run] = bastion.helpers?.workflows.board().runs ?? [];
+      expect(run?.result?.text).toBe("The report is done.");
+      const [research] = bastion.helpers?.research.board().runs ?? [];
+      expect(research).toMatchObject({ question, status: "completed", deliveredMessageId: null });
+      expect((await provider.answers())[0]).toMatchObject({ success: true });
+      // The agent's own, the step's, the child's and the one of the step that answers.
+      const sessions = await provider.sessions();
+      expect(sessions.map(({ memoryTools }) => memoryTools)).toEqual([TOOLS, [], [], []]);
+      expect(sessions.slice(1).flatMap(({ notebookTools }) => notebookTools)).toEqual([]);
+      for (const { instructions } of sessions.slice(1)) {
+        expect(instructions).not.toMatch(/bastion_memory|bastion_notebook/);
+      }
+
+      await bastion.agents.stop();
+      expect(await said()).toEqual(own);
+      expect(JSON.stringify(await bench.record("chief"))).not.toMatch(/(STEP|QUESTION|CLAIM)-MARK/);
+      expect(await readdir(join(bench.userData, "memory"))).toEqual(["chief"]);
     });
 
     it("finds after a restart what a tool returned, opens it, and lists the day", async () => {
