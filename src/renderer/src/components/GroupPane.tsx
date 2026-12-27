@@ -21,6 +21,7 @@ import {
   type PendingAction,
   type Round,
   revokedLine,
+  speakerLabel,
   type Utterance,
 } from "../../../shared/groups";
 import type { AgentModelId, AgentModelOption } from "../../../shared/ipc";
@@ -485,9 +486,7 @@ export function GroupPane(props: GroupPaneProps) {
     return (
       <div class="group-speaker">
         <Show when={participation}>{(item) => <ParticipantAvatar participation={item()} />}</Show>
-        <strong class="group-speaker-name">
-          {participation ? originLabel(participation) : utterance.author.name}
-        </strong>
+        <strong class="group-speaker-name">{speakerLabel(utterance.author, participation)}</strong>
         <Show when={quoted}>
           {(item) => (
             <span class="group-speaker-quote">
@@ -751,11 +750,7 @@ export function GroupPane(props: GroupPaneProps) {
                     >
                       <ParticipantAvatar participation={participation} />
                       <span class="group-participant-copy">
-                        <strong>
-                          {isWork(participation)
-                            ? memberLabel(participation)
-                            : participation.identity.name}
-                        </strong>
+                        <strong>{memberLabel(participation)}</strong>
                         <small>
                           {kindLabel(participation)}
                           {participation.origin.kind === "research" && participation.identity.byline

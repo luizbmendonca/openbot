@@ -9,6 +9,7 @@ import {
   originLabel,
   type Participation,
   type PendingAction,
+  speakerLabel,
   type Utterance,
 } from "../shared/groups";
 
@@ -33,9 +34,11 @@ export { originLabel };
 export function speakerName(group: Group, utterance: Utterance): string {
   if (utterance.author.kind === "person") return "Person";
   if (utterance.author.kind === "system") return APP_NAME;
-  const { participationId, name } = utterance.author;
-  const participation = group.participations.find((item) => item.id === participationId);
-  return participation ? originLabel(participation) : name;
+  const { author } = utterance;
+  return speakerLabel(
+    author,
+    group.participations.find((item) => item.id === author.participationId),
+  );
 }
 
 /** The longest message a voice publishes, like the person's own (characters). */

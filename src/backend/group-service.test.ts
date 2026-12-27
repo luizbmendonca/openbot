@@ -33,6 +33,7 @@ import {
   stepOrigin,
 } from "./group-origins";
 import {
+  EXCERPT_CHANGED_ERROR,
   GroupService,
   ROUND_TOKEN_LIMIT,
   ROUND_USAGE_LIMIT_NOTICE,
@@ -159,7 +160,7 @@ function fakeAgents(
     isTurnSettled: vi.fn((turnId: string) => !unsettled.has(turnId)),
     lastSettledTurn: vi.fn(
       (botId: string) =>
-        conversationExchanges(conversations[botId] as ConversationSnapshot)
+        (conversations[botId] ? conversationExchanges(conversations[botId]) : [])
           .filter((exchange) => !unsettled.has(exchange.turnId))
           .at(-1)?.turnId ?? null,
     ),
@@ -665,8 +666,13 @@ describe("GroupService rounds (S3)", () => {
     expect(group.rounds).toHaveLength(1);
     const said = published(group);
     expect(said.map((item) => item.author)).toEqual([
-      { kind: "participant", participationId: bia, name: "Bia · conversation" },
-      { kind: "participant", participationId: caio, name: "Caio" },
+      {
+        kind: "participant",
+        participationId: bia,
+        name: "Bia · conversation",
+        shownAs: "Bia · Bia role, conversation",
+      },
+      { kind: "participant", participationId: caio, name: "Caio", shownAs: "Caio · Caio role" },
     ]);
     expect(said[1]?.quoteUtteranceId).toBe(said[0]?.id);
     // An unknown id and a suggestion of itself are dropped.
@@ -1163,6 +1169,95 @@ describe("GroupService with threads (phase 02)", () => {
     ]);
   });
 
+  it("follows the thread to another agent, to none and to a new title, but not in what was said", async () => {
+    const { service, group, bots, voices, participationId } = await threadSetup();
+    bots.push({ ...agent("caio", "Caio"), avatarColor: "blue" });
+    await service.start({ groupId: group.id, startKey: "k1" });
+    await service.settle();
+    const told: string[][] = [];
+    service.refreshOrigins();
+    service.onOriginsChanged(({ groupIds }) => told.push(groupIds));
+    const before = service.get(group.id);
+    const thread = bots[1] as BotSummary;
+    bots[1] = { ...thread, agentId: "caio" };
+    service.refreshOrigins();
+    service.refreshOrigins();
+    expect(told).toEqual([[group.id]]);
+    const [participant] = service.get(group.id).participations;
+    expect(participant?.identity).toMatchObject({ byline: "Caio", avatarColor: "blue" });
+    expect(service.preview(group.id).participants[0]?.identity.byline).toBe("Caio");
+    expect(service.get(group.id).revision).toBe(before.revision);
+
+    const asked = voices.requests.length;
+    await service.start({ groupId: group.id, startKey: "k2" });
+    await service.settle();
+    const request = voices.requests[asked] as GroupVoiceRequest;
+    expect(request.rules).toContain("you are Agenda (2026) da equipe · Caio,");
+    expect(request.prompt).toContain(`- ${participationId}: Agenda (2026) da equipe · Caio`);
+    // What it said while it followed Bia still says so, there and on screen.
+    expect(request.prompt).toContain('from="Agenda (2026) da equipe · Bia"');
+    expect(published(service.get(group.id)).map((item) => item.author)).toEqual([
+      expect.objectContaining({ shownAs: "Agenda (2026) da equipe · Bia" }),
+      expect.objectContaining({ shownAs: "Agenda (2026) da equipe · Caio" }),
+    ]);
+
+    // Its agent deleted, then a new title: each is a change; the thread itself is still there.
+    bots.splice(2, 1);
+    service.refreshOrigins();
+    expect(service.get(group.id).participations[0]?.identity.byline).toBeNull();
+    bots[1] = { ...thread, agentId: undefined, name: "Calendar" };
+    service.refreshOrigins();
+    expect(service.get(group.id).participations[0]?.identity.label).toBe("Calendar");
+    expect(told.length).toBeGreaterThanOrEqual(3);
+    // Gone: what it was last seen as, not what it was when invited.
+    await service.rename(group.id, "Agenda");
+    bots.splice(1, 1);
+    expect(service.get(group.id).participations[0]?.identity.label).toBe("Calendar");
+  });
+
+  it("keeps labels distinct and still when another participant is renamed", async () => {
+    const { service, group, bots, conversations } = await threadSetup();
+    bots.push({ ...agent("other", "Bia"), kind: "thread" });
+    conversations.other = biaConversation();
+    const target = { groupId: group.id };
+    await service.invite({ target, origin: { kind: "agent", id: "bia" } });
+    await service.invite({ target, origin: conversation("other") });
+    const labels = () => service.get(group.id).participations.map((item) => item.identity.label);
+    bots[0] = { ...(bots[0] as BotSummary), name: "Ana" };
+    expect(labels()).toEqual(["Agenda (2026) da equipe", "Ana", "Bia (2)"]);
+    bots[1] = { ...(bots[1] as BotSummary), name: "ana" };
+    expect(labels()).toEqual(["ana", "Ana (2)", "Bia (2)"]);
+    // Coming back to an earlier name never takes a label someone else has.
+    bots[0] = { ...(bots[0] as BotSummary), name: "Bia" };
+    expect(new Set(labels()).size).toBe(3);
+  });
+
+  it("refuses a late selection built from a version already replaced", async () => {
+    const { service, group, reader, participationId } = await threadSetup();
+    const read = reader.readConversation.getMockImplementation() as (
+      botId: string,
+    ) => Promise<ConversationSnapshot>;
+    let release = () => {};
+    reader.readConversation.mockImplementationOnce(async (botId) => {
+      const snapshot = await read(botId);
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return snapshot;
+    });
+    const late = service.setExcerpt(group.id, participationId, {
+      exchanges: 2,
+      includeQuestion: true,
+    });
+    await until(() => reader.readConversation.mock.calls.length === 2);
+    await service.setExcerpt(group.id, participationId, { exchanges: 1, includeQuestion: false });
+    release();
+    await expect(late).rejects.toThrow(EXCERPT_CHANGED_ERROR);
+    const after = service.get(group.id);
+    expect(after.excerpts.map((item) => item.version)).toEqual([1, 2]);
+    expect(after.participations[0]?.excerptId).toBe(after.excerpts[1]?.id);
+  });
+
   it("keeps the participant when its thread becomes an agent: same voice, no second invite", async () => {
     const { service, group, bots, participationId, voices } = await threadSetup();
     const { kind: _kind, agentId: _agentId, ...record } = bots[1] as BotSummary;
@@ -1180,6 +1275,12 @@ describe("GroupService with threads (phase 02)", () => {
     await service.start({ groupId: group.id, startKey: "k" });
     await service.settle();
     expect(voices.requests[0]?.agent).toMatchObject({ id: "agenda", role: "Scheduling" });
+    expect(voices.requests[0]?.rules).toContain("you are Agenda · Scheduling, conversation,");
+    expect(service.get(group.id).participations[0]?.identity).toMatchObject({
+      label: "Agenda · conversation",
+      mark: "agent",
+      byline: null,
+    });
     // As an agent it is another origin, which it now can be.
     const asAgent = await service.invite({
       target: { groupId: group.id },

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Group, PendingAction } from "../shared/groups";
+import { GroupService } from "./group-service";
 import { GROUP_STATE_VERSION, GROUPS_V1_BACKUP_FILE, GroupStore, takeSeq } from "./group-store";
 
 let root: string;
@@ -524,10 +525,55 @@ describe("GroupStore from version 1", () => {
     },
   );
 
+  it("drops only the excerpts it can't read, as version 1 tolerated them", async () => {
+    const old = versionOne();
+    const first = old.groups[0] as { excerpts: unknown[] };
+    first.excerpts = [{ id: "e2", entries: [] }, null, first.excerpts[1]];
+    await writeFile(path(), JSON.stringify(old));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const store = new GroupStore(root);
+    await store.load();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("2 saved excerpt(s)"));
+    warn.mockRestore();
+    const [after] = store.state.groups;
+    expect(after?.excerpts.map((item) => item.id)).toEqual(["e3"]);
+    expect(after?.participations.map((item) => item.excerptId)).toEqual([null, null, "e3"]);
+    expect(after?.utterances).toHaveLength(1);
+  });
+
+  it("tells same-name agents apart", async () => {
+    const old = versionOne();
+    const [, second, third] = old.groups[0]?.participations ?? [];
+    if (second) second.identity.name = "Bia";
+    if (third) third.identity.name = "Bia";
+    await writeFile(path(), JSON.stringify(old));
+    const store = new GroupStore(root);
+    await store.load();
+    expect(store.state.groups[0]?.participations.map((item) => item.identity.label)).toEqual([
+      "Bia · conversation",
+      "Bia",
+      "Bia · conversation (2)",
+    ]);
+  });
+
+  it("deletes its copies, dated ones too, when the person deletes a group", async () => {
+    await writeFile(path(), JSON.stringify(versionOne()));
+    await writeFile(backupPath(), "an earlier copy");
+    const store = new GroupStore(root);
+    await store.load();
+    const copies = async () =>
+      (await readdir(root)).filter((name) => name.startsWith("groups.v1.bak"));
+    expect(await copies()).toHaveLength(2);
+    const unused = {} as ConstructorParameters<typeof GroupService>[1];
+    await new GroupService(store, unused).remove("g1");
+    expect(await copies()).toEqual([]);
+    expect(await readdir(root)).toEqual(["groups.json"]);
+  });
+
   it("blocks, never quarantines, a version 1 file it can't convert", async () => {
     const old = versionOne();
-    // Version 1 accepted any excerpt; this one has no text to carry over.
-    (old.groups[0] as { excerpts: unknown[] }).excerpts = [{ id: "e2" }];
+    // Version 1 accepted any identity; this one has no name to carry over.
+    (old.groups[0]?.participations[0] as { identity: unknown }).identity = {};
     const raw = JSON.stringify(old);
     await writeFile(path(), raw);
     const store = new GroupStore(root);

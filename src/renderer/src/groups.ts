@@ -71,9 +71,15 @@ export function createGroupsState() {
       else close();
     });
     unsubscribeOrigins = api()?.onOriginsChanged?.((change) => {
-      if (change.groupIds.includes(activeGroupId() ?? "")) {
-        setOriginsVersion((version) => version + 1);
-      }
+      const groupId = activeGroupId();
+      if (!groupId || !change.groupIds.includes(groupId)) return;
+      setOriginsVersion((version) => version + 1);
+      // Its participants may have changed (a rename, another agent): the group itself did not, so
+      // it keeps its place in the list.
+      void Promise.resolve()
+        .then(() => api().get(groupId))
+        .then((group) => showGroup(group))
+        .catch(() => undefined);
     });
   } catch {
     // Without the groups API (tests, an older preload) nothing changes on its own.
@@ -83,8 +89,8 @@ export function createGroupsState() {
     unsubscribeOrigins?.();
   });
 
-  function applyGroup(group: Group) {
-    // A late answer never replaces a newer version of the open group.
+  /** A late answer never replaces a newer version of the open group. */
+  function showGroup(group: Group) {
     const shown = activeGroup();
     if (
       group.id === activeGroupId() &&
@@ -92,6 +98,10 @@ export function createGroupsState() {
     ) {
       setActiveGroup(group);
     }
+  }
+
+  function applyGroup(group: Group) {
+    showGroup(group);
     setGroups((current) => {
       const others = current.filter((item) => item.id !== group.id);
       const summary: GroupSummary = summarizeGroup(group);

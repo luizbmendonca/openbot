@@ -69,14 +69,18 @@ export const EXCERPT_TEXT_MAX = 8_000;
 
 export const AGENTS_LOADING_NOTICE = "Agents are still loading. Try again in a moment.";
 
-/** Who a participant is, as the person saw it when inviting. Renaming the origin never changes it. */
+/**
+ * Who a participant is. A group is read with how its origins are now (renamed, a thread following
+ * another agent, a thread that became an agent); what is stored is the last known, for one that is
+ * gone. What was already said keeps the name it was said under.
+ */
 export interface ParticipantIdentity {
   name: string;
   /** What the group calls it: distinct in the group, one line, no [ ] so mentions parse. */
   label: string;
   /** The agent a thread follows, or who asked for a research and who ran it; null for the others. */
   byline: string | null;
-  /** Whether its voice was an agent or a standalone thread when invited. */
+  /** Whether its voice is an agent or a standalone thread. */
   mark: "agent" | "thread";
   role: string;
   /** The agent's instructions (initial prompt). */
@@ -157,7 +161,14 @@ export interface Excerpt {
 
 export type GroupUtteranceAuthor =
   | { kind: "person" }
-  | { kind: "participant"; participationId: string; name: string }
+  | {
+      kind: "participant";
+      participationId: string;
+      /** Its label when it spoke. */
+      name: string;
+      /** The label with its role, or the agent it followed, when it spoke. */
+      shownAs?: string;
+    }
   | { kind: "system" };
 
 export interface Utterance {
@@ -580,6 +591,15 @@ export function distinctLabel(label: string, taken: Iterable<string>): string {
   return candidate;
 }
 
+/** Whether a stored label is this one, with or without its " (2)": then the group keeps it. */
+export function isLabelOf(stored: string, label: string): boolean {
+  if (stored === label) return true;
+  const suffix = / \(\d+\)$/.exec(stored)?.[0];
+  if (!suffix) return false;
+  const head = [...label].slice(0, PARTICIPANT_LABEL_MAX - suffix.length).join("");
+  return stored === `${head}${suffix}`;
+}
+
 /**
  * "Bia · Planning, conversation": the label with the agent's role, or with who a thread follows. A
  * research's or step's label already says what it is.
@@ -594,6 +614,19 @@ export function originLabel(participation: Pick<Participation, "origin" | "ident
   const at = kind === "conversation" ? label.lastIndexOf(CONVERSATION_SUFFIX) : -1;
   if (at < 0) return `${label} · ${role}`;
   return `${label.slice(0, at)} · ${role}, conversation${label.slice(at + CONVERSATION_SUFFIX.length)}`;
+}
+
+/** Who said an utterance, as the group showed them then, whatever became of them since. */
+export function speakerLabel(
+  author: Extract<GroupUtteranceAuthor, { kind: "participant" }>,
+  participation: Pick<Participation, "origin" | "identity"> | undefined,
+): string {
+  if (author.shownAs) return author.shownAs;
+  // Said before the group kept it: the same name still tells the rest.
+  const { label, name } = participation?.identity ?? {};
+  return participation && (author.name === label || author.name === name)
+    ? originLabel(participation)
+    : author.name;
 }
 
 /** Short member label: "Bia", "Bia · conversation", or a thread's title. */

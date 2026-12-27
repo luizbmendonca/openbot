@@ -22,10 +22,13 @@ import {
   type GroupsStatus,
   type InviteInput,
   type InviteResult,
+  isLabelOf,
   isVoiceProviderAvailable,
   memberLabel,
   type OriginKind,
   type OriginRef,
+  originLabel,
+  type ParticipantIdentity,
   type Participation,
   type PendingAction,
   type Round,
@@ -88,6 +91,8 @@ export const ACTION_WITHDRAWN_DETAIL =
   "Withdrawn: it answered an earlier question; nothing was done.";
 export const ACTION_INTERRUPTED_DETAIL =
   "Bastion closed while this was running. Check whether it happened before trying again.";
+export const EXCERPT_CHANGED_ERROR =
+  "What this participant shares changed meanwhile. Look at it and try again.";
 /** Why an origin can't be invited, or its excerpt changed. */
 const ORIGIN_GONE: Record<OriginKind, string> = {
   agent: "Only an agent can join a group as an agent.",
@@ -104,6 +109,8 @@ type OriginsListener = (change: GroupOriginsChange) => void;
 /** The call the loop runs next, decided inside one store update. */
 interface PlannedCall {
   callId: string;
+  /** Who speaks, as the call is told: its utterance keeps that name. */
+  identity: ParticipantIdentity;
   roundId: string;
   participationId: string;
 }
@@ -156,7 +163,14 @@ export class GroupService {
     const bots = this.#botsById();
     const known = new Map<string, string>();
     const facts = new Map<string, string>();
+    const described = new Map<string, OriginFacts | null>();
+    const describe = (origin: OriginRef) => {
+      const key = originKey(origin);
+      if (!described.has(key)) described.set(key, this.#describe(origin));
+      return described.get(key) ?? null;
+    };
     for (const group of this.#store.state.groups) {
+      const identities = this.#identities(group, describe);
       const now = group.participations
         .filter((item) => item.removedAt === null)
         .map((item) => {
@@ -166,12 +180,14 @@ export class GroupService {
             known.get(cached) ??
             JSON.stringify([
               key,
-              this.#describe(item.origin)?.state,
+              describe(item.origin)?.state,
               this.#voiceOf(item, bots).model,
               bots.has(item.botId),
             ]);
           known.set(cached, fact);
-          return `${fact}${this.#revokedIn(currentExcerpt(group, item)).join(" ")}`;
+          const { description: _, ...identity } = identities.get(item.id) ?? item.identity;
+          const revoked = this.#revokedIn(currentExcerpt(group, item));
+          return JSON.stringify([fact, identity, revoked]);
         });
       facts.set(group.id, now.join("\n"));
     }
@@ -209,8 +225,9 @@ export class GroupService {
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
 
+  /** The group, its participants as their origins are now. */
   get(groupId: string): Group {
-    return structuredClone(this.#require(groupId));
+    return this.#asNow(this.#require(groupId));
   }
 
   async create(title?: string): Promise<Group> {
@@ -240,6 +257,8 @@ export class GroupService {
     if (speaking) this.#voices?.interrupt(speaking);
     const groups = this.list();
     this.#emit({ groups, group: null, groupId });
+    // The copy kept when an older file was converted still has what the deleted group said.
+    await this.#store.removeV1Copies();
     return groups;
   }
 
@@ -287,7 +306,9 @@ export class GroupService {
         return { participationId: current.id, review: true };
       identity.label = distinctLabel(
         identity.label,
-        group.participations.filter((item) => item !== current).map((item) => item.identity.label),
+        [...this.#identities(group)]
+          .filter(([id]) => id !== current?.id)
+          .map(([, item]) => item.label),
       );
       let participation: Participation;
       if (current) {
@@ -350,10 +371,12 @@ export class GroupService {
         "Nothing was shared from this conversation yet, so there is nothing to pick.",
       );
     }
-    const { fingerprint } = previous;
+    const { fingerprint, id: previousId } = previous;
     const built = await read(origin.id, { selection: normalized, cutoffTurnId });
     await this.#mutate(groupId, (group) => {
       const current = activeParticipation(group, participationId);
+      // Built from a version another change replaced meanwhile: it never overwrites the newer one.
+      if (current.excerptId !== previousId) throw new Error(EXCERPT_CHANGED_ERROR);
       this.#addExcerptVersion(group, current, { ...built, fingerprint }, this.#stamp());
       group.generation += 1;
     });
@@ -408,7 +431,7 @@ export class GroupService {
    * no conversation is read and no model is called.
    */
   preview(groupId: string): GroupPreview {
-    const group = this.#require(groupId);
+    const group = this.get(groupId);
     const active = group.participations.filter((item) => item.removedAt === null);
     const ready = this.#ports.ready();
     const bots = this.#botsById();
@@ -668,7 +691,9 @@ export class GroupService {
             roundId: call.roundId,
             callId,
             participationId: call.participationId,
-            proposedBy: participation?.identity.label ?? "A participant",
+            proposedBy:
+              (participation && this.#identities(group).get(participation.id)?.label) ??
+              "A participant",
             request,
             target,
             state: "proposed",
@@ -960,7 +985,9 @@ export class GroupService {
         group.state = "running";
         group.revision += 1;
         group.updatedAt = stamp;
-        return { callId, roundId: round.id, participationId };
+        const identity = this.#identities(group).get(participationId);
+        if (!identity) return null;
+        return { callId, roundId: round.id, participationId, identity };
       })
       .catch((error) => {
         console.error("Unable to plan the group's next voice:", error);
@@ -991,16 +1018,18 @@ export class GroupService {
       return { status: "interrupted", toolsUsed: [], usage: empty };
     }
     // A snapshot: the prompt sees the group as it was when the call was planned.
-    const snapshot = structuredClone(group);
+    const snapshot = this.#asNow(group);
+    const speaker = snapshot.participations.find((item) => item.id === self.id) ?? self;
+    planned.identity = speaker.identity;
     const request = {
       callId: planned.callId,
       groupId,
       agent,
       model: this.#voiceOf(self, bots).model,
-      rules: groupVoiceRules(snapshot, self),
+      rules: groupVoiceRules(snapshot, speaker),
       prompt: voicePrompt({
         group: snapshot,
-        self,
+        self: speaker,
         question: round.question,
         questionUtteranceId: round.questionUtteranceId,
         revokedUrls: (excerpt) => this.#revokedIn(excerpt),
@@ -1065,9 +1094,12 @@ export class GroupService {
           return round.state === "running";
         }
         call.endedAt = stamp;
-        const participation = group.participations.find(
-          (item) => item.id === call.participationId,
-        ) as Participation;
+        const participation = {
+          ...(group.participations.find(
+            (item) => item.id === call.participationId,
+          ) as Participation),
+          identity: planned.identity,
+        };
         // Idempotent: an utterance already published under this call id is never added twice.
         const already = group.utterances.some((item) => item.id === call.id);
         if (outcome.status !== "completed") {
@@ -1256,6 +1288,7 @@ export class GroupService {
         kind: "participant",
         participationId: participation.id,
         name: participation.identity.label,
+        shownAs: originLabel(participation),
       },
       text: fields.text,
       quoteUtteranceId: fields.quoteUtteranceId ?? null,
@@ -1334,6 +1367,11 @@ export class GroupService {
       const group = state.groups.find((candidate) => candidate.id === groupId);
       if (!group) throw new Error("That group no longer exists.");
       change(group);
+      // Kept up to date with every change, for when an origin is gone and tells nothing more.
+      const identities = this.#identities(group);
+      for (const item of group.participations) {
+        item.identity = identities.get(item.id) ?? item.identity;
+      }
       group.revision += 1;
       group.updatedAt = this.#stamp();
     });
@@ -1385,6 +1423,51 @@ export class GroupService {
     const facts = this.#describe(origin);
     if (facts) return facts;
     throw new Error(ORIGIN_GONE[origin.kind]);
+  }
+
+  /** A copy of the group, its participants as their origins are now. */
+  #asNow(group: Group): Group {
+    const copy = structuredClone(group);
+    const identities = this.#identities(group);
+    for (const item of copy.participations) {
+      item.identity = identities.get(item.id) ?? item.identity;
+    }
+    return copy;
+  }
+
+  /**
+   * Who each participant is now, by participation id, with labels distinct in the group. One that
+   * left, or whose origin or voice is gone, stays as last known. A label only changes with what it
+   * names: another participant's rename never moves it.
+   */
+  #identities(
+    group: Group,
+    describe: (origin: OriginRef) => OriginFacts | null = (origin) => this.#describe(origin),
+  ): Map<string, ParticipantIdentity> {
+    const ready = this.#ports.ready();
+    const bots = this.#botsById();
+    const now = group.participations.map((item) => {
+      const facts = ready && item.removedAt === null ? describe(item.origin) : null;
+      const identity = facts && bots.has(facts.voiceBotId) ? facts.identity : item.identity;
+      return { id: item.id, stored: item.identity.label, identity };
+    });
+    const taken: string[] = [];
+    const identities = new Map<string, ParticipantIdentity>();
+    const settle = (id: string, identity: ParticipantIdentity, label: string) => {
+      taken.push(label);
+      identities.set(id, { ...identity, label });
+    };
+    const renamed: typeof now = [];
+    for (const item of now) {
+      const { id, stored, identity } = item;
+      if (isLabelOf(stored, identity.label) && !taken.includes(stored)) {
+        settle(id, identity, stored);
+      } else renamed.push(item);
+    }
+    for (const { id, identity } of renamed) {
+      settle(id, identity, distinctLabel(identity.label, taken));
+    }
+    return identities;
   }
 
   #describe(origin: OriginRef): OriginFacts | null {

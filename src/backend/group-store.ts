@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   conversationLabel,
+  distinctLabel,
   type Excerpt,
   type ExcerptEntry,
   GROUP_ACTION_KINDS,
@@ -159,6 +160,24 @@ export class GroupStore {
       if ((await readFile(path, "utf8")) === raw) return;
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
       await this.#writeFile(path.replace(/\.json$/, `-${stamp}.json`), raw, options);
+    }
+  }
+
+  /**
+   * Deletes the copies kept from version 1: they hold every group of then, so they can't stay once
+   * the person deletes one. Never throws: a copy that can't be deleted is tried again next time.
+   */
+  async removeV1Copies(): Promise<void> {
+    const directory = dirname(this.#statePath);
+    const prefix = GROUPS_V1_BACKUP_FILE.replace(/\.json$/, "");
+    try {
+      for (const name of await readdir(directory)) {
+        if (name.startsWith(prefix) && name.endsWith(".json")) {
+          await rm(join(directory, name), { force: true });
+        }
+      }
+    } catch (error) {
+      console.error("Unable to delete the older copy of the groups file:", error);
     }
   }
 
@@ -435,10 +454,48 @@ function migrateGroupsV1(stored: StoredStateV1): GroupStoreState {
     version: GROUP_STATE_VERSION,
     groups: structuredClone(stored.groups).map((group) => ({
       ...group,
-      participations: group.participations.map((item) => participationFromV1(group.id, item)),
-      excerpts: group.excerpts.map(excerptFromV1),
+      ...sharedFromV1(group),
     })),
   };
+}
+
+function sharedFromV1(
+  group: StoredStateV1["groups"][number],
+): Pick<Group, "participations" | "excerpts"> {
+  // Version 1 never read an excerpt's shape on load: one it can't use is dropped, not the file.
+  const excerpts = group.excerpts.filter(isExcerptV1).map(excerptFromV1);
+  const dropped = group.excerpts.length - excerpts.length;
+  if (dropped > 0) {
+    console.warn(`Groups: set aside ${dropped} saved excerpt(s) Bastion can't read.`);
+  }
+  const kept = new Set(excerpts.map((excerpt) => excerpt.id));
+  const labels: string[] = [];
+  const participations = group.participations.map((stored) => {
+    const item = participationFromV1(group.id, stored);
+    // Version 1 let two agents with the same name look the same.
+    item.identity.label = distinctLabel(item.identity.label, labels);
+    labels.push(item.identity.label);
+    if (item.excerptId && !kept.has(item.excerptId)) item.excerptId = null;
+    return item;
+  });
+  return { participations, excerpts };
+}
+
+function isExcerptV1(value: unknown): value is ExcerptV1 {
+  return (
+    isRecord(value) &&
+    isString(value.id) &&
+    isString(value.participationId) &&
+    isCount(value.version) &&
+    isString(value.text) &&
+    isRecord(value.selection) &&
+    isRecord(value.source) &&
+    isString(value.source.botId) &&
+    Array.isArray(value.entries) &&
+    value.entries.every(
+      (entry) => isRecord(entry) && isString(entry.messageId) && isString(entry.text),
+    )
+  );
 }
 
 function participationFromV1(groupId: string, stored: ParticipationV1): Participation {
