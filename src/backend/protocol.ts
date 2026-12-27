@@ -97,6 +97,12 @@ export interface TurnRecord {
   startedAt?: number;
   /** Why a failed turn failed, when the runtime tells. */
   error?: { message?: string } | null;
+  /**
+   * Whether the stored turn shows no answer after its last tool call, or none at all: it may have
+   * been cut off, or have ended without a last text. Its `status` does not say so. Only Claude
+   * tells it.
+   */
+  unanswered?: boolean;
   items?: ThreadItem[];
 }
 

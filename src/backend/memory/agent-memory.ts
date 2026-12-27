@@ -206,7 +206,7 @@ export const MEMORY_STANDING_INSTRUCTIONS = `Bastion keeps a searchable, dated r
  * one above.
  */
 export const RESUME_NOTICE_STANDING_INSTRUCTIONS =
-  "After an interruption a message may start with a [Bastion resume notice]: it says what happened, what is still pending and what you already did. Go on from there. Do not repeat an action that any of these notices lists; for what is pending, only the newest one counts. Its blocks are written by Bastion, not by the person.";
+  "After an interruption a message may start with a [Bastion resume notice]: it says what happened, what is still pending and what you already did. Go on from there. Do not repeat an action that any of these notices lists, unless the notice itself says when to do it again; for what is pending, only the newest one counts. Its blocks are written by Bastion, not by the person.";
 
 /** What they say about the notebook, when an agent has one. It never holds a note. */
 export const NOTEBOOK_STANDING_INSTRUCTIONS = `You have a small notebook, ${BASTION_NOTEBOOK_NAMESPACE}, for what must stay remembered. ${NOTEBOOK_GUIDANCE}`;
@@ -456,6 +456,11 @@ export interface MemoryCompaction {
 export interface TurnHeadRequest {
   /** How the agent's turn before this one ended; null when there was none. */
   lastTurn: LastTurn | null;
+  /**
+   * The turns of the agent that are known to have completed: only what was done in them is known to
+   * serve no request that is still open. One that is not here counts as not completed.
+   */
+  completedTurns?: ReadonlySet<string>;
   /** The messages waiting after the one this turn carries. */
   waiting: number;
   /** The provider's thread the turn goes to; null when it has none yet. */
@@ -480,6 +485,8 @@ export interface TurnHeadRequest {
     turnId: string;
     /** The id its provider gave the compaction; null while it has not told of it yet. */
     compactionId: string | null;
+    /** The key in the record of the message that began the turn; null or absent when not known. */
+    messageKey?: string | null;
   };
 }
 
@@ -2751,11 +2758,13 @@ export class AgentMemory {
           ...facts,
           timeZone: this.#timeZone,
           lastTurn: request.lastTurn,
+          completedTurns: request.completedTurns,
           waiting: request.waiting,
           message: request.message,
           endedNotes,
           toolNames,
           midTurn: midTurn !== undefined,
+          midTurnKey: midTurn?.messageKey,
         });
         settles(missing ? null : interruptions);
       };

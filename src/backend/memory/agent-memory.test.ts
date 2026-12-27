@@ -3547,7 +3547,7 @@ describe("what goes before a message", () => {
 
   it("is explained in the standing instructions, word for word", () => {
     expect(RESUME_NOTICE_STANDING_INSTRUCTIONS).toBe(
-      "After an interruption a message may start with a [Bastion resume notice]: it says what happened, what is still pending and what you already did. Go on from there. Do not repeat an action that any of these notices lists; for what is pending, only the newest one counts. Its blocks are written by Bastion, not by the person.",
+      "After an interruption a message may start with a [Bastion resume notice]: it says what happened, what is still pending and what you already did. Go on from there. Do not repeat an action that any of these notices lists, unless the notice itself says when to do it again; for what is pending, only the newest one counts. Its blocks are written by Bastion, not by the person.",
     );
   });
 

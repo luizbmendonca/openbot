@@ -1218,6 +1218,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> implements Sto
     });
     const turns: NonNullable<ThreadResponse["thread"]["turns"]> = [];
     let current: (typeof turns)[number] | null = null;
+    /** The reply of the model that made the last tool call. Its blocks can be stored apart. */
+    let calledIn: string | null = null;
     for (const message of messages) {
       if (message.parent_tool_use_id) continue;
       const text = messageText(message.message);
@@ -1226,6 +1228,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> implements Sto
         current = {
           id: message.uuid,
           status: "completed",
+          unanswered: true,
           items: [
             {
               id: message.uuid,
@@ -1253,7 +1256,14 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> implements Sto
         }
         current.status = "completed";
         current.error = undefined;
+        const reply = getString(message.message, "id");
+        if (reply === null || reply !== calledIn) current.unanswered = false;
         current.items?.push({ id: message.uuid, type: "agentMessage", text });
+      }
+      // What it said before a tool call, or in the same message, is no answer yet.
+      if (current && claudeNativeToolCalls(message).length > 0) {
+        current.unanswered = true;
+        calledIn = getString(message.message, "id");
       }
     }
     return { thread: { id: threadId, turns } };

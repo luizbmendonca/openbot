@@ -28,8 +28,9 @@ import {
  * ./memory-providers stands in for the adapter itself, and so has no stored session to read.
  *
  * `folder` is where the sessions go: point CLAUDE_CONFIG_DIR at it before Bastion starts. It plays
- * tool calls and an answer, not a turn that waits, holds, exits or fails, and keeps no list of its
- * sessions nor of the requests of upkeep.
+ * tool calls, what is said between them (an `agentMessage` told of) and an answer, none when that is
+ * "". A turn may hold, until Bastion closes the session, or exit, but not wait or fail. It keeps no
+ * list of its sessions nor of the requests of upkeep.
  */
 export async function claudeCode(
   root: string,
@@ -64,6 +65,7 @@ export async function claudeCode(
     sessionId: string,
     prompt: AsyncIterable<SDKUserMessage>,
     options: Options,
+    closed: Promise<void>,
   ): AsyncGenerator<SDKMessage, void> {
     const file = files.get(sessionId) ?? new SessionFile(sessionId, folder);
     files.set(sessionId, file);
@@ -93,7 +95,11 @@ export async function claudeCode(
       for (const call of step?.calls ?? []) {
         if ("steered" in call) throw new Error("This Claude is given nothing in a turn.");
         if ("told" in call) {
-          const item = call.told as NativeToolItem;
+          const item = call.told as NativeToolItem | { type: "agentMessage"; text: string };
+          if (item.type === "agentMessage") {
+            yield await said([{ type: "text", text: item.text }]);
+            continue;
+          }
           yield item.type === "toolCall"
             ? await said([{ type: "tool_use", id: item.id, name: item.name, input: item.input }])
             : await returned(item.callId, item.output, item.isError);
@@ -109,23 +115,30 @@ export async function claudeCode(
         });
         yield await returned(id, content, isError);
       }
-      yield await said([{ type: "text", text: step?.answer ?? "Ok." }]);
+      if (step?.hold) await closed;
+      if (step?.hold || step?.exits) return;
+      const answer = step?.answer ?? "Ok.";
+      if (answer) yield await said([{ type: "text", text: answer }]);
       yield result(sessionId, "");
     }
   }
 
   const createQuery = ({ prompt, options = {} }: { prompt: unknown; options?: Options }): Query => {
     const sessionId = options.resume ?? options.sessionId ?? randomUUID();
+    let close = () => {};
+    const closed = new Promise<void>((resolve) => {
+      close = resolve;
+    });
     const messages =
       typeof prompt === "string"
         ? oneShot(sessionId)
-        : play(sessionId, prompt as AsyncIterable<SDKUserMessage>, options);
+        : play(sessionId, prompt as AsyncIterable<SDKUserMessage>, options, closed);
     // The adapter ends the prompt before it closes a query, and that ends the messages.
     return Object.assign(messages, {
       interrupt: async () => undefined,
       setModel: async () => undefined,
       setMaxThinkingTokens: async () => undefined,
-      close: () => undefined,
+      close,
     }) as unknown as Query;
   };
 

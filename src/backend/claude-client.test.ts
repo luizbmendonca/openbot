@@ -4511,6 +4511,120 @@ describe("ClaudeAgentClient stored tools", () => {
     await client.stop();
   });
 
+  const says = (text: string) => ({ type: "text", text });
+  const calls = (id = "toolu_1") => toolUse(id, "Bash", { command: "ls" });
+  const returns = (id = "toolu_1") => [toolResult(id, "file-a")];
+  const API_ERROR = "API Error: 529 Overloaded";
+  type Line = { user: unknown[] } | { assistant: unknown[]; model?: string; id?: string };
+
+  /** What the screen reads never tells of a turn that shows no answer; `unanswered` does. */
+  it.each<[string, Line[], { said: string[]; unanswered: boolean; failed?: string }]>([
+    ["nothing yet", [], { said: [], unanswered: true }],
+    ["an answer alone", [{ assistant: [says("Hi.")] }], { said: ["Hi."], unanswered: false }],
+    ["a call without a result", [{ assistant: [calls()] }], { said: [], unanswered: true }],
+    [
+      "a text and then a call, each a message",
+      [{ assistant: [says("Let me look.")] }, { assistant: [calls()] }, { user: returns() }],
+      { said: ["Let me look."], unanswered: true },
+    ],
+    [
+      "a text and a call in one message",
+      [{ assistant: [says("Let me look."), calls()] }, { user: returns() }],
+      { said: ["Let me look."], unanswered: true },
+    ],
+    [
+      "a call and a text in one message",
+      [{ assistant: [calls(), says("Let me look.")] }, { user: returns() }],
+      { said: ["Let me look."], unanswered: true },
+    ],
+    [
+      "a call and then a text of the same reply, each stored apart",
+      [
+        { assistant: [calls()], id: "reply" },
+        { user: returns() },
+        { assistant: [says("Let me look.")], id: "reply" },
+      ],
+      { said: ["Let me look."], unanswered: true },
+    ],
+    [
+      "an answer after its calls",
+      [
+        { assistant: [says("Let me look."), calls()] },
+        { user: returns() },
+        { assistant: [calls("toolu_2")] },
+        { user: returns("toolu_2") },
+        { assistant: [says("One file.")] },
+      ],
+      { said: ["Let me look.", "One file."], unanswered: false },
+    ],
+    [
+      "a result that comes after the answer",
+      [{ assistant: [calls()] }, { assistant: [says("It runs.")] }, { user: returns() }],
+      { said: ["It runs."], unanswered: false },
+    ],
+    [
+      "an API error after a call",
+      [
+        { assistant: [calls()] },
+        { user: returns() },
+        { assistant: [says(API_ERROR)], model: "<synthetic>" },
+      ],
+      { said: [], unanswered: true, failed: API_ERROR },
+    ],
+    [
+      "an API error after an answer",
+      [{ assistant: [says("Hi.")] }, { assistant: [says(API_ERROR)], model: "<synthetic>" }],
+      { said: ["Hi."], unanswered: false, failed: API_ERROR },
+    ],
+  ])(
+    "says apart from its status whether a turn shows its answer: %s",
+    async (_, lines, expected) => {
+      const { client } = await storedClient();
+      const session = new StoredSession(SESSION);
+      const id = session.user("Look.");
+      const texts: string[] = [];
+      for (const [index, line] of lines.entries()) {
+        if ("user" in line) {
+          session.user(line.user);
+          continue;
+        }
+        const { assistant, model = "claude-sonnet-5", id: reply = `m${index}` } = line;
+        const message = { role: "assistant", id: reply, model, content: assistant };
+        const uuid = session.assistant(reply, assistant, { message });
+        if (model !== "<synthetic>" && assistant.some((block) => isText(block))) texts.push(uuid);
+      }
+      const next = session.user("Thanks.");
+      await session.save();
+
+      const { thread } = await client.request<ThreadResponse>("thread/read", { threadId: SESSION });
+
+      const turns = thread.turns ?? [];
+      const { failed, said, unanswered } = expected;
+      const person = (uuid: string, text: string) => ({
+        id: uuid,
+        type: "userMessage",
+        clientId: uuid,
+        content: [says(text)],
+      });
+      expect(turns.map(({ status, error, items }) => ({ status, error, items }))).toEqual([
+        {
+          status: failed ? "failed" : "completed",
+          error: failed ? { message: failed } : undefined,
+          items: [
+            person(id, "Look."),
+            ...said.map((text, index) => ({ id: texts[index], type: "agentMessage", text })),
+          ],
+        },
+        { status: "completed", error: undefined, items: [person(next, "Thanks.")] },
+      ]);
+      // The message of another turn takes nothing from this one.
+      expect(turns.map((turn) => turn.unanswered)).toEqual([unanswered, true]);
+      await client.stop();
+    },
+  );
+
+  const isText = (block: unknown) => (block as { type: string }).type === "text";
+
   /** A client with a folder of its own for Claude Code's sessions, and none open. */
   async function storedClient() {
     root = await mkdtemp(join(tmpdir(), "openbot-claude-client-"));

@@ -34,6 +34,7 @@ import type {
   MemoryUpkeepView,
   OriginDiscovery,
   OriginsSnapshot,
+  QueueDelivery,
   QueuedMessageReceipt,
   QueueSnapshot,
   RespondToPromptInput,
@@ -5469,9 +5470,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     session: string | null,
     deliveryId: string | null = null,
   ): TurnHeadRequest {
-    const others = this.#mailbox
-      .listQueue(botId)
-      .deliveries.filter((delivery) => delivery.id !== deliveryId);
+    const { deliveries } = this.#mailbox.listQueue(botId);
+    const others = deliveries.filter((delivery) => delivery.id !== deliveryId);
     const last = others.findLast(
       ({ status, turnId, error }) =>
         status !== "queued" &&
@@ -5495,6 +5495,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             messageKey: messageKey(last.id),
           }
         : null,
+      completedTurns: completedTurns(deliveries),
       waiting: others.filter((delivery) => delivery.status === "queued").length,
       session,
       bridged: session === null ? null : this.#bridgedTools(session),
@@ -5566,7 +5567,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         ...this.#turnHeadRequest(botId, threadId, deliveryId),
         // It says how the turn before this one ended: here that is no news.
         lastTurn: null,
-        midTurn: { turnId, compactionId },
+        midTurn: { turnId, compactionId, messageKey: deliveryId && messageKey(deliveryId) },
       });
       const text = composeMidTurnHead(this.#clock(), this.#timeZone, head);
       if (text === null || this.#stopping || !running()) return null;
@@ -5821,10 +5822,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           }
           if (turn) turnId = turn.id;
           if (turn?.status === "completed") {
-            terminal = "completed";
-            reason = "Recovered completed delivery after restart.";
             const snapshot = this.#readSnapshot(bot.id, response.thread);
-            reply = finalAssistantReply(snapshot.messages, turn.id) ?? null;
+            // One that shows no answer may have been cut off: it is not known to have completed.
+            // What it said is shown and remembered all the same.
+            if (!turn.unanswered) {
+              terminal = "completed";
+              reason = "Recovered completed delivery after restart.";
+              reply = finalAssistantReply(snapshot.messages, turn.id) ?? null;
+            }
             recovered = { bot, snapshot, thread: response.thread };
           } else if (turn?.status === "failed") {
             terminal = "failed";
@@ -7209,6 +7214,25 @@ function agentProfile(bot: BotSummary): string[] {
     description: bot.description.trim() || "No additional description configured.",
   };
   return ["<agent_profile>", JSON.stringify(profile, null, 2), "</agent_profile>"];
+}
+
+/**
+ * How many of an agent's newest deliveries tell which of its turns completed. What was done in a
+ * turn from before them counts as not known to have ended.
+ */
+const TURNS_KNOWN = 1_000;
+
+/** The turns of these deliveries, oldest first, that are known to have completed. */
+function completedTurns(deliveries: readonly QueueDelivery[]): Set<string> {
+  const turns = new Set<string>();
+  for (const { status, turnId } of deliveries.slice(-TURNS_KNOWN)) {
+    if (turnId && status === "completed") turns.add(turnId);
+  }
+  // An id that a turn which did not complete has too tells nothing.
+  for (const { status, turnId } of deliveries) {
+    if (turnId && status !== "completed") turns.delete(turnId);
+  }
+  return turns;
 }
 
 /** `agent` is the one a thread follows; an agent's own instructions take none. */
