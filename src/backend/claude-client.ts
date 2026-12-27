@@ -10,6 +10,7 @@ import {
   type Query,
   query,
   type SDKMessage,
+  type SDKResultMessage,
   type SDKUserMessage,
   tool,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -127,6 +128,8 @@ interface ActiveTurn {
   assistantMessages: Map<string, string>;
   /** Set when a new text block started after earlier text; its first delta gets a separator. */
   pendingSeparator?: boolean;
+  /** The kind of the API error Claude Code reported in this turn, such as "rate_limit". */
+  apiError?: string;
 }
 
 interface ThreadRuntime {
@@ -352,19 +355,18 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const texts: string[] = [];
     try {
       for await (const message of claudeQuery) {
-        if (message.type === "assistant" && message.parent_tool_use_id === null) {
+        if (
+          message.type === "assistant" &&
+          message.parent_tool_use_id === null &&
+          !isApiErrorMessage(message)
+        ) {
           const text = messageText(message.message);
           if (text) texts.push(text);
         }
         if (message.type === "result") {
-          if (message.subtype !== "success") {
-            throw new Error(
-              "errors" in message && message.errors.length
-                ? message.errors.join("\n")
-                : "Claude could not answer.",
-            );
-          }
-          return message.result || texts.join(TEXT_SEPARATOR);
+          const error = resultError(message);
+          if (error !== null) throw new Error(error);
+          return ("result" in message && message.result) || texts.join(TEXT_SEPARATOR);
         }
       }
       if (abortController.signal.aborted) throw new Error("Claude generation was stopped.");
@@ -639,7 +641,16 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     if (message.type === "assistant") {
       if (message.parent_tool_use_id !== null) return;
       const turn = runtime.activeTurn;
-      if (turn) this.#emitToolUses(runtime, turn.id, message.message);
+      // Nobody said it: the turn's result, which follows, reports it.
+      if (isApiErrorMessage(message)) {
+        if (turn) turn.apiError = message.error;
+        return;
+      }
+      if (turn) {
+        // The model went on, so that error is not how the turn ends.
+        turn.apiError = undefined;
+        this.#emitToolUses(runtime, turn.id, message.message);
+      }
       const text = messageText(message.message);
       if (!turn || !text) return;
       turn.assistantMessages.set(message.uuid, text);
@@ -651,7 +662,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     }
 
     if (message.type !== "result") return;
-    const fallback = message.subtype === "success" ? message.result : "";
+    const error = resultError(message);
+    const fallback = message.subtype === "success" && error === null ? message.result : "";
     const turn = runtime.activeTurn;
     if (turn) {
       const completeText = [...turn.assistantMessages.values()].join(TEXT_SEPARATOR);
@@ -662,13 +674,9 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       message.terminal_reason === "aborted_streaming" ||
       message.terminal_reason === "aborted_tools" ||
       ("errors" in message && message.errors.some((error) => /interrupt|abort/i.test(error)));
-    const status = interrupted
-      ? "interrupted"
-      : message.subtype === "success"
-        ? "completed"
-        : "failed";
+    const status = interrupted ? "interrupted" : error === null ? "completed" : "failed";
     if (status === "completed") runtime.restarted = false;
-    this.#completeTurn(runtime, status, "errors" in message ? message.errors.join("\n") : null);
+    this.#completeTurn(runtime, status, error);
   }
 
   /** Each tool_use block as an item/completed {type: "toolCall"}; agents' snapshots ignore it. */
@@ -721,7 +729,15 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     if (status === "failed" && error) {
       this.emit("notification", {
         method: "error",
-        params: { threadId: runtime.id, turnId: turn.id, message: String(error) },
+        params: {
+          threadId: runtime.id,
+          turnId: turn.id,
+          message: String(error),
+          // Codex's shape for a structured error; the kind is Claude Code's own.
+          ...(turn.apiError
+            ? { error: { message: String(error), codexErrorInfo: turn.apiError } }
+            : {}),
+        },
       });
     }
     this.emit("notification", {
@@ -757,14 +773,22 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         };
         turns.push(current);
       } else if (message.type === "assistant" && text) {
-        // Only the CLI's own text: a model may answer the same, and API errors are synthetic too.
-        if (isSyntheticMessage(message.message) && isClaudeSessionMarker("assistant", text)) {
+        // Claude Code keeps only two texts of its own as a reply: this marker, which a model may
+        // also say, and an API error, which ends the turn unless the model goes on after it. A
+        // local command's output is not kept as one.
+        if (isSyntheticMessage(message.message)) {
+          if (current && !isClaudeSessionMarker("assistant", text)) {
+            current.status = "failed";
+            current.error = { message: text };
+          }
           continue;
         }
         if (!current) {
           current = { id: message.uuid, status: "completed", items: [] };
           turns.push(current);
         }
+        current.status = "completed";
+        current.error = undefined;
         current.items?.push({ id: message.uuid, type: "agentMessage", text });
       }
     }
@@ -1141,6 +1165,26 @@ function readInputContent(params: unknown): string | Array<{ type: "text"; text:
 /** Whether the CLI wrote this assistant message itself, without asking a model. */
 function isSyntheticMessage(message: unknown): boolean {
   return isRecord(message) && message.model === "<synthetic>";
+}
+
+/**
+ * Whether it is an API error Claude Code wrote as a reply; a local command's output is not. Some
+ * have no kind (`error`), only a flag the SDK's types leave out.
+ */
+function isApiErrorMessage(message: Extract<SDKMessage, { type: "assistant" }>): boolean {
+  if (!isSyntheticMessage(message.message)) return false;
+  return (
+    Boolean(message.error) ||
+    ("is_api_error_message" in message && message.is_api_error_message === true)
+  );
+}
+
+/** Why a result is a failure, or null. An API error ends as a "success" whose text is the error. */
+function resultError(message: SDKResultMessage): string | null {
+  if (message.subtype === "success" && !message.is_error) return null;
+  const text = message.subtype === "success" ? message.result : (message.errors ?? []).join("\n");
+  // An error Claude Code has no text for ends with its marker, which explains nothing.
+  return text && !isClaudeSessionMarker("assistant", text) ? text : "Claude could not answer.";
 }
 
 function messageText(message: unknown): string {

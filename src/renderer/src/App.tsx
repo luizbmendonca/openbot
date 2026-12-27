@@ -265,7 +265,14 @@ export function App() {
   });
   const activeMessages = createMemo(() => {
     const bot = activeBot();
-    return bot ? [...(liveMessages()[bot.id] ?? []), ...(uiErrors()[bot.id] ?? [])] : [];
+    if (!bot) return [];
+    const messages = liveMessages()[bot.id] ?? [];
+    // The latest failed message shows its reason itself: no card repeats it. An agent's message
+    // shows no status, so after one the card stays.
+    const shown = messages
+      .filter((message) => message.status === "Failed" || message.kind === "exchange")
+      .at(-1)?.failureReason;
+    return [...messages, ...(uiErrors()[bot.id] ?? []).filter((message) => message.body !== shown)];
   });
 
   onMount(() => {

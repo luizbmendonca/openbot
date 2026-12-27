@@ -95,6 +95,8 @@ export interface TurnRecord {
   id: string;
   status?: string;
   startedAt?: number;
+  /** Why a failed turn failed, when the runtime tells. */
+  error?: { message?: string } | null;
   items?: ThreadItem[];
 }
 

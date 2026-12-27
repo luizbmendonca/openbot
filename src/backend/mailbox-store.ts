@@ -404,6 +404,7 @@ export class MailboxStore {
             id: delivery.id,
             status: delivery.status,
             position: delivery.position,
+            ...(delivery.status === "failed" && delivery.error ? { error: delivery.error } : {}),
           },
           exchange:
             message.sender.kind === "bot"
