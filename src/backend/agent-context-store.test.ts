@@ -64,9 +64,44 @@ describe("AgentContextStore notes", () => {
     await expect(again.updateNote("lia", second.id, { title: "", text: "x" })).rejects.toThrow(
       "already removed",
     );
-    expect((await open()).owner("lia")).toEqual({ notes: [], files: [] });
+    expect((await open()).owner("lia")).toEqual({
+      notes: [],
+      files: [],
+      removed: [
+        { kind: "note", name: "Clientes" },
+        { kind: "note", name: "" },
+      ],
+    });
     await again.forget("lia");
     expect((await open()).owner("lia")).toBeUndefined();
+  });
+
+  it("keeps the names of the last 20 removed items, until one is there again", async () => {
+    const store = await open();
+    const removed = () => store.owner("lia")?.removed.map(({ kind, name }) => `${kind}:${name}`);
+    const add = (title: string) => store.addNote("lia", { title, text: "secret" });
+    const file = join(root, "a.txt");
+    await writeFile(file, "secret");
+    const [one, two] = [await store.addFile("lia", file), await store.addFile("lia", file)];
+    await store.remove("lia", one.id);
+    // Another one by that name is still there.
+    expect(removed()).toEqual([]);
+    await store.remove("lia", two.id);
+    for (const title of ["", "", "Y", "a.txt"]) await store.remove("lia", (await add(title)).id);
+    expect(removed()).toEqual(["file:a.txt", "note:", "note:Y", "note:a.txt"]);
+    await store.addFile("lia", file);
+    const other = await add("");
+    expect(removed()).toEqual(["note:", "note:Y", "note:a.txt"]);
+    // A new title is no removal of the old one; it may bring a removed name back.
+    await store.updateNote("lia", other.id, { title: "Old", text: "x" });
+    await store.updateNote("lia", other.id, { title: "Y", text: "x" });
+    expect(removed()).toEqual(["note:", "note:a.txt"]);
+    for (let index = 0; index < 20; index += 1) {
+      await store.remove("lia", (await add(`n${index}`)).id);
+    }
+    expect((await open()).owner("lia")?.removed).toHaveLength(20);
+    expect(removed()?.[0]).toBe("note:n0");
+    expect(await readFile(statePath, "utf8")).not.toContain("secret");
   });
 
   it("refuses what passes a limit, says which, and changes nothing", async () => {
@@ -175,9 +210,11 @@ describe("AgentContextStore notes", () => {
   });
 
   it("reads a file saved before suggestions, and refuses broken ones", async () => {
-    await writeFile(statePath, JSON.stringify({ version: 1, owners: {} }));
+    const lia = { notes: [], files: [] };
+    await writeFile(statePath, JSON.stringify({ version: 1, owners: { lia } }));
     const store = await open();
     expect(store.suggestions).toEqual([]);
+    expect(store.owner("lia")?.removed).toEqual([]);
     await store.addToolSession("s1");
     await store.addToolSession("s1");
     const again = await open();
@@ -188,6 +225,7 @@ describe("AgentContextStore notes", () => {
       { suggestions: [{ id: "x" }] },
       { suggestions: {} },
       { toolSessions: [1] },
+      { owners: { lia: { ...lia, removed: [{ kind: "x", name: "a" }] } } },
     ]) {
       await writeFile(statePath, JSON.stringify({ version: 1, owners: {}, ...broken }));
       await expect(new AgentContextStore(root).load()).rejects.toThrow("unreadable");

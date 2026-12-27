@@ -8,7 +8,7 @@ const SUGGEST_NOTE_TOOL = {
   type: "function",
   name: "suggest_note",
   description:
-    "Suggest one short note for the person to keep in your context: a standing rule or fact they stated about how you should work from now on. It shows them a card and returns at once; nothing is saved unless they accept it.",
+    "Suggest one short note for the person to keep in your context: a standing rule or fact they stated about how you should work from now on. Call it in the same turn they state it. It shows them a card and returns at once; nothing is saved unless they accept it.",
   inputSchema: {
     type: "object",
     properties: {

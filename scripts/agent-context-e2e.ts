@@ -149,7 +149,8 @@ function withContext(instructions, asked, text) {
   if (/^A partir de agora/.test(asked)) return "Sugeri uma nota; ela só vale se você aceitar.";
   if (/tópicos curtos/.test(instructions)) text = "• " + text;
   if (/^E a política/.test(asked)) {
-    return policy ? "A política: " + fs.readFileSync(policy[2], "utf8") : "Não tenho mais esse arquivo.";
+    return policy ? "A política: " + fs.readFileSync(policy[2], "utf8")
+      : /^Removed by the person: the file "politica-compras\\.txt"\\./m.test(instructions) ? "Não tenho mais esse arquivo." : "(sem aviso da remoção)";
   }
   return text
     + (note ? " Sem citar preços, segundo a nota " + note[1] + "." : "")

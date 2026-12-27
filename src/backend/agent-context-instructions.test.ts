@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { ContextNote } from "../shared/agent-context";
 import { contextInstructions } from "./agent-context-instructions";
-import type { StoredContextFile } from "./agent-context-store";
+import type { RemovedContextItem, StoredContextFile } from "./agent-context-store";
 
 const AT = "2026-12-27T10:00:00.000Z";
 const note = (title: string, text: string): ContextNote => ({
@@ -12,8 +12,8 @@ const note = (title: string, text: string): ContextNote => ({
   createdAt: AT,
   updatedAt: AT,
 });
-const block = (notes: ContextNote[]) =>
-  contextInstructions({ notes, files: [], unavailable: new Set(), workspacePath: "/w" });
+const block = (notes: ContextNote[], removed: RemovedContextItem[] = []) =>
+  contextInstructions({ notes, files: [], removed, unavailable: new Set(), workspacePath: "/w" });
 
 describe("contextInstructions", () => {
   it("gives the notes in order, and says they replace earlier ones", () => {
@@ -51,6 +51,28 @@ describe("contextInstructions", () => {
     ]);
   });
 
+  it("names what was removed right after the opening, and what to do without it", () => {
+    const removed: RemovedContextItem[] = [
+      { kind: "file", name: 'x "1".pdf' },
+      { kind: "note", name: "" },
+      { kind: "note", name: "Y" },
+    ];
+    const text = block([], removed);
+    expect(text.split("\n")).toEqual([
+      expect.stringContaining("replaces any earlier version"),
+      `Removed by the person: the file "x '1'.pdf", an untitled note, the note "Y". You no longer have these. Do not use, quote or cite what they said, even if it appears earlier in this conversation. If a question depends on one, say it was removed and you no longer have it, and offer to continue without it.`,
+      "There are no notes or files now.",
+    ]);
+    expect(block([note("Z", "z")], removed).split("\n")[1]).toMatch(/^Removed by the person: /);
+    expect(block([note("Z", "z")])).not.toContain("Removed by the person");
+  });
+
+  it("names no item of its own as an example", () => {
+    const text = block([note("Z", "z")]);
+    expect(text).not.toMatch(/Clientes|politica|\.pdf/);
+    expect(text).toContain('per the note "<title>", or from "<file name>"');
+  });
+
   it("lists the files with their path in the conversation's own folder", () => {
     const file = (id: string, name: string, description: string): StoredContextFile => ({
       id,
@@ -64,6 +86,7 @@ describe("contextInstructions", () => {
     });
     const text = contextInstructions({
       notes: [],
+      removed: [],
       files: [
         file("ctx-1", "politica-compras.pdf", "Política de compras 2026."),
         file("ctx-2", "b.txt", ""),
@@ -73,7 +96,9 @@ describe("contextInstructions", () => {
       workspacePath: "/w",
     });
     expect(text.split("\n").slice(1, 5)).toEqual([
-      expect.stringMatching(/^Reference files, read-only copies\./),
+      expect.stringMatching(
+        /^Reference files, read-only copies\. Before answering .* open it first/,
+      ),
       '- "politica-compras.pdf": Política de compras 2026. /w/bastion-context/ctx-1/politica-compras.pdf',
       '- "b.txt": /w/bastion-context/ctx-2/b.txt',
       '- "x.png": currently unavailable; tell the person if you need it.',

@@ -1704,10 +1704,12 @@ describe.sequential("AgentService a thread's agent", () => {
     }
 
     await context.remove("lia", id);
+    const removed = 'Removed by the person: the file "politica.pdf". You no longer have these.';
     for (const botId of ["lia", thread.id]) {
       await expect(access(copyOf(botId))).rejects.toThrow();
       await ask(agents, botId, "And now?");
       expect((await injected()).at(-1)?.text).toContain("There are no notes or files now.");
+      expect((await injected()).at(-1)?.text).toContain(removed);
     }
   });
 
@@ -1901,8 +1903,22 @@ describe.sequential("AgentService a thread's agent", () => {
     await ask(agents, thread.id, "Hi");
     await access(copies);
     await agents.setThreadAgent({ botId: thread.id, agentId: null });
+    // Gone without a message: nothing else would take them away if the agent is deleted next.
+    await waitFor(
+      async () =>
+        !(await access(copies).then(
+          () => true,
+          () => false,
+        )),
+    );
     await without("On your own");
     await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await waitFor(async () =>
+      access(copies).then(
+        () => true,
+        () => false,
+      ),
+    );
     await ask(agents, thread.id, "With Lia again");
     expect((await injected()).at(-1)?.text).toContain("NOTE-LIA");
     await access(copies);

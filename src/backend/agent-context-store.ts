@@ -39,6 +39,8 @@ export const PARTIAL_FILE = ".partial";
 
 const MAX_FILE_NAME = 180;
 const MAX_EXTENSION = 20;
+/** Per owner: how many removed items the agent is told by name. */
+const MAX_REMOVED = 20;
 
 const ITEM_ID = /^ctx-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -49,10 +51,18 @@ export function isContextItemId(name: string): boolean {
 
 export type StoredContextFile = Omit<ContextFile, "missing"> & { sha256: string };
 
+/** An item the person removed: its file name or note title ("" for none), never what it said. */
+export interface RemovedContextItem {
+  kind: "note" | "file";
+  name: string;
+}
+
 export interface StoredContextOwner {
   /** In creation order. */
   notes: ContextNote[];
   files: StoredContextFile[];
+  /** The latest ones, in removal order: what they said may still be in the conversations. */
+  removed: RemovedContextItem[];
 }
 
 /** The owner's name is read when it is shown: it may have changed. */
@@ -140,8 +150,7 @@ export class AgentContextStore {
         "Notes and files were saved by a newer version of Bastion; refusing to read or overwrite them.",
       );
     }
-    // A file saved before suggestions existed has neither of these.
-    if (isRecord(parsed)) parsed = { suggestions: [], toolSessions: [], ...parsed };
+    if (isRecord(parsed)) parsed = withDefaults(parsed);
     if (!isStoredState(parsed)) {
       throw new AgentContextError(
         `The saved notes and files are unreadable (${AGENT_CONTEXT_FILE}); refusing to overwrite them.`,
@@ -156,7 +165,8 @@ export class AgentContextStore {
 
   async updateNote(ownerId: string, noteId: string, input: ContextNoteInput): Promise<void> {
     await this.#update((state) => {
-      const { notes } = this.#ownerOf(state, ownerId);
+      const owner = this.#ownerOf(state, ownerId);
+      const { notes } = owner;
       const note = notes.find((candidate) => candidate.id === noteId);
       if (!note) throw new AgentContextError("This note was already removed.");
       const next = checkedNote(
@@ -165,6 +175,7 @@ export class AgentContextStore {
       );
       if (next.title === note.title && next.text === note.text) return;
       Object.assign(note, next, { updatedAt: new Date().toISOString() });
+      isBack(owner, { kind: "note", name: note.title });
     });
   }
 
@@ -270,7 +281,8 @@ export class AgentContextStore {
     let folder: string | null = null;
     try {
       return await this.#update(async (state) => {
-        const { files } = this.#ownerOf(state, ownerId);
+        const owner = this.#ownerOf(state, ownerId);
+        const { files } = owner;
         const source = await realpath(sourcePath);
         const name = contextFileName(source);
         const info = await stat(source);
@@ -302,6 +314,7 @@ export class AgentContextStore {
           sha256,
         };
         files.push(file);
+        isBack(owner, { kind: "file", name });
         return file;
       });
     } catch (error) {
@@ -330,14 +343,13 @@ export class AgentContextStore {
   async remove(ownerId: string, itemId: string): Promise<void> {
     await this.#update((state) => {
       const owner = this.#ownerOf(state, ownerId);
-      const other = (item: { id: string }) => item.id !== itemId;
-      const notes = owner.notes.filter(other);
-      const files = owner.files.filter(other);
-      if (notes.length === owner.notes.length && files.length === owner.files.length) {
-        throw new AgentContextError("This item was already removed.");
-      }
-      owner.notes = notes;
-      owner.files = files;
+      const note = owner.notes.find((item) => item.id === itemId);
+      const file = owner.files.find((item) => item.id === itemId);
+      if (!note && !file) throw new AgentContextError("This item was already removed.");
+      owner.notes = owner.notes.filter((item) => item !== note);
+      owner.files = owner.files.filter((item) => item !== file);
+      if (note) isGone(owner, { kind: "note", name: note.title });
+      if (file) isGone(owner, { kind: "file", name: file.name });
     });
     // Always one of Bastion's ids here: the item was found.
     await removeFolder(join(this.#filesRoot, ownerId, itemId));
@@ -434,11 +446,14 @@ function newItemId(): string {
 /** An owner's entry in a state being changed, created on first use. */
 function ownerOf(state: AgentContextState, ownerId: string): StoredContextOwner {
   if (!isFolderName(ownerId)) throw new AgentContextError("Unknown agent or thread.");
-  if (!Object.hasOwn(state.owners, ownerId)) state.owners[ownerId] = { notes: [], files: [] };
+  if (!Object.hasOwn(state.owners, ownerId)) {
+    state.owners[ownerId] = { notes: [], files: [], removed: [] };
+  }
   return state.owners[ownerId] as StoredContextOwner;
 }
 
-function insertNote({ notes }: StoredContextOwner, input: ContextNoteInput): ContextNote {
+function insertNote(owner: StoredContextOwner, input: ContextNoteInput): ContextNote {
+  const { notes } = owner;
   if (notes.length >= CONTEXT_LIMITS.notes) {
     throw new AgentContextError(
       `There are already ${CONTEXT_LIMITS.notes} notes, the most allowed. Remove one first.`,
@@ -447,7 +462,29 @@ function insertNote({ notes }: StoredContextOwner, input: ContextNoteInput): Con
   const at = new Date().toISOString();
   const note = { id: newItemId(), ...checkedNote(input, notes), createdAt: at, updatedAt: at };
   notes.push(note);
+  isBack(owner, { kind: "note", name: note.title });
   return note;
+}
+
+/** Records a removed item, unless another one still goes by its name. */
+function isGone(owner: StoredContextOwner, item: RemovedContextItem): void {
+  const left =
+    item.kind === "note"
+      ? owner.notes.map(({ title }) => title)
+      : owner.files.map(({ name }) => name);
+  if (item.name && left.includes(item.name)) return;
+  const others = owner.removed.filter((other) => !isSameItem(other, item));
+  owner.removed = [...others, item].slice(-MAX_REMOVED);
+}
+
+/** An item by that name is there now. An untitled note is not another untitled one come back. */
+function isBack(owner: StoredContextOwner, item: RemovedContextItem): void {
+  if (!item.name) return;
+  owner.removed = owner.removed.filter((other) => !isSameItem(other, item));
+}
+
+function isSameItem(one: RemovedContextItem, other: RemovedContextItem): boolean {
+  return one.kind === other.kind && one.name === other.name;
 }
 
 /** Takes a suggestion out of a state being changed: it is answered only once. */
@@ -599,6 +636,27 @@ function isStoredSuggestion(value: unknown): value is StoredContextSuggestion {
   );
 }
 
+function isStoredRemoval(value: unknown): value is RemovedContextItem {
+  return (
+    isRecord(value) &&
+    (value.kind === "note" || value.kind === "file") &&
+    typeof value.name === "string"
+  );
+}
+
+/** What a file saved before suggestions or removed names existed does not have. */
+function withDefaults(state: Record<string, unknown>): Record<string, unknown> {
+  const owners = isRecord(state.owners)
+    ? Object.fromEntries(
+        Object.entries(state.owners).map(([ownerId, owner]) => [
+          ownerId,
+          isRecord(owner) ? { removed: [], ...owner } : owner,
+        ]),
+      )
+    : state.owners;
+  return { suggestions: [], toolSessions: [], ...state, owners };
+}
+
 function isStoredState(value: unknown): value is AgentContextState {
   return (
     isRecord(value) &&
@@ -611,7 +669,9 @@ function isStoredState(value: unknown): value is AgentContextState {
         Array.isArray(owner.notes) &&
         owner.notes.every(isStoredNote) &&
         Array.isArray(owner.files) &&
-        owner.files.every(isStoredFile),
+        owner.files.every(isStoredFile) &&
+        Array.isArray(owner.removed) &&
+        owner.removed.every(isStoredRemoval),
     ) &&
     Array.isArray(value.suggestions) &&
     value.suggestions.every(isStoredSuggestion) &&

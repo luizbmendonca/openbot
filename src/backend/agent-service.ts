@@ -988,7 +988,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const bot = await this.#store.setThreadAgent(botId, agentId, change);
     this.#emit({ type: "bots-changed", bots: this.#store.list() });
     this.#refreshOpenConversations([botId]);
+    this.#refreshContextCopies(bot);
     return bot;
+  }
+
+  /**
+   * Once a conversation uses another agent's context, or none: its workspace gets the copies of
+   * those files, and loses the earlier ones, without waiting for its next message. Best effort and
+   * in the background, as they may be large; that message waits for it, and does it again.
+   */
+  #refreshContextCopies(bot: BotSummary): void {
+    void this.#context?.sync(bot);
   }
 
   /** Shows new notes right away in the conversations already on screen. */

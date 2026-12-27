@@ -243,6 +243,7 @@ export class AgentContextService {
     return contextInstructions({
       notes: owner.notes,
       files: owner.files,
+      removed: owner.removed,
       unavailable: synced?.ownerId === ownerId ? synced.files : new Set(),
       workspacePath: conversation.workspacePath,
     });
