@@ -19,10 +19,12 @@ import {
   allInputsCompleted,
   canRetryStep,
   canStopStep,
+  continuePartialBlock,
   definitionOf,
   isMultiInput,
   isRunFinished,
   observingSince,
+  partialOffered,
   retryStepBlock,
   reviewReason,
   roundSourceKey,
@@ -31,6 +33,7 @@ import {
   sameDefinition,
   stepQueueOrder,
   stepSessionId,
+  stepSessionPrompt,
   WORKFLOW_INPUTS_MAX,
   WORKFLOW_NAME_MAX,
   WORKFLOW_REQUEST_MAX,
@@ -39,6 +42,8 @@ import {
   type WorkflowBoard,
   type WorkflowDefinition,
   type WorkflowInputDefinition,
+  type WorkflowPartialChoice,
+  type WorkflowResearchLink,
   type WorkflowRound,
   type WorkflowRoundArrival,
   type WorkflowRoutineInfo,
@@ -47,7 +52,6 @@ import {
   type WorkflowSaveInput,
   type WorkflowStepSession,
   workflowEmailKey,
-  workflowStepPrompt,
 } from "../shared/workflows";
 import { isRecord } from "./protocol";
 import { STEP_RETRY_WHO, type WorkflowStore, type WorkflowStoreState } from "./workflow-store";
@@ -121,20 +125,30 @@ export interface WorkflowRunSource {
   deliveredAt?: string | null;
 }
 
-/** How the routine's turn for an occurrence ended, for the runs waiting on it. */
-export type WorkflowInputOutcome =
+/**
+ * How the routine's turn for an occurrence ended, for the runs waiting on it. `research` replaces
+ * the input's links: the researches the turn delegated, with what each left.
+ */
+export type WorkflowInputOutcome = { research?: WorkflowResearchLink[] } & (
   | { state: "completed"; text: string; replyMessageId: string; turnId: string | null }
+  | { state: "failed"; reason: string; whoActs: string; turnId?: string | null }
   | {
-      state: "failed" | "needs-review";
+      /** The research ended partial: the answer is kept, for the person to decide on. */
+      state: "needs-review";
       reason: string;
       whoActs: string;
+      text: string;
+      replyMessageId: string;
       turnId?: string | null;
-    };
+    }
+);
 
 /** Finished runs kept; older ones are dropped. A run still open is always kept. */
 export const MAX_FINISHED_RUNS = 200;
 
 export const STEP_AGENT_DELETED = "The agent this step asks was deleted before the step started.";
+export const STEP_AGENT_DELETED_WAITING =
+  "The agent this step asks was deleted while the step waited for its research.";
 export const WORKFLOW_REMOVED = "The workflow was removed before this step started.";
 export const STEP_NO_REPLY = "The agent finished the step without a reply.";
 export const STEP_STOPPED = "You stopped this step. It left no result and sent no e-mail.";
@@ -604,11 +618,31 @@ export class WorkflowService {
   }
 
   /**
+   * Records the researches the runs waiting for this occurrence depend on, without settling
+   * them. Writes nothing when the links are the ones already there.
+   */
+  async linkResearch(sourceKey: string, links: WorkflowResearchLink[]): Promise<void> {
+    const stored = JSON.stringify(links);
+    const stale = (input: WorkflowRunInput) =>
+      input.state === "waiting" &&
+      runInputKey(input) === sourceKey &&
+      JSON.stringify(input.research ?? []) !== stored;
+    if (!this.#store.state.runs.some((run) => run.inputs.some(stale))) return;
+    await this.#store.update((state) => {
+      for (const input of state.runs.flatMap((run) => run.inputs)) {
+        if (stale(input)) input.research = structuredClone(links);
+      }
+    });
+    this.#changed();
+  }
+
+  /**
    * Records how the routine's turn ended on every run input still waiting for this occurrence
    * (`sourceKey` is the occurrence's key, routine.<routineId>.<occurrenceId>). An input already
    * settled keeps what it has. The reply that completes the last input of a run queues its step,
    * in the same write; anything else ends the input with the reason and who has to act, and the
-   * step never starts.
+   * step does not start. A partial research keeps its answer for the person to decide on (see
+   * continuePartial).
    */
   async settleInput(sourceKey: string, outcome: WorkflowInputOutcome): Promise<void> {
     const waiting = (input: WorkflowRunInput) =>
@@ -625,7 +659,8 @@ export class WorkflowService {
           input.state = outcome.state;
           input.endedAt = stamp;
           if (outcome.turnId) input.turnId = outcome.turnId;
-          if (outcome.state === "completed") {
+          if (outcome.research) input.research = structuredClone(outcome.research);
+          if (outcome.state !== "failed") {
             input.text = outcome.text;
             input.replyMessageId = outcome.replyMessageId;
             // A reply to a round still open counts, even past its deadline. One to a round closed
@@ -635,20 +670,12 @@ export class WorkflowService {
             } else if (run.round && Date.parse(run.round.deadlineAt) <= Date.parse(stamp)) {
               input.afterDeadline = true;
             }
-            // The last reply releases the step, in this same write: the round is ready and its
-            // step queued, once. A round that is over never queues it.
-            if (
-              allInputsCompleted(run) &&
-              run.step.state === "pending" &&
-              (!run.round || run.round.status === "open")
-            ) {
-              if (run.round) run.round.status = "ready";
-              run.step.state = "queued";
-              run.step.queuedAt = stamp;
-            }
-          } else {
+          }
+          if (outcome.state === "completed") releaseStep(run, stamp);
+          else {
             input.reason = outcome.reason;
             input.whoActs = outcome.whoActs;
+            if (outcome.state === "needs-review") input.partial = "offered";
           }
         }
         if (any) this.#prune(state);
@@ -662,7 +689,48 @@ export class WorkflowService {
   }
 
   /**
-   * Runs a failed or interrupted step again: a new attempt in a new session, with the same input
+   * "Continue with partial result": the person accepts what a partial research left, for one input
+   * (`routineId`) or for the step (without it). The input then counts as replied and releases the
+   * step like any other; the step answers with the partial research. Refused, with the reason,
+   * when it is not offered: a second click finds it accepted (see continuePartialBlock).
+   */
+  async continuePartial(runId: string, routineId?: string): Promise<WorkflowRun> {
+    requireId(runId, "run id");
+    if (routineId !== undefined) requireId(routineId, "routine id");
+    const stamp = this.#stamp();
+    const run = await this.#store.update((state) => {
+      const found = state.runs.find((candidate) => candidate.id === runId);
+      if (!found) throw new Error("Unknown run.");
+      const blocked = continuePartialBlock(found, routineId, state.workflows);
+      if (blocked) throw new Error(blocked);
+      const accept = (target: { partial?: WorkflowPartialChoice } & Partial<StopReason>) => {
+        target.partial = "accepted";
+        delete target.reason;
+        delete target.whoActs;
+      };
+      if (routineId === undefined) {
+        accept(found.step);
+        found.step.state = "queued";
+        found.step.phase = "answer";
+        found.step.queuedAt = stamp;
+        delete found.step.endedAt;
+      } else {
+        for (const input of found.inputs) {
+          if (input.routineId !== routineId) continue;
+          accept(input);
+          input.state = "completed";
+        }
+        releaseStep(found, stamp);
+      }
+      return structuredClone(found);
+    });
+    this.#changed();
+    this.#pump();
+    return run;
+  }
+
+  /**
+   * Runs a failed or interrupted step again, or one stopped on a partial research: a new attempt in a new session, with the same input
    * and the version the run started on. The routine is not triggered.
    */
   async retryStep(runId: string): Promise<WorkflowRun> {
@@ -678,6 +746,8 @@ export class WorkflowService {
       found.step.state = "queued";
       found.step.queuedAt = stamp;
       found.step.threadId = null;
+      delete found.step.phase;
+      delete found.step.partial;
       delete found.step.startedAt;
       delete found.step.endedAt;
       delete found.step.reason;
@@ -757,6 +827,9 @@ export class WorkflowService {
             ...(input.endedAt ? { endedAt: input.endedAt } : {}),
             ...(input.replyMessageId ? { replyMessageId: input.replyMessageId } : {}),
             ...(input.rerun ? { requestId: input.rerun.requestId } : {}),
+            ...(input.research?.length
+              ? { researchRunIds: input.research.map((link) => link.runId) }
+              : {}),
           },
         ];
       }
@@ -772,6 +845,8 @@ export class WorkflowService {
         "turnId",
         "replyMessageId",
         "text",
+        "research",
+        "partial",
         "afterDeadline",
         "afterRound",
       ] as const) {
@@ -949,15 +1024,18 @@ export class WorkflowService {
           changed = true;
           if (!this.#ports.botExists(run.step.botId)) {
             run.step.state = "failed";
-            run.step.reason = STEP_AGENT_DELETED;
+            run.step.reason =
+              run.step.phase === "answer" ? STEP_AGENT_DELETED_WAITING : STEP_AGENT_DELETED;
             run.step.whoActs = REVIEW_WHO;
             run.step.endedAt = stamp;
             continue;
           }
           busy.add(run.step.botId);
-          const attempt = run.step.attempt + 1;
+          // The answer to a finished research is a second session of the same attempt.
+          const kind = run.step.phase;
+          const attempt = kind ? run.step.attempt : run.step.attempt + 1;
           const session: WorkflowStepSession = {
-            id: stepSessionId(run.id, attempt),
+            id: stepSessionId(run.id, attempt, kind),
             runId: run.id,
             workflowId: run.workflowId,
             botId: run.step.botId,
@@ -965,6 +1043,7 @@ export class WorkflowService {
             title: run.workflowName,
             status: "running",
             createdAt: stamp,
+            ...(kind ? { kind } : {}),
           };
           run.step.state = "starting";
           run.step.attempt = attempt;
@@ -996,7 +1075,7 @@ export class WorkflowService {
   ): Promise<void> {
     let threadId: string;
     try {
-      ({ threadId } = await steps.start({ session, prompt: workflowStepPrompt(run) }));
+      ({ threadId } = await steps.start({ session, prompt: stepSessionPrompt(run, session) }));
     } catch (error) {
       await this.#endStep(session.id, {
         status: "failed",
@@ -1155,12 +1234,32 @@ function observesAlone(
   return inputs?.length === 1 && inputs[0].routineId === routineId;
 }
 
-/** True while the run's step has not started: a routine has not replied, or the step is queued. */
+interface StopReason {
+  reason: string;
+  whoActs: string;
+}
+
+/**
+ * Queues the step once every input has its reply, in the write that completed the last one: the
+ * round is ready and its step queued, once. A round that is over never queues it.
+ */
+function releaseStep(run: WorkflowRun, stamp: string): void {
+  if (!allInputsCompleted(run) || run.step.state !== "pending") return;
+  if (run.round && run.round.status !== "open") return;
+  if (run.round) run.round.status = "ready";
+  run.step.state = "queued";
+  run.step.queuedAt = stamp;
+}
+
+/**
+ * True while the run's step has not started: a routine has not replied, or the step is queued. A
+ * step queued to answer with its research did start: it finishes, as one that is working.
+ */
 function isUnstarted(run: WorkflowRun): boolean {
   if (run.round?.status === "open") return true;
   if (run.round && run.round.status !== "ready") return false;
   if (isWaitingForInput(run)) return true;
-  return allInputsCompleted(run) && run.step.state === "queued";
+  return allInputsCompleted(run) && run.step.state === "queued" && !run.step.phase;
 }
 
 /** Ends a run whose step has not started, with the reason. False when the step did start. */
@@ -1195,6 +1294,13 @@ function failUnstarted(
   return true;
 }
 
+/** True while the person can still choose to go on with a partial research of this run. */
+function awaitsPartialChoice(run: WorkflowRun): boolean {
+  if (partialOffered(run)) return true;
+  if (run.round && run.round.status !== "open") return false;
+  return run.inputs.some((input) => partialOffered(run, input.routineId));
+}
+
 /** True for a finished run that may leave the history. */
 function isPrunable(run: WorkflowRun): boolean {
   if (!isRunFinished(run)) return false;
@@ -1220,14 +1326,19 @@ function lastResults(state: Readonly<WorkflowStoreState>): Set<string> {
 }
 
 /**
- * Keeps every open run, every completed run whose e-mail send is not known to exist yet, the last
+ * Keeps every open run, every completed run whose e-mail send is not known to exist yet, every run
+ * of an existing workflow with a partial result the person has not decided on, the last
  * complete result of each existing workflow (however many runs other workflows or its incomplete
  * rounds add), and the newest MAX_FINISHED_RUNS of the other finished ones. Returns the runs
  * dropped.
  */
 function prune(state: WorkflowStoreState): WorkflowRun[] {
   const last = lastResults(state);
-  const prunable = (run: WorkflowRun) => isPrunable(run) && !last.has(run.id);
+  const existing = new Set(state.workflows.map((workflow) => workflow.id));
+  const prunable = (run: WorkflowRun) =>
+    isPrunable(run) &&
+    !last.has(run.id) &&
+    !(existing.has(run.workflowId) && awaitsPartialChoice(run));
   let finished = state.runs.filter(prunable).length;
   const dropped: WorkflowRun[] = [];
   if (finished <= MAX_FINISHED_RUNS) return dropped;

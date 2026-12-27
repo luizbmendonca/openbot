@@ -2847,11 +2847,15 @@ describe.sequential("AgentService delegated research (Codex)", () => {
         },
       },
     ]);
-    const { agent, research, chats, store, fetched, events } = await harness();
+    const { agent, research, chats, store, mailbox, fetched, events } = await harness();
     await agent.sendMessage({ botId: "chief", text: `Pesquise o preço em ${PAGE_A}` });
 
     await waitFor(() => Boolean(research.board().runs[0]?.deliveredMessageId));
     const run = research.board().runs[0];
+    // The research belongs to the turn that asked, by the id the queue knows it by.
+    expect(mailbox.findDeliveryByTurn(run.originTurnId as string)?.delivery).toMatchObject({
+      recipientBotId: "chief",
+    });
     expect(run).toMatchObject({ status: "completed", route: "ephemeral", model: "gpt-5.6-luna" });
     expect(fetched).toEqual([PAGE_A]);
 

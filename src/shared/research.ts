@@ -65,6 +65,11 @@ export interface ResearchRun {
   childTurnId: string | null;
   /** The turn of the asking agent in which it delegated this research, when known. */
   originTurnId?: string;
+  /**
+   * The workflow step session that delegated this research. Its result goes back to that step and
+   * is never delivered to the agent's conversation.
+   */
+  originStepSessionId?: string;
   status: ResearchStatus;
   pages: ResearchPage[];
   findings: ResearchFinding[];
@@ -188,4 +193,132 @@ export function researchResultText(run: ResearchRun, revoked: readonly string[])
   for (const item of sections.pending) lines.push(`- ${item}`);
   const body = lines.slice(1).map(frameSafe);
   return [lines[0], ...body, "</research_result>"].join("\n");
+}
+
+/** Most characters of delegated research one workflow input, or step, hands forward. */
+export const RESEARCH_CARRY_MAX = 24_000;
+const CARRY_QUOTE_MAX = 200;
+/** What is left of a question only when nothing else can be left out. */
+const CARRY_QUESTION_MAX = 300;
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** True when a research left something to work with: a finding, a contradiction or a summary. */
+export function hasResearchContent(
+  run: Pick<ResearchRun, "summary" | "findings" | "contradictions">,
+): boolean {
+  return Boolean(run.summary?.trim() || run.findings.length || run.contradictions.length);
+}
+
+/**
+ * A research's result as a workflow hands it forward: the question, what was pending and each
+ * finding with its page and quote. Plain text, for a caller that frames it as data. Within `max`
+ * characters: quotes get shorter first, then the contradictions lose theirs, then the last items
+ * are left out and counted. An item is never cut in the middle.
+ */
+export function researchCarryText(
+  run: Pick<
+    ResearchRun,
+    "question" | "status" | "summary" | "findings" | "contradictions" | "pending"
+  >,
+  revoked: readonly string[],
+  max: number = RESEARCH_CARRY_MAX,
+): string {
+  const sections = resultSections(run, revoked);
+  const kept = {
+    question: run.question,
+    summary: sections.summary,
+    quoteMax: Number.POSITIVE_INFINITY,
+    contradictionQuotes: true,
+    findings: sections.findings.length,
+    contradictions: sections.contradictions.length,
+    pending: sections.pending.length,
+  };
+  const left = (all: number, shown: number, one: string, many: string): string[] =>
+    all > shown ? [`- ${all - shown} more ${all - shown === 1 ? one : many} not included.`] : [];
+  const cite = (finding: SupportedFinding, indent: string, quote: boolean): string[] => [
+    `${indent}- ${finding.claim}${finding.supported ? "" : UNSUPPORTED}`,
+    `${indent}  Source: ${finding.url}`,
+    ...(quote ? [`${indent}  Quote: “${clip(finding.quote, kept.quoteMax)}”`] : []),
+  ];
+  const render = (): string =>
+    [
+      `Delegated research: ${kept.question}`,
+      `Status: ${RESEARCH_STATUS_LABELS[run.status]}`,
+      ...(kept.summary
+        ? [`Summary: ${kept.summary}`]
+        : sections.summary
+          ? ["Summary: too long to include."]
+          : []),
+      "Pending:",
+      ...(sections.pending.length ? [] : ["- None."]),
+      ...sections.pending.slice(0, kept.pending).map((item) => `- ${item}`),
+      ...left(sections.pending.length, kept.pending, "pending item", "pending items"),
+      "Findings:",
+      ...(sections.findings.length ? [] : ["- None."]),
+      ...sections.findings.slice(0, kept.findings).flatMap((finding) => cite(finding, "", true)),
+      ...left(sections.findings.length, kept.findings, "finding", "findings"),
+      ...(sections.contradictions.length ? ["Contradictions:"] : []),
+      ...sections.contradictions
+        .slice(0, kept.contradictions)
+        .flatMap((item) => [
+          `- ${item.topic}`,
+          ...item.sides.flatMap((side) => cite(side, "  ", kept.contradictionQuotes)),
+        ]),
+      ...left(
+        sections.contradictions.length,
+        kept.contradictions,
+        "contradiction",
+        "contradictions",
+      ),
+    ].join("\n");
+  let text = render();
+  const shorten = (step: () => void) => {
+    if (text.length <= max) return;
+    step();
+    text = render();
+  };
+  shorten(() => {
+    kept.quoteMax = CARRY_QUOTE_MAX;
+  });
+  shorten(() => {
+    kept.contradictionQuotes = false;
+  });
+  for (const list of ["findings", "contradictions", "pending"] as const) {
+    while (text.length > max && kept[list] > 0) {
+      kept[list] -= 1;
+      text = render();
+    }
+  }
+  shorten(() => {
+    kept.summary = "";
+  });
+  shorten(() => {
+    kept.question = clip(run.question, CARRY_QUESTION_MAX);
+  });
+  return text;
+}
+
+/**
+ * The carry text of several researches within one budget: a short one leaves its unused room to
+ * the longer ones. Same order as `runs`.
+ */
+export function researchCarryTexts(
+  runs: readonly Parameters<typeof researchCarryText>[0][],
+  revoked: readonly string[],
+  max: number = RESEARCH_CARRY_MAX,
+): string[] {
+  const texts: string[] = [];
+  let room = max;
+  runs
+    .map((run, index) => ({ run, index, full: researchCarryText(run, revoked, max).length }))
+    .sort((left, right) => left.full - right.full)
+    .forEach(({ run, index }, done) => {
+      const text = researchCarryText(run, revoked, Math.floor(room / (runs.length - done)));
+      texts[index] = text;
+      room = Math.max(0, room - text.length);
+    });
+  return texts;
 }

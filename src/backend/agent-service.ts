@@ -3255,7 +3255,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
     if (params.tool === "research") {
       if (!this.#research) throw new Error("Delegated research is not enabled.");
-      return this.#research.handleParentTool(senderBotId, params);
+      // The turn the result belongs to. A provider may name a turn the queue never recorded: the
+      // one open in the conversation is then the one that asked.
+      const turnId = this.#mailbox.findDeliveryByTurn(params.turnId)
+        ? params.turnId
+        : (this.#snapshots.get(senderBotId)?.activeTurnId ?? params.turnId);
+      return this.#research.handleParentTool(senderBotId, { ...params, turnId });
     }
 
     if (params.tool === "list_agents") {

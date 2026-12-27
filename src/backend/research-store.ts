@@ -320,6 +320,7 @@ function hasRunFields(value: Record<string, unknown>): boolean {
     nullableString(value.childThreadId) &&
     nullableString(value.childTurnId) &&
     optionalString(value.originTurnId) &&
+    optionalString(value.originStepSessionId) &&
     Array.isArray(value.findings) &&
     value.findings.every(isStoredFinding) &&
     Array.isArray(value.contradictions) &&

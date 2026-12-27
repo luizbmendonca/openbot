@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { FINAL_RESEARCH_STATUSES, type ResearchStatus } from "../shared/research";
 import type {
   InputState,
+  ResearchAnswerState,
   StepState,
   Workflow,
   WorkflowDefinition,
+  WorkflowResearchLink,
   WorkflowReviewReason,
   WorkflowRound,
   WorkflowRoundArrival,
@@ -21,10 +24,12 @@ import { isRecord } from "./protocol";
  * Highest state file version this build reads and writes; listed in src/main/profile-compat.ts.
  * Version 2 holds a list of inputs on definitions and runs (`inputs`), where version 1 held one
  * (`input`), so a workflow can wait for several routines. A version 1 file is read as the same
- * workflows with one input each and is written as version 2 from the first change on. An older
- * build refuses a version 2 file instead of running a multi-input workflow as a single-input one.
+ * workflows with one input each. Version 3 adds the delegated researches an input or a step waits
+ * for, and the person's choice on a partial one. An older file is written as version 3 from the
+ * first change on, and an older build refuses it: it would drop those waits, or run a multi-input
+ * workflow as a single-input one.
  */
-export const WORKFLOW_STATE_VERSION = 2;
+export const WORKFLOW_STATE_VERSION = 3;
 
 export interface WorkflowStoreState {
   version: typeof WORKFLOW_STATE_VERSION;
@@ -65,9 +70,21 @@ const STEP_STATES: readonly StepState[] = [
   "queued",
   "starting",
   "running",
+  "waiting-research",
+  "needs-review",
   "completed",
   "failed",
   "interrupted",
+];
+const RESEARCH_STATUSES: readonly ResearchStatus[] = ["running", ...FINAL_RESEARCH_STATUSES];
+const ANSWER_STATES: readonly ResearchAnswerState[] = [
+  "completed",
+  "failed",
+  "interrupted",
+  "cancelled",
+  "no-reply",
+  "gone",
+  "delegated",
 ];
 const SESSION_STATUSES: readonly WorkflowStepSession["status"][] = [
   "running",
@@ -113,7 +130,8 @@ export class WorkflowStore {
     await mkdir(dirname(this.#statePath), { recursive: true, mode: 0o700 });
     this.#state = await this.#readState();
     // A step session cannot survive a restart: its thread ended with the provider process. The
-    // step shows as interrupted and waits for the person; it is never run again on its own.
+    // step shows as interrupted and waits for the person; it is never run again on its own. One
+    // that waits for a research has no session working: it keeps waiting.
     const stamp = new Date().toISOString();
     let interrupted = false;
     for (const run of this.#state.runs) {
@@ -158,7 +176,7 @@ export class WorkflowStore {
 
   async #readState(): Promise<WorkflowStoreState> {
     try {
-      const parsed = fromVersion1(JSON.parse(await readFile(this.#statePath, "utf8")));
+      const parsed = fromOlderVersion(JSON.parse(await readFile(this.#statePath, "utf8")));
       if (!isStoredState(parsed)) {
         throw new Error(
           "Workflow state is corrupt or from a newer version; refusing to overwrite it.",
@@ -180,13 +198,14 @@ export class WorkflowStore {
 }
 
 /**
- * A version 1 file as version 2: the single `input` of each definition, version and run becomes
+ * An older file as the current version. Version 2 lacks only fields that are optional. In version
+ * 1 the single `input` of each definition, version and run becomes
  * the only entry of `inputs`. A holder that already has `inputs` keeps them and loses a stray
- * `input`, in either version. Anything else is returned as it is, for isStoredState to judge; a
+ * `input`, in any version. Anything else is returned as it is, for isStoredState to judge; a
  * version 1 file that is corrupt stays corrupt.
  */
-function fromVersion1(value: unknown): unknown {
-  if (!isRecord(value) || (value.version !== 1 && value.version !== WORKFLOW_STATE_VERSION)) {
+function fromOlderVersion(value: unknown): unknown {
+  if (!isRecord(value) || ![1, 2, WORKFLOW_STATE_VERSION].includes(value.version as number)) {
     return value;
   }
   const version1 = value.version === 1;
@@ -297,8 +316,36 @@ function isStoredSession(value: unknown): value is WorkflowStepSession {
     typeof value.title === "string" &&
     SESSION_STATUSES.includes(value.status as WorkflowStepSession["status"]) &&
     typeof value.createdAt === "string" &&
-    optionalString(value.finishedAt)
+    optionalString(value.finishedAt) &&
+    (value.kind === undefined || value.kind === "answer") &&
+    optionalLinks(value.research) &&
+    optionalString(value.note)
   );
+}
+
+function isStoredLink(value: unknown): value is WorkflowResearchLink {
+  if (!isRecord(value)) return false;
+  const { answer } = value;
+  return (
+    typeof value.runId === "string" &&
+    typeof value.question === "string" &&
+    RESEARCH_STATUSES.includes(value.status as ResearchStatus) &&
+    optionalString(value.result) &&
+    (answer === undefined ||
+      (isRecord(answer) &&
+        ANSWER_STATES.includes(answer.state as ResearchAnswerState) &&
+        optionalString(answer.turnId) &&
+        optionalString(answer.messageId) &&
+        optionalString(answer.text)))
+  );
+}
+
+function optionalLinks(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(isStoredLink));
+}
+
+function optionalPartial(value: unknown): boolean {
+  return value === undefined || value === "offered" || value === "accepted";
 }
 
 function optionalBoolean(value: unknown): boolean {
@@ -314,7 +361,10 @@ function isStoredAttempt(value: unknown): value is WorkflowRunAttempt {
     optionalString(value.reason) &&
     optionalString(value.endedAt) &&
     optionalString(value.replyMessageId) &&
-    optionalString(value.requestId)
+    optionalString(value.requestId) &&
+    (value.researchRunIds === undefined ||
+      (Array.isArray(value.researchRunIds) &&
+        value.researchRunIds.every((id) => typeof id === "string")))
   );
 }
 
@@ -338,6 +388,8 @@ function isStoredRunInput(input: unknown): input is WorkflowRunInput {
     optionalString(input.turnId) &&
     optionalString(input.replyMessageId) &&
     optionalString(input.text) &&
+    optionalLinks(input.research) &&
+    optionalPartial(input.partial) &&
     (input.slot === undefined ||
       (isRecord(input.slot) &&
         typeof input.slot.identity === "string" &&
@@ -417,6 +469,8 @@ function isStoredRun(value: unknown): value is WorkflowRun {
     optionalString(step.endedAt) &&
     optionalString(step.reason) &&
     optionalString(step.whoActs) &&
+    (step.phase === undefined || step.phase === "answer") &&
+    optionalPartial(step.partial) &&
     Array.isArray(value.sessions) &&
     value.sessions.every(isStoredSession) &&
     (result === null ||

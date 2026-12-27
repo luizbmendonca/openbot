@@ -1,5 +1,6 @@
 import { For, type JSX, Show } from "solid-js";
 import type { EmailSend } from "../../../shared/email";
+import { RESEARCH_STATUS_LABELS } from "../../../shared/research";
 import type { RoutineBoard } from "../../../shared/routines";
 import {
   canCloseRound,
@@ -15,11 +16,16 @@ import {
 import {
   canRetryStep,
   canStopStep,
+  inputStateLabel,
+  isPartialResult,
+  partialOffered,
   runState,
   runStateLabel,
   stepQueuePosition,
+  stepResearch,
   stepStateLabel,
   WORKFLOW_INPUT_STATE_LABELS,
+  type WorkflowResearchLink,
   type WorkflowRound,
   type WorkflowRun,
   type WorkflowRunInput,
@@ -54,6 +60,12 @@ export interface WorkflowRunViewProps {
   onCloseRound?: (run: WorkflowRun) => void;
   /** "Run again" for one source of an open round: triggers that routine once, by hand. */
   onRerunSource?: (run: WorkflowRun, input: WorkflowRunInput) => void;
+  /** Opens a delegated research beside the agent that asked for it. */
+  onOpenResearch?: (botId: string, runId: string) => void;
+  /** Goes on with a partial research, for one input or (without it) for the step. */
+  onContinuePartial?: (run: WorkflowRun, routineId?: string) => void;
+  /** Why a partial result can no longer be continued with; null when it can. */
+  continueBlocked?: (routineId?: string) => string | null;
   /** The clock, for the deadline (tests). */
   now?: () => number;
 }
@@ -122,6 +134,72 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
     if (props.agentName(input.botId) === null) return "The routine's agent was deleted.";
     return null;
   };
+
+  /** The delegated researches of an input or of the step, each with a way to open it. */
+  const researchList = (
+    links: () => readonly WorkflowResearchLink[],
+    botId: () => string,
+    waiting: () => boolean,
+  ) => (
+    <Show when={links().length}>
+      <ul class="workflow-run-attempts" aria-label="Delegated research">
+        <For each={links()}>
+          {(link) => (
+            <li data-testid="workflow-run-research" data-research-id={link.runId}>
+              <span>
+                Research: {link.question}
+                {/* Once settled the run no longer follows a research left running. */}
+                {link.status !== "running" || waiting()
+                  ? ` · ${RESEARCH_STATUS_LABELS[link.status]}`
+                  : ""}
+              </span>
+              <button
+                type="button"
+                class="mac-permission-action"
+                aria-label={`Open research: ${link.question}`}
+                disabled={!props.onOpenResearch || props.agentName(botId()) === null}
+                title={props.agentName(botId()) === null ? "The agent was deleted." : undefined}
+                onClick={() => props.onOpenResearch?.(botId(), link.runId)}
+              >
+                Open research
+              </button>
+            </li>
+          )}
+        </For>
+      </ul>
+    </Show>
+  );
+  /** Why a partial result still offered cannot be continued with; null when it can, or is not. */
+  const partialBlocked = (routineId?: string) =>
+    partialOffered(run(), routineId) ? (props.continueBlocked?.(routineId) ?? null) : null;
+  /** Who has to act; when continuing is no longer possible, why. */
+  const whoActs = (who: string | undefined, routineId?: string) => {
+    const blocked = partialBlocked(routineId);
+    if (blocked) return <p class="connections-note workflow-run-who">{blocked}</p>;
+    return (
+      <Show when={who}>
+        <p class="connections-note workflow-run-who">Who needs to act: {who}</p>
+      </Show>
+    );
+  };
+  const continueButton = (routineId?: string, name?: string) => (
+    <Show
+      when={
+        props.onContinuePartial && partialOffered(run(), routineId) && !partialBlocked(routineId)
+      }
+    >
+      <button
+        type="button"
+        class="mac-permission-action"
+        aria-label={name ? `Continue with partial result of “${name}”` : undefined}
+        disabled={props.busy}
+        title="Goes on with what the research found. The result and its e-mail are marked as partial."
+        onClick={() => props.onContinuePartial?.(run(), routineId)}
+      >
+        Continue with partial result
+      </button>
+    </Show>
+  );
 
   return (
     <section
@@ -225,7 +303,7 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                   class={`connection-state workflow-line-state-${input.state}`}
                   data-testid="workflow-run-input-state"
                 >
-                  {view(input)?.label ?? WORKFLOW_INPUT_STATE_LABELS[input.state]}
+                  {view(input)?.label ?? inputStateLabel(input)}
                 </span>
               </div>
               <Show when={view(input)?.detail}>
@@ -284,6 +362,16 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                   </p>
                 )}
               </Show>
+              {researchList(
+                () => input.research ?? [],
+                () => input.botId,
+                () => input.state === "waiting",
+              )}
+              <Show when={input.partial === "accepted"}>
+                <p class="connections-note" data-testid="workflow-run-partial">
+                  You chose to continue with this partial result.
+                </p>
+              </Show>
               <Show when={input.previous?.length}>
                 <ul class="workflow-run-attempts" aria-label="Earlier attempts of this routine">
                   <For each={input.previous}>
@@ -307,12 +395,12 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                   </p>
                 )}
               </Show>
-              <Show when={input.whoActs}>
-                {(who) => (
-                  <p class="connections-note workflow-run-who">Who needs to act: {who()}</p>
-                )}
-              </Show>
+              {whoActs(input.whoActs, input.routineId)}
               <div class="routine-row-actions">
+                {continueButton(
+                  input.routineId,
+                  run().inputs.length > 1 ? input.routineName : undefined,
+                )}
                 <button
                   type="button"
                   class="mac-permission-action"
@@ -370,10 +458,19 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
               </p>
             )}
           </Show>
-          <Show when={run().step.whoActs}>
-            {(who) => <p class="connections-note workflow-run-who">Who needs to act: {who()}</p>}
+          {researchList(
+            () => stepResearch(run()),
+            () => run().step.botId,
+            () => run().step.state === "waiting-research",
+          )}
+          <Show when={run().step.partial === "accepted"}>
+            <p class="connections-note" data-testid="workflow-run-partial">
+              You chose to continue with this partial result.
+            </p>
           </Show>
+          {whoActs(run().step.whoActs)}
           <div class="routine-row-actions">
+            {continueButton()}
             <Show when={stepSession()}>
               {(sessionId) => (
                 <button
@@ -450,6 +547,9 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
         {(result) => (
           <section class="workflow-run-result" aria-label="Result">
             <h3>Result · {formatRunTime(result().at)}</h3>
+            <Show when={isPartialResult(run())}>
+              <span class="connection-state workflow-run-state-needs-action">Partial result</span>
+            </Show>
             <p>{result().text}</p>
             <Show when={run().emailKey}>
               <div class="results-email" data-testid="workflow-run-email">

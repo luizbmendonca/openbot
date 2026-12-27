@@ -6291,6 +6291,7 @@ textarea {
 .workflow-line-state-queued,
 .workflow-line-state-starting,
 .workflow-line-state-running,
+.workflow-line-state-waiting-research,
 .workflow-line-state-waiting,
 .workflow-line-state-interrupted {
   color: #e7c27a;

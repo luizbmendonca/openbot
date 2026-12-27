@@ -24,6 +24,7 @@ function setup() {
     stopStep: vi.fn(async () => ({ id: "run-1" })),
     closeRound: vi.fn(async () => ({ id: "run-1" })),
     rerunSource: vi.fn(async () => ({ id: "run-1" })),
+    continuePartial: vi.fn(async () => ({ id: "run-1" })),
   };
   const session = vi.fn(async (sessionId: string) => ({
     botId: "writer",
@@ -61,6 +62,7 @@ describe("workflow IPC handlers", () => {
         IPC_CHANNELS.workflowsStopStep,
         IPC_CHANNELS.workflowsCloseRound,
         IPC_CHANNELS.workflowsRerunSource,
+        IPC_CHANNELS.workflowsContinuePartial,
         IPC_CHANNELS.workflowsSession,
       ].sort(),
     );
@@ -134,6 +136,16 @@ describe("workflow IPC handlers", () => {
     await expect(call(IPC_CHANNELS.workflowsRerunSource, "run-1")).rejects.toThrow("routineId");
     await expect(call(IPC_CHANNELS.workflowsRerunSource, 1, "routine-2")).rejects.toThrow("runId");
     expect(service.rerunSource).toHaveBeenCalledTimes(1);
+    await call(IPC_CHANNELS.workflowsContinuePartial, "run-1", "routine-2");
+    expect(service.continuePartial).toHaveBeenLastCalledWith("run-1", "routine-2");
+    await call(IPC_CHANNELS.workflowsContinuePartial, "run-1");
+    expect(service.continuePartial).toHaveBeenLastCalledWith("run-1", undefined);
+    expect(IPC_CHANNELS.workflowsContinuePartial).toBe("workflows:continue-partial");
+    await expect(call(IPC_CHANNELS.workflowsContinuePartial, "run-1", null)).rejects.toThrow(
+      "routineId",
+    );
+    await expect(call(IPC_CHANNELS.workflowsContinuePartial, 3)).rejects.toThrow("runId");
+    expect(service.continuePartial).toHaveBeenCalledTimes(2);
     await expect(call(IPC_CHANNELS.workflowsSession, "session-1")).resolves.toMatchObject({
       sessionId: "session-1",
     });

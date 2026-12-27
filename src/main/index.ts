@@ -812,6 +812,10 @@ if (!hasSingleInstanceLock) {
         ownersChanged: () => workflows.ownersChanged().then(() => observer.ownersChanged()),
       });
       const workflowOwnersChanged = () => workflowStart.ownersChanged();
+      // Before that the sweep on start covers what the research did.
+      research.onChanged((board) => {
+        if (workflowStart.started) void observer.researchChanged(board);
+      });
       // Group chat: its own store and owner, never a bot. Inviting and previewing only read.
       const groupStore = new GroupStore(app.getPath("userData"));
       await groupStore

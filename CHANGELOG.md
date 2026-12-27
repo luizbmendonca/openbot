@@ -16,11 +16,17 @@ All notable changes to Bastion will be documented here. The project follows
   agent…**. From the next message the thread answers with that agent's name, role and prompt, keeps
   its own history, folder and model, and marks each change with a note. The agent's own conversation
   does not change. Deleting the agent leaves the thread without one.
+- A workflow waits when the routine's agent delegates a research: the run shows "Waiting for
+  research" and links to it, and the step starts once, after the agent answered with the result. The
+  step receives the findings, their sources and what is still pending. A research that was cancelled
+  or interrupted stops the run and says why. After a partial one, choose **Continue with partial
+  result** or run the routine again; Results and the result's e-mail then say it is partial.
 
 ### Changed
 
-- `workflows.json` is now version 2 (a workflow may have several inputs). It is read from version 1
-  and written as version 2 at the first change; an older Bastion refuses to open it.
+- `workflows.json` is now version 3 (a workflow may have several inputs, and a run may wait for
+  delegated research). It is read from versions 1 and 2 and written as version 3 at the first
+  change; an older Bastion refuses to open it.
 
 ### Fixed
 

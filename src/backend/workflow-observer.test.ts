@@ -9,7 +9,12 @@ import type { ResearchBoard, ResearchRun } from "../shared/research";
 import type { Occurrence, RoutineDraft } from "../shared/routines";
 import { roundProgressLabel } from "../shared/workflow-rounds";
 import {
+  RESEARCH_INPUT_PARTIAL_WHO,
+  RESEARCH_INPUT_WHO,
+  RESEARCH_STOPPED,
+  researchAnswerReason,
   runState,
+  runStateLabel,
   type Workflow,
   type WorkflowDefinition,
   type WorkflowRun,
@@ -25,8 +30,6 @@ import {
   INPUT_DELIVERY_GONE,
   INPUT_ENDED,
   INPUT_NO_REPLY,
-  INPUT_RESEARCH,
-  INPUT_RESEARCH_WHO,
   TRIGGER_AGAIN,
   WorkflowObserver,
 } from "./workflow-observer";
@@ -73,7 +76,8 @@ class App {
   readonly bots = new Set(["chief", "writer"]);
   readonly turns = new Map<string, Turn>();
   readonly mailbox = new MailboxStore(join(root, "user-data"), join(root, "shared"));
-  readonly research: ResearchRun[] = [];
+  /** The research board; shared with the next app run (see reopen). */
+  research: ResearchRun[] = [];
   readonly started: Array<{ session: WorkflowStepSession; prompt: string }> = [];
   routines!: RoutineService;
   workflows!: WorkflowService;
@@ -303,6 +307,375 @@ async function restart(current: App): Promise<App> {
   return await open();
 }
 
+const PAGE = "https://suppliers.example/prices";
+
+function researchRun(id: string, originTurnId: string, patch: Partial<ResearchRun> = {}) {
+  now += 1_000;
+  return {
+    id,
+    botId: "chief",
+    question: `Question of ${id}`,
+    route: "ephemeral",
+    executorBotId: "chief",
+    reason: "long",
+    provider: "codex",
+    model: "m",
+    childThreadId: null,
+    childTurnId: null,
+    originTurnId,
+    status: "running",
+    pages: [],
+    findings: [],
+    contradictions: [],
+    pending: [],
+    deliveredMessageId: null,
+    createdAt: new Date(now).toISOString(),
+    ...patch,
+  } satisfies ResearchRun as ResearchRun;
+}
+
+/** What a research that ended leaves: one finding of its own. */
+const found = (id: string): Partial<ResearchRun> => ({
+  status: "completed",
+  findings: [
+    { claim: `Finding of ${id}`, url: PAGE, quote: "Prices went up by 4%", verified: true },
+  ],
+});
+
+describe.sequential("an input whose routine delegated a research", () => {
+  const turnOf = (current: App, messageId: string) =>
+    `turn-${current.mailbox.deliveryForMessage(messageId)?.id}`;
+
+  const changed = async (current: App) => {
+    await current.observer.researchChanged({ runs: current.research, revocations: {} });
+    await current.settle();
+  };
+
+  const update = async (current: App, id: string, patch: Partial<ResearchRun>) => {
+    const run = current.research.find((item) => item.id === id);
+    if (!run) throw new Error("No research.");
+    Object.assign(run, patch);
+    await changed(current);
+  };
+
+  /** Puts a finished research's result in the agent's queue; returns its message id. */
+  const deliver = async (current: App, id: string) => {
+    const { messageId } = await current.mailbox.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: ["chief"],
+      text: `Result of ${id}`,
+      idempotencyKey: `research.${id}`,
+    });
+    await update(current, id, { deliveredMessageId: messageId });
+    return messageId;
+  };
+
+  /** A run waiting for research "r-1", whose turn already announced it. */
+  async function delegated(ids = ["r-1"]) {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    await current.createWorkflow(routineId);
+    const occurrence = await current.fire(routineId);
+    const messageId = current.messageOf(occurrence);
+    for (const id of ids) current.research.push(researchRun(id, turnOf(current, messageId)));
+    const result = await current.finishTurn(messageId, "completed", RESEARCH_NOTICE);
+    return { current, routineId, messageId, result };
+  }
+
+  /** The next app run over the same data, with the same research board and finished turns. */
+  async function reopen(current: App): Promise<App> {
+    await current.close();
+    app = null;
+    const next = new App();
+    next.research = current.research;
+    for (const [id, turn] of current.turns) next.turns.set(id, turn);
+    app = next;
+    return await next.open();
+  }
+
+  const input = (current: App) => current.runs()[0].inputs[0];
+
+  it("waits for the research and for the agent's answer, then starts the step once with both", async () => {
+    const { current } = await delegated();
+    let [run] = current.runs();
+    expect(run.inputs[0]).toMatchObject({
+      state: "waiting",
+      research: [{ runId: "r-1", question: "Question of r-1", status: "running" }],
+    });
+    expect(runStateLabel(run, runState(run))).toBe("Waiting for research");
+    expect(JSON.stringify(run)).not.toContain(RESEARCH_NOTICE);
+    expect(current.started).toEqual([]);
+
+    await update(current, "r-1", { ...found("r-1") });
+    const messageId = await deliver(current, "r-1");
+    expect(input(current)).toMatchObject({ state: "waiting", research: [{ status: "completed" }] });
+    expect(current.started).toEqual([]);
+
+    const answer = await current.finishTurn(messageId, "completed", "Prices rose 4%.");
+    [run] = current.runs();
+    expect(run.inputs[0]).toMatchObject({
+      state: "completed",
+      text: "Prices rose 4%.",
+      replyMessageId: answer.replyMessageId,
+      research: [{ runId: "r-1", answer: { state: "completed", turnId: answer.turnId } }],
+    });
+    expect(run.inputs[0].partial).toBeUndefined();
+    expect(current.started).toHaveLength(1);
+    const { prompt } = current.started[0];
+    expect(prompt).toContain("Prices rose 4%.");
+    expect(prompt).toContain("Finding of r-1");
+    expect(prompt).toContain(PAGE);
+    expect(prompt).toContain("Cite the source URL");
+    expect(prompt).not.toContain(RESEARCH_NOTICE);
+  });
+
+  it("starts one step when events repeat, come in reverse and together", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    await current.createWorkflow(routineId);
+    const occurrence = await current.fire(routineId);
+    const origin = current.messageOf(occurrence);
+    // The research ended and was answered before the first turn's end was heard.
+    current.research.push(researchRun("r-1", turnOf(current, origin), found("r-1")));
+    await changed(current);
+    const first = await current.finishTurn(origin, "completed", RESEARCH_NOTICE, false);
+    const messageId = await deliver(current, "r-1");
+    const second = await current.finishTurn(messageId, "completed", "Prices rose 4%.", false);
+    const stored = current.occurrence(occurrence.id);
+    await Promise.all([
+      current.observer.handleTurnResult(second),
+      current.observer.handleTurnResult(first),
+      current.observer.handleTurnResult(second),
+      current.observer.handleDelivered(stored),
+      changed(current),
+      current.observer.sweep(),
+    ]);
+    await current.observer.handleTurnResult(first);
+    await current.settle();
+
+    expect(current.runs()).toHaveLength(1);
+    expect(input(current)).toMatchObject({ state: "completed", text: "Prices rose 4%." });
+    expect(current.started).toHaveLength(1);
+  });
+
+  it("links the research while the routine's turn still works", async () => {
+    const current = await open();
+    const routineId = await current.createRoutine();
+    await current.createWorkflow(routineId);
+    const occurrence = await current.fire(routineId);
+    const messageId = current.messageOf(occurrence);
+    const delivery = current.mailbox.deliveryForMessage(messageId);
+    if (!delivery) throw new Error("No delivery.");
+    await current.mailbox.markStarting(delivery.id);
+    await current.mailbox.markRunning(delivery.id, "turn-live");
+    current.research.push(
+      researchRun("r-1", "turn-live"),
+      // Another agent's, another turn's and a step's own research are not this input's.
+      researchRun("r-2", "turn-live", { botId: "writer" }),
+      researchRun("r-3", "turn-other"),
+      researchRun("r-4", "turn-live", { originStepSessionId: "run-9-step-1" }),
+    );
+    await changed(current);
+    expect(input(current).state).toBe("waiting");
+    expect(input(current).research?.map((link) => link.runId)).toEqual(["r-1"]);
+  });
+
+  it("waits for two researches in parallel and carries both", async () => {
+    const { current } = await delegated(["r-1", "r-2"]);
+    await update(current, "r-2", found("r-2"));
+    await current.finishTurn(await deliver(current, "r-2"), "completed", "Second answer.");
+    expect(input(current).state).toBe("waiting");
+    await update(current, "r-1", found("r-1"));
+    await current.finishTurn(await deliver(current, "r-1"), "completed", "First answer.");
+
+    expect(input(current)).toMatchObject({
+      state: "completed",
+      text: "First answer.\n\nSecond answer.",
+    });
+    expect(current.started).toHaveLength(1);
+    expect(current.started[0].prompt).toContain("Finding of r-1");
+    expect(current.started[0].prompt).toContain("Finding of r-2");
+  });
+
+  it("follows a research delegated in the turn that received another", async () => {
+    const { current } = await delegated();
+    await update(current, "r-1", found("r-1"));
+    const first = await deliver(current, "r-1");
+    current.research.push(researchRun("r-2", turnOf(current, first)));
+    await current.finishTurn(first, "completed", "I asked for one more.");
+    expect(input(current)).toMatchObject({
+      state: "waiting",
+      research: [{ runId: "r-1", answer: { state: "delegated" } }, { runId: "r-2" }],
+    });
+    await update(current, "r-2", found("r-2"));
+    await current.finishTurn(await deliver(current, "r-2"), "completed", "Final answer.");
+    expect(input(current)).toMatchObject({ state: "completed", text: "Final answer." });
+    expect(current.started[0].prompt).not.toContain("I asked for one more.");
+    expect(current.started[0].prompt).toContain("Finding of r-1");
+  });
+
+  it("does not take a message the person exchanged meanwhile for the answer", async () => {
+    const { current } = await delegated();
+    const { messageId } = await current.mailbox.enqueue({
+      sender: { kind: "user" },
+      recipientBotIds: ["chief"],
+      text: "Hello?",
+    });
+    await current.finishTurn(messageId, "completed", "Hi there.");
+    await update(current, "r-1", found("r-1"));
+    const result = await deliver(current, "r-1");
+    expect(input(current).state).toBe("waiting");
+    await current.finishTurn(result, "completed", "Prices rose 4%.");
+    expect(input(current).text).toBe("Prices rose 4%.");
+  });
+
+  it.each(["cancelled", "interrupted"] as const)(
+    "stops with the reason when a research is %s, without waiting for the others' answers",
+    async (status) => {
+      const { current } = await delegated(["r-1", "r-2"]);
+      await update(current, "r-1", { status });
+      // The other one still works: nothing is decided yet.
+      expect(input(current).state).toBe("waiting");
+      await update(current, "r-2", found("r-2"));
+      expect(input(current)).toMatchObject({
+        state: "failed",
+        reason: RESEARCH_STOPPED[status],
+        whoActs: RESEARCH_INPUT_WHO,
+      });
+      expect(input(current).partial).toBeUndefined();
+      expect(runState(current.runs()[0])).toBe("failed");
+      expect(current.started).toEqual([]);
+    },
+  );
+
+  it("stops on a partial research and keeps the answer for the person to decide on", async () => {
+    const { current } = await delegated();
+    await update(current, "r-1", {
+      ...found("r-1"),
+      status: "partial",
+      pending: ["Page could not be read: https://closed.example/"],
+    });
+    await current.finishTurn(await deliver(current, "r-1"), "completed", "Only one page.");
+    expect(input(current)).toMatchObject({
+      state: "needs-review",
+      partial: "offered",
+      reason: RESEARCH_STOPPED.partial,
+      whoActs: RESEARCH_INPUT_PARTIAL_WHO,
+      text: "Only one page.",
+    });
+    expect(input(current).research?.[0].result).toContain("https://closed.example/");
+    expect(current.started).toEqual([]);
+
+    await current.workflows.continuePartial(current.runs()[0].id, input(current).routineId);
+    await current.settle();
+    expect(current.started).toHaveLength(1);
+    expect(current.started[0].prompt).toContain("https://closed.example/");
+    expect(current.started[0].prompt).toContain("chose to continue with a partial research");
+  });
+
+  it("fails on a partial research that left nothing to use", async () => {
+    const { current } = await delegated();
+    await update(current, "r-1", { status: "partial", pending: ["The child session ended."] });
+    await current.finishTurn(await deliver(current, "r-1"), "completed", "Nothing came back.");
+    expect(input(current)).toMatchObject({ state: "failed", reason: RESEARCH_STOPPED.empty });
+  });
+
+  it.each([
+    ["failed", null, "failed"],
+    ["interrupted", null, "interrupted"],
+    ["completed", null, "no-reply"],
+  ] as const)(
+    "fails when the turn with the result is %s with %s",
+    async (terminal, text, state) => {
+      const { current } = await delegated();
+      await update(current, "r-1", found("r-1"));
+      await current.finishTurn(await deliver(current, "r-1"), terminal, text);
+      expect(input(current)).toMatchObject({
+        state: "failed",
+        reason: researchAnswerReason(state),
+        whoActs: RESEARCH_INPUT_WHO,
+      });
+      expect(current.started).toEqual([]);
+    },
+  );
+
+  it("fails when the result's message was cancelled in the queue", async () => {
+    const { current } = await delegated();
+    await update(current, "r-1", found("r-1"));
+    const messageId = await deliver(current, "r-1");
+    const delivery = current.mailbox.deliveryForMessage(messageId);
+    await current.mailbox.cancel("chief", delivery?.id as string);
+    await current.observer.sweep();
+    expect(input(current)).toMatchObject({
+      state: "failed",
+      reason: researchAnswerReason("cancelled"),
+    });
+  });
+
+  it("fails when the result was delivered and its turn can no longer be read", async () => {
+    const { current } = await delegated();
+    await update(current, "r-1", { ...found("r-1"), deliveredMessageId: "lost" });
+    expect(input(current)).toMatchObject({ state: "failed", reason: researchAnswerReason("gone") });
+  });
+
+  it("keeps waiting on restart for a result not delivered yet, then goes on once", async () => {
+    const { current } = await delegated();
+    await update(current, "r-1", found("r-1"));
+    // The delivery failed, or the app closed before it: the sweep decides nothing.
+    const next = await reopen(current);
+    expect(input(next)).toMatchObject({ state: "waiting", research: [{ status: "completed" }] });
+    await next.finishTurn(await deliver(next, "r-1"), "completed", "Prices rose 4%.");
+    expect(input(next).state).toBe("completed");
+    expect(next.started).toHaveLength(1);
+    const last = await reopen(next);
+    expect(last.started).toEqual([]);
+  });
+
+  it("goes on after a restart when the answer came while nobody listened", async () => {
+    const { current } = await delegated();
+    await update(current, "r-1", found("r-1"));
+    await current.finishTurn(await deliver(current, "r-1"), "completed", "Prices rose 4%.", false);
+    expect(input(current).state).toBe("waiting");
+    const next = await reopen(current);
+    expect(input(next)).toMatchObject({ state: "completed", text: "Prices rose 4%." });
+    expect(next.started).toHaveLength(1);
+  });
+
+  it("counts a linked research that left the board as interrupted", async () => {
+    const { current } = await delegated();
+    current.research.length = 0;
+    await current.observer.sweep();
+    expect(input(current)).toMatchObject({
+      state: "failed",
+      reason: RESEARCH_STOPPED.interrupted,
+      research: [{ runId: "r-1", status: "interrupted" }],
+    });
+  });
+
+  it("fails when the routine's agent is deleted while its research works, and when its turn failed", async () => {
+    const { current, routineId } = await delegated();
+    current.bots.delete("chief");
+    current.observer.ownersChanged();
+    await current.settle();
+    expect(input(current)).toMatchObject({
+      state: "failed",
+      reason: INPUT_AGENT_DELETED,
+      research: [{ runId: "r-1" }],
+    });
+
+    current.bots.add("chief");
+    const occurrence = await current.fire(routineId);
+    const messageId = current.messageOf(occurrence);
+    current.research.push(researchRun("r-2", turnOf(current, messageId)));
+    await current.finishTurn(messageId, "failed");
+    expect(input(current)).toMatchObject({
+      state: "failed",
+      reason: INPUT_ENDED.failed,
+      research: [{ runId: "r-2" }],
+    });
+  });
+});
+
 describe.sequential("a routine occurrence opens one workflow run", () => {
   it("opens one run when the routine is delivered and queues the step with the turn's reply", async () => {
     const current = await open();
@@ -506,34 +879,6 @@ describe.sequential("a routine occurrence opens one workflow run", () => {
       reason: INPUT_NO_REPLY,
       whoActs: TRIGGER_AGAIN,
     });
-    expect(current.started).toEqual([]);
-  });
-
-  it("stops at needs review when the routine's agent delegated a research in that turn", async () => {
-    const current = await open();
-    const routineId = await current.createRoutine();
-    await current.createWorkflow(routineId);
-    const occurrence = await current.fire(routineId);
-    const messageId = current.messageOf(occurrence);
-    const delivery = current.mailbox.deliveryForMessage(messageId);
-    current.research.push(
-      { id: "r-other", botId: "chief", originTurnId: "another-turn" } as ResearchRun,
-      { id: "r-1", botId: "chief", originTurnId: `turn-${delivery?.id}` } as ResearchRun,
-    );
-
-    await current.finishTurn(messageId, "completed", RESEARCH_NOTICE);
-
-    const [run] = current.runs();
-    expect(run.inputs[0]).toMatchObject({
-      state: "needs-review",
-      reason: INPUT_RESEARCH,
-      whoActs: INPUT_RESEARCH_WHO,
-    });
-    // The notice that the research started never becomes the step's input.
-    expect(run.inputs[0].text).toBeUndefined();
-    expect(JSON.stringify(run)).not.toContain(RESEARCH_NOTICE);
-    expect(run.step.state).toBe("pending");
-    expect(runState(run)).toBe("needs-review");
     expect(current.started).toEqual([]);
   });
 

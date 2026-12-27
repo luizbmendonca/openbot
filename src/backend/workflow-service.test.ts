@@ -96,7 +96,7 @@ describe("WorkflowService definitions", () => {
     expect(boards[0].workflows).toEqual([saved]);
     expect(service.board()).toEqual({ workflows: [saved], runs: [] });
     const persisted = JSON.parse(await readFile(store.path, "utf8"));
-    expect(persisted).toMatchObject({ version: 2, workflows: [{ id: saved.id }], runs: [] });
+    expect(persisted).toMatchObject({ version: 3, workflows: [{ id: saved.id }], runs: [] });
   });
 
   it("saves an unfinished draft but refuses to activate it, with the reason", async () => {
@@ -655,6 +655,144 @@ async function replied(service: WorkflowService, text = "The survey."): Promise<
   await service.idle();
   return service.getRun(run.id) as WorkflowRun;
 }
+
+describe("WorkflowService partial results", () => {
+  /** A run whose routine's research ended partial: its answer waits for the person. */
+  async function offered(service: WorkflowService): Promise<WorkflowRun> {
+    now += 1_000;
+    const [run] = await service.openRuns(source());
+    await service.settleInput(run.sourceKey, {
+      state: "needs-review",
+      reason: "Partial.",
+      whoActs: "You",
+      text: "Half an answer.",
+      replyMessageId: "reply-partial",
+      research: [{ runId: "r-1", question: "Q?", status: "partial", result: "Records of r-1" }],
+    });
+    return service.getRun(run.id) as WorkflowRun;
+  }
+
+  it("continues once: the step starts with the partial answer, and a second click is refused", async () => {
+    const { service, steps } = await setupRuns();
+    await activated(service);
+    const run = await offered(service);
+    expect(run.inputs[0]).toMatchObject({ state: "needs-review", partial: "offered" });
+    expect(steps.started).toEqual([]);
+
+    const clicks = await Promise.allSettled([
+      service.continuePartial(run.id, "routine-1"),
+      service.continuePartial(run.id, "routine-1"),
+    ]);
+    await service.idle();
+    expect(clicks.map((click) => click.status)).toEqual(["fulfilled", "rejected"]);
+    const [input] = (service.getRun(run.id) as WorkflowRun).inputs;
+    expect(input).toMatchObject({ state: "completed", partial: "accepted" });
+    expect(input.reason).toBeUndefined();
+    expect(input.whoActs).toBeUndefined();
+    expect(steps.started).toHaveLength(1);
+    expect(steps.started[0].prompt).toContain("Records of r-1");
+  });
+
+  it("refuses in a workflow that was removed or needs review, and for a wrong target", async () => {
+    const { service, steps } = await setupRuns();
+    const workflow = await activated(service);
+    const run = await offered(service);
+    await expect(service.continuePartial("nope", "routine-1")).rejects.toThrow("Unknown run");
+    await expect(service.continuePartial(run.id)).rejects.toThrow("no partial result");
+    await expect(service.continuePartial(run.id, "routine-2")).rejects.toThrow("no partial result");
+    bots.delete("writer");
+    await service.ownersChanged();
+    await expect(service.continuePartial(run.id, "routine-1")).rejects.toThrow("needs review");
+    bots.add("writer");
+    await service.ownersChanged();
+    await service.remove(workflow.id);
+    await expect(service.continuePartial(run.id, "routine-1")).rejects.toThrow("removed");
+    expect(steps.started).toEqual([]);
+  });
+
+  it("offers no continue on a run stopped by a cancelled research", async () => {
+    const { service } = await setupRuns();
+    await activated(service);
+    const [run] = await service.openRuns(source());
+    await service.settleInput(run.sourceKey, {
+      state: "failed",
+      reason: "Cancelled.",
+      whoActs: "You",
+      research: [{ runId: "r-1", question: "Q?", status: "cancelled" }],
+    });
+    await expect(service.continuePartial(run.id, "routine-1")).rejects.toThrow("no partial result");
+  });
+
+  it("keeps a run waiting for the choice past the history's limit, until its workflow is removed", async () => {
+    const { service } = await setupRuns();
+    const workflow = await activated(service);
+    const run = await offered(service);
+    for (let index = 0; index < MAX_FINISHED_RUNS + 2; index += 1) {
+      now += 1_000;
+      const [other] = await service.openRuns(source());
+      await service.settleInput(other.sourceKey, { state: "failed", reason: "r", whoActs: "w" });
+    }
+    expect(service.getRun(run.id)).not.toBeNull();
+    expect(service.board().runs).toHaveLength(MAX_FINISHED_RUNS + 1);
+    await service.remove(workflow.id);
+    expect(service.getRun(run.id)).toBeNull();
+  });
+
+  /** A step whose own research ended partial, as a later version of the app leaves it. */
+  async function offeredStep(env: Awaited<ReturnType<typeof setupRuns>>): Promise<WorkflowRun> {
+    const run = await replied(env.service);
+    env.steps.end(run.step.sessionId as string, { status: "failed", reason: "r" });
+    await env.service.idle();
+    await env.store.update((state) => {
+      const found = state.runs.find((candidate) => candidate.id === run.id);
+      if (!found) throw new Error("No run.");
+      found.step.state = "needs-review";
+      found.step.partial = "offered";
+      Object.assign(found.sessions[0], {
+        status: "completed",
+        note: "I asked for a research.",
+        research: [{ runId: "r-9", question: "Q?", status: "partial", result: "Records of r-9" }],
+      });
+    });
+    return run;
+  }
+
+  it("answers the step's partial research in a new session of the same attempt", async () => {
+    const env = await setupRuns();
+    const { service, steps } = env;
+    const workflow = await activated(service);
+    const run = await offeredStep(env);
+    await service.continuePartial(run.id);
+    // It did start: a workflow that now asks for review does not end it.
+    await service.idle();
+    await service.remove(workflow.id);
+    expect(steps.started).toHaveLength(2);
+    const { session, prompt } = steps.started[1];
+    expect(session).toMatchObject({ id: `${run.id}-step-1-answer`, attempt: 1, kind: "answer" });
+    expect(prompt).toContain("Records of r-9");
+    expect(prompt).toContain("I asked for a research.");
+    steps.end(session.id, { status: "completed", text: "Done." });
+    await service.idle();
+    expect(service.getRun(run.id)).toMatchObject({
+      step: { state: "completed", partial: "accepted" },
+      result: { text: "Done.", sessionId: session.id },
+    });
+  });
+
+  it("retries the whole step instead, as a new attempt with nothing partial left", async () => {
+    const env = await setupRuns();
+    const { service, steps } = env;
+    await activated(service);
+    const run = await offeredStep(env);
+    await service.retryStep(run.id);
+    await service.idle();
+    const stored = service.getRun(run.id) as WorkflowRun;
+    expect(stored.step).toMatchObject({ state: "running", attempt: 2 });
+    expect(stored.step.partial).toBeUndefined();
+    expect(steps.started[1].session.id).toBe(`${run.id}-step-2`);
+    expect(steps.started[1].prompt).not.toContain("Records of r-9");
+  });
+});
 
 describe("WorkflowService runs", () => {
   it("opens one run per occurrence however often it is asked, also at the same time", async () => {

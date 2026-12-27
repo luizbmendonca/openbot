@@ -86,6 +86,7 @@ function renderPanel(
   const onClose = vi.fn();
   const onOpenSourceReply = vi.fn();
   const onOpenStepSession = vi.fn();
+  const onOpenResearch = vi.fn();
   let setBoard: (board: WorkflowBoard) => void = () => undefined;
   render(() => {
     const [value, setValue] = createSignal<WorkflowBoard | null>(options.initial ?? null);
@@ -103,6 +104,7 @@ function renderPanel(
         emailSends={options.emailSends}
         onOpenSourceReply={onOpenSourceReply}
         onOpenStepSession={onOpenStepSession}
+        onOpenResearch={onOpenResearch}
         onClose={onClose}
       />
     );
@@ -111,6 +113,7 @@ function renderPanel(
     onClose,
     onOpenSourceReply,
     onOpenStepSession,
+    onOpenResearch,
     setBoard: (next: WorkflowBoard) => setBoard(next),
   };
 }
@@ -174,6 +177,7 @@ beforeEach(() => {
         stopStep: vi.fn(),
         closeRound: vi.fn(async () => ({})),
         rerunSource: vi.fn(async () => ({})),
+        continuePartial: vi.fn(async () => ({})),
         session: vi.fn(),
       },
     },
@@ -992,6 +996,87 @@ describe("WorkflowsPanel runs", () => {
       "delegated a research in this turn",
     );
     expect(screen.getByTestId("workflow-run-step")).toHaveTextContent("Not started");
+  });
+
+  /** A run whose routine's agent delegated a research. */
+  const researched = (patch: Partial<WorkflowRun["inputs"][number]>) =>
+    run({
+      inputs: [
+        {
+          ...run().inputs[0],
+          research: [{ runId: "research-1", question: "Which suppliers?", status: "running" }],
+          ...patch,
+        },
+      ],
+      step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
+    });
+
+  it("shows that an input waits for its research, and opens it", async () => {
+    stored = [workflow()];
+    runs = [researched({ state: "waiting", replyMessageId: undefined })];
+    const { onOpenResearch } = renderPanel();
+    const view = await openRun();
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent(
+      "Waiting for research",
+    );
+    expect(within(view).getByTestId("workflow-run-input-state")).toHaveTextContent(
+      "Waiting for research",
+    );
+    expect(within(view).getByTestId("workflow-run-research")).toHaveTextContent("running");
+    expect(within(view).queryByRole("button", { name: /Continue with partial/ })).toBeNull();
+    await fireEvent.click(within(view).getByRole("button", { name: /^Open research/ }));
+    expect(onOpenResearch).toHaveBeenCalledWith("chief", "research-1");
+  });
+
+  it("cannot open the research of a deleted agent", async () => {
+    stored = [workflow()];
+    runs = [researched({ state: "failed", reason: "Deleted." })];
+    renderPanel({ bots: [BOTS[1]] });
+    const view = await openRun();
+    expect(within(view).getByRole("button", { name: /^Open research/ })).toBeDisabled();
+    // The run stopped following a research left running.
+    expect(within(view).getByTestId("workflow-run-research")).not.toHaveTextContent("running");
+  });
+
+  it("offers to continue with a partial result, or says why it no longer can", async () => {
+    stored = [workflow()];
+    runs = [
+      researched({
+        state: "needs-review",
+        partial: "offered",
+        reason: "The delegated research ended partial.",
+        whoActs: "You: continue with the partial result, or run the routine again.",
+      }),
+    ];
+    const { setBoard } = renderPanel();
+    const view = await openRun();
+    expect(view).toHaveTextContent("Who needs to act: You: continue with the partial result");
+    const button = within(view).getByRole("button", { name: "Continue with partial result" });
+    await fireEvent.click(button);
+    await waitFor(() =>
+      expect(window.openbot.workflows.continuePartial).toHaveBeenCalledWith("run-1", "routine-1"),
+    );
+    setBoard({
+      workflows: [workflow({ review: { reason: "agent-deleted", at: STAMP } })],
+      runs: structuredClone(runs),
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Continue with partial result" })).toBeNull(),
+    );
+    const again = screen.getByRole("region", { name: "Run of After the survey" });
+    expect(again).toHaveTextContent("this run cannot continue yet");
+    expect(again).not.toHaveTextContent("Who needs to act");
+  });
+
+  it("offers no continue when the research was cancelled", async () => {
+    stored = [workflow()];
+    runs = [
+      researched({ state: "failed", reason: "A research this result depends on was cancelled." }),
+    ];
+    renderPanel();
+    const view = await openRun();
+    expect(view).toHaveTextContent("was cancelled");
+    expect(within(view).queryByRole("button", { name: /Continue with partial/ })).toBeNull();
   });
 
   it("opens the step session and retries only a failed or interrupted step", async () => {

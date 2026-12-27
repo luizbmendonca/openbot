@@ -214,6 +214,8 @@ const openbotApi: OpenBotDesktopApi = {
     closeRound: (runId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsCloseRound, runId),
     rerunSource: (runId, routineId) =>
       ipcRenderer.invoke(IPC_CHANNELS.workflowsRerunSource, runId, routineId),
+    continuePartial: (runId, routineId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.workflowsContinuePartial, runId, routineId),
     session: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsSession, sessionId),
   },
   email: {

@@ -108,6 +108,7 @@ export const IPC_CHANNELS = {
   workflowsStopStep: "workflows:stop-step",
   workflowsCloseRound: "workflows:close-round",
   workflowsRerunSource: "workflows:rerun-source",
+  workflowsContinuePartial: "workflows:continue-partial",
   workflowsSession: "workflows:session",
   groupsList: "groups:list",
   groupsGet: "groups:get",
