@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { ContextNote } from "../shared/agent-context";
 import { contextInstructions } from "./agent-context-instructions";
+import type { StoredContextFile } from "./agent-context-store";
 
 const AT = "2026-12-27T10:00:00.000Z";
 const note = (title: string, text: string): ContextNote => ({
@@ -48,5 +49,35 @@ describe("contextInstructions", () => {
       expect.stringContaining("replaces any earlier version"),
       "There are no notes or files now.",
     ]);
+  });
+
+  it("lists the files with their path in the conversation's own folder", () => {
+    const file = (id: string, name: string, description: string): StoredContextFile => ({
+      id,
+      name,
+      description,
+      size: 1,
+      mimeType: "application/pdf",
+      createdAt: AT,
+      updatedAt: AT,
+      sha256: "",
+    });
+    const text = contextInstructions({
+      notes: [],
+      files: [
+        file("ctx-1", "politica-compras.pdf", "Política de compras 2026."),
+        file("ctx-2", "b.txt", ""),
+        file("ctx-3", "x.png", 'Uma\n"foto"'),
+      ],
+      unavailable: new Set(["ctx-3"]),
+      workspacePath: "/w",
+    });
+    expect(text.split("\n").slice(1, 5)).toEqual([
+      expect.stringMatching(/^Reference files, read-only copies\./),
+      '- "politica-compras.pdf": Política de compras 2026. /w/bastion-context/ctx-1/politica-compras.pdf',
+      '- "b.txt": /w/bastion-context/ctx-2/b.txt',
+      '- "x.png": currently unavailable; tell the person if you need it.',
+    ]);
+    expect(text).not.toContain("Follow these notes");
   });
 });

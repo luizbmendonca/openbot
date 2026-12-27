@@ -1,8 +1,10 @@
 import { createEffect, createMemo, createSignal, For, type JSX, on, Show } from "solid-js";
 import {
   CONTEXT_LIMITS,
+  type ContextFile,
   type ContextNote,
   formatCount,
+  formatMegabytes,
   noteLength,
 } from "../../../shared/agent-context";
 import type { AgentContextStore } from "../agent-context";
@@ -18,7 +20,7 @@ interface OpenAction {
   itemId: string | null;
 }
 
-/** The notes the person adds to the context, below the prompt in the Context tab. */
+/** The notes and files the person adds to the context, below the prompt in the Context tab. */
 export function ContextItems(props: {
   /** Whose items these are: the agent's, the standalone thread's, or the followed agent's. */
   ownerId: string;
@@ -29,6 +31,7 @@ export function ContextItems(props: {
   const [open, setOpen] = createSignal<OpenAction | null>(null);
   const [title, setTitle] = createSignal("");
   const [text, setText] = createSignal("");
+  const [description, setDescription] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   let firstField: HTMLElement | undefined;
@@ -39,6 +42,8 @@ export function ContextItems(props: {
   };
   const notes = () => board()?.notes ?? [];
   const noteCharacters = () => notes().reduce((sum, note) => sum + noteLength(note), 0);
+  const files = () => board()?.files ?? [];
+  const fileBytes = () => files().reduce((sum, file) => sum + file.size, 0);
   const isOpen = (kind: OpenAction["kind"], itemId: string | null) => {
     const action = open();
     return action?.kind === kind && action.itemId === itemId && action.ownerId === props.ownerId;
@@ -49,16 +54,18 @@ export function ContextItems(props: {
     setOpen(null);
     setBusy(false);
     setError(null);
+    setOpenError(null);
   }
   // Another owner's items never get this one's draft; nor does an agent still being created.
   const editable = createMemo(() => (props.settingUp ? null : props.ownerId));
   createEffect(on(editable, close, { defer: true }));
 
-  function start(kind: OpenAction["kind"], note: ContextNote | null) {
+  function start(kind: OpenAction["kind"], item: ContextNote | ContextFile | null) {
     setError(null);
-    setTitle(note?.title ?? "");
-    setText(note?.text ?? "");
-    setOpen({ kind, ownerId: props.ownerId, itemId: note?.id ?? null });
+    setTitle(item && "text" in item ? item.title : "");
+    setText(item && "text" in item ? item.text : "");
+    setDescription(item && "description" in item ? item.description : "");
+    setOpen({ kind, ownerId: props.ownerId, itemId: item?.id ?? null });
     requestAnimationFrame(() => firstField?.focus());
   }
 
@@ -85,11 +92,31 @@ export function ContextItems(props: {
         ? window.openbot.agentContext.addNote(ownerId, note)
         : window.openbot.agentContext.updateNote(ownerId, itemId, note);
     }, "Could not save the note.");
+  const saveDescription = () =>
+    run(
+      ({ ownerId, itemId }) =>
+        window.openbot.agentContext.describeFile(ownerId, itemId ?? "", description()),
+      "Could not save the description.",
+    );
   const removeItem = () =>
     run(
       ({ ownerId, itemId }) => window.openbot.agentContext.remove(ownerId, itemId ?? ""),
       "Could not remove it.",
     );
+
+  /** Opens Bastion's copy. A copy found missing shows as such with the next read of the list. */
+  const [openError, setOpenError] = createSignal<string | null>(null);
+  async function openFile(file: ContextFile) {
+    const { ownerId } = props;
+    setOpenError(null);
+    try {
+      await window.openbot.agentContext.openFile(ownerId, file.id);
+    } catch (cause) {
+      if (ownerId === props.ownerId) {
+        setOpenError(errorMessage(cause, `Could not open ${file.name}.`));
+      }
+    }
+  }
 
   const failure = () => (
     <Show when={error()}>
@@ -132,6 +159,35 @@ export function ContextItems(props: {
           {formatCount(text().trim().length)} / {formatCount(CONTEXT_LIMITS.noteText)}
         </span>
         <FormButtons busy={busy()} onCancel={close} disabled={!text().trim()} />
+      </div>
+      {failure()}
+    </form>
+  );
+
+  const fileForm = (file: ContextFile) => (
+    <form
+      class="context-item-form"
+      aria-label={`Describe ${file.name}`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void saveDescription();
+      }}
+    >
+      <strong class="context-item-title">{file.name}</strong>
+      <input
+        ref={(element) => (firstField = element)}
+        type="text"
+        class="context-item-input"
+        aria-label="File description"
+        placeholder="What is in it (optional)"
+        value={description()}
+        onInput={(event) => setDescription(event.currentTarget.value)}
+      />
+      <div class="context-tab-footer">
+        <span class="context-tab-count">
+          {formatCount(description().trim().length)} / {CONTEXT_LIMITS.fileDescription}
+        </span>
+        <FormButtons busy={busy()} onCancel={close} />
       </div>
       {failure()}
     </form>
@@ -234,6 +290,72 @@ export function ContextItems(props: {
           </For>
         </ul>
       </section>
+      <section class="context-items" aria-label="Files">
+        <SectionHeading
+          title="Files"
+          usage={`${files().length} of ${CONTEXT_LIMITS.files} files, ${formatMegabytes(fileBytes())} / ${formatMegabytes(CONTEXT_LIMITS.filesTotalBytes)}, up to ${formatMegabytes(CONTEXT_LIMITS.fileBytes)} each`}
+        >
+          <button
+            type="button"
+            class="context-tab-button"
+            disabled={disabled() || props.context.adding()}
+            onClick={() => void props.context.addFiles()}
+          >
+            {props.context.adding() ? "Adding…" : "Add file"}
+          </button>
+        </SectionHeading>
+        <For each={[...props.context.refused(), ...(openError() ? [openError()] : [])]}>
+          {(message) => (
+            <p class="agent-settings-save-error context-tab-error" role="alert">
+              {message}
+            </p>
+          )}
+        </For>
+        <ul class="context-item-list">
+          <For each={files().map((file) => file.id)}>
+            {(id) => (
+              <Show when={files().find((file) => file.id === id)}>
+                {(file) => (
+                  <li class="context-item">
+                    <Show when={!isOpen("edit", id)} fallback={fileForm(file())}>
+                      <Show
+                        when={!file().missing}
+                        fallback={
+                          <>
+                            <strong class="context-item-title">{file().name}</strong>
+                            <p class="agent-settings-save-error context-item-missing">
+                              The copy is missing. Remove it and add the file again.
+                            </p>
+                          </>
+                        }
+                      >
+                        <button
+                          type="button"
+                          class="context-item-title context-item-open"
+                          title={`Open ${file().name}`}
+                          onClick={() => void openFile(file())}
+                        >
+                          {file().name}
+                        </button>
+                      </Show>
+                      <Show when={file().description}>
+                        <p class="context-item-body">{file().description}</p>
+                      </Show>
+                      <ItemDates item={file()} size={file().size} />
+                      {itemActions(
+                        file().name,
+                        id,
+                        () => start("edit", file()),
+                        () => start("remove", file()),
+                      )}
+                    </Show>
+                  </li>
+                )}
+              </Show>
+            )}
+          </For>
+        </ul>
+      </section>
       <Show when={props.context.error()}>
         {(message) => (
           <p class="agent-settings-save-error context-tab-error" role="alert">
@@ -242,10 +364,58 @@ export function ContextItems(props: {
         )}
       </Show>
       <p class="context-tab-hint">
-        Notes go with every message. Removing applies from the next message; earlier replies stay in
-        the conversation.
+        Notes go with every message. Files are read when a task needs them. Removing applies from
+        the next message; earlier replies stay in the conversation.
       </p>
     </>
+  );
+}
+
+/**
+ * The Context tab's scrolling area. Files dropped anywhere on it join the context, and never the
+ * message being written: the drop goes no further than here.
+ */
+export function ContextDropZone(props: {
+  context: AgentContextStore;
+  settingUp?: boolean;
+  /** Files are over the tab: the conversation's own drop message goes away. */
+  onEnter: () => void;
+  children: JSX.Element;
+}) {
+  const [over, setOver] = createSignal(false);
+  const claim = (event: DragEvent) => {
+    if (!event.dataTransfer?.types.includes("Files")) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  };
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: "Add file" does the same by keyboard.
+    <div
+      class="agent-panel-scroll"
+      classList={{ "context-drop-active": over() && !props.settingUp }}
+      data-testid="context-drop-zone"
+      onDragEnter={(event) => {
+        if (!claim(event)) return;
+        props.onEnter();
+        setOver(true);
+      }}
+      onDragOver={claim}
+      onDragLeave={(event) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Node && event.currentTarget.contains(next))) setOver(false);
+      }}
+      onDrop={(event) => {
+        if (!claim(event)) return;
+        props.onEnter();
+        setOver(false);
+        const files = [...(event.dataTransfer?.files ?? [])];
+        // Still being created: swallowed, neither added here nor attached to a message.
+        if (files.length > 0 && !props.settingUp) void props.context.addFiles(files);
+      }}
+    >
+      {props.children}
+    </div>
   );
 }
 
@@ -283,9 +453,10 @@ function FormButtons(props: { busy: boolean; disabled?: boolean; onCancel: () =>
   );
 }
 
-function ItemDates(props: { item: { createdAt: string; updatedAt: string } }) {
+function ItemDates(props: { item: { createdAt: string; updatedAt: string }; size?: number }) {
   return (
     <p class="context-tab-meta context-item-dates">
+      <Show when={props.size !== undefined}>{formatMegabytes(props.size ?? 0)} · </Show>
       Added {formatChange(props.item.createdAt)}
       <Show when={props.item.updatedAt !== props.item.createdAt}>
         {" · "}Changed {formatChange(props.item.updatedAt)}

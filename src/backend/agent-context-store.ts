@@ -1,5 +1,19 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   CONTEXT_LIMITS,
@@ -7,14 +21,20 @@ import {
   type ContextNote,
   type ContextNoteInput,
   formatCount,
+  formatMegabytes,
   noteLength,
 } from "../shared/agent-context";
 import { isNewerStateVersion } from "../shared/state-version";
+import { attachmentMetadata, sanitizeName } from "./mailbox-store";
 import { isRecord } from "./protocol";
 
 /** Highest state file version this build reads and writes; listed in src/main/profile-compat.ts. */
 export const AGENT_CONTEXT_STATE_VERSION = 1;
 export const AGENT_CONTEXT_FILE = "agent-context.json";
+/** Holds `<ownerId>/<itemId>/<name>`: Bastion's own copy of each file. */
+export const AGENT_CONTEXT_FOLDER = "agent-context";
+/** A copy being written. No file is ever stored under a name that starts with a dot. */
+export const PARTIAL_FILE = ".partial";
 
 const ITEM_ID = /^ctx-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -45,19 +65,24 @@ function emptyState(): AgentContextState {
 }
 
 /**
- * Keeps the notes and files of every agent and standalone thread in userData/agent-context.json.
+ * Keeps the notes and files of every agent and standalone thread in userData/agent-context.json,
+ * and a copy of each file in userData/agent-context/. The originals are never touched.
  * Every change runs alone (one serialized queue) on a copy of the state, which becomes the state
  * only once it was written. A corrupt file, or one from a newer Bastion, is neither read nor
  * overwritten: every change is refused until it is repaired.
  */
 export class AgentContextStore {
   readonly #statePath: string;
+  readonly #filesRoot: string;
+  /** The hash of each copy as last read, for as long as its size and date stay the same. */
+  readonly #hashes = new Map<string, { size: number; mtimeMs: number; sha256: string }>();
   #state: AgentContextState = emptyState();
   #queue: Promise<unknown> = Promise.resolve();
   #blocked: Error | null = null;
 
   constructor(userDataPath: string) {
     this.#statePath = join(userDataPath, AGENT_CONTEXT_FILE);
+    this.#filesRoot = join(userDataPath, AGENT_CONTEXT_FOLDER);
   }
 
   /** Why the store refuses to read and write, when it does. */
@@ -77,6 +102,9 @@ export class AgentContextStore {
       this.#blocked = error instanceof Error ? error : new Error(String(error));
       throw this.#blocked;
     }
+    await this.#removeLeftovers().catch((error) =>
+      console.error("Unable to remove leftover context files:", error),
+    );
   }
 
   async #read(): Promise<AgentContextState> {
@@ -141,7 +169,92 @@ export class AgentContextStore {
     });
   }
 
-  /** Removes a note or a file. */
+  /** Where Bastion's own copy of a file is. */
+  filePath(ownerId: string, file: Pick<StoredContextFile, "id" | "name">): string {
+    return join(this.#filesRoot, ownerId, file.id, file.name);
+  }
+
+  /** Whether Bastion's copy is there and is what was added. */
+  async isIntact(ownerId: string, file: StoredContextFile): Promise<boolean> {
+    const path = this.filePath(ownerId, file);
+    try {
+      const info = await lstat(path);
+      if (!info.isFile() || info.size !== file.size) return false;
+      const { size, mtimeMs } = info;
+      const known = this.#hashes.get(path);
+      if (known?.size === size && known.mtimeMs === mtimeMs) return known.sha256 === file.sha256;
+      const sha256 = await fileSha256(path);
+      this.#hashes.set(path, { size, mtimeMs, sha256 });
+      return sha256 === file.sha256;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Copies a file of the person's into an owner's context. A failure leaves nothing behind. */
+  async addFile(ownerId: string, sourcePath: string): Promise<StoredContextFile> {
+    const id = newItemId();
+    let folder: string | null = null;
+    try {
+      return await this.#update(async (state) => {
+        const { files } = ownerOf(state, ownerId);
+        const source = await realpath(sourcePath);
+        // A name from macOS comes decomposed: its accents would be lost.
+        const name = sanitizeName(source.normalize("NFC"));
+        const info = await stat(source);
+        if (!info.isFile()) {
+          throw new AgentContextError(
+            `"${name}" is ${info.isDirectory() ? "a folder" : "not a regular file"}; only files can be added.`,
+          );
+        }
+        checkFile(name, info.size, files);
+        folder = join(this.#filesRoot, ownerId, id);
+        await mkdir(folder, { recursive: true, mode: 0o700 });
+        const partial = join(folder, PARTIAL_FILE);
+        await copyFile(source, partial);
+        await chmod(partial, 0o600);
+        // The original may have grown while it was copied: what counts is the copy.
+        const { size } = await stat(partial);
+        checkFile(name, size, files);
+        const sha256 = await fileSha256(partial);
+        await rename(partial, join(folder, name));
+        const at = new Date().toISOString();
+        const file: StoredContextFile = {
+          id,
+          name,
+          size,
+          mimeType: attachmentMetadata(name).mimeType,
+          description: "",
+          createdAt: at,
+          updatedAt: at,
+          sha256,
+        };
+        files.push(file);
+        return file;
+      });
+    } catch (error) {
+      if (folder) await removeFolder(folder);
+      throw error;
+    }
+  }
+
+  async describeFile(ownerId: string, fileId: string, description: string): Promise<void> {
+    const next = description.replace(/\s+/g, " ").trim();
+    if (next.length > CONTEXT_LIMITS.fileDescription) {
+      throw new AgentContextError(
+        `The description has ${formatCount(next.length)} characters; it can have at most ${CONTEXT_LIMITS.fileDescription}.`,
+      );
+    }
+    await this.#update((state) => {
+      const file = ownerOf(state, ownerId).files.find((candidate) => candidate.id === fileId);
+      if (!file) throw new AgentContextError("This file was already removed.");
+      if (file.description === next) return;
+      file.description = next;
+      file.updatedAt = new Date().toISOString();
+    });
+  }
+
+  /** Removes a note, or a file with Bastion's copy of it. */
   async remove(ownerId: string, itemId: string): Promise<void> {
     await this.#update((state) => {
       const owner = ownerOf(state, ownerId);
@@ -154,6 +267,8 @@ export class AgentContextStore {
       owner.notes = notes;
       owner.files = files;
     });
+    // Always one of Bastion's ids here: the item was found.
+    await removeFolder(join(this.#filesRoot, ownerId, itemId));
   }
 
   /** Forgets everything of a deleted agent or thread. */
@@ -164,6 +279,20 @@ export class AgentContextStore {
     await this.#update((state) => {
       delete state.owners[ownerId];
     });
+    await removeFolder(join(this.#filesRoot, ownerId));
+  }
+
+  /** Removes what a crash left: item folders that no record names. */
+  async #removeLeftovers(): Promise<void> {
+    for (const ownerId of await readdir(this.#filesRoot).catch(() => [])) {
+      const ownerFolder = join(this.#filesRoot, ownerId);
+      if (!(await lstat(ownerFolder)).isDirectory()) continue;
+      const kept = new Set(this.owner(ownerId)?.files.map((file) => file.id));
+      for (const name of await readdir(ownerFolder)) {
+        if (isContextItemId(name) && !kept.has(name)) await removeFolder(join(ownerFolder, name));
+      }
+      if (kept.size === 0) await rmdir(ownerFolder).catch(() => undefined);
+    }
   }
 
   /** Runs one change on a copy of the state, writes it, then makes it the state. */
@@ -204,6 +333,39 @@ function ownerOf(state: AgentContextState, ownerId: string): StoredContextOwner 
   if (!isFolderName(ownerId)) throw new AgentContextError("Unknown agent or thread.");
   if (!Object.hasOwn(state.owners, ownerId)) state.owners[ownerId] = { notes: [], files: [] };
   return state.owners[ownerId] as StoredContextOwner;
+}
+
+/** Refuses a file that does not fit together with the owner's `others`. */
+function checkFile(name: string, size: number, others: readonly StoredContextFile[]): void {
+  if (others.length >= CONTEXT_LIMITS.files) {
+    throw new AgentContextError(
+      `"${name}" does not fit: there are already ${CONTEXT_LIMITS.files} files, the most allowed.`,
+    );
+  }
+  if (size > CONTEXT_LIMITS.fileBytes) {
+    throw new AgentContextError(
+      `"${name}" is ${formatMegabytes(size)}; a context file can have at most ${formatMegabytes(CONTEXT_LIMITS.fileBytes)}.`,
+    );
+  }
+  const total = others.reduce((sum, other) => sum + other.size, size);
+  if (total > CONTEXT_LIMITS.filesTotalBytes) {
+    throw new AgentContextError(
+      `With "${name}", all files would have ${formatMegabytes(total)}; together they can have at most ${formatMegabytes(CONTEXT_LIMITS.filesTotalBytes)}.`,
+    );
+  }
+}
+
+export async function fileSha256(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+/** Best effort: what stays is removed at the next start. */
+async function removeFolder(path: string): Promise<void> {
+  await rm(path, { recursive: true, force: true }).catch((error) =>
+    console.error(`Unable to remove ${path}:`, error),
+  );
 }
 
 /** The trimmed note, once it fits together with the owner's `others`. */

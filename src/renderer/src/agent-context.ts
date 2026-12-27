@@ -10,6 +10,12 @@ export interface AgentContextStore {
   /** Null until the open conversation's own board arrived. */
   board: Accessor<AgentContextBoard | null>;
   error: Accessor<string | null>;
+  /** Files are being copied in. */
+  adding: Accessor<boolean>;
+  /** Why the latest files did not enter, one sentence each. */
+  refused: Accessor<string[]>;
+  /** Adds the dropped files, or the ones the person then picks in a dialog. */
+  addFiles: (dropped?: File[]) => Promise<void>;
 }
 
 export function createAgentContext(options: {
@@ -23,6 +29,8 @@ export function createAgentContext(options: {
   const ownerId = createMemo(() => options.ownerId());
   const [board, setBoard] = createSignal<AgentContextBoard | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+  const [adding, setAdding] = createSignal(0);
+  const [refused, setRefused] = createSignal<string[]>([]);
   /** The newest request: an older one's answer is discarded. */
   let latest = 0;
   onCleanup(() => {
@@ -48,6 +56,7 @@ export function createAgentContext(options: {
     on([conversationId, ownerId], () => {
       setBoard(null);
       setError(null);
+      setRefused([]);
       void refresh();
     }),
   );
@@ -60,5 +69,23 @@ export function createAgentContext(options: {
     }),
   );
 
-  return { board, error };
+  async function addFiles(dropped?: File[]) {
+    const owner = ownerId();
+    if (!owner) return;
+    setAdding((count) => count + 1);
+    setRefused([]);
+    let reasons: string[];
+    try {
+      const api = window.openbot.agentContext;
+      const result = await (dropped ? api.addFiles(owner, dropped) : api.chooseFiles(owner));
+      reasons = result.refused.map((file) => file.reason);
+    } catch (cause) {
+      reasons = [errorMessage(cause, "Could not add the files.")];
+    }
+    setAdding((count) => count - 1);
+    // Another conversation may be open by now: it is not told about these.
+    if (owner === ownerId()) setRefused((current) => [...current, ...reasons]);
+  }
+
+  return { board, error, adding: () => adding() > 0, refused, addFiles };
 }

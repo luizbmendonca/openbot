@@ -1,8 +1,19 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { MEGABYTE } from "../shared/agent-context";
 import { AGENT_CONTEXT_STATE_VERSION, AgentContextStore } from "./agent-context-store";
 
 let root: string;
@@ -131,5 +142,111 @@ describe("AgentContextStore notes", () => {
     for (const id of ["..", "a/b", "", "a\\b", "__proto__"]) {
       await expect(store.addNote(id, { title: "", text: "x" })).rejects.toThrow("Unknown agent");
     }
+  });
+});
+
+describe("AgentContextStore files", () => {
+  /** A file of the person's, outside Bastion; sparse when only its size matters. */
+  async function original(name: string, content: string | number): Promise<string> {
+    const path = join(root, "originals", name);
+    await mkdir(join(path, ".."), { recursive: true });
+    await writeFile(path, typeof content === "string" ? content : "");
+    if (typeof content === "number") await truncate(path, content);
+    return path;
+  }
+  const folders = (ownerId = "lia") =>
+    readdir(join(root, "agent-context", ownerId)).catch(() => [] as string[]);
+
+  it("keeps its own private copy, which outlives the original", async () => {
+    const store = await open();
+    const source = await original("poli\u0301tica (1).pdf", "PDF");
+    const file = await store.addFile("lia", source);
+    expect(file).toMatchObject({
+      name: "política -1-.pdf",
+      size: 3,
+      mimeType: "application/pdf",
+      description: "",
+    });
+    expect(await readFile(source, "utf8")).toBe("PDF");
+    await rm(source);
+    const path = store.filePath("lia", file);
+    expect(await readFile(path, "utf8")).toBe("PDF");
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    expect((await stat(join(path, ".."))).mode & 0o777).toBe(0o700);
+    expect(await store.isIntact("lia", file)).toBe(true);
+
+    await store.describeFile("lia", file.id, " Compras\n2026 ");
+    await expect(store.describeFile("lia", file.id, "x".repeat(201))).rejects.toThrow(
+      "201 characters; it can have at most 200",
+    );
+    const again = await open();
+    expect(again.owner("lia")?.files).toMatchObject([{ id: file.id, description: "Compras 2026" }]);
+    await again.remove("lia", file.id);
+    expect(await folders()).toEqual([]);
+  });
+
+  it("notices a copy that was deleted, changed or replaced by a link", async () => {
+    const store = await open();
+    const file = await store.addFile("lia", await original("a.txt", "one"));
+    const path = store.filePath("lia", file);
+    expect(await store.isIntact("lia", file)).toBe(true);
+    await writeFile(path, "TWO");
+    expect(await store.isIntact("lia", file)).toBe(false);
+    await rm(path);
+    expect(await store.isIntact("lia", file)).toBe(false);
+    await symlink(await original("b.txt", "one"), path);
+    expect(await store.isIntact("lia", file)).toBe(false);
+  });
+
+  it("refuses by size, total, count and kind, names the limit and leaves nothing", async () => {
+    const store = await open();
+    await expect(
+      store.addFile("lia", await original("politica.pdf", 31 * MEGABYTE)),
+    ).rejects.toThrow('"politica.pdf" is 31 MB; a context file can have at most 25 MB.');
+    await expect(
+      store.addFile("lia", await original("just.pdf", 25 * MEGABYTE + 1)),
+    ).rejects.toThrow('"just.pdf" is 25.1 MB');
+    await expect(store.addFile("lia", join(root, "originals"))).rejects.toThrow(
+      '"originals" is a folder; only files can be added.',
+    );
+    await expect(store.addFile("lia", join(root, "missing"))).rejects.toThrow("ENOENT");
+    expect(await folders()).toEqual([]);
+
+    const big = await original("big.bin", 25 * MEGABYTE);
+    for (let index = 0; index < 4; index += 1) await store.addFile("lia", big);
+    const small = await original("small.txt", "x");
+    await expect(store.addFile("lia", small)).rejects.toThrow(
+      'With "small.txt", all files would have 100.1 MB; together they can have at most 100 MB.',
+    );
+    for (let index = 0; index < 20; index += 1) await store.addFile("rui", small);
+    await expect(store.addFile("rui", small)).rejects.toThrow("already 20 files, the most allowed");
+    expect(await folders()).toHaveLength(4);
+    expect(await folders("rui")).toHaveLength(20);
+  });
+
+  it("leaves no copy and no record when the write fails", async () => {
+    const store = await open();
+    const source = await original("a.txt", "one");
+    await mkdir(join(statePath, "x"), { recursive: true });
+    await expect(store.addFile("lia", source)).rejects.toThrow();
+    expect(await folders()).toEqual([]);
+    expect(store.owner("lia")).toBeUndefined();
+  });
+
+  it("removes what a crash left at the next start, and nothing else", async () => {
+    const store = await open();
+    const kept = await store.addFile("lia", await original("a.txt", "one"));
+    const orphan = "ctx-00000000-0000-4000-8000-000000000000";
+    for (const path of [`lia/${orphan}`, `gone/${orphan}`, "lia/notes", "gone-too"]) {
+      await mkdir(join(root, "agent-context", path), { recursive: true });
+    }
+    await open();
+    expect((await folders()).sort()).toEqual([kept.id, "notes"].sort());
+    expect(await readdir(join(root, "agent-context"))).toEqual(["lia"]);
+
+    // An unreadable record says nothing about the files: they all stay.
+    await writeFile(statePath, "{");
+    await expect(new AgentContextStore(root).load()).rejects.toThrow();
+    expect(await folders()).toContain(kept.id);
   });
 });

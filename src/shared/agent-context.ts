@@ -41,6 +41,13 @@ export interface ContextNoteInput {
   text: string;
 }
 
+/** Each file is judged on its own: the good ones enter. */
+export interface AddContextFilesResult {
+  added: ContextFile[];
+  /** `reason` is a whole sentence, with the file's name. */
+  refused: { name: string; reason: string }[];
+}
+
 /** What a conversation follows: its own context, or the one of the agent it follows. */
 export interface AgentContextBoard {
   conversationId: string;
@@ -54,6 +61,13 @@ export interface AgentContextDesktopApi {
   get: (conversationId: string) => Promise<AgentContextBoard>;
   addNote: (ownerId: string, note: ContextNoteInput) => Promise<void>;
   updateNote: (ownerId: string, noteId: string, note: ContextNoteInput) => Promise<void>;
+  /** The person picks files in a dialog. */
+  chooseFiles: (ownerId: string) => Promise<AddContextFilesResult>;
+  /** Files dropped on the Context tab. */
+  addFiles: (ownerId: string, files: File[]) => Promise<AddContextFilesResult>;
+  describeFile: (ownerId: string, fileId: string, description: string) => Promise<void>;
+  /** Opens Bastion's copy in its app. */
+  openFile: (ownerId: string, fileId: string) => Promise<void>;
   /** Removes a note or a file. */
   remove: (ownerId: string, itemId: string) => Promise<void>;
 }
@@ -65,4 +79,9 @@ export function noteLength(note: ContextNoteInput): number {
 
 export function formatCount(value: number): string {
   return value.toLocaleString("en-US");
+}
+
+/** Rounded up to a tenth, so a file just over a limit never reads as within it. */
+export function formatMegabytes(bytes: number): string {
+  return `${formatCount(Math.ceil((bytes / MEGABYTE) * 10) / 10)} MB`;
 }

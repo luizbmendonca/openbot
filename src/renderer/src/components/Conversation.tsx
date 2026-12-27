@@ -47,7 +47,7 @@ import { AgentAvatar } from "./AgentAvatar";
 import { AgentPanel } from "./AgentPanel";
 import { AgentSetupFlow, type AgentWritingMode } from "./AgentSetupFlow";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
-import { ContextItems } from "./ContextItems";
+import { ContextDropZone, ContextItems } from "./ContextItems";
 import { ContextTab } from "./ContextTab";
 import { PromptCard } from "./ConversationPrompts";
 import { fileBadge, formatFileSize, MessageList, PlusIcon } from "./MessageList";
@@ -2082,7 +2082,11 @@ export function Conversation(props: ConversationProps) {
                 id: "context",
                 label: "Context",
                 content: () => (
-                  <div class="agent-panel-scroll">
+                  <ContextDropZone
+                    context={agentContext}
+                    settingUp={Boolean(bot().setup)}
+                    onEnter={() => setDropActive(false)}
+                  >
                     <ContextTab
                       botId={(threadAgent() ?? bot()).id}
                       prompt={(threadAgent() ?? bot()).description}
@@ -2100,7 +2104,7 @@ export function Conversation(props: ConversationProps) {
                         settingUp={Boolean(bot().setup)}
                       />
                     </ContextTab>
-                  </div>
+                  </ContextDropZone>
                 ),
               },
               {

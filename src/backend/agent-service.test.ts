@@ -1666,6 +1666,54 @@ describe.sequential("AgentService a thread's agent", () => {
     expect(prompts[2]).toEqual(["Same"]);
   });
 
+  it("gives the agent and its threads a copy of each file, in good order before every message", async () => {
+    const { agents, store } = await withAgents();
+    const context = await withNotes(agents);
+    const thread = await agents.createThread({ agentId: "lia" });
+    const source = join(root, "politica.pdf");
+    await writeFile(source, "PDF");
+    await context.addFiles("lia", [{ name: "politica.pdf", path: source }]);
+    await rm(source);
+    const id = (await context.get("lia")).files[0]?.id ?? "";
+    const copyOf = (botId: string) =>
+      join(store.find(botId)?.workspacePath ?? "", "bastion-context", id, "politica.pdf");
+    for (const botId of ["lia", thread.id]) {
+      await rm(copyOf(botId));
+      await ask(agents, botId, "Hi");
+      expect(await readFile(copyOf(botId), "utf8")).toBe("PDF");
+      const start = (await protocolMessages())
+        .filter((item) => item.method === "thread/start")
+        .at(-1)?.params as { developerInstructions: string };
+      expect(start.developerInstructions).toContain(`- "politica.pdf": ${copyOf(botId)}`);
+    }
+
+    await context.remove("lia", id);
+    for (const botId of ["lia", thread.id]) {
+      await expect(access(copyOf(botId))).rejects.toThrow();
+      await ask(agents, botId, "And now?");
+      expect((await injected()).at(-1)?.text).toContain("There are no notes or files now.");
+    }
+  });
+
+  it("opens no session for a conversation deleted while its files are copied", async () => {
+    const { agents } = await withAgents();
+    const context = await withNotes(agents);
+    const thread = await agents.createThread();
+    let copied: (() => void) | undefined;
+    const sync = vi
+      .spyOn(context, "sync")
+      .mockImplementation(() => new Promise((resolve) => (copied = resolve)));
+    await agents.sendMessage({ botId: thread.id, text: "Hi" });
+    await waitFor(() => Boolean(copied));
+    await agents.deleteThread(thread.id);
+    copied?.();
+    sync.mockRestore();
+    await ask(agents, "lia", "Still here?");
+    const starts = (await protocolMessages()).filter((item) => item.method === "thread/start");
+    expect(starts).toHaveLength(1);
+    expect(agents.listBots().map((bot) => bot.id)).not.toContain(thread.id);
+  });
+
   it("deletes an agent's notes with it, and leaves its threads on their own", async () => {
     const { agents } = await withAgents();
     const context = await withNotes(agents);
@@ -3635,6 +3683,9 @@ describe.sequential("AgentService workflow steps (Codex)", () => {
     const context = await withNotes(agent);
     const chief = await store.getOrCreate("chief");
     await context.addNote("chief", { title: "", text: "NOTE-MARK" });
+    await writeFile(join(root, "a.txt"), "FILE");
+    await context.addFiles("chief", [{ name: "a.txt", path: join(root, "a.txt") }]);
+    await rm(join(chief.workspacePath, "bastion-context"), { recursive: true });
     const saved = await workflows.save({
       name: "After the survey",
       definition: {
@@ -3666,6 +3717,9 @@ describe.sequential("AgentService workflow steps (Codex)", () => {
     const [step] = await starts();
     expect(step).toContain("NOTE-MARK");
     expect(step).toContain("Workflow step session");
+    const path = /- "a\.txt": (.*)$/m.exec(step ?? "")?.[1] ?? "";
+    expect(path.startsWith(chief.workspacePath)).toBe(true);
+    expect(await readFile(path, "utf8")).toBe("FILE");
 
     await agent.attachGroupVoices().speak({
       callId: "call-1",

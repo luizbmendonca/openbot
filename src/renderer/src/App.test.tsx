@@ -5790,6 +5790,40 @@ describe("OpenBot connected desktop shell", () => {
       expect(await within(context).findByText("Em tópicos")).toBeInTheDocument();
     });
 
+    it("adds a file dropped on Context to the agent, not to the message", async () => {
+      useThreadAgentBackend(following("chief"));
+      const agentContext = {
+        get: vi.fn(async (conversationId: string) => ({
+          conversationId,
+          ownerId: "chief",
+          notes: [],
+          files: [],
+        })),
+        addFiles: vi.fn(async () => ({ added: [], refused: [] })),
+      };
+      Object.assign(window.openbot, { agentContext });
+      // The preload imports what reaches the window as chat attachments.
+      const reached = vi.fn();
+      window.addEventListener("drop", reached);
+      try {
+        await openThreads();
+        const context = await openContext();
+        const file = new File(["x"], "politica.pdf");
+        const dataTransfer = { types: ["Files"], files: [file] };
+        await fireEvent.dragEnter(screen.getByRole("main", { name: "Conversation" }), {
+          dataTransfer,
+        });
+        expect(screen.getByText("Drop files to attach")).toBeInTheDocument();
+        await fireEvent.dragEnter(context, { dataTransfer });
+        expect(screen.queryByText("Drop files to attach")).not.toBeInTheDocument();
+        await fireEvent.drop(context, { dataTransfer });
+        expect(agentContext.addFiles).toHaveBeenCalledWith("chief", [file]);
+        expect(reached).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener("drop", reached);
+      }
+    });
+
     it("drops a Context draft when the agent changes, and a save in progress stays its own", async () => {
       useThreadAgentBackend(following("chief"));
       await openThreads();

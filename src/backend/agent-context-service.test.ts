@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -83,5 +83,72 @@ describe("AgentContextService", () => {
     await service.forgetOwner("lia");
     expect(errors).toHaveBeenCalled();
     errors.mockRestore();
+  });
+
+  it("judges each file on its own, and mirrors them to every conversation that follows", async () => {
+    const { service, store, changes } = await open();
+    for (const { workspacePath } of bots) await mkdir(workspacePath, { recursive: true });
+    const source = join(root, "politica.pdf");
+    await writeFile(source, "PDF");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const result = await service.addFiles("lia", [
+      { name: "politica.pdf", path: source },
+      { name: "pasted.png", path: "" },
+      { name: "gone.txt", path: join(root, "gone.txt") },
+      { name: "home", path: join(root, "home") },
+    ]);
+    errors.mockRestore();
+    const [file] = result.added;
+    expect(result.added).toHaveLength(1);
+    expect(file).not.toHaveProperty("sha256");
+    expect(result.refused).toEqual([
+      {
+        name: "pasted.png",
+        reason: '"pasted.png" is not a file on this computer; save it first, then add it.',
+      },
+      { name: "gone.txt", reason: '"gone.txt" could not be copied (ENOENT).' },
+      { name: "home", reason: '"home" is a folder; only files can be added.' },
+    ]);
+    expect(changes).toEqual(["lia"]);
+
+    await rm(source);
+    const { id } = file as { id: string };
+    const copyIn = (conversationId: string) =>
+      join(bot(conversationId).workspacePath, "bastion-context", id, "politica.pdf");
+    for (const conversationId of ["lia", "thread-1"]) {
+      expect(service.instructions(bot(conversationId))).toContain(copyIn(conversationId));
+      expect(await readFile(copyIn(conversationId), "utf8")).toBe("PDF");
+    }
+    expect(await readdir(bot("thread-2").workspacePath)).toEqual([]);
+    expect(await readFile(await service.filePath("lia", id), "utf8")).toBe("PDF");
+
+    // Bastion's own copy is lost: the tab and the agent are both told.
+    await rm(join(root, "user-data", "agent-context"), { recursive: true });
+    expect((await service.get("lia")).files).toMatchObject([{ id, missing: true }]);
+    await expect(service.filePath("lia", id)).rejects.toThrow("The copy is missing.");
+    await service.sync(bot("thread-1"));
+    expect(service.instructions(bot("thread-1"))).toContain(
+      '"politica.pdf": currently unavailable; tell the person',
+    );
+
+    await service.remove("lia", id);
+    for (const { workspacePath } of bots) expect(await readdir(workspacePath)).toEqual([]);
+    expect(store.owner("lia")?.files).toEqual([]);
+  });
+
+  it("deletes every copy of a deleted agent's files, and keeps its threads' own", async () => {
+    const { service } = await open();
+    for (const { workspacePath } of bots) await mkdir(workspacePath, { recursive: true });
+    const source = join(root, "a.txt");
+    await writeFile(source, "x");
+    await service.addFiles("lia", [{ name: "a.txt", path: source }]);
+    await service.addFiles("thread-1", [{ name: "a.txt", path: source }]);
+    expect(await readdir(bot("thread-1").workspacePath)).toEqual(["bastion-context"]);
+    await service.forgetOwner("lia");
+    for (const { workspacePath } of bots) expect(await readdir(workspacePath)).toEqual([]);
+    expect(await readdir(join(root, "user-data", "agent-context"))).toEqual(["thread-1"]);
+    bots = bots.filter((candidate) => candidate.id !== "lia");
+    await service.sync(bot("thread-1"));
+    expect(await readdir(bot("thread-1").workspacePath)).toEqual(["bastion-context"]);
   });
 });

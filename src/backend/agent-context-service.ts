@@ -1,11 +1,29 @@
-import type { AgentContextBoard, ContextNoteInput } from "../shared/agent-context";
+import { basename } from "node:path";
+import type {
+  AddContextFilesResult,
+  AgentContextBoard,
+  ContextFile,
+  ContextNoteInput,
+} from "../shared/agent-context";
 import type { BotSummary } from "../shared/ipc";
 import { contextInstructions } from "./agent-context-instructions";
-import { AgentContextError, type AgentContextStore } from "./agent-context-store";
+import { AgentContextMirror } from "./agent-context-mirror";
+import {
+  AgentContextError,
+  type AgentContextStore,
+  type StoredContextFile,
+} from "./agent-context-store";
+import { isRecord } from "./protocol";
 
 export interface AgentContextPorts {
   /** Every agent and standalone thread. */
   conversations: () => BotSummary[];
+}
+
+/** A file the person picked or dropped; an empty path is one that is not on the disk. */
+export interface ContextFileSource {
+  name: string;
+  path: string;
 }
 
 type Conversation = Pick<BotSummary, "id" | "kind" | "agentId" | "workspacePath">;
@@ -18,10 +36,14 @@ type Conversation = Pick<BotSummary, "id" | "kind" | "agentId" | "workspacePath"
 export class AgentContextService {
   readonly #store: AgentContextStore;
   readonly #ports: AgentContextPorts;
+  readonly #mirror: AgentContextMirror;
+  /** Per workspace: the files the latest sync could not give it, and whose files they are. */
+  readonly #unavailable = new Map<string, { ownerId: string; files: Set<string> }>();
   readonly #listeners = new Set<(ownerId: string) => void>();
 
   constructor(store: AgentContextStore, ports: AgentContextPorts) {
     this.#store = store;
+    this.#mirror = new AgentContextMirror(store);
     this.#ports = ports;
   }
 
@@ -38,7 +60,12 @@ export class AgentContextService {
       conversationId,
       ownerId,
       notes: structuredClone(owner?.notes ?? []),
-      files: (owner?.files ?? []).map(({ sha256: _, ...file }) => ({ ...file })),
+      files: await Promise.all(
+        (owner?.files ?? []).map(async (file) => ({
+          ...publicFile(file),
+          ...((await this.#store.isIntact(ownerId, file)) ? {} : { missing: true as const }),
+        })),
+      ),
     };
   }
 
@@ -58,16 +85,86 @@ export class AgentContextService {
     this.#conversation(ownerId);
     await this.#store.remove(ownerId, itemId);
     this.#changed(ownerId);
+    // The copies go now, not only with the next message.
+    await this.#syncAll(ownerId);
+  }
+
+  async addFiles(
+    ownerId: string,
+    sources: readonly ContextFileSource[],
+  ): Promise<AddContextFilesResult> {
+    this.#conversation(ownerId);
+    if (this.#store.blocked) throw this.#store.blocked;
+    const added: ContextFile[] = [];
+    const refused: AddContextFilesResult["refused"] = [];
+    for (const { name, path } of sources) {
+      try {
+        if (!path) {
+          throw new AgentContextError(
+            `"${name}" is not a file on this computer; save it first, then add it.`,
+          );
+        }
+        added.push(publicFile(await this.#store.addFile(ownerId, path)));
+      } catch (error) {
+        refused.push({ name, reason: refusal(name || basename(path), error) });
+      }
+    }
+    if (added.length > 0) {
+      this.#changed(ownerId);
+      await this.#syncAll(ownerId);
+    }
+    return { added, refused };
+  }
+
+  async describeFile(ownerId: string, fileId: string, description: string): Promise<void> {
+    this.#conversation(ownerId);
+    await this.#store.describeFile(ownerId, fileId, description);
+    this.#changed(ownerId);
+  }
+
+  /** The path of Bastion's copy, to open it. */
+  async filePath(ownerId: string, fileId: string): Promise<string> {
+    const file = this.#store.owner(ownerId)?.files.find((candidate) => candidate.id === fileId);
+    if (!file) throw new AgentContextError("This file was already removed.");
+    if (!(await this.#store.isIntact(ownerId, file))) {
+      throw new AgentContextError("The copy is missing. Remove it and add the file again.");
+    }
+    return this.#store.filePath(ownerId, file);
+  }
+
+  /**
+   * Puts the files a conversation follows into its working folder, before its instructions name
+   * them. Never rejects: a file that could not be copied is told as unavailable.
+   */
+  async sync(conversation: Conversation): Promise<void> {
+    await this.#syncWorkspace(this.#ownerOf(conversation), conversation.workspacePath);
+  }
+
+  async #syncWorkspace(ownerId: string, workspacePath: string): Promise<void> {
+    const files = await this.#mirror.sync(ownerId, workspacePath);
+    this.#unavailable.set(workspacePath, { ownerId, files });
+  }
+
+  /** Every conversation that follows this context: its owner and, for an agent, its threads. */
+  async #syncAll(ownerId: string): Promise<void> {
+    await Promise.all(
+      this.#ports
+        .conversations()
+        .filter((conversation) => this.#ownerOf(conversation) === ownerId)
+        .map((conversation) => this.sync(conversation)),
+    );
   }
 
   /** What a conversation's instructions say about its context; empty when it never had any. */
   instructions(conversation: Conversation): string {
-    const owner = this.#store.owner(this.#ownerOf(conversation));
+    const ownerId = this.#ownerOf(conversation);
+    const owner = this.#store.owner(ownerId);
     if (!owner) return "";
+    const synced = this.#unavailable.get(conversation.workspacePath);
     return contextInstructions({
       notes: owner.notes,
       files: owner.files,
-      unavailable: new Set(),
+      unavailable: synced?.ownerId === ownerId ? synced.files : new Set(),
       workspacePath: conversation.workspacePath,
     });
   }
@@ -81,7 +178,14 @@ export class AgentContextService {
       console.error(`Kept the deleted ${ownerId}'s notes and files:`, this.#store.blocked);
       return;
     }
+    const workspaces = this.#ports
+      .conversations()
+      .filter((bot) => bot.id === ownerId || this.#ownerOf(bot) === ownerId)
+      .map((bot) => bot.workspacePath);
     await this.#store.forget(ownerId);
+    // Nothing is left to copy: this only takes the copies away.
+    await Promise.all(workspaces.map((workspace) => this.#mirror.sync(ownerId, workspace)));
+    for (const workspace of workspaces) this.#unavailable.delete(workspace);
   }
 
   /** The agent a thread follows, or the conversation itself. */
@@ -102,4 +206,16 @@ export class AgentContextService {
   #changed(ownerId: string): void {
     for (const listener of this.#listeners) listener(ownerId);
   }
+}
+
+function publicFile({ sha256: _, ...file }: StoredContextFile): ContextFile {
+  return file;
+}
+
+/** Why a file was not added, for the person: a system error's own text holds paths. */
+function refusal(name: string, error: unknown): string {
+  if (error instanceof AgentContextError) return error.message;
+  console.error("Unable to add a context file:", error);
+  const code = isRecord(error) && typeof error.code === "string" ? ` (${error.code})` : "";
+  return `"${name}" could not be copied${code}.`;
 }

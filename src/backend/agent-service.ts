@@ -2397,13 +2397,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       // A workflow step is always run by an agent, never by a standalone thread.
       bots: () => this.#store.listAgents(),
       // The agent's own thread setup, without the research route rules: a step does not delegate.
-      childThreadParams: (agent) => ({
-        ...this.#threadParams(agent),
-        developerInstructions: this.#withContext(
-          developerInstructions(agent, this.#store.sharedRoot),
-          agent,
-        ),
-      }),
+      childThreadParams: async (agent) => {
+        await this.#context?.sync(agent);
+        return {
+          ...this.#threadParams(agent),
+          developerInstructions: this.#withContext(
+            developerInstructions(agent, this.#store.sharedRoot),
+            agent,
+          ),
+        };
+      },
       browser: this.#browser,
       connections: this.#connections,
       conversations,
@@ -2974,7 +2977,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     };
   }
 
-  async #ensureThread(bot: BotSummary, client: AgentClient): Promise<string> {
+  /** The conversation's session, ready for a turn; null when it was deleted meanwhile. */
+  async #ensureThread(bot: BotSummary, client: AgentClient): Promise<string | null> {
+    if (this.#context) {
+      await this.#context.sync(bot);
+      // Deleted while its files were copied: no session is opened for it.
+      if (!this.#store.find(bot.id)) return null;
+    }
     if (bot.threadId) {
       this.#threadToBot.set(bot.threadId, bot.id);
       const instructions = this.#developerInstructions(bot);
@@ -3476,7 +3485,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         });
       }
       const threadId = await this.#ensureThread(bot, client);
-      if (!stillStarting()) return;
+      if (threadId === null || !stillStarting()) return;
       const snapshot = this.#ensureSnapshot(bot.id, threadId);
       if (snapshot.activeTurnId) {
         const ended = await this.#markTerminal(

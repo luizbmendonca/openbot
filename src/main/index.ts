@@ -297,11 +297,8 @@ function registerIpcHandlers(
     return service.setMessageReaction(parsed);
   });
   handleTrusted(IPC_CHANNELS.agentChooseAttachments, async () => {
-    const options: OpenDialogOptions = { properties: ["openFile", "multiSelections"] };
-    const result = mainWindow
-      ? await dialog.showOpenDialog(mainWindow, options)
-      : await dialog.showOpenDialog(options);
-    return result.canceled ? [] : service.prepareAttachments(result.filePaths);
+    const paths = await chooseFiles();
+    return paths.length > 0 ? service.prepareAttachments(paths) : [];
   });
   handleTrusted(IPC_CHANNELS.agentImportAttachments, (input: unknown) => {
     const parsed = parseImportAttachments(input);
@@ -584,6 +581,15 @@ async function checkForUpdatesFromMenu(updater: UpdateService): Promise<void> {
   } else if (status.phase === "unsupported") {
     await show({ type: "info", message: status.message ?? "", buttons: ["OK"] });
   }
+}
+
+/** The person picks files; none when they cancel. */
+async function chooseFiles(): Promise<string[]> {
+  const options: OpenDialogOptions = { properties: ["openFile", "multiSelections"] };
+  const result = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, options)
+    : await dialog.showOpenDialog(options);
+  return result.canceled ? [] : result.filePaths;
 }
 
 function forwardAgentEvent(event: AgentEvent): void {
@@ -934,7 +940,12 @@ if (!hasSingleInstanceLock) {
         session: (sessionId) => stepSessions.read(sessionId),
       });
       registerEmailHandlers(publication);
-      registerAgentContextHandlers({ handle: handleTrusted, service: agentContext });
+      registerAgentContextHandlers({
+        handle: handleTrusted,
+        service: agentContext,
+        chooseFiles,
+        openPath: (path) => shell.openPath(path),
+      });
       registerGroupHandlers({ handle: handleTrusted, service: groups });
       configureApplicationMenu(service, updateService);
       // Every store opened: record which build last wrote this profile.

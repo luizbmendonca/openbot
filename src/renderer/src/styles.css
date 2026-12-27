@@ -2981,6 +2981,26 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.context-item-open {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+}
+
+.context-item-open:hover {
+  text-decoration: underline;
+}
+
+.context-item-missing {
+  margin: 0;
+}
+
+.context-drop-active {
+  outline: 1px dashed rgba(255, 255, 255, 0.5);
+  outline-offset: -6px;
+}
+
 .context-item-body {
   margin: 0;
   color: rgba(255, 255, 255, 0.86);
