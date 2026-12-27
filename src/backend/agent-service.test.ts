@@ -1,8 +1,10 @@
 // @vitest-environment node
 
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Query, query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { SessionConfig } from "@github/copilot-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { templatePrompt } from "../shared/agent-setup";
@@ -15,12 +17,13 @@ import type {
 import { providerOfModel } from "../shared/providers";
 import {
   type AgentProviderRuntime,
-  type AgentService,
+  AgentService,
   type TurnResult,
   titleFromText,
 } from "./agent-service";
 import { CodexAppServerClient } from "./app-server-client";
 import { BotStore } from "./bot-store";
+import { ClaudeAgentClient } from "./claude-client";
 import { CodexCliError } from "./cli";
 import type { MailboxStore } from "./mailbox-store";
 import { ResearchConversations } from "./research-conversations";
@@ -6894,6 +6897,26 @@ describe.sequential("AgentService history across providers", () => {
     expect(texts(await agents.readConversation("chief"))).toEqual(["Go", reply]);
   });
 
+  it("shows a stopped reply that a compaction kept once", async () => {
+    const { agents, claude } = await codexAndClaude();
+    await agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await agents.sendMessage({ botId: "chief", text: "Go" });
+    await waitFor(() => agents.listQueue("chief").deliveries[0]?.status === "running");
+    const turnId = "claude-turn-1";
+    const item = { id: `${turnId}:assistant`, type: "agentMessage", text: "Half an answer" };
+    claude.client?.emit("notification", {
+      method: "item/completed",
+      params: { threadId: claude.threadId, turnId, item },
+    });
+    claude.client?.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: claude.threadId, turn: { id: turnId, status: "interrupted" } },
+    });
+    await waitFor(() => agents.listQueue("chief").deliveries[0]?.status === "interrupted");
+    claude.readTurns = [sessionTurn("summary", COMPACT_SUMMARY, "Half an answer")];
+    expect(texts(await agents.readConversation("chief"))).toEqual(["Go", "Half an answer"]);
+  });
+
   it("keeps the same texts when the person sent them, also after a restart", async () => {
     const claude = fakeClaudeRuntime();
     const { agents } = await codexAndClaude(claude);
@@ -7061,6 +7084,148 @@ describe.sequential("AgentService history across providers", () => {
     );
     expect(log.bots.chief).toBeUndefined();
   });
+});
+
+describe.sequential("AgentService when the Claude API fails", () => {
+  const LIMIT = "You've hit your weekly limit · resets Monday";
+
+  /** "chief" on the real Claude client, whose API refuses every turn, with its session on disk. */
+  async function refusedByClaude(
+    options: { partial?: string; reported?: boolean; text?: string } = {},
+  ) {
+    const { partial = "", reported = true, text: refusal = LIMIT } = options;
+    process.env.OPENBOT_CLAUDE_PATH = await createFakeClaude(root);
+    const cwd = await realpath(root);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", join(cwd, "claude-config"));
+    const written: string[] = [];
+    const createQuery = ({ prompt, options }: Parameters<typeof query>[0]) => {
+      const sessionId = (options?.sessionId ?? options?.resume) as string;
+      const project = join(
+        cwd,
+        "claude-config/projects",
+        String(options?.cwd).replace(/[^a-zA-Z0-9]/g, "-"),
+      );
+      const turns = async function* () {
+        for await (const sent of prompt as AsyncIterable<SDKUserMessage>) {
+          const said = (text: string, model: string, error?: string) => ({
+            type: "assistant",
+            uuid: randomUUID(),
+            message: { role: "assistant", model, content: [{ type: "text", text }] },
+            ...(error ? { error } : {}),
+          });
+          const replies = [
+            ...(partial ? [said(partial, "claude-opus-5")] : []),
+            said(refusal, "<synthetic>", "rate_limit"),
+          ];
+          let parentUuid: string | null = null;
+          const lines = [{ type: "user", uuid: sent.uuid, message: sent.message }, ...replies].map(
+            (message) => {
+              const line = { ...message, parentUuid, isSidechain: false, sessionId };
+              parentUuid = message.uuid as string;
+              return JSON.stringify(line);
+            },
+          );
+          await mkdir(project, { recursive: true });
+          await writeFile(join(project, `${sessionId}.jsonl`), `${lines.join("\n")}\n`);
+          written.push(sessionId);
+          if (!reported) continue;
+          for (const reply of replies) yield { ...reply, parent_tool_use_id: null };
+          yield {
+            type: "result",
+            subtype: "success",
+            is_error: true,
+            api_error_status: 429,
+            terminal_reason: "api_error",
+            result: refusal,
+          };
+        }
+      };
+      return Object.assign(turns(), {
+        setModel: async () => undefined,
+        setMaxThinkingTokens: async () => undefined,
+        close: () => undefined,
+      }) as unknown as Query;
+    };
+    const open = async () => {
+      const { store, mailbox } = stores();
+      const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "claude", {
+        providers: {
+          claude: {
+            resolveCli: async () => ({ executable: join(root, "claude"), version: "2.1.231" }),
+            createClient: (cli) => new ClaudeAgentClient(cli, createQuery),
+          },
+        },
+      });
+      service = agents;
+      const results: TurnResult[] = [];
+      agents.setTurnResultListener((result) => {
+        results.push(result);
+      });
+      await agents.initialize();
+      return { agents, store, results };
+    };
+    const opened = await open();
+    await opened.store.getOrCreate("chief");
+    await opened.agents.updateBot({ botId: "chief", model: "claude-opus-5" });
+    await opened.agents.enqueueRoutineMessage({
+      botId: "chief",
+      text: "Write the report",
+      idempotencyKey: "routine.r.refused",
+    });
+    await waitFor(() => written.length === 1);
+    return { ...opened, open };
+  }
+
+  const shown = async (agents: AgentService) =>
+    (await agents.readConversation("chief")).messages.map((message) => message.text);
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each(["", "I started the report."])(
+    "fails the reply that said %j, offers the switch and shows no error as said",
+    async (partial) => {
+      const { agents, results, open } = await refusedByClaude({ partial });
+      await waitFor(() => results.length > 0);
+      expect(results).toEqual([
+        expect.objectContaining({
+          idempotencyKey: "routine.r.refused",
+          terminal: "failed",
+          text: null,
+          replyMessageId: null,
+        }),
+      ]);
+      expect(agents.listQueue("chief")).toMatchObject({
+        deliveries: [{ status: "failed", error: LIMIT }],
+        fallbackOffer: { kind: "switch", provider: "claude", reason: LIMIT },
+      });
+      const conversation = ["Write the report", ...(partial ? [partial] : [])];
+      expect(await shown(agents)).toEqual(conversation);
+      await agents.stop();
+      const reopened = (await open()).agents;
+      expect(await shown(reopened)).toEqual(conversation);
+      const [message] = (await reopened.readConversation("chief")).messages;
+      expect(message?.delivery).toMatchObject({ status: "failed", error: LIMIT });
+    },
+  );
+
+  it.each(["Credit balance is too low", LIMIT])(
+    "recovers as failed a reply Bastion closed before it heard of %j",
+    async (text) => {
+      const { agents, open } = await refusedByClaude({ reported: false, text });
+      await waitFor(() => agents.listQueue("chief").deliveries[0]?.status === "running");
+      await agents.stop();
+      const reopened = await open();
+      await waitFor(() => reopened.results.length > 0);
+      expect(reopened.results).toEqual([
+        expect.objectContaining({ terminal: "failed", text: null, replyMessageId: null }),
+      ]);
+      expect(await shown(reopened.agents)).toEqual(["Write the report"]);
+      expect(reopened.agents.listQueue("chief")).toMatchObject({
+        deliveries: [{ status: "failed", error: text }],
+        fallbackOffer: { kind: "switch", provider: "claude", reason: text },
+      });
+    },
+  );
 });
 
 describe.sequential("AgentService provider retry cooldown", () => {

@@ -25,7 +25,7 @@ import {
 import { snapshotFromThread } from "./conversation-snapshots";
 import { recoveredEvents } from "./memory/recovered-tools";
 import { composeTurnHead, instructionsBlock, turnHeadBlock } from "./memory/turn-head";
-import type { ThreadResponse } from "./protocol";
+import { getRecord, getString, type ThreadResponse } from "./protocol";
 import { OPENBOT_RESEARCH_TOOL, RESEARCH_CHILD_DYNAMIC_TOOLS } from "./research-bridge";
 
 let root: string | null = null;
@@ -289,6 +289,97 @@ describe("ClaudeAgentClient text across blocks and messages", () => {
     ]);
     expect(completedText(notifications)).toBe("Let me check first.\n\nConnection found.");
     await client.stop();
+  });
+});
+
+describe("ClaudeAgentClient API errors", () => {
+  const TURN = "11111111-1111-4111-8111-111111111111";
+
+  async function runTurn(messages: (threadId: string) => SDKMessage[]) {
+    const { client, notifications, output, threadId } = await createHarness();
+    await startTurn(client, threadId, TURN);
+    for (const message of messages(threadId)) output.push(message);
+    await waitFor(() => notifications.some((event) => event.method === "turn/completed"));
+    await client.stop();
+    return {
+      said: completedText(notifications),
+      deltas: notificationDeltas(notifications),
+      errors: notifications
+        .filter((event) => event.method === "error")
+        .map((event) => event.params),
+      status: getString(getRecord(notifications.at(-1)?.params, "turn"), "status"),
+    };
+  }
+
+  it.each([
+    ["rate_limit", "API Error: Request rejected (429)", "API Error: Request rejected (429)"],
+    ["authentication_failed", "Invalid API key", "Invalid API key"],
+    ["billing_error", "Credit balance is too low", "Credit balance is too low"],
+    ["server_error", "API Error: 500 Internal", "API Error: 500 Internal"],
+    ["rate_limit", "No response requested.", "Claude could not answer."],
+  ])("ends the turn failed on %s (%s), never as a reply", async (kind, text, reason) => {
+    const turn = await runTurn((threadId) => apiFailure(threadId, TURN, kind, text));
+    expect(turn).toMatchObject({ said: "", deltas: [], status: "failed" });
+    expect(turn.errors).toEqual([
+      expect.objectContaining({
+        turnId: TURN,
+        message: reason,
+        error: { message: reason, codexErrorInfo: kind },
+      }),
+    ]);
+  });
+
+  it("ends the turn failed on an API error without a kind", async () => {
+    const text = "The model's tool call could not be parsed (retry also failed).";
+    const turn = await runTurn((threadId) => apiFailure(threadId, TURN, undefined, text));
+    expect(turn).toMatchObject({ said: "", deltas: [], status: "failed" });
+    expect(turn.errors).toEqual([{ threadId: expect.any(String), turnId: TURN, message: text }]);
+  });
+
+  it("keeps what the model said before the error", async () => {
+    const turn = await runTurn((threadId) => [
+      assistantMessage(threadId, "m1", "Let me look."),
+      ...apiFailure(threadId, TURN, "server_error", "API Error: 500 Internal"),
+    ]);
+    expect(turn).toMatchObject({ said: "Let me look.", status: "failed" });
+  });
+
+  it("completes a turn that went on after the error", async () => {
+    const turn = await runTurn((threadId) => [
+      apiFailure(threadId, TURN, "server_error", "API Error: 500 Internal")[0],
+      assistantMessage(threadId, "m1", "Done."),
+      resultMessage(threadId, TURN, "Done."),
+    ]);
+    expect(turn).toMatchObject({ said: "Done.", errors: [], status: "completed" });
+  });
+
+  it("forgets the kind of an error the model went on after", async () => {
+    const turn = await runTurn((threadId) => [
+      apiFailure(threadId, TURN, "rate_limit", "Rate limited")[0],
+      assistantMessage(threadId, "m1", "Going on."),
+      { ...resultMessage(threadId, TURN, "Too many turns."), is_error: true } as SDKMessage,
+    ]);
+    expect(turn).toMatchObject({ said: "Going on.", status: "failed" });
+    expect(turn.errors).toEqual([
+      { threadId: expect.any(String), turnId: TURN, message: "Too many turns." },
+    ]);
+  });
+
+  it("keeps a stopped turn stopped", async () => {
+    const turn = await runTurn((threadId) => {
+      const [error, result] = apiFailure(threadId, TURN, "server_error", "API Error");
+      return [error, { ...result, terminal_reason: "aborted_streaming" } as SDKMessage];
+    });
+    expect(turn).toMatchObject({ errors: [], status: "interrupted" });
+  });
+
+  it("shows what a local command answers, which Claude Code also writes itself", async () => {
+    const text = "Unknown command: /x";
+    const turn = await runTurn((threadId) => [
+      syntheticMessage(threadId, text),
+      resultMessage(threadId, TURN, text),
+    ]);
+    expect(turn).toMatchObject({ said: text, errors: [], status: "completed" });
   });
 });
 
@@ -557,6 +648,24 @@ describe("ClaudeAgentClient replacing a runtime", () => {
     ).resolves.toMatchObject({ thread: { id: expect.any(String) } });
     expect(queries).toHaveLength(4);
     await client.stop();
+  });
+
+  it("tells a loss from a success that is an error, but not once the API was asked", async () => {
+    for (const asked of [false, true]) {
+      const { client, queries, notifications, exits } = await createMultiQueryHarness();
+      await client.request("thread/resume", resumeParams(LOST, "Be concise."));
+      await startTurn(client, LOST, turnA);
+      const [error, result] = apiFailure(LOST, turnA, "server_error", lostText(LOST));
+      if (asked) queries[1]?.output.push(error);
+      queries[1]?.output.push(result);
+      await waitFor(() => ofThread(notifications, LOST, "turn/completed").length > 0);
+      expect(ofThread(notifications, LOST, "turn/completed")).toEqual([
+        { threadId: LOST, turn: { id: turnA, status: "failed" } },
+      ]);
+      expect(queries[1]?.closed).toBe(!asked);
+      expect(exits).toEqual([]);
+      await client.stop();
+    }
   });
 
   it.each(["Be concise.", "New prompt."])(
@@ -971,6 +1080,20 @@ describe("ClaudeAgentClient generateOnce", () => {
     } as unknown as SDKMessage);
     await expect(failed).rejects.toThrow("Reached max turns");
 
+    for (const [index, kind] of ["rate_limit", undefined].entries()) {
+      const refused = client.generateOnce({
+        model: "claude-opus-5",
+        system: "s",
+        prompt: "p",
+        cwd: "/",
+      });
+      await waitFor(() => queries.length === 3 + index);
+      const [error, result] = apiFailure("s", "t1", kind, "It failed");
+      queries[2 + index]?.output.push(error);
+      queries[2 + index]?.output.push(result);
+      await expect(refused).rejects.toThrow("It failed");
+    }
+
     const controller = new AbortController();
     const aborted = client.generateOnce({
       model: "claude-opus-5",
@@ -979,11 +1102,11 @@ describe("ClaudeAgentClient generateOnce", () => {
       cwd: "/",
       signal: controller.signal,
     });
-    await waitFor(() => queries.length === 3);
-    const abortController = queries[2]?.options.abortController as AbortController;
+    await waitFor(() => queries.length === 5);
+    const abortController = queries[4]?.options.abortController as AbortController;
     controller.abort();
     expect(abortController.signal.aborted).toBe(true);
-    queries[2]?.output.close();
+    queries[4]?.output.close();
     await expect(aborted).rejects.toThrow("stopped");
     await client.stop();
   });
@@ -1025,18 +1148,39 @@ describe("ClaudeAgentClient one-shot that is no answer", () => {
     expect(outcome).toBeInstanceOf(Error);
     expect(outcome).toMatchObject({ message: "API Error: 400 bad" });
     expect(used).toEqual([{ inputTokens: 100, outputTokens: 5 }]);
-    // Without a text of its own, that of the message before it, or a plain one.
+    // Without a text of its own, a plain one. An API error is never gathered with the texts, so what
+    // came before is what the model itself said, and that is not why it failed.
     expect(
       (
         await generate({ is_error: true, result: "" }, (_abort, { output }) =>
           output.push(assistantMessage("s", "m1", "API Error: 500")),
         )
       ).outcome,
-    ).toMatchObject({ message: "API Error: 500" });
+    ).toMatchObject({ message: "Claude could not answer." });
     expect((await generate({ is_error: true, result: "" })).outcome).toMatchObject({
       message: "Claude could not answer.",
     });
     expect((await generate({ is_error: false })).outcome).toBe("Answer.");
+  });
+
+  it.each(["", "No response requested."])(
+    "gives a plain reason for an API error whose result says nothing: %j",
+    async (result) => {
+      const { outcome, used } = await generate({ is_error: true, result }, (_abort, { output }) => {
+        output.push(apiFailure("s", "t1", "rate_limit", "It failed")[0]);
+      });
+      expect(outcome).toBeInstanceOf(Error);
+      expect(outcome).toMatchObject({ message: "Claude could not answer." });
+      expect(used).toEqual([{ inputTokens: 100, outputTokens: 5 }]);
+    },
+  );
+
+  it("gives only what the model said when it went on after an API error", async () => {
+    const { outcome } = await generate({ is_error: false, result: "" }, (_abort, { output }) => {
+      output.push(apiFailure("s", "t1", "server_error", "API Error: 500")[0]);
+      output.push(assistantMessage("s", "m1", "The label."));
+    });
+    expect(outcome).toBe("The label.");
   });
 
   it("rejects when no result came, whatever was said before", async () => {
@@ -1557,7 +1701,7 @@ describe("ClaudeAgentClient tool profiles", () => {
     await client.stop();
   });
 
-  it("leaves Claude Code's own stop markers out of a conversation read back", async () => {
+  it("leaves Claude Code's own stop markers and API errors out of a conversation read back", async () => {
     const { client, threadId } = await createMultiQueryHarness();
     const model = "claude-sonnet-5";
     const synthetic = "<synthetic>";
@@ -1573,10 +1717,20 @@ describe("ClaudeAgentClient tool profiles", () => {
       { type: "assistant", model: synthetic, text: "API Error: 529 Overloaded" },
       { type: "user", text: "Say it" },
       { type: "assistant", model, text: "No response requested." },
+      { type: "user", text: "Look it up" },
+      { type: "assistant", model, text: "Looking." },
+      { type: "assistant", model: synthetic, text: "Credit balance is too low" },
     ]);
 
     const { thread } = await client.request<ThreadResponse>("thread/read", { threadId });
 
+    expect(thread.turns?.map((turn) => turn.error?.message)).toEqual([
+      undefined,
+      undefined,
+      "API Error: 529 Overloaded",
+      undefined,
+      "Credit balance is too low",
+    ]);
     const texts = thread.turns?.map((turn) => [
       turn.status,
       ...(turn.items ?? []).map((item) =>
@@ -1586,8 +1740,9 @@ describe("ClaudeAgentClient tool profiles", () => {
     expect(texts).toEqual([
       ["completed", "Tell me a story", "Once upon"],
       ["completed", "Run the tests", "Running them."],
-      ["completed", "Why do I see [Request interrupted by user]?", "API Error: 529 Overloaded"],
+      ["failed", "Why do I see [Request interrupted by user]?"],
       ["completed", "Say it", "No response requested."],
+      ["failed", "Look it up", "Looking."],
     ]);
     await client.stop();
   });
@@ -4697,6 +4852,35 @@ function assistantMessage(
     uuid: messageId,
     message: { content: [{ type: "text", text }] },
   } as unknown as SDKMessage;
+}
+
+/** A message Claude Code wrote itself, such as a local command's output. */
+function syntheticMessage(threadId: string, text: string): SDKMessage {
+  return {
+    ...assistantMessage(threadId, randomUUID(), text),
+    message: { model: "<synthetic>", content: [{ type: "text", text }] },
+  } as unknown as SDKMessage;
+}
+
+/** What Claude Code emits when the API fails a turn: the error as a message, then the result. */
+function apiFailure(
+  threadId: string,
+  turnId: string,
+  kind: string | undefined,
+  text: string,
+): [SDKMessage, SDKMessage] {
+  return [
+    {
+      ...syntheticMessage(threadId, text),
+      ...(kind ? { error: kind } : {}),
+      is_api_error_message: true,
+    } as unknown as SDKMessage,
+    {
+      ...resultMessage(threadId, turnId, text),
+      is_error: true,
+      terminal_reason: "api_error",
+    } as SDKMessage,
+  ];
 }
 
 function resultMessage(threadId: string, turnId: string, result: string): SDKMessage {

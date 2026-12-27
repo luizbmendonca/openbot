@@ -339,14 +339,25 @@ interface TurnError {
   providerLevel: boolean;
 }
 
-/** Codex `codexErrorInfo` values that say the provider, not the request, refused the turn. */
-const PROVIDER_LEVEL_ERROR_INFO = new Set(["usageLimitExceeded", "unauthorized"]);
+/** `codexErrorInfo` values that say the provider, not the request, refused the turn. */
+const PROVIDER_LEVEL_ERROR_INFO = new Set([
+  "usageLimitExceeded",
+  "unauthorized",
+  // Claude Code's own kinds.
+  "rate_limit",
+  "billing_error",
+  "authentication_failed",
+  "oauth_org_not_allowed",
+  "model_not_found",
+]);
 
 /** Wording of a provider-level refusal: quota, rate limit, access, sign-in or an unavailable model. */
 const PROVIDER_LEVEL_ERROR_WORDING = new RegExp(
   [
     "quota",
     "usage[ _-]?limit",
+    // Claude Code: "You've hit your weekly limit".
+    "hit your (?:[\\w-]+ ){0,3}limit",
     "rate[ _-]?limit",
     "too many requests",
     "\\b429\\b",
@@ -5722,7 +5733,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             recovered = { bot, snapshot, thread: response.thread };
           } else if (turn?.status === "failed") {
             terminal = "failed";
-            reason = `The recovered ${providerLabel(client.provider)} turn failed.`;
+            reason =
+              turn.error?.message || `The recovered ${providerLabel(client.provider)} turn failed.`;
           }
         }
       } catch {
@@ -6470,7 +6482,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         this.#toolJournal.delete(turnId);
         this.#toolJournal.delete(delivery.delivery.id);
       }
-      const ended = await this.#markTerminal(delivery.delivery.id, terminal);
+      const ended = await this.#markTerminal(
+        delivery.delivery.id,
+        terminal,
+        terminal === "failed" ? (turnError?.message ?? null) : null,
+      );
       this.#syncDeliveryMessage(this.#ensureSnapshot(botId, threadId), delivery.delivery.id);
       this.#emitQueue(botId);
       if (terminal === "completed" && latestAssistant && delivery.delivery.sender.kind === "bot") {

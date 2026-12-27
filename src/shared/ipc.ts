@@ -794,7 +794,8 @@ export interface ConversationMessage {
   senderBotId?: string;
   replyToMessageId?: string | null;
   attachments?: AttachmentSummary[];
-  delivery?: Pick<QueueDelivery, "id" | "status" | "position">;
+  /** `error`: why it failed, only on a failed one. */
+  delivery?: Pick<QueueDelivery, "id" | "status" | "position"> & { error?: string };
   exchange?: AgentExchangeSummary;
   reaction?: MessageReaction | null;
   /** Set on a delegated research result (itemType "research-result"). */

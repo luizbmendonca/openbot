@@ -35,6 +35,11 @@ All notable changes to Bastion will be documented here. The project follows
 - Compacting a Claude conversation, with `/compact` or on its own, no longer shows Claude Code's
   summary and "Compacted" output as messages, nor repeats earlier replies. Those already there are
   removed.
+- When the Claude API refuses a reply (usage limit, sign-in, credit or server error), the reply now
+  fails instead of showing the error as something the agent said. On every provider, a failed
+  message now says why next to "Failed", also after a restart. Bastion offers the
+  switch to another provider, and routines, workflows and other agents do not take the error as a
+  result.
 
 ## [0.4.0] - 2026-12-19
 

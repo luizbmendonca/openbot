@@ -2914,6 +2914,35 @@ describe("OpenBot connected desktop shell", () => {
     expect(screen.getAllByText(/Could not download the Copilot runtime/)).toHaveLength(1);
   });
 
+  it("shows why a message failed next to it, once", async () => {
+    const reason = "Credit balance is too low";
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    emitAgentEvent?.({ type: "error", botId: "chief", code: "agent_error", message: reason });
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    emitAgentEvent?.({
+      type: "conversation",
+      snapshot: {
+        botId: "chief",
+        threadId: "thread-chief",
+        activeTurnId: null,
+        revision: 50,
+        messages: [
+          {
+            id: "delivery-refused",
+            author: "user",
+            text: "Write the report",
+            createdAt: "2026-12-26T10:00:00.000Z",
+            status: "failed",
+            delivery: { id: "delivery-refused", status: "failed", position: null, error: reason },
+          },
+        ],
+      },
+    });
+    expect(await screen.findByText(`Failed: ${reason}`)).toHaveClass("message-status");
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+  });
+
   it("shows a failed first load's error and reads the conversation again after the backoff", async () => {
     vi.useFakeTimers({
       shouldAdvanceTime: true,
