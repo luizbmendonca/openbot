@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-lib
 import { createSignal } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentContextBoard, ContextSuggestion } from "../../../shared/agent-context";
+import { createAgentContext } from "../agent-context";
+import { ContextItems } from "./ContextItems";
 import { ContextSuggestions } from "./ContextSuggestionCard";
 
 beforeEach(() => {
@@ -86,6 +88,51 @@ describe("ContextSuggestions", () => {
     });
     refresh([]);
     await waitFor(() => expect(screen.queryByRole("region")).not.toBeInTheDocument());
+  });
+
+  it("keeps an open edit when the thread follows another agent, but not that agent's notes", async () => {
+    const [conversationId, setConversationId] = createSignal("t1");
+    const [ownerId, setOwnerId] = createSignal("lia");
+    const at = "2026-12-27T10:00:00.000Z";
+    const answers: Array<() => void> = [];
+    const get = vi.fn(async (id: string): Promise<AgentContextBoard> => {
+      const owner = ownerId();
+      if (owner !== "lia") await new Promise<void>((resolve) => answers.push(resolve));
+      const text = `Note of ${owner}`;
+      return {
+        conversationId: id,
+        ownerId: owner,
+        notes: [{ id: owner, title: "", text, createdAt: at, updatedAt: at }],
+        files: [],
+        suggestions: id === "t1" ? [suggested("s1", { conversationId: "t1" })] : [],
+      };
+    });
+    Object.assign(window.openbot.agentContext, { get });
+    render(() => {
+      const context = createAgentContext({ conversationId, ownerId, change: () => null });
+      return (
+        <>
+          <ContextSuggestions board={context.board()} isThread />
+          <ContextItems ownerId={ownerId()} context={context} />
+        </>
+      );
+    });
+    await screen.findByText("Note of lia");
+    await fireEvent.click(button("Edit"));
+    const text = within(card()).getByLabelText("Note text");
+    await fireEvent.input(text, { target: { value: "Draft" } });
+
+    setOwnerId("rui");
+    expect(screen.queryByText("Note of lia")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add note" })).toBeDisabled();
+    answers.shift()?.();
+    await screen.findByText("Note of rui");
+    expect(within(card()).getByLabelText("Note text")).toBe(text);
+    expect(text).toHaveValue("Draft");
+
+    // Another conversation never shows this one's card, not even while its own loads.
+    setConversationId("t2");
+    expect(text).not.toBeInTheDocument();
   });
 
   it("dismisses a thread's own suggestion, and names what a followed agent's applies to", async () => {

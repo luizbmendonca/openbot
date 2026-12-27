@@ -53,8 +53,10 @@ export function createAgentContext(options: {
   }
 
   createEffect(
-    on([conversationId, ownerId], () => {
-      setBoard(null);
+    on([conversationId, ownerId], ([conversation], previous) => {
+      // Following another agent keeps the suggestions, and an edit open in one; what shows the
+      // notes and files compares the board's owner.
+      if (conversation !== previous?.[0]) setBoard(null);
       setError(null);
       setRefused([]);
       void refresh();
