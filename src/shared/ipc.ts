@@ -118,6 +118,8 @@ export const IPC_CHANNELS = {
   groupsRemove: "groups:remove",
   groupsInvite: "groups:invite",
   groupsSetExcerpt: "groups:set-excerpt",
+  groupsReviewOrigin: "groups:review-origin",
+  groupsAcceptOrigin: "groups:accept-origin",
   groupsSetParticipantModel: "groups:set-participant-model",
   groupsRemoveParticipant: "groups:remove-participant",
   groupsPreview: "groups:preview",
@@ -132,6 +134,8 @@ export const IPC_CHANNELS = {
   groupsCheckActions: "groups:check-actions",
   /** Main to renderer: a group was created, changed or deleted. */
   groupsChanged: "groups:changed",
+  /** Main to renderer: what participants come from started, finished or was deleted. */
+  groupsOriginsChanged: "groups:origins-changed",
   emailBoard: "email:board",
   emailConnect: "email:connect",
   emailDisconnect: "email:disconnect",

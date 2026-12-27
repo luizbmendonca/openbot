@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import type { GroupsChange } from "../shared/groups";
+import type { GroupOriginsChange, GroupsChange } from "../shared/groups";
 import {
   type AgentEvent,
   type AttachmentImportEvent,
@@ -241,6 +241,10 @@ const openbotApi: OpenBotDesktopApi = {
     invite: (input) => ipcRenderer.invoke(IPC_CHANNELS.groupsInvite, input),
     setExcerpt: (groupId, participationId, selection) =>
       ipcRenderer.invoke(IPC_CHANNELS.groupsSetExcerpt, groupId, participationId, selection),
+    reviewOrigin: (groupId, participationId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.groupsReviewOrigin, groupId, participationId),
+    acceptOrigin: (groupId, participationId, digest) =>
+      ipcRenderer.invoke(IPC_CHANNELS.groupsAcceptOrigin, groupId, participationId, digest),
     setParticipantModel: (groupId, participationId, model) =>
       ipcRenderer.invoke(IPC_CHANNELS.groupsSetParticipantModel, groupId, participationId, model),
     removeParticipant: (groupId, participationId) =>
@@ -259,6 +263,12 @@ const openbotApi: OpenBotDesktopApi = {
       const handler = (_event: Electron.IpcRendererEvent, change: GroupsChange) => listener(change);
       ipcRenderer.on(IPC_CHANNELS.groupsChanged, handler);
       return () => ipcRenderer.removeListener(IPC_CHANNELS.groupsChanged, handler);
+    },
+    onOriginsChanged: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, change: GroupOriginsChange) =>
+        listener(change);
+      ipcRenderer.on(IPC_CHANNELS.groupsOriginsChanged, handler);
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.groupsOriginsChanged, handler);
     },
   },
 };

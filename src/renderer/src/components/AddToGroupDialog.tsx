@@ -1,25 +1,48 @@
 import { createSignal, For, Show } from "solid-js";
 import { Portal } from "solid-js/web";
-import type { GroupSummary, InviteTarget, ParticipationKind } from "../../../shared/groups";
+import {
+  GROUP_TITLE_MAX,
+  type GroupSummary,
+  type InviteTarget,
+  type OriginRef,
+} from "../../../shared/groups";
 
 interface AddToGroupDialogProps {
-  agentName: string;
-  /** Which participation the person started from: the agent, or its conversation. */
-  kind: ParticipationKind;
+  /** The agent's name, the thread's title or what the research or step is called; a new group starts with it. */
+  name: string;
+  /** What the person started from: the agent, its conversation, a thread, a research or a step. */
+  origin: OriginRef;
+  /** A thread has no agent of its own to bring: only its conversation joins. */
+  isThread: boolean;
   groups: GroupSummary[];
-  onConfirm: (target: InviteTarget, kind: ParticipationKind) => Promise<void>;
+  onConfirm: (target: InviteTarget, origin: OriginRef) => Promise<void>;
   onClose: () => void;
 }
 
 const NEW_GROUP = "__new__";
 
-/** "Add to group…": an existing group or a new one, for the agent or its conversation. */
+/** What joins when there is nothing to choose. */
+const JOINS_WITH: Record<"thread" | "research" | "step", string> = {
+  thread: "Joins with its last question and reply, which you review. The thread stays as it is.",
+  research:
+    "Joins with its findings, contradictions and gaps, which you review. Its full request is not shared, and the research stays as it is.",
+  step: "Joins with what this attempt answered, which you review. The step is not run again.",
+};
+
+/** "Add to group…": an existing group or a new one, for whatever can join one. */
 export function AddToGroupDialog(props: AddToGroupDialogProps) {
-  const [kind, setKind] = createSignal<ParticipationKind>(props.kind);
+  const [kind, setKind] = createSignal<OriginRef["kind"]>(props.origin.kind);
   const [choice, setChoice] = createSignal<string>(props.groups[0]?.id ?? NEW_GROUP);
-  const [title, setTitle] = createSignal("");
+  const [title, setTitle] = createSignal(props.name.slice(0, GROUP_TITLE_MAX));
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+
+  /** What joins, when there is nothing to choose; null for an agent or its conversation. */
+  const joinsWith = () => {
+    const { kind: origin } = props.origin;
+    if (origin === "research" || origin === "step") return JOINS_WITH[origin];
+    return props.isThread ? JOINS_WITH.thread : null;
+  };
 
   async function confirm(event: Event) {
     event.preventDefault();
@@ -29,7 +52,7 @@ export function AddToGroupDialog(props: AddToGroupDialogProps) {
     try {
       const target: InviteTarget =
         choice() === NEW_GROUP ? { newGroupTitle: title() } : { groupId: choice() };
-      await props.onConfirm(target, kind());
+      await props.onConfirm(target, { kind: kind(), id: props.origin.id });
       props.onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -54,34 +77,36 @@ export function AddToGroupDialog(props: AddToGroupDialogProps) {
           aria-labelledby="add-to-group-title"
           onSubmit={(event) => void confirm(event)}
         >
-          <h2 id="add-to-group-title">Add {props.agentName} to a group</h2>
-          <fieldset class="group-dialog-fieldset">
-            <legend>Bring</legend>
-            <label class="group-dialog-option">
-              <input
-                type="radio"
-                name="group-kind"
-                checked={kind() === "agent"}
-                onChange={() => setKind("agent")}
-              />
-              <span>
-                The agent
-                <small>Name, avatar, role and model. Not its private conversation.</small>
-              </span>
-            </label>
-            <label class="group-dialog-option">
-              <input
-                type="radio"
-                name="group-kind"
-                checked={kind() === "agent-conversation"}
-                onChange={() => setKind("agent-conversation")}
-              />
-              <span>
-                This conversation
-                <small>Continues it with the last question and reply, which you review.</small>
-              </span>
-            </label>
-          </fieldset>
+          <h2 id="add-to-group-title">Add {props.name} to a group</h2>
+          <Show when={!joinsWith()} fallback={<p class="group-muted">{joinsWith()}</p>}>
+            <fieldset class="group-dialog-fieldset">
+              <legend>Bring</legend>
+              <label class="group-dialog-option">
+                <input
+                  type="radio"
+                  name="group-kind"
+                  checked={kind() === "agent"}
+                  onChange={() => setKind("agent")}
+                />
+                <span>
+                  The agent
+                  <small>Name, avatar, role and model. Not its private conversation.</small>
+                </span>
+              </label>
+              <label class="group-dialog-option">
+                <input
+                  type="radio"
+                  name="group-kind"
+                  checked={kind() === "conversation"}
+                  onChange={() => setKind("conversation")}
+                />
+                <span>
+                  This conversation
+                  <small>Continues it with the last question and reply, which you review.</small>
+                </span>
+              </label>
+            </fieldset>
+          </Show>
           <fieldset class="group-dialog-fieldset">
             <legend>Group</legend>
             <For each={props.groups}>
@@ -112,7 +137,7 @@ export function AddToGroupDialog(props: AddToGroupDialogProps) {
                 type="text"
                 aria-label="Group title"
                 placeholder="Group title"
-                maxLength={120}
+                maxLength={GROUP_TITLE_MAX}
                 value={title()}
                 onInput={(event) => setTitle(event.currentTarget.value)}
               />

@@ -8,7 +8,9 @@ import {
   type ResearchRun,
 } from "../../../shared/research";
 import type { BotProfile } from "../data";
+import { type AddToGroupRequest, addResearchRequest } from "../groups";
 import type { ResearchConversationStore } from "../research-conversations";
+import { AddToGroupButton } from "./AddToGroupButton";
 import { MessageList } from "./MessageList";
 import { ResearchRoute, revokedFor, SubagentStatusChip } from "./ResearchResult";
 
@@ -31,6 +33,7 @@ export interface ChildSessionPaneProps {
   onOpenLink: (url: string) => void;
   onPreview: (attachment: AttachmentSummary) => void;
   onAttachmentAction: (attachment: AttachmentSummary, action: "open" | "reveal") => void;
+  onAddToGroup?: (request: AddToGroupRequest) => void;
   /** Replaces the board after an action, so the pane does not wait for the next event. */
   onBoardChange?: (board: ResearchBoard) => void;
 }
@@ -107,6 +110,12 @@ export function ChildSessionPane(props: ChildSessionPaneProps) {
         </button>
         <h2 title={props.run.question}>{props.run.question}</h2>
         <SubagentStatusChip status={props.run.status} />
+        <Show when={props.onAddToGroup}>
+          <AddToGroupButton
+            class="agent-settings-nav-button"
+            onClick={() => props.onAddToGroup?.(addResearchRequest(props.run))}
+          />
+        </Show>
       </header>
 
       <div class="child-session-scroll">

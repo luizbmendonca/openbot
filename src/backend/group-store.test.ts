@@ -1,10 +1,11 @@
 // @vitest-environment node
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Group, PendingAction } from "../shared/groups";
-import { GROUP_STATE_VERSION, GroupStore, takeSeq } from "./group-store";
+import { GroupService } from "./group-service";
+import { GROUP_STATE_VERSION, GROUPS_V1_BACKUP_FILE, GroupStore, takeSeq } from "./group-store";
 
 let root: string;
 
@@ -72,7 +73,7 @@ describe("GroupStore", () => {
   });
 
   it("refuses a file from a newer version and never overwrites it", async () => {
-    const newer = '{"version":2,"groups":[]}\n';
+    const newer = '{"version":3,"groups":[]}\n';
     await writeFile(join(root, "groups.json"), newer);
     const store = new GroupStore(root);
     await expect(store.load()).rejects.toThrow("newer version");
@@ -279,5 +280,306 @@ describe("GroupStore", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+/** A phase 01 file: an agent, its conversation, one who left, an empty excerpt, a round, a card. */
+function versionOne() {
+  const identity = {
+    name: "Bia",
+    role: "Planning",
+    description: "Plan well.",
+    avatarShape: "cercle",
+    avatarColor: "orange",
+    model: "gpt-5.6-luna",
+    provider: "codex",
+  };
+  const participation = (id: string, kind: string, botId: string, extra: object = {}) => ({
+    id,
+    kind,
+    botId,
+    inviteKey: `g1:${kind}:${botId}`,
+    identity: { ...identity, name: botId === "bia" ? "Bia" : "Caio" },
+    modelOverride: null,
+    excerptId: null,
+    createdAt: STAMP,
+    updatedAt: STAMP,
+    removedAt: null,
+    ...extra,
+  });
+  const source = (botId: string, messageIds: string[]) => ({
+    kind: "agent-conversation",
+    botId,
+    threadId: `thread-${botId}`,
+    messageIds,
+  });
+  const card = {
+    id: "a1",
+    roundId: "r1",
+    callId: "c1",
+    participationId: "p1",
+    proposedBy: "Bia",
+    request: { kind: "run_routine", routineId: "x" },
+    target: "Daily",
+    state: "proposed",
+    detail: null,
+    resultRef: null,
+    createdAt: STAMP,
+    expiresAt: STAMP,
+    decidedAt: null,
+    resolvedAt: null,
+  };
+  const round = {
+    id: "r1",
+    seq: 1,
+    question: "Plan?",
+    questionUtteranceId: null,
+    startKey: "k",
+    generation: 2,
+    eligibleParticipationIds: ["p1", "p2"],
+    mentionOnly: false,
+    questionVersion: 1,
+    maxUtterances: 4,
+    state: "completed",
+    callId: null,
+    failedCallId: null,
+    usage: { utterances: 1, inputTokens: 5, outputTokens: 1, costUsd: null, unreportedCalls: 0 },
+    stopReason: "all-passed",
+    createdAt: STAMP,
+    endedAt: STAMP,
+  };
+  const utterance = {
+    id: "c1",
+    seq: 1,
+    author: { kind: "participant", participationId: "p1", name: "Bia" },
+    text: "Plan A.",
+    quoteUtteranceId: null,
+    roundId: "r1",
+    generation: 2,
+    excerptIds: ["e2"],
+    toolsUsed: [],
+    state: "published",
+    callId: "c1",
+    mentions: [],
+    nextParticipationId: null,
+    error: null,
+    createdAt: STAMP,
+  };
+  const selection = { exchanges: 1, includeQuestion: true };
+  return {
+    version: 1,
+    groups: [
+      {
+        ...group(),
+        nextSeq: 2,
+        revision: 7,
+        generation: 2,
+        participations: [
+          participation("p1", "agent-conversation", "bia", { excerptId: "e2" }),
+          participation("p2", "agent", "caio"),
+          participation("p3", "agent-conversation", "caio", { excerptId: "e3", removedAt: STAMP }),
+        ],
+        excerpts: [
+          {
+            id: "e2",
+            participationId: "p1",
+            version: 2,
+            prev: "e1",
+            source: source("bia", ["m1", "m2"]),
+            selection,
+            availableExchanges: 3,
+            entries: [
+              {
+                messageId: "m1",
+                turnId: "t9",
+                author: "question",
+                text: "Plan?",
+                createdAt: STAMP,
+              },
+              { messageId: "m2", turnId: "t9", author: "reply", text: "A.", createdAt: STAMP },
+            ],
+            text: "Question: Plan?\n\nBia: A.",
+            createdAt: STAMP,
+          },
+          {
+            id: "e3",
+            participationId: "p3",
+            version: 1,
+            prev: null,
+            source: source("caio", []),
+            selection,
+            availableExchanges: 0,
+            entries: [],
+            text: "",
+            createdAt: STAMP,
+          },
+        ],
+        utterances: [utterance],
+        rounds: [round],
+        actions: [card],
+      },
+    ],
+  };
+}
+
+describe("GroupStore from version 1", () => {
+  const path = () => join(root, "groups.json");
+  const backupPath = () => join(root, GROUPS_V1_BACKUP_FILE);
+
+  it("converts every group without losing anything, and keeps a private copy of the file", async () => {
+    const old = versionOne();
+    const raw = `${JSON.stringify(old, null, 2)}\n`;
+    await writeFile(path(), raw);
+    const store = new GroupStore(root);
+    await store.load();
+    expect(store.blocked).toBeNull();
+    expect(store.quarantinedPath).toBeNull();
+    const [before] = old.groups;
+    const [after] = store.state.groups;
+    const { participations, excerpts, ...rest } = after as Group;
+    const { participations: oldParticipations, excerpts: oldExcerpts, ...oldRest } = before ?? {};
+    expect(rest).toEqual(oldRest);
+    expect(
+      participations.map((item) => [item.origin, item.inviteKey, item.identity.label]),
+    ).toEqual([
+      [{ kind: "conversation", id: "bia" }, "g1:conversation:bia", "Bia · conversation"],
+      [{ kind: "agent", id: "caio" }, "g1:agent:caio", "Caio"],
+      [{ kind: "conversation", id: "caio" }, "g1:conversation:caio", "Caio · conversation"],
+    ]);
+    participations.forEach((item, index) => {
+      expect(item).not.toHaveProperty("kind");
+      expect(item.identity).toMatchObject(oldParticipations?.[index]?.identity ?? {});
+      expect(item).toMatchObject({
+        id: oldParticipations?.[index]?.id,
+        excerptId: oldParticipations?.[index]?.excerptId,
+        removedAt: oldParticipations?.[index]?.removedAt,
+      });
+    });
+    expect(excerpts[0]).toEqual({
+      ...oldExcerpts?.[0],
+      source: {
+        origin: { kind: "conversation", id: "bia" },
+        threadId: "thread-bia",
+        cutoffTurnId: "t9",
+      },
+      fingerprint: "t9",
+      originState: "completed",
+      entries: [
+        { id: "m1", turnId: "t9", author: "question", text: "Plan?", createdAt: STAMP },
+        { id: "m2", turnId: "t9", author: "reply", text: "A.", createdAt: STAMP },
+      ],
+    });
+    expect(excerpts[1]).toMatchObject({
+      source: { cutoffTurnId: null },
+      fingerprint: null,
+      entries: [],
+    });
+    expect(await readFile(backupPath(), "utf8")).toBe(raw);
+    expect((await stat(backupPath())).mode & 0o777).toBe(0o600);
+    // Saved as version 2: the next start reads it as it is.
+    const reread = new GroupStore(root);
+    await reread.load();
+    expect(reread.state).toEqual(store.state);
+    expect(JSON.parse(await readFile(path(), "utf8")).version).toBe(2);
+  });
+
+  it("keeps an earlier different copy and adds a dated one; the same copy is not repeated", async () => {
+    const raw = JSON.stringify(versionOne());
+    await writeFile(backupPath(), raw);
+    await writeFile(path(), raw);
+    await new GroupStore(root).load();
+    const copies = async () =>
+      (await readdir(root)).filter((name) => name.startsWith("groups.v1.bak"));
+    expect(await copies()).toEqual([GROUPS_V1_BACKUP_FILE]);
+
+    await writeFile(backupPath(), "an older copy");
+    await writeFile(path(), raw);
+    await new GroupStore(root).load();
+    expect(await readFile(backupPath(), "utf8")).toBe("an older copy");
+    const dated = (await copies()).filter((name) => name !== GROUPS_V1_BACKUP_FILE);
+    expect(dated).toHaveLength(1);
+    expect(await readFile(join(root, dated[0] as string), "utf8")).toBe(raw);
+  });
+
+  it.each([
+    ["the copy", (target: string) => target.includes("groups.v1.bak")],
+    ["the converted file", (target: string) => target.endsWith(".tmp")],
+  ])(
+    "blocks and leaves the version 1 file as it was when %s can't be written",
+    async (_, fails) => {
+      const raw = JSON.stringify(versionOne());
+      await writeFile(path(), raw);
+      const store = new GroupStore(root, {
+        writeFile: (async (target: string, ...rest: [string, object]) => {
+          if (fails(target))
+            throw Object.assign(new Error("ENOSPC: disk full"), { code: "ENOSPC" });
+          await writeFile(target, ...rest);
+        }) as typeof writeFile,
+      });
+      await expect(store.load()).rejects.toThrow("ENOSPC");
+      expect(store.blocked?.message).toContain("ENOSPC");
+      expect(store.quarantinedPath).toBeNull();
+      expect(store.state.groups).toEqual([]);
+      await expect(store.update(() => undefined)).rejects.toThrow("ENOSPC");
+      expect(await readFile(path(), "utf8")).toBe(raw);
+    },
+  );
+
+  it("drops only the excerpts it can't read, as version 1 tolerated them", async () => {
+    const old = versionOne();
+    const first = old.groups[0] as { excerpts: unknown[] };
+    first.excerpts = [{ id: "e2", entries: [] }, null, first.excerpts[1]];
+    await writeFile(path(), JSON.stringify(old));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const store = new GroupStore(root);
+    await store.load();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("2 saved excerpt(s)"));
+    warn.mockRestore();
+    const [after] = store.state.groups;
+    expect(after?.excerpts.map((item) => item.id)).toEqual(["e3"]);
+    expect(after?.participations.map((item) => item.excerptId)).toEqual([null, null, "e3"]);
+    expect(after?.utterances).toHaveLength(1);
+  });
+
+  it("tells same-name agents apart", async () => {
+    const old = versionOne();
+    const [, second, third] = old.groups[0]?.participations ?? [];
+    if (second) second.identity.name = "Bia";
+    if (third) third.identity.name = "Bia";
+    await writeFile(path(), JSON.stringify(old));
+    const store = new GroupStore(root);
+    await store.load();
+    expect(store.state.groups[0]?.participations.map((item) => item.identity.label)).toEqual([
+      "Bia · conversation",
+      "Bia",
+      "Bia · conversation (2)",
+    ]);
+  });
+
+  it("deletes its copies, dated ones too, when the person deletes a group", async () => {
+    await writeFile(path(), JSON.stringify(versionOne()));
+    await writeFile(backupPath(), "an earlier copy");
+    const store = new GroupStore(root);
+    await store.load();
+    const copies = async () =>
+      (await readdir(root)).filter((name) => name.startsWith("groups.v1.bak"));
+    expect(await copies()).toHaveLength(2);
+    const unused = {} as ConstructorParameters<typeof GroupService>[1];
+    await new GroupService(store, unused).remove("g1");
+    expect(await copies()).toEqual([]);
+    expect(await readdir(root)).toEqual(["groups.json"]);
+  });
+
+  it("blocks, never quarantines, a version 1 file it can't convert", async () => {
+    const old = versionOne();
+    // Version 1 accepted any identity; this one has no name to carry over.
+    (old.groups[0]?.participations[0] as { identity: unknown }).identity = {};
+    const raw = JSON.stringify(old);
+    await writeFile(path(), raw);
+    const store = new GroupStore(root);
+    await expect(store.load()).rejects.toThrow();
+    expect(store.blocked).not.toBeNull();
+    expect(store.quarantinedPath).toBeNull();
+    expect(await readFile(path(), "utf8")).toBe(raw);
   });
 });

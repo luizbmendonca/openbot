@@ -802,7 +802,8 @@ function sandboxPolicy(sandbox: string): { type: string } {
 }
 
 /** The URL the browser would open (it adds https:// when the scheme is missing). */
-function browserUrl(raw: string): string | null {
+/** The address the browser would open for what was typed, or null. */
+export function browserUrl(raw: string): string | null {
   const value = raw.trim();
   if (!value) return null;
   const withProtocol = /^[a-z][a-z0-9+.-]*:/i.test(value) ? value : `https://${value}`;

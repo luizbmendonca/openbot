@@ -195,6 +195,11 @@ export function researchResultText(run: ResearchRun, revoked: readonly string[])
   return [lines[0], ...body, "</research_result>"].join("\n");
 }
 
+/** What a research leaves pending for a finding whose quote is not on its page. */
+export function unverifiedFindingNote(finding: Pick<ResearchFinding, "claim" | "url">): string {
+  return `Finding without a verified quote: ${finding.claim} (${finding.url})`;
+}
+
 /** Most characters of delegated research one workflow input, or step, hands forward. */
 export const RESEARCH_CARRY_MAX = 24_000;
 const CARRY_QUOTE_MAX = 200;

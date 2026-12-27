@@ -323,7 +323,9 @@ describe("GroupVoiceBridge", () => {
   it("declines every approval and question, and runs only reading tools", async () => {
     const { client, requests, responses } = fakeClient();
     const { bridge, browserCalls, connectionCalls } = setup(client);
-    const outcome = bridge.speak(request());
+    const outcome = bridge.speak(
+      request({ isRevoked: (url: string) => url === "https://a.example/prices" }),
+    );
     await started(requests);
     const ask = (id: string, method: string, params: Record<string, unknown> = {}) =>
       bridge.handleServerRequest(client, {
@@ -360,7 +362,10 @@ describe("GroupVoiceBridge", () => {
     });
     await tool("t6", "openbot", "send_message", { text: "hi" });
     await tool("t7", "bastion_group", "request_action", {});
-    expect(browserCalls).toEqual(["snapshot"]);
+    // A page the person revoked is not opened, however its address is typed.
+    await tool("t8", "openbot_browser", "open", { url: " a.example/prices " });
+    await tool("t9", "openbot_browser", "open", { url: "https://b.example/" });
+    expect(browserCalls).toEqual(["snapshot", "open"]);
     expect(connectionCalls).toEqual(["call_connection_tool"]);
     const text = (id: string) =>
       (responses.get(id) as { contentItems: Array<{ text: string }> }).contentItems[0]?.text;
@@ -369,6 +374,7 @@ describe("GroupVoiceBridge", () => {
     expect(text("t5")).toBe(VOICE_EFFECT_REFUSED);
     expect(text("t6")).toContain("not available to a group voice");
     expect(text("t7")).toContain("not available yet");
+    expect(text("t8")).toContain("The person revoked this page");
     bridge.handleNotification({
       method: "item/completed",
       params: { threadId: "voice-1", item: { type: "agentMessage", id: "m", text: "Done." } },

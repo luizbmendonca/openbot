@@ -295,6 +295,7 @@ function renderSubagents(
   const [board, setBoard] = createSignal<ResearchBoard>(initial);
   const [selected, setSelected] = createSignal<string | null>(options.selectedRunId ?? null);
   const onClose = vi.fn();
+  const onAddToGroup = vi.fn();
   let store: ResearchConversationStore | undefined;
   render(() => {
     store = createResearchConversationStore();
@@ -312,14 +313,36 @@ function renderSubagents(
         onPreview={() => {}}
         onAttachmentAction={() => {}}
         onBoardChange={setBoard}
+        onAddToGroup={onAddToGroup}
       />
     );
   });
   if (!store) throw new Error("store not created");
-  return { setBoard, setSelected, selected, onClose, store };
+  return { setBoard, setSelected, selected, onClose, onAddToGroup, store };
 }
 
 describe("SubagentsPanel list", () => {
+  it("adds a research to a group from its row, which still opens it, and from its chat", async () => {
+    snapshotFor = (runId) => childSnapshot(runId);
+    const { selected, onAddToGroup } = renderSubagents(makeBoard([makeRun()]));
+    const request = {
+      origin: { kind: "research", id: "run-1" },
+      name: "Compare os preços dos fornecedores SYNTH",
+    };
+    const row = screen.getByTestId("subagent-row");
+    const add = screen.getByRole("button", { name: /^Add research Compare .* to group…$/ });
+    expect(row).not.toContainElement(add);
+    await fireEvent.click(add);
+    expect(onAddToGroup).toHaveBeenLastCalledWith(request);
+    expect(selected()).toBeNull();
+    await fireEvent.click(row);
+    expect(selected()).toBe("run-1");
+    const pane = await screen.findByTestId("child-session-pane");
+    await fireEvent.click(within(pane).getByRole("button", { name: "Add to group…" }));
+    expect(onAddToGroup).toHaveBeenCalledTimes(2);
+    expect(onAddToGroup).toHaveBeenLastCalledWith(request);
+  });
+
   it("lists this agent's subagents, running first and then the newest, with their status", () => {
     snapshotFor = (runId) => childSnapshot(runId);
     renderSubagents(

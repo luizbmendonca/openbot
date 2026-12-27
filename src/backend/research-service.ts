@@ -7,6 +7,7 @@ import {
   type ResearchRoute,
   type ResearchRun,
   researchResultText,
+  unverifiedFindingNote,
 } from "../shared/research";
 import type { ResearchState, ResearchStore } from "./research-store";
 
@@ -199,6 +200,11 @@ export class ResearchService {
   get(runId: string): ResearchRun | null {
     const run = this.#store.state.runs.find((item) => item.id === runId);
     return run ? structuredClone(run) : null;
+  }
+
+  /** The live run, without copying its pages' text. Read-only: never change it. */
+  view(runId: string): Readonly<ResearchRun> | null {
+    return this.#store.state.runs.find((item) => item.id === runId) ?? null;
   }
 
   /** The run whose child session is `threadId`, if any. */
@@ -543,7 +549,7 @@ export class ResearchService {
     const sides = [...run.findings, ...run.contradictions.flatMap((item) => item.sides)];
     for (const finding of run.findings) {
       if (!finding.verified) {
-        run.pending.push(`Finding without a verified quote: ${finding.claim} (${finding.url})`);
+        run.pending.push(unverifiedFindingNote(finding));
       }
     }
     for (const contradiction of run.contradictions) {

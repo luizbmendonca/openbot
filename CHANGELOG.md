@@ -32,15 +32,26 @@ All notable changes to Bastion will be documented here. The project follows
   own. It keeps its history, folder, model, queue and routines, and an agent it followed does not
   change. On Codex, an agent made from a thread started by an earlier version cannot message other
   agents in that conversation, and says so.
+- Threads, delegated researches and workflow step attempts can join a group, each as its own voice, with
+  **Add to group…** on the thread, in Subagents and in the open session. **New group** starts from any
+  chat, already named after it; the chat stays as it was.
+- When something in a group finishes a newer result, the group shows **There's a new result · Review**.
+  Nothing joins until you use it, and each message shows which version of the excerpts it used.
+- The Threads list filters **All**, **Threads** and **Groups**.
 
 ### Changed
 
+- `groups.json` is now version 2. The version 1 file is kept as a copy until a group is deleted; an
+  older Bastion refuses to open the new one. A participant now follows its agent's or thread's
+  current name.
 - `workflows.json` is now version 3 (a workflow may have several inputs, and a run may wait for
   delegated research). It is read from versions 1 and 2 and written as version 3 at the first
   change; an older Bastion refuses to open it.
 
 ### Fixed
 
+- Opening a conversation while Bastion was still loading could erase the saved history of every
+  conversation.
 - On Codex and Claude, a change to an agent's prompt now reaches a conversation that already started.
   Both kept the instructions of the first message, also after a restart. On Claude, a command such
   as `/compact` sent right after the change still runs.

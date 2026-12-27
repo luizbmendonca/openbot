@@ -14,11 +14,13 @@ import {
   parseActionRequest,
 } from "./group-actions";
 import {
-  ACTION_INTERRUPTED_DETAIL,
-  ACTION_WITHDRAWN_DETAIL,
-  type GroupAgentPorts,
-  GroupService,
-} from "./group-service";
+  agentOrigin,
+  type ConversationReader,
+  conversationOrigin,
+  type GroupPorts,
+  type OriginResolver,
+} from "./group-origins";
+import { ACTION_INTERRUPTED_DETAIL, ACTION_WITHDRAWN_DETAIL, GroupService } from "./group-service";
 import { GroupStore } from "./group-store";
 import type { GroupVoiceOutcome, GroupVoicePort, GroupVoiceRequest } from "./group-voice-bridge";
 import type { DynamicToolCallParams } from "./protocol";
@@ -64,9 +66,9 @@ function message(turnId: string, author: ConversationMessage["author"], text: st
   } as ConversationMessage;
 }
 
-function ports(): GroupAgentPorts {
-  return {
-    listAgents: () => [agent("bia", "Bia"), agent("caio", "Caio")],
+function ports(): GroupPorts {
+  const reader: ConversationReader = {
+    listBots: () => [agent("bia", "Bia"), agent("caio", "Caio")],
     readConversation: async (botId) => ({
       botId,
       threadId: `thread-${botId}`,
@@ -79,8 +81,24 @@ function ports(): GroupAgentPorts {
       ],
     }),
     isTurnSettled: () => true,
+    lastSettledTurn: () => "t1",
+    isWorking: () => false,
+  };
+  return {
+    ready: () => true,
+    listBots: reader.listBots,
+    revokedUrls: () => [],
+    usableModel: () => null,
+    origins: {
+      agent: agentOrigin(reader),
+      conversation: conversationOrigin(reader),
+      research: noOrigin,
+      step: noOrigin,
+    },
   };
 }
+
+const noOrigin: OriginResolver = { describe: () => null, fingerprint: () => null, read: null };
 
 const NO_USAGE = { inputTokens: null, outputTokens: null, costUsd: null };
 
@@ -166,10 +184,9 @@ async function setup(
   });
   const { group } = await service.invite({
     target: { newGroupTitle: "Pilot" },
-    kind: "agent-conversation",
-    botId: "bia",
+    origin: { kind: "conversation", id: "bia" },
   });
-  await service.invite({ target: { groupId: group.id }, kind: "agent", botId: "caio" });
+  await service.invite({ target: { groupId: group.id }, origin: { kind: "agent", id: "caio" } });
   return { service, store, actions, clock, groupId: group.id, directory };
 }
 
@@ -266,7 +283,7 @@ describe("GroupService proposed actions (S5)", () => {
     expect(utterance?.text).toBe("I proposed sending the plan to the team.");
     expect(action).toMatchObject({
       state: "proposed",
-      proposedBy: "Bia",
+      proposedBy: "Bia · conversation",
       request: { kind: "send_email", to: ["team@example.com"], subject: "Pilot plan" },
       expiresAt: new Date(Date.UTC(2026, 11, 19, 12, 0, 0) + GROUP_ACTION_TTL_MS).toISOString(),
     });
@@ -279,7 +296,10 @@ describe("GroupService proposed actions (S5)", () => {
       service.decideAction({ groupId, actionId: action.id, decision: "confirm" }),
     ]);
     expect(actions.executed).toHaveLength(1);
-    expect(actions.executed[0]).toMatchObject({ groupTitle: "Pilot", proposedBy: "Bia" });
+    expect(actions.executed[0]).toMatchObject({
+      groupTitle: "Pilot",
+      proposedBy: "Bia · conversation",
+    });
     expect([first, second].some((item) => item.actions[0]?.state === "done")).toBe(true);
     await service.decideAction({ groupId, actionId: action.id, decision: "confirm" });
     expect(actions.executed).toHaveLength(1);

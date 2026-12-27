@@ -22,6 +22,8 @@ import {
   type WorkflowRun,
   type WorkflowStepSession,
 } from "../shared/workflows";
+import { stepOrigin } from "./group-origins";
+import { DEFAULT_EXCERPT_SELECTION } from "./group-service";
 import { ResearchConversationStore } from "./research-store";
 import {
   MAX_FINISHED_RUNS,
@@ -930,6 +932,82 @@ describe("WorkflowService steps that delegate a research", () => {
     expect(completed.map((item) => item.id)).toEqual([other.id, run.id]);
     expect(steps.started).toHaveLength(3);
     expect(research.cancelled).toEqual([]);
+  });
+
+  /** What a group is told about the run's first attempt, each time it changes. */
+  function followed(service: WorkflowService, sessionId: string) {
+    const origin = stepOrigin({ listBots: () => [], step: (id) => service.session(id) });
+    const told: Array<string | null> = [origin.fingerprint(sessionId)];
+    service.onChanged(() => {
+      const now = origin.fingerprint(sessionId);
+      if (now !== told.at(-1)) told.push(now);
+    });
+    const read = async () =>
+      (await origin.read?.(sessionId, { selection: DEFAULT_EXCERPT_SELECTION }))?.text;
+    return { origin, told, read };
+  }
+
+  it("is news to a group once, when the attempt ends and not when it delegates", async () => {
+    const { research, service, steps, sessionId, run } = await waitingStep();
+    const { origin, told, read } = followed(service, sessionId);
+    expect(origin.describe(sessionId)?.state).toBe("working");
+    await research.update("r-1", found("r-1"));
+    await service.idle();
+    expect(told).toEqual(["running"]);
+    now += 60_000;
+    steps.end(`${run.id}-step-1-answer`, { status: "completed", text: "Final." });
+    await service.idle();
+    expect(told).toEqual(["running", `completed:${new Date(now).toISOString()}`]);
+    expect(await read()).toBe("Result of this attempt.\n\nFinal.");
+  });
+
+  it.each([
+    ["fails with its research", "failed", { status: "cancelled" }, RESEARCH_STOPPED.cancelled],
+    ["is stopped", "interrupted", null, STEP_STOPPED],
+    ["is retried instead of going on", "partial", { status: "partial" }, RESEARCH_STOPPED.partial],
+  ] as const)(
+    "is news to a group once when the waiting step %s, also after a retry",
+    async (_name, state, patch, reason) => {
+      const { research, service, sessionId, run, workflow } = await waitingStep();
+      const { origin, told, read } = followed(service, sessionId);
+      now += 60_000;
+      if (patch) await research.update("r-1", { ...found("r-1"), ...patch });
+      else await service.stopStep(run.id);
+      await service.idle();
+      expect(told).toEqual(["running", expect.stringMatching(`^${state}:`)]);
+      expect(await read()).toContain(`Reason: ${reason}`);
+      now += 60_000;
+      // Its agent is busy, so the retry waits; then its workflow goes and ends the run.
+      const other = await replied(service);
+      expect(other.step.state).toBe("running");
+      await service.retryStep(run.id);
+      await service.idle();
+      expect(service.getRun(run.id)?.step.state).toBe("queued");
+      await service.remove(workflow.id);
+      expect(service.getRun(run.id)?.step.state).toBe("failed");
+      expect(told).toHaveLength(2);
+      expect(origin.describe(sessionId)?.state).toBe(state);
+      expect(await read()).not.toContain("Reason:");
+    },
+  );
+
+  it("is not news to a group that it goes on with a partial research, only how it ends", async () => {
+    const { research, service, steps, sessionId, run } = await waitingStep();
+    const { told, read } = followed(service, sessionId);
+    await research.update("r-1", { ...found("r-1"), status: "partial" });
+    await service.idle();
+    await service.continuePartial(run.id);
+    await service.idle();
+    now += 60_000;
+    steps.end(`${run.id}-step-1-answer`, { status: "completed", text: "Part of it." });
+    await service.idle();
+    expect(told).toEqual([
+      "running",
+      expect.stringMatching(/^partial:/),
+      null,
+      `partial:${new Date(now).toISOString()}`,
+    ]);
+    expect(await read()).toMatch(/^Partial: .+\n\nPart of it\.$/);
   });
 
   it("waits for a session that delegated and ended without a word, and for every research", async () => {

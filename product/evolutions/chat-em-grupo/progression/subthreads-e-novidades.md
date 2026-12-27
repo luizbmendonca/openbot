@@ -8,6 +8,13 @@ quando uma origem descobre algo novo, traz essa novidade para a discussão com u
 ## Comportamentos incluídos
 
 - **Adicionar ao grupo…** em cada subthread da aba Subagents e em cada thread solta.
+- **Promover um chat a grupo**, a qualquer momento, pela mesma ação: em **Adicionar ao grupo…**,
+  Novo grupo já vem com o título do chat, e o grupo abre na revisão do trecho. O chat original
+  continua como estava; promover cria um grupo a partir dele, não o converte (pedido do owner em
+  27/12/2026; a leitura "cria, não converte" é suposição).
+- **Um lugar para os chats:** a lista de Threads reúne threads e grupos e ganha o filtro Tudo,
+  Threads e Grupos. As conversas principais dos agentes seguem na lista de Agents (suposição).
+- A lista de participantes dentro do grupo também oferece threads soltas.
 - Participante **pesquisa**: entra com os achados que têm fonte, contradições e lacunas, e mostra
   quem pediu e quem executou. Pode ser mencionado e contestado.
 - Participante **tentativa de etapa**: entra com o resultado daquela tentativa ("Bia · Convites ·

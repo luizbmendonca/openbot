@@ -62,7 +62,7 @@ interface SidebarProps {
   onSelectGroup?: (groupId: string) => void;
   /** With it, the threads list's "+" offers New thread and New group. */
   onCreateGroup?: () => void;
-  /** "Add to group…" on an agent row. */
+  /** "Add to group…" on an agent or thread row. */
   onAddToGroup?: (botId: string) => void;
   /** "Turn into agent…" on a thread row. */
   onTurnIntoAgent?: (threadId: string) => void;
@@ -77,6 +77,15 @@ interface SidebarProps {
 type SidebarEntry =
   | { kind: "bot"; id: string; bot: BotProfile }
   | { kind: "group"; id: string; group: GroupSummary };
+
+/** What the Threads list shows: everything, or only one of its two kinds of chat. */
+const THREAD_FILTERS = ["all", "threads", "groups"] as const;
+type ThreadFilter = (typeof THREAD_FILTERS)[number];
+const THREAD_FILTER_LABELS: Record<ThreadFilter, string> = {
+  all: "All",
+  threads: "Threads",
+  groups: "Groups",
+};
 
 export type SidebarAgentState =
   | { kind: "working" }
@@ -355,6 +364,7 @@ function RestoreIcon() {
 
 export function Sidebar(props: SidebarProps) {
   const [query, setQuery] = createSignal("");
+  const [threadFilter, setThreadFilter] = createSignal<ThreadFilter>("all");
   const [contextMenu, setContextMenu] = createSignal<BotContextMenu | null>(null);
   const [deleteTargetId, setDeleteTargetId] = createSignal<string | null>(null);
   const [deleting, setDeleting] = createSignal(false);
@@ -378,8 +388,20 @@ export function Sidebar(props: SidebarProps) {
       () => props.mode,
       () => {
         setQuery("");
+        setThreadFilter("all");
         setContextMenu(null);
         setNewMenuOpen(false);
+      },
+      { defer: true },
+    ),
+  );
+  // What was just opened or created is never hidden by the filter.
+  createEffect(
+    on(
+      () => [props.activeBotId, props.activeGroupId] as const,
+      ([botId, groupId]) => {
+        const hidden = groupId ? "threads" : botId ? "groups" : null;
+        if (threadFilter() === hidden) setThreadFilter("all");
       },
       { defer: true },
     ),
@@ -407,8 +429,9 @@ export function Sidebar(props: SidebarProps) {
   }
   /** The rows shown: the list's bots, and in Threads the groups too, by last activity. */
   const entries = createMemo<SidebarEntry[]>(() => {
-    const bots = filteredBots().map((bot) => entryFor(bot, "bot"));
-    if (!threads() || !props.groups?.length) return bots;
+    const shown = threads() ? threadFilter() : "threads";
+    const bots = shown === "groups" ? [] : filteredBots().map((bot) => entryFor(bot, "bot"));
+    if (shown === "threads" || !props.groups?.length) return bots;
     const normalizedQuery = query().trim().toLowerCase();
     const groups = props.groups
       .filter(
@@ -420,6 +443,16 @@ export function Sidebar(props: SidebarProps) {
     const time = (entry: SidebarEntry) =>
       (entry.kind === "group" ? entry.group.updatedAt : entry.bot.updatedAt) ?? "";
     return [...bots, ...groups].sort((left, right) => time(right).localeCompare(time(left)));
+  });
+  /** Why the list is empty: nothing of what it shows exists yet, or the search found nothing. */
+  const emptyText = createMemo(() => {
+    const groups = threads() ? (props.groups?.length ?? 0) : 0;
+    if (threads() && threadFilter() === "groups") return groups ? "No matches" : "No groups yet";
+    if (threads() && threadFilter() === "threads") {
+      return props.bots.length ? "No matches" : "No threads yet";
+    }
+    if (props.bots.length || groups) return "No matches";
+    return threads() ? "No threads yet" : "No agents yet";
   });
   const accountEmail = createMemo(() => {
     const auth = props.agentStatus.auth;
@@ -738,6 +771,21 @@ export function Sidebar(props: SidebarProps) {
             aria-label="Search chats"
           />
         </label>
+        <Show when={threads() && props.groups}>
+          <fieldset class="thread-filter" aria-label="Show in Threads">
+            <For each={THREAD_FILTERS}>
+              {(filter) => (
+                <button
+                  type="button"
+                  aria-pressed={threadFilter() === filter}
+                  onClick={() => setThreadFilter(filter)}
+                >
+                  {THREAD_FILTER_LABELS[filter]}
+                </button>
+              )}
+            </For>
+          </fieldset>
+        </Show>
       </div>
 
       <nav
@@ -760,18 +808,7 @@ export function Sidebar(props: SidebarProps) {
             {props.groupsNotice}
           </p>
         </Show>
-        <Show
-          when={entries().length > 0}
-          fallback={
-            <p class="empty-search">
-              {props.bots.length || (threads() && props.groups?.length)
-                ? "No matches"
-                : threads()
-                  ? "No threads yet"
-                  : "No agents yet"}
-            </p>
-          }
-        >
+        <Show when={entries().length > 0} fallback={<p class="empty-search">{emptyText()}</p>}>
           <For each={entries()}>
             {(entry) => (
               <Show
@@ -1004,7 +1041,7 @@ export function Sidebar(props: SidebarProps) {
                 <EditIcon />
                 <span>{threads() ? "Rename thread" : "Edit agent"}</span>
               </button>
-              <Show when={!threads() && props.onAddToGroup}>
+              <Show when={props.onAddToGroup}>
                 <button
                   type="button"
                   role="menuitem"

@@ -2,7 +2,7 @@ import type { AgentModelId, AgentProviderId, BotAvatarColor, BotAvatarShape } fr
 import { AGENT_PROVIDER_IDS, AGENT_PROVIDERS } from "./providers";
 
 /**
- * Group chat of agents (Chat em grupo, phase 01). A group is its own conversation owner, kept in
+ * Group chat of agents (Chat em grupo, phases 01 and 02). A group is its own conversation owner, kept in
  * userData/groups.json: it is never a bot, never listed as an agent, and never offered to agent,
  * recipient, mention, research or workflow step pickers.
  */
@@ -11,13 +11,34 @@ export const GROUP_STATES = ["idle", "running", "paused", "waiting"] as const;
 /** idle: nothing running; running: a round is speaking; paused: stopped by the person or a restart; waiting: a voice waits on the person (a confirmation). */
 export type GroupState = (typeof GROUP_STATES)[number];
 
-export const PARTICIPATION_KINDS = ["agent", "agent-conversation"] as const;
+export const ORIGIN_KINDS = ["agent", "conversation", "research", "step"] as const;
 /**
- * agent: the agent's identity only (name, avatar, role, instructions, model), never its private
- * conversation. agent-conversation: a continuation of that agent's conversation, with an approved
- * excerpt of it.
+ * What a participant comes from. agent: the agent's identity only (name, avatar, role,
+ * instructions, model), never its private conversation. conversation: a continuation of an agent's
+ * conversation or of a standalone thread, with an approved excerpt of it. research and step: one
+ * delegated research, one attempt of a workflow step.
  */
-export type ParticipationKind = (typeof PARTICIPATION_KINDS)[number];
+export type OriginKind = (typeof ORIGIN_KINDS)[number];
+
+/**
+ * An origin by its own id: the agent or thread for agent and conversation (a thread turned into an
+ * agent keeps its id, so it stays the same origin), the run for research, the session for step.
+ */
+export interface OriginRef {
+  kind: OriginKind;
+  id: string;
+}
+
+/** How an origin's own work stands; gone: it was deleted. */
+export type OriginState =
+  | "idle"
+  | "working"
+  | "completed"
+  | "partial"
+  | "failed"
+  | "cancelled"
+  | "interrupted"
+  | "gone";
 
 /**
  * Providers that cannot yet be limited to read-only tools: unavailable as a voice. Every provider
@@ -42,10 +63,27 @@ export const NO_RESPONSE_LABEL = "Didn't respond";
 export const EXCERPT_MAX_EXCHANGES = 5;
 export const GROUP_TITLE_MAX = 120;
 export const DEFAULT_GROUP_TITLE = "New group";
+export const PARTICIPANT_LABEL_MAX = 80;
+/** How much of an excerpt a voice is given, in characters. */
+export const EXCERPT_TEXT_MAX = 8_000;
 
-/** Who a participant is, as the person saw it when inviting. Renaming the agent never changes it. */
+export const AGENTS_LOADING_NOTICE = "Agents are still loading. Try again in a moment.";
+
+/**
+ * Who a participant is. A group is read with how its origins are now (renamed, a thread following
+ * another agent, a thread that became an agent); what is stored is the last known, for one that is
+ * gone. What was already said keeps the name it was said under.
+ */
 export interface ParticipantIdentity {
   name: string;
+  /** What the group calls it: distinct in the group, one line, no [ ] so mentions parse. */
+  label: string;
+  /** The label before " (2)", " (3)"… told it apart; absent when it needed none. */
+  labelBase?: string;
+  /** The agent a thread follows, or who asked for a research and who ran it; null for the others. */
+  byline: string | null;
+  /** Whether its voice is an agent or a standalone thread. */
+  mark: "agent" | "thread";
   role: string;
   /** The agent's instructions (initial prompt). */
   description: string;
@@ -58,15 +96,15 @@ export interface ParticipantIdentity {
 export interface Participation {
   /** Own id inside the group: mentions resolve by it, never by name. */
   id: string;
-  kind: ParticipationKind;
-  /** The agent this participation represents. */
+  origin: OriginRef;
+  /** The record that provides the voice: the agent, the thread itself, or who ran the work. */
   botId: string;
-  /** groupId + kind + botId: a second invite of the same origin opens review, never a duplicate. */
+  /** groupId + origin: a second invite of the same origin opens review, never a duplicate. */
   inviteKey: string;
   identity: ParticipantIdentity;
-  /** A model the person chose for this participation only; null keeps the agent's model. */
+  /** A model the person chose for this participation only; null keeps the voice's own model. */
   modelOverride: AgentModelId | null;
-  /** The current excerpt (agent-conversation only). */
+  /** The current excerpt; null for an agent. */
   excerptId: string | null;
   createdAt: string;
   updatedAt: string;
@@ -83,14 +121,17 @@ export interface ExcerptSelection {
 }
 
 export interface ExcerptEntry {
-  messageId: string;
-  turnId: string;
-  author: "question" | "reply";
+  /** The message it came from, in a conversation. */
+  id: string;
+  turnId: string | null;
+  author: "question" | "reply" | "finding" | "contradiction" | "gap" | "page";
   text: string;
+  /** Where a research entry comes from. */
+  sourceUrls?: string[];
   createdAt: string;
 }
 
-/** A versioned, approved slice of an origin conversation, built by the main process. */
+/** A versioned, approved slice of an origin's work, built by the main process. */
 export interface Excerpt {
   id: string;
   participationId: string;
@@ -98,16 +139,23 @@ export interface Excerpt {
   /** The excerpt this version replaced; null for the first. */
   prev: string | null;
   source: {
-    kind: "agent-conversation";
-    botId: string;
+    origin: OriginRef;
     threadId: string | null;
-    /** The messages the text came from, in order. */
-    messageIds: string[];
+    /** The newest finished turn it could take from: changing the selection never goes past it. */
+    cutoffTurnId: string | null;
+    /** Who asked for a research: the pages revoked for it support nothing, whenever it is read. */
+    askedBy?: string;
   };
+  /** What the origin had finished when this was read: a different one now means something new. */
+  fingerprint: string | null;
+  /** How the origin stood when this version was built. */
+  originState: OriginState;
   selection: ExcerptSelection;
-  /** Finished exchanges the conversation had when this version was built. */
+  /** Finished exchanges the conversation had up to the cutoff. */
   availableExchanges: number;
   entries: ExcerptEntry[];
+  /** Whole items of a research or step that did not fit; absent when all of them did. */
+  leftOut?: number;
   /** The approved text, as the voices will see it. */
   text: string;
   createdAt: string;
@@ -115,7 +163,14 @@ export interface Excerpt {
 
 export type GroupUtteranceAuthor =
   | { kind: "person" }
-  | { kind: "participant"; participationId: string; name: string }
+  | {
+      kind: "participant";
+      participationId: string;
+      /** Its label when it spoke. */
+      name: string;
+      /** The label with its role, or the agent it followed, when it spoke. */
+      shownAs?: string;
+    }
   | { kind: "system" };
 
 export interface Utterance {
@@ -383,8 +438,7 @@ export type InviteTarget = { groupId: string } | { newGroupTitle: string };
 
 export interface InviteInput {
   target: InviteTarget;
-  kind: ParticipationKind;
-  botId: string;
+  origin: OriginRef;
 }
 
 export interface InviteResult {
@@ -396,11 +450,20 @@ export interface InviteResult {
 
 export interface GroupPreviewParticipant {
   participationId: string;
-  kind: ParticipationKind;
+  origin: OriginRef;
   botId: string;
+  /** How the origin stands now; null while the agents are still loading. */
+  originState: OriginState | null;
   identity: ParticipantIdentity;
-  /** The current excerpt, for a conversation; null for an agent. */
+  /** The current excerpt; null for an agent. */
   excerpt: Excerpt | null;
+  /**
+   * The origin finished something the group has not taken. Compared each time, never stored: the
+   * person reviews it and decides.
+   */
+  hasNews: boolean;
+  /** Sources of that excerpt the person revoked, whenever it was: they support nothing now. */
+  revokedUrls: string[];
   /** What it will see when the group starts. */
   sees: {
     members: string[];
@@ -414,10 +477,30 @@ export interface GroupPreviewParticipant {
   unavailableReason: string | null;
 }
 
+/** What an origin has now, before the person takes it. */
+export type ReviewedExcerpt = Omit<
+  Excerpt,
+  "id" | "participationId" | "version" | "prev" | "createdAt"
+>;
+
+export type OriginReview =
+  /** Accepting sends the digest of this very excerpt back: only what was reviewed can be taken. */
+  { status: "ready"; digest: string; excerpt: ReviewedExcerpt } | { status: "nothing-new" };
+
+export type AcceptResult =
+  | { status: "accepted"; group: Group }
+  /** It would not bring what was reviewed: the origin or the selection changed. Nothing was taken, and this is what it has now. */
+  | { status: "changed"; review: OriginReview };
+
 export interface GroupPreview {
   groupId: string;
   revision: number;
   participants: GroupPreviewParticipant[];
+}
+
+/** Origins of these groups changed (started, finished, deleted…): read their preview again. */
+export interface GroupOriginsChange {
+  groupIds: string[];
 }
 
 /** What the Threads list says about the groups file. */
@@ -447,11 +530,15 @@ export interface GroupsDesktopApi {
   create(title?: string): Promise<Group>;
   rename(groupId: string, title: string): Promise<Group>;
   remove(groupId: string): Promise<GroupSummary[]>;
-  /** Adds an agent or its conversation; no model is called. */
+  /** Adds an agent, or a conversation or thread with its excerpt; no model is called. */
   invite(input: InviteInput): Promise<InviteResult>;
-  /** Rebuilds a conversation's excerpt as a new version from the selection; no model is called. */
+  /** Rebuilds an excerpt as a new version, up to what was already shared; no model is called. */
   setExcerpt(groupId: string, participationId: string, selection: ExcerptSelection): Promise<Group>;
-  /** null goes back to the agent's model. */
+  /** Reads what an origin has now, to show beside what the group has; nothing changes. */
+  reviewOrigin(groupId: string, participationId: string): Promise<OriginReview>;
+  /** Takes the reviewed result as a new version, only if it is still exactly what would come. */
+  acceptOrigin(groupId: string, participationId: string, digest: string): Promise<AcceptResult>;
+  /** null goes back to the voice's own model. */
   setParticipantModel(
     groupId: string,
     participationId: string,
@@ -475,21 +562,185 @@ export interface GroupsDesktopApi {
   /** Why each proposed action can't be confirmed now (Gmail not connected…); null when it can. */
   checkActions(groupId: string): Promise<Record<string, string | null>>;
   onChanged(listener: (change: GroupsChange) => void): () => void;
+  onOriginsChanged(listener: (change: GroupOriginsChange) => void): () => void;
 }
 
-/** "Bia · Planning, conversation": name, role, and whether it is the agent's conversation. */
-export function originLabel(participation: Pick<Participation, "kind" | "identity">): string {
-  const { name, role } = participation.identity;
-  const head = role.trim() ? `${name} · ${role.trim()}` : name;
-  if (participation.kind !== "agent-conversation") return head;
-  return role.trim() ? `${head}, conversation` : `${head} · conversation`;
+const CONVERSATION_SUFFIX = " · conversation";
+
+/** A participant's name as the group shows it: one line, no [ ] (mentions are @[label](id)). */
+export function participantLabel(text: string): string {
+  const line = text.replace(/\[/g, "(").replace(/]/g, ")").replace(/\s+/g, " ").trim();
+  return [...line].slice(0, PARTICIPANT_LABEL_MAX).join("").trimEnd();
 }
 
-/** Short member label: "Bia", or "Bia · conversation" for the agent's conversation. */
-export function memberLabel(participation: Pick<Participation, "kind" | "identity">): string {
-  return participation.kind === "agent-conversation"
-    ? `${participation.identity.name} · conversation`
-    : participation.identity.name;
+/** The text's first line with something in it, at most `max` characters. */
+export function shortLine(text: string, max: number): string {
+  const line = text.split(/\r?\n/).find((candidate) => candidate.trim()) ?? "";
+  const chars = [...line.replace(/\s+/g, " ").trim()];
+  if (chars.length <= max) return chars.join("");
+  return `${chars
+    .slice(0, max - 1)
+    .join("")
+    .trimEnd()}…`;
+}
+
+/** "Bia · Research: support capacity": only the middle is shortened to fit. */
+function childLabel(name: string, before: string, middle: string, after: string): string {
+  const head = `${shortLine(participantLabel(name), 30)}${before}`;
+  const room = PARTICIPANT_LABEL_MAX - [...head].length - [...after].length;
+  return `${head}${shortLine(participantLabel(shortLine(middle, 300)), room)}${after}`;
+}
+
+export function researchLabel(name: string, question: string): string {
+  return childLabel(name, " · Research: ", question, "");
+}
+
+/** "Bia · Invites · attempt 2". */
+export function stepLabel(name: string, title: string, attempt: number): string {
+  return childLabel(name, " · ", title, ` · attempt ${attempt}`);
+}
+
+/** "Bia · conversation": an agent's conversation, apart from the agent. */
+export function conversationLabel(name: string): string {
+  const room = PARTICIPANT_LABEL_MAX - CONVERSATION_SUFFIX.length;
+  return `${[...participantLabel(name)].slice(0, room).join("")}${CONVERSATION_SUFFIX}`;
+}
+
+/** The label, with " (2)", " (3)"… when another participant of the group already has it. */
+export function distinctLabel(label: string, taken: Iterable<string>): string {
+  const used = new Set([...taken].map((item) => item.toLowerCase()));
+  let candidate = label;
+  for (let copy = 2; used.has(candidate.toLowerCase()); copy += 1) {
+    const suffix = ` (${copy})`;
+    candidate = `${[...label].slice(0, PARTICIPANT_LABEL_MAX - suffix.length).join("")}${suffix}`;
+  }
+  return candidate;
+}
+
+/** Gives an identity a label distinct from `taken`, remembering the one it asked for. */
+export function withDistinctLabel(
+  identity: ParticipantIdentity,
+  taken: Iterable<string>,
+): ParticipantIdentity {
+  return withLabel(identity, distinctLabel(baseLabel(identity), taken));
+}
+
+/** The identity called `label`, whose own label it is or was before " (2)" told it apart. */
+export function withLabel(identity: ParticipantIdentity, label: string): ParticipantIdentity {
+  const { labelBase: _, ...rest } = identity;
+  const base = baseLabel(identity);
+  return { ...rest, label, ...(base === label ? {} : { labelBase: base }) };
+}
+
+export function baseLabel(identity: Pick<ParticipantIdentity, "label" | "labelBase">): string {
+  return identity.labelBase ?? identity.label;
+}
+
+/**
+ * "Bia · Planning, conversation": the label with the agent's role, or with who a thread follows. A
+ * research's or step's label already says what it is.
+ */
+export function originLabel(participation: Pick<Participation, "origin" | "identity">): string {
+  const { label, byline } = participation.identity;
+  const { kind } = participation.origin;
+  if (kind === "research" || kind === "step") return label;
+  if (byline) return `${label} · ${byline}`;
+  const role = participation.identity.role.trim();
+  if (!role) return label;
+  const at = kind === "conversation" ? label.lastIndexOf(CONVERSATION_SUFFIX) : -1;
+  if (at < 0) return `${label} · ${role}`;
+  return `${label.slice(0, at)} · ${role}, conversation${label.slice(at + CONVERSATION_SUFFIX.length)}`;
+}
+
+/** Who said an utterance, as the group showed them then, whatever became of them since. */
+export function speakerLabel(
+  author: Extract<GroupUtteranceAuthor, { kind: "participant" }>,
+  participation: Pick<Participation, "origin" | "identity"> | undefined,
+): string {
+  if (author.shownAs) return author.shownAs;
+  // Said before the group kept it: the same name still tells the rest.
+  const { label, name } = participation?.identity ?? {};
+  return participation && (author.name === label || author.name === name)
+    ? originLabel(participation)
+    : author.name;
+}
+
+/** Short member label: "Bia", "Bia · conversation", or a thread's title. */
+export function memberLabel(participation: Pick<Participation, "identity">): string {
+  return participation.identity.label;
+}
+
+const RESEARCH_STATUS_LINES: Partial<Record<OriginState, string>> = {
+  working: "Unfinished: this research is still running, and this is not its result yet.",
+  completed: "Result of the research.",
+  partial: "Partial result: the research could not answer everything.",
+  cancelled: "The research was cancelled before it finished.",
+  interrupted: "The research was interrupted before it finished.",
+};
+const STEP_STATUS_LINES: Partial<Record<OriginState, string>> = {
+  working: "Unfinished: this step is still working.",
+  completed: "Result of this attempt.",
+  partial: "Partial: part of the research this attempt depends on is still pending.",
+  failed: "This attempt failed.",
+  interrupted: "This attempt was interrupted.",
+};
+
+/** How a research or step stood when its excerpt was built; null for a conversation. */
+export function excerptStatusLine(excerpt: Pick<Excerpt, "source" | "originState">): string | null {
+  const { kind } = excerpt.source.origin;
+  if (kind === "research") return RESEARCH_STATUS_LINES[excerpt.originState] ?? null;
+  if (kind === "step") return STEP_STATUS_LINES[excerpt.originState] ?? null;
+  return null;
+}
+
+export function leftOutLine(count: number): string {
+  return `${count} more ${count === 1 ? "item" : "items"} left out.`;
+}
+
+export const SOURCE_REVOKED_LABEL = "Source revoked, not supported";
+
+/** What an entry says about its revoked sources, or null: which ones, when it has others too. */
+export function revokedLine(
+  entry: Pick<ExcerptEntry, "sourceUrls">,
+  revoked: readonly string[],
+): string | null {
+  const sources = entry.sourceUrls ?? [];
+  const gone = sources.filter((url) => revoked.includes(url));
+  if (gone.length === 0) return null;
+  return gone.length === sources.length
+    ? SOURCE_REVOKED_LABEL
+    : `${SOURCE_REVOKED_LABEL}: ${gone.join(", ")}`;
+}
+
+const ENTRY_PREFIX: Partial<Record<ExcerptEntry["author"], string>> = {
+  question: "Question: ",
+  finding: "Finding: ",
+  contradiction: "Contradiction: ",
+  page: "Page: ",
+};
+
+/**
+ * A research's or step's text, from its entries: `revoked` marks what lost its source since it was
+ * built. It only takes support away; nothing new comes in. A conversation's text is as approved.
+ */
+export function excerptText(
+  excerpt: Pick<Excerpt, "source" | "originState" | "entries" | "leftOut" | "text">,
+  revoked: readonly string[] = [],
+): string {
+  const { kind } = excerpt.source.origin;
+  if (kind !== "research" && kind !== "step") return excerpt.text;
+  const status = excerptStatusLine(excerpt);
+  const blocks = excerpt.entries.map((entry) => {
+    const gap = entry.author !== "gap" ? "" : kind === "step" ? "Reason: " : "Not settled: ";
+    const text = `${ENTRY_PREFIX[entry.author] ?? gap}${entry.text}`;
+    const mark = revokedLine(entry, revoked);
+    return mark ? `[${mark}]\n${text}` : text;
+  });
+  return [
+    ...(status ? [status] : []),
+    ...blocks,
+    ...(excerpt.leftOut ? [leftOutLine(excerpt.leftOut)] : []),
+  ].join("\n\n");
 }
 
 /** The last published utterance of a person or voice, which the Threads preview shows. */

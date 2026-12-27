@@ -14,6 +14,8 @@ function setup() {
     remove: vi.fn(async () => []),
     invite: vi.fn(async () => ({ review: false })),
     setExcerpt: vi.fn(async () => ({ id: "g1" })),
+    reviewOrigin: vi.fn(async () => ({ status: "nothing-new" })),
+    acceptOrigin: vi.fn(async () => ({ status: "accepted" })),
     setParticipantModel: vi.fn(async () => ({ id: "g1" })),
     removeParticipant: vi.fn(async () => ({ id: "g1" })),
     preview: vi.fn(() => ({ participants: [] })),
@@ -46,14 +48,12 @@ describe("group IPC", () => {
     expect(service.create).toHaveBeenCalledWith(undefined);
     await call(IPC_CHANNELS.groupsInvite, {
       target: { groupId: "g1" },
-      kind: "agent-conversation",
-      botId: "bia",
+      origin: { kind: "conversation", id: "bia" },
       text: "ignored: the renderer never sends excerpt text",
     });
     expect(service.invite).toHaveBeenCalledWith({
       target: { groupId: "g1" },
-      kind: "agent-conversation",
-      botId: "bia",
+      origin: { kind: "conversation", id: "bia" },
     });
     await call(IPC_CHANNELS.groupsSetExcerpt, "g1", "p1", { exchanges: 3, includeQuestion: false });
     expect(service.setExcerpt).toHaveBeenCalledWith("g1", "p1", {
@@ -62,6 +62,20 @@ describe("group IPC", () => {
     });
     await call(IPC_CHANNELS.groupsSetParticipantModel, "g1", "p1", null);
     expect(service.setParticipantModel).toHaveBeenCalledWith("g1", "p1", null);
+  });
+
+  it("reviews and accepts an origin by ids and the reviewed digest only", async () => {
+    const { service, call } = setup();
+    await call(IPC_CHANNELS.groupsReviewOrigin, "g1", "p1", { text: "dropped" });
+    expect(service.reviewOrigin).toHaveBeenCalledWith("g1", "p1");
+    await call(IPC_CHANNELS.groupsAcceptOrigin, "g1", "p1", "t2", { text: "dropped" });
+    expect(service.acceptOrigin).toHaveBeenCalledWith("g1", "p1", "t2");
+    for (const fingerprint of [undefined, null, "", {}, "x".repeat(300)]) {
+      expect(() => call(IPC_CHANNELS.groupsAcceptOrigin, "g1", "p1", fingerprint)).toThrow(
+        "digest",
+      );
+    }
+    expect(() => call(IPC_CHANNELS.groupsReviewOrigin, "g1", 7)).toThrow("participationId");
   });
 
   it("passes round controls with ids and the person's text only", async () => {
@@ -109,8 +123,17 @@ describe("group IPC", () => {
     const { call } = setup();
     expect(() => call(IPC_CHANNELS.groupsGet, "")).toThrow("groupId is required");
     expect(() =>
-      call(IPC_CHANNELS.groupsInvite, { target: { groupId: "g1" }, kind: "thread", botId: "x" }),
+      call(IPC_CHANNELS.groupsInvite, {
+        target: { groupId: "g1" },
+        origin: { kind: "thread", id: "x" },
+      }),
     ).toThrow("Invalid participant kind");
+    expect(() =>
+      call(IPC_CHANNELS.groupsInvite, { target: { groupId: "g1" }, origin: { kind: "agent" } }),
+    ).toThrow("origin.id is required");
+    expect(() =>
+      call(IPC_CHANNELS.groupsInvite, { target: { groupId: "g1" }, kind: "agent", botId: "x" }),
+    ).toThrow("Invalid participant origin");
     expect(() =>
       call(IPC_CHANNELS.groupsSetExcerpt, "g1", "p1", { exchanges: 9, includeQuestion: true }),
     ).toThrow("between 1 and 5");

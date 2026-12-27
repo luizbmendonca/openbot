@@ -1179,6 +1179,32 @@ textarea {
   padding: 8px 11px 6px;
 }
 
+.thread-filter {
+  display: flex;
+  gap: 4px;
+  margin: 8px 0 0;
+  border: 0;
+  padding: 0;
+}
+
+.thread-filter button {
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  padding: 3px 9px;
+  color: var(--openbot-muted);
+  font-size: 12px;
+}
+
+.thread-filter button:hover {
+  background: var(--openbot-hover);
+}
+
+.thread-filter button[aria-pressed="true"] {
+  background: var(--openbot-active);
+  color: var(--openbot-white);
+}
+
 .search-field {
   display: flex;
   height: 32px;
@@ -4640,8 +4666,18 @@ textarea {
   font: inherit;
   line-height: 20px;
   vertical-align: middle;
+  max-width: 100%;
   white-space: nowrap;
   transition: background 100ms ease;
+}
+
+.message-agent-tag > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.message-agent-tag .bot-avatar {
+  flex: 0 0 auto;
 }
 
 .message-agent-tag:hover {
@@ -5032,8 +5068,14 @@ textarea {
   color: rgba(255, 255, 255, 0.9);
   font-size: 12px;
   line-height: 18px;
+  max-width: 100%;
   vertical-align: middle;
   white-space: nowrap;
+}
+
+.composer-mention-token > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .composer-mention-avatar {
@@ -6536,8 +6578,20 @@ textarea {
   list-style: none;
 }
 
+.subagent-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.subagent-row-group {
+  flex: 0 0 auto;
+  margin: 6px 4px 0 0;
+}
+
 .subagent-row {
   display: flex;
+  min-width: 0;
   width: 100%;
   flex-direction: column;
   gap: 4px;
@@ -7875,8 +7929,8 @@ textarea {
   flex: 0 0 auto;
 }
 
-/* The thread's title gives way first, then its agent's name, then the model's name. */
-.thread-heading + .conversation-header-actions .provider-model-trigger {
+/* A thread's title gives way first, then its agent's name; then, as for an agent, the model's. */
+.conversation-header-actions .provider-model-trigger {
   width: auto;
   max-width: min(190px, 100%);
 }
@@ -7986,6 +8040,8 @@ textarea {
 .group-header-button,
 .group-add button,
 .group-participant button,
+.group-review .group-news,
+.group-news-list .group-news,
 .group-review-close,
 .group-start,
 .group-rename button {
@@ -8065,6 +8121,76 @@ textarea {
   list-style: none;
 }
 
+/* Stays in view: a group opens at its latest message. */
+.group-news-list {
+  position: sticky;
+  z-index: 2;
+  /* Over the body's top padding, so no message shows above it. */
+  top: -18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 0.5px solid var(--openbot-line-strong);
+  border-radius: 9px;
+  background: var(--openbot-sidebar);
+  padding: 6px 10px;
+  font-size: 12.5px;
+  list-style: none;
+}
+
+.group-news-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+
+.group-offer {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  margin: 12px 0 0;
+}
+
+/* As far from the boxes as they are from each other. */
+.group-excerpt {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.group-excerpt + .group-review-close,
+.group-excerpt + .group-news {
+  margin-top: 10px;
+}
+
+.group-offer h3 {
+  margin: 0;
+  color: var(--openbot-white);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.group-offer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.group-offer-actions button {
+  margin-top: 0;
+}
+
+.group-offer > .group-review-close {
+  align-self: flex-start;
+}
+
+.group-participant:has(.group-news) {
+  flex-wrap: wrap;
+}
+
 .group-participant {
   display: flex;
   align-items: center;
@@ -8081,6 +8207,10 @@ textarea {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
+}
+
+.group-participant-copy strong {
+  font-size: 13px;
 }
 
 .group-participant-copy small,
@@ -8457,6 +8587,14 @@ textarea {
 
 .group-excerpt-plain {
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.group-excerpt-revoked {
+  display: block;
+  color: #ffb4a8;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
 }
 
 .group-preview-excerpt {

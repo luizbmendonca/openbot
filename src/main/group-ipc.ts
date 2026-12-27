@@ -4,8 +4,9 @@ import {
   type ExcerptSelection,
   GROUP_TITLE_MAX,
   type InviteInput,
-  PARTICIPATION_KINDS,
-  type ParticipationKind,
+  ORIGIN_KINDS,
+  type OriginKind,
+  type OriginRef,
 } from "../shared/groups";
 import { type AgentModelId, IPC_CHANNELS, isAgentModel } from "../shared/ipc";
 
@@ -23,6 +24,8 @@ export interface GroupIpcDependencies {
     | "remove"
     | "invite"
     | "setExcerpt"
+    | "reviewOrigin"
+    | "acceptOrigin"
     | "setParticipantModel"
     | "removeParticipant"
     | "preview"
@@ -58,6 +61,19 @@ export function registerGroupHandlers(deps: GroupIpcDependencies): void {
       requireId(groupId, "groupId"),
       requireId(participationId, "participationId"),
       requireSelection(selection),
+    ),
+  );
+  handle(IPC_CHANNELS.groupsReviewOrigin, (groupId, participationId) =>
+    service.reviewOrigin(
+      requireId(groupId, "groupId"),
+      requireId(participationId, "participationId"),
+    ),
+  );
+  handle(IPC_CHANNELS.groupsAcceptOrigin, (groupId, participationId, digest) =>
+    service.acceptOrigin(
+      requireId(groupId, "groupId"),
+      requireId(participationId, "participationId"),
+      requireId(digest, "digest"),
     ),
   );
   handle(IPC_CHANNELS.groupsSetParticipantModel, (groupId, participationId, model) =>
@@ -139,11 +155,12 @@ function requireTitle(value: unknown): string {
   return value;
 }
 
-function requireKind(value: unknown): ParticipationKind {
-  if (!(PARTICIPATION_KINDS as readonly unknown[]).includes(value)) {
+function requireOrigin(value: unknown): OriginRef {
+  const input = requireRecord(value, "Invalid participant origin.");
+  if (!(ORIGIN_KINDS as readonly unknown[]).includes(input.kind)) {
     throw new Error("Invalid participant kind.");
   }
-  return value as ParticipationKind;
+  return { kind: input.kind as OriginKind, id: requireId(input.id, "origin.id") };
 }
 
 function requireInvite(value: unknown): InviteInput {
@@ -156,12 +173,11 @@ function requireInvite(value: unknown): InviteInput {
     throw new Error("Invalid invite.");
   }
   const fields = target as Record<string, unknown>;
-  const kind = requireKind(input.kind);
-  const botId = requireId(input.botId, "botId");
+  const origin = requireOrigin(input.origin);
   if (fields.groupId !== undefined) {
-    return { target: { groupId: requireId(fields.groupId, "groupId") }, kind, botId };
+    return { target: { groupId: requireId(fields.groupId, "groupId") }, origin };
   }
-  return { target: { newGroupTitle: requireTitle(fields.newGroupTitle) }, kind, botId };
+  return { target: { newGroupTitle: requireTitle(fields.newGroupTitle) }, origin };
 }
 
 function requireSelection(value: unknown): ExcerptSelection {

@@ -4,14 +4,34 @@ import {
   type GroupSummary,
   type InviteResult,
   type InviteTarget,
-  type ParticipationKind,
+  type OriginRef,
+  shortLine,
   summarizeGroup,
 } from "../../shared/groups";
+import type { ResearchRun } from "../../shared/research";
+import { stepSessionId, type WorkflowStepSession } from "../../shared/workflows";
 
-/** An "Add to group…" request: which agent, and which participation the person started from. */
+/** An "Add to group…" request: what the person started from. */
 export interface AddToGroupRequest {
-  botId: string;
-  kind: ParticipationKind;
+  origin: OriginRef;
+  /** What a research or step is called; the others go by their record's name. */
+  name?: string;
+}
+
+/** The request for one delegated research, named by the start of its question. */
+export function addResearchRequest(run: Pick<ResearchRun, "id" | "question">): AddToGroupRequest {
+  return { origin: { kind: "research", id: run.id }, name: shortLine(run.question, 80) };
+}
+
+/** The request for one attempt of a workflow step: the same one from any of its sessions. */
+export function addStepRequest(
+  session: Pick<WorkflowStepSession, "id" | "runId" | "title" | "attempt" | "kind">,
+): AddToGroupRequest {
+  const id = session.kind === "answer" ? stepSessionId(session.runId, session.attempt) : session.id;
+  return {
+    origin: { kind: "step", id },
+    name: `${shortLine(session.title, 80)} · attempt ${session.attempt}`,
+  };
 }
 
 /**
@@ -29,6 +49,9 @@ export function createGroupsState() {
   /** What the list says about the groups file (set aside, unreadable); null when it is fine. */
   const [notice, setNotice] = createSignal<string | null>(null);
 
+  /** Counts changes in where the open group's participants come from: its preview is read again. */
+  const [originsVersion, setOriginsVersion] = createSignal(0);
+
   const api = () => window.openbot.groups;
 
   void Promise.resolve()
@@ -40,6 +63,7 @@ export function createGroupsState() {
     .then((status) => setNotice(status?.notice ?? null))
     .catch(() => undefined);
   let unsubscribe: (() => void) | undefined;
+  let unsubscribeOrigins: (() => void) | undefined;
   try {
     unsubscribe = api()?.onChanged?.((change) => {
       setGroups(change.groups);
@@ -47,13 +71,27 @@ export function createGroupsState() {
       if (change.group) setActiveGroup(change.group);
       else close();
     });
+    unsubscribeOrigins = api()?.onOriginsChanged?.((change) => {
+      const groupId = activeGroupId();
+      if (!groupId || !change.groupIds.includes(groupId)) return;
+      setOriginsVersion((version) => version + 1);
+      // Its participants may have changed (a rename, another agent): the group itself did not, so
+      // it keeps its place in the list.
+      void Promise.resolve()
+        .then(() => api().get(groupId))
+        .then((group) => showGroup(group))
+        .catch(() => undefined);
+    });
   } catch {
-    unsubscribe = undefined;
+    // Without the groups API (tests, an older preload) nothing changes on its own.
   }
-  onCleanup(() => unsubscribe?.());
+  onCleanup(() => {
+    unsubscribe?.();
+    unsubscribeOrigins?.();
+  });
 
-  function applyGroup(group: Group) {
-    // A late answer never replaces a newer version of the open group.
+  /** A late answer never replaces a newer version of the open group. */
+  function showGroup(group: Group) {
     const shown = activeGroup();
     if (
       group.id === activeGroupId() &&
@@ -61,6 +99,10 @@ export function createGroupsState() {
     ) {
       setActiveGroup(group);
     }
+  }
+
+  function applyGroup(group: Group) {
+    showGroup(group);
     setGroups((current) => {
       const others = current.filter((item) => item.id !== group.id);
       const summary: GroupSummary = summarizeGroup(group);
@@ -105,12 +147,8 @@ export function createGroupsState() {
     if (activeGroupId() === groupId) close();
   }
 
-  async function invite(
-    target: InviteTarget,
-    kind: ParticipationKind,
-    botId: string,
-  ): Promise<InviteResult> {
-    const result = await api().invite({ target, kind, botId });
+  async function invite(target: InviteTarget, origin: OriginRef): Promise<InviteResult> {
+    const result = await api().invite({ target, origin });
     applyGroup(result.group);
     await open(result.group.id, result.participationId);
     return result;
@@ -127,6 +165,7 @@ export function createGroupsState() {
     control,
     activeGroupId,
     activeGroup,
+    originsVersion,
     reviewParticipationId,
     setReviewParticipationId,
     addRequest,

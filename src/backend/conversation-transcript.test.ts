@@ -159,6 +159,43 @@ describe("ConversationLogStore", () => {
     expect(entries[0]?.id).toBe("m5");
   });
 
+  it("writes nothing until its file is read, so what it holds is never replaced", async () => {
+    const { log, root } = await store();
+    const at = "2026-12-14T15:30:00.000Z";
+    log.upsert("chief", [entry({ id: "kept" }), entry({ id: "cut-off" })], at);
+    await log.flush();
+    // The app opens a conversation before its agents finish loading.
+    const reopened = new ConversationLogStore(root);
+    openLogs.push(reopened);
+    expect(reopened.upsert("scout", [entry({ id: "early" })], at)).toBe(false);
+    reopened.exclude("chief", "cut-off");
+    await reopened.flush();
+    await reopened.initialize();
+    expect(reopened.entries("chief").map((item) => item.id)).toEqual(["kept"]);
+    expect(reopened.upsert("chief", [entry({ id: "cut-off" })], at)).toBe(false);
+    expect(reopened.upsert("scout", [entry({ id: "early" })], at)).toBe(true);
+  });
+
+  it("removes a conversation deleted before its file is read", async () => {
+    const { log, root } = await store();
+    const at = "2026-12-14T15:30:00.000Z";
+    log.upsert("chief", [entry({ id: "kept" })], at);
+    log.upsert("thread", [entry({ id: "gone", text: "PRIVATE-TEXT" })], at);
+    await log.flush();
+    const reopened = new ConversationLogStore(root);
+    openLogs.push(reopened);
+    reopened.exclude("thread", "gone");
+    await reopened.deleteBot("thread");
+    await reopened.initialize();
+    await reopened.flush();
+    expect(reopened.entries("thread")).toEqual([]);
+    expect(reopened.entries("chief")).toHaveLength(1);
+    const file = await readFile(join(root, "conversation-log.json"), "utf8");
+    expect(file).toContain("kept");
+    expect(file).not.toContain("PRIVATE-TEXT");
+    expect(Object.keys(JSON.parse(file).bots)).toEqual(["chief"]);
+  });
+
   it("never lets another provider's message overwrite one logged under the same id", async () => {
     const { log } = await store();
     const at = "2026-12-14T15:30:00.000Z";

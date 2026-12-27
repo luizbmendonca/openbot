@@ -25,7 +25,7 @@ import {
   type ThreadResponse,
   type TurnResponse,
 } from "./protocol";
-import { type ChildThreadBase, RESEARCH_CHILD_CODEX_CONFIG } from "./research-bridge";
+import { browserUrl, type ChildThreadBase, RESEARCH_CHILD_CODEX_CONFIG } from "./research-bridge";
 
 /** The tool profile the Claude and Copilot adapters read for a group voice. */
 export const GROUP_VOICE_TOOL_PROFILE = "group-voice";
@@ -114,6 +114,8 @@ export interface GroupVoiceRequest {
   rules: string;
   /** The turn's input. */
   prompt: string;
+  /** Whether the person revoked the page for whoever asked for a research in this group, now. */
+  isRevoked?: (url: string) => boolean;
 }
 
 export type GroupVoiceOutcome =
@@ -160,6 +162,7 @@ export interface GroupVoiceBridgeOptions {
 
 interface VoiceThread {
   callId: string;
+  isRevoked: ((url: string) => boolean) | undefined;
   client: AgentClient;
   turnId: string | null;
   error: string | null;
@@ -301,6 +304,7 @@ export class GroupVoiceBridge implements GroupVoicePort {
     }
     const voice: VoiceThread = {
       callId: request.callId,
+      isRevoked: request.isRevoked,
       client,
       turnId: null,
       error: null,
@@ -370,6 +374,7 @@ export class GroupVoiceBridge implements GroupVoicePort {
   #forget(client: AgentClient, threadId: string): void {
     this.#ended.set(threadId, {
       callId: "",
+      isRevoked: undefined,
       client,
       turnId: null,
       error: null,
@@ -588,6 +593,13 @@ export class GroupVoiceBridge implements GroupVoicePort {
       case OPENBOT_BROWSER_NAMESPACE:
         if (!GROUP_VOICE_BROWSER_TOOLS.includes(params.tool)) {
           return result(false, VOICE_EFFECT_REFUSED);
+        }
+        if (params.tool === "open" && isRecord(params.arguments)) {
+          const { url: typed } = params.arguments;
+          const url = typeof typed === "string" ? browserUrl(typed) : null;
+          if (url && voice.isRevoked?.(url)) {
+            return result(false, `The person revoked this page; do not use it: ${url}`);
+          }
         }
         return this.#options.browser.handleDynamicTool(params, { ownerOnly: true });
       case BASTION_CONNECTIONS_NAMESPACE: {

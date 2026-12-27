@@ -1,12 +1,15 @@
 import { APP_NAME } from "../shared/branding";
 import {
   actionSummary,
+  EXCERPT_TEXT_MAX,
   type Excerpt,
+  excerptText,
   type Group,
   type GroupActionState,
   originLabel,
   type Participation,
   type PendingAction,
+  speakerLabel,
   type Utterance,
 } from "../shared/groups";
 
@@ -18,7 +21,6 @@ import {
 /** Newest utterances a voice sees, at most, and their text budget in characters. */
 export const VOICE_HISTORY_LIMIT = 20;
 export const VOICE_HISTORY_CHARS = 12_000;
-const EXCERPT_CHARS = 8_000;
 /** Newest action cards a voice sees, at most, and the length of each one's detail. */
 export const VOICE_ACTIONS_LIMIT = 10;
 const ACTION_DETAIL_CHARS = 200;
@@ -32,9 +34,11 @@ export { originLabel };
 export function speakerName(group: Group, utterance: Utterance): string {
   if (utterance.author.kind === "person") return "Person";
   if (utterance.author.kind === "system") return APP_NAME;
-  const { participationId, name } = utterance.author;
-  const participation = group.participations.find((item) => item.id === participationId);
-  return participation ? originLabel(participation) : name;
+  const { author } = utterance;
+  return speakerLabel(
+    author,
+    group.participations.find((item) => item.id === author.participationId),
+  );
 }
 
 /** The longest message a voice publishes, like the person's own (characters). */
@@ -78,6 +82,8 @@ export interface VoicePromptInput {
   /** The open question; empty: discuss the shared material. */
   question: string;
   questionUtteranceId: string | null;
+  /** The excerpt's sources the person revoked, as of now. */
+  revokedUrls?: (excerpt: Excerpt) => readonly string[];
 }
 
 /** The turn's input: members, approved excerpts, recent group messages and the open question. */
@@ -88,9 +94,14 @@ export function voicePrompt(input: VoicePromptInput): string {
     const you = item.id === self.id ? " (you)" : "";
     const roleText = neutralizeLine(item.identity.role);
     const role = roleText ? `, role: ${roleText}` : "";
-    return `- ${item.id}: ${neutralizeLine(originLabel(item))}${role}${you}`;
+    const { kind } = item.origin;
+    const byline =
+      kind === "research" && item.identity.byline
+        ? ` (${neutralizeLine(item.identity.byline)})`
+        : "";
+    return `- ${item.id}: ${neutralizeLine(originLabel(item))}${byline}${role}${you}`;
   });
-  const excerpts = active
+  const withExcerpt = active
     .map((item) => ({
       item,
       excerpt: item.excerptId
@@ -99,14 +110,30 @@ export function voicePrompt(input: VoicePromptInput): string {
     }))
     .filter((entry): entry is { item: Participation; excerpt: Excerpt } =>
       Boolean(entry.excerpt && entry.excerpt.entries.length > 0),
-    )
-    .map(({ item, excerpt }) =>
-      material(
-        `${originLabel(item)} (shared excerpt v${excerpt.version})`,
-        excerpt.id,
-        excerpt.text.slice(0, EXCERPT_CHARS),
-      ),
     );
+  const shared = new Set(withExcerpt.map(({ item }) => item.id));
+  const excerpts = withExcerpt.map(({ item, excerpt }) =>
+    material(
+      `${originLabel(item)} (shared excerpt v${excerpt.version})`,
+      excerpt.id,
+      // A research or step text already fits, in whole items; the marks only add to it.
+      excerpt.source.origin.kind === "conversation"
+        ? excerpt.text.slice(0, EXCERPT_TEXT_MAX)
+        : excerptText(excerpt, input.revokedUrls?.(excerpt)),
+    ),
+  );
+  // Continues some work that has nothing finished to share: said so, never filled in.
+  const withoutResult = active
+    .filter((item) => item.origin.kind !== "agent" && !shared.has(item.id))
+    .map((item) => {
+      const name = neutralizeLine(originLabel(item));
+      const state = group.excerpts.find((excerpt) => excerpt.id === item.excerptId)?.originState;
+      const ended =
+        state === "failed" || state === "cancelled" || state === "interrupted" ? ` (${state})` : "";
+      return item.id === self.id
+        ? `- ${name} (you): the work you come from has no finished result${ended || " yet"}. Say so when it matters; never make up a result, a number or a finding of it.`
+        : `- ${name}: no finished result${ended || " yet"}. Do not assume or make up one.`;
+    });
   const history = recentHistory(group).map((utterance) =>
     material(speakerName(group, utterance), utterance.id, utterance.text),
   );
@@ -122,6 +149,7 @@ export function voicePrompt(input: VoicePromptInput): string {
     "",
     excerpts.length ? "Shared excerpts:" : "Shared excerpts: none.",
     ...excerpts,
+    ...(withoutResult.length ? ["Nothing to share yet:", ...withoutResult] : []),
     "",
     history.length ? "Recent group messages, oldest first:" : "Recent group messages: none yet.",
     ...history,

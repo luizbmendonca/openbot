@@ -9,7 +9,9 @@ import {
 } from "../../../shared/workflows";
 import type { BotProfile } from "../data";
 import { errorMessage } from "../errors";
+import { type AddToGroupRequest, addStepRequest } from "../groups";
 import type { WorkflowSessionStore } from "../workflow-sessions";
+import { AddToGroupButton } from "./AddToGroupButton";
 import { MessageList } from "./MessageList";
 
 /** A step session's state, as its row and its pane show it. */
@@ -41,6 +43,7 @@ export interface WorkflowSessionPaneProps {
   onOpenLink: (url: string) => void;
   onPreview: (attachment: AttachmentSummary) => void;
   onAttachmentAction: (attachment: AttachmentSummary, action: "open" | "reveal") => void;
+  onAddToGroup?: (request: AddToGroupRequest) => void;
 }
 
 /**
@@ -105,6 +108,12 @@ export function WorkflowSessionPane(props: WorkflowSessionPaneProps) {
         </button>
         <h2 title={props.session.title}>{props.session.title}</h2>
         <WorkflowSessionStatusChip status={props.session.status} />
+        <Show when={props.onAddToGroup}>
+          <AddToGroupButton
+            class="agent-settings-nav-button"
+            onClick={() => props.onAddToGroup?.(addStepRequest(props.session))}
+          />
+        </Show>
         <Show when={stoppable()}>
           <button
             type="button"

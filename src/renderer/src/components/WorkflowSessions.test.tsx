@@ -157,6 +157,7 @@ function renderSubagents(
   const [board, setBoard] = createSignal(workflows);
   const [selected, setSelected] = createSignal<string | null>(options.selectedSessionId ?? null);
   const [selectedRun, setSelectedRun] = createSignal<string | null>(null);
+  const onAddToGroup = vi.fn();
   let sessions: WorkflowSessionStore | undefined;
   render(() => {
     sessions = createWorkflowSessionStore();
@@ -177,14 +178,57 @@ function renderSubagents(
         onOpenLink={() => {}}
         onPreview={() => {}}
         onAttachmentAction={() => {}}
+        onAddToGroup={onAddToGroup}
       />
     );
   });
   if (!sessions) throw new Error("store not created");
-  return { setBoard, selected, sessions };
+  return { setBoard, selected, sessions, onAddToGroup };
 }
 
 describe("workflow step sessions in the Subagents tab", () => {
+  it("adds one attempt to a group from its row, which still opens it, and from its chat", async () => {
+    const first = session({ status: "failed" });
+    const second = session({ id: "run-1-step-2", attempt: 2, status: "completed" });
+    const { selected, onAddToGroup } = renderSubagents({
+      workflows: [],
+      runs: [workflowRun([first, second])],
+    });
+    const added = (id: string, attempt: number) => ({
+      origin: { kind: "step", id },
+      name: `After the survey · attempt ${attempt}`,
+    });
+    const name = (attempt: number) =>
+      `Add workflow step After the survey, attempt ${attempt} to group…`;
+    await fireEvent.click(screen.getByRole("button", { name: name(2) }));
+    expect(onAddToGroup).toHaveBeenLastCalledWith(added("run-1-step-2", 2));
+    expect(selected()).toBeNull();
+    const row = screen
+      .getAllByTestId("workflow-session-row")
+      .find((item) => item.dataset.sessionId === "run-1-step-1") as HTMLElement;
+    await fireEvent.click(row);
+    const pane = await screen.findByTestId("workflow-session-pane");
+    await fireEvent.click(within(pane).getByRole("button", { name: "Add to group…" }));
+    expect(onAddToGroup).toHaveBeenLastCalledWith(added("run-1-step-1", 1));
+  });
+
+  it("adds the attempt, not its second session, when the answer to its research is added", async () => {
+    const first = session({ status: "completed" });
+    const answer = session({ id: "run-1-step-1-answer", kind: "answer", status: "completed" });
+    const { onAddToGroup } = renderSubagents({
+      workflows: [],
+      runs: [workflowRun([first, answer])],
+    });
+    for (const button of screen.getAllByRole("button", { name: /^Add workflow step / })) {
+      await fireEvent.click(button);
+      expect(onAddToGroup).toHaveBeenLastCalledWith({
+        origin: { kind: "step", id: "run-1-step-1" },
+        name: "After the survey · attempt 1",
+      });
+    }
+    expect(onAddToGroup).toHaveBeenCalledTimes(2);
+  });
+
   it("lists the agent's step sessions next to its research sessions, labelled Workflow step", () => {
     const first = session({ status: "interrupted", createdAt: "2026-12-14T10:00:00.000Z" });
     const second = session({
@@ -198,7 +242,9 @@ describe("workflow step sessions in the Subagents tab", () => {
       { research: { runs: [researchRun()], revocations: {} } },
     );
 
-    const rows = within(screen.getByTestId("subagents-list")).getAllByRole("button");
+    const rows = within(screen.getByTestId("subagents-list")).getAllByRole("button", {
+      name: /^Open /,
+    });
     // Running first, then the newest: the running step, the research, the older attempt.
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
       "Open workflow step After the survey",
