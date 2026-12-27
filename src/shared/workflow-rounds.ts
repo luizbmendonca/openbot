@@ -797,13 +797,13 @@ function occurrenceView(occurrence: Occurrence, rerun: boolean): RoundSourceView
       return {
         kind: "delivery-failed",
         label: "Delivery failed",
-        detail: occurrence.detail ?? `${what} could not reach its agent.`,
+        detail: occurrence.detail ?? `${what} could not reach its agent or thread.`,
       };
     case "cancelled":
       return {
         kind: "cancelled",
         label: "Cancelled",
-        detail: `${what} was rejected or cancelled before its agent answered.`,
+        detail: `${what} was rejected or cancelled before it was answered.`,
       };
   }
 }
@@ -1017,7 +1017,7 @@ export function rerunSourceBlock(
   const input = run.inputs.find((candidate) => candidate.routineId === routineId);
   if (!input) return "This round does not wait for that routine.";
   if (input.state === "completed") return "This source already has its reply.";
-  if (input.state === "waiting") return "The routine's agent is still working on it.";
+  if (input.state === "waiting") return "The routine's agent or thread is still working on it.";
   if (!board) return "Bastion cannot read the routines right now. Try again.";
   const routine = board.routines.find((candidate) => candidate.id === routineId);
   if (!routine) return "The routine no longer exists.";

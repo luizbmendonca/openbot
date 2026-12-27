@@ -368,6 +368,13 @@ describe("OpenBot connected desktop shell", () => {
             ...[...THREADS, NEW_THREAD].find((bot) => bot.id === botId),
             agentId: agentId ?? undefined,
           })),
+          convertThread: vi.fn().mockImplementation(async ({ botId, ...agent }) => ({
+            ...[...THREADS, NEW_THREAD].find((bot) => bot.id === botId),
+            ...agent,
+            kind: undefined,
+            titlePending: undefined,
+            agentId: undefined,
+          })),
           deleteThread: vi.fn().mockResolvedValue(undefined),
           saveSetupStep: vi.fn().mockRejectedValue(new Error("No setup in progress.")),
           confirmSetup: vi.fn().mockRejectedValue(new Error("No setup in progress.")),
@@ -5979,6 +5986,43 @@ describe("OpenBot connected desktop shell", () => {
     await fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(window.openbot.agent.deleteThread).not.toHaveBeenCalled();
     expect(await askToDelete(/Supplier comparison/)).not.toHaveTextContent("routine");
+  });
+
+  it("turns a thread into an agent from its menu and opens it in Agents", async () => {
+    vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, ...THREADS]);
+    // The list may arrive before the call returns.
+    const convert = vi.mocked(window.openbot.agent.convertThread).getMockImplementation();
+    vi.mocked(window.openbot.agent.convertThread).mockImplementation(async (input) => {
+      const agent = (await convert?.(input)) as BotSummary;
+      const others = THREADS.filter((bot) => bot.id !== input.botId);
+      emitAgentEvent?.({ type: "bots-changed", bots: [...BOTS, agent, ...others] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return agent;
+    });
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    expect(screen.queryByRole("button", { name: "Turn into agent…" })).not.toBeInTheDocument();
+    await fireEvent.click(railButton("Threads"));
+    await screen.findByRole("heading", { name: "Trip plan" });
+    await fireEvent.click(screen.getByRole("button", { name: "Turn into agent…" }));
+    expect(screen.getByLabelText("Agent name")).toHaveValue("Trip plan");
+    expect(screen.getByLabelText("Agent prompt")).toHaveValue("Answer in bullet points");
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(window.openbot.agent.convertThread).not.toHaveBeenCalled();
+
+    await fireEvent.contextMenu(screen.getByRole("button", { name: /Supplier comparison/ }));
+    await fireEvent.click(screen.getByRole("menuitem", { name: "Turn into agent…" }));
+    const dialog = screen.getByRole("dialog", { name: "Turn into agent" });
+    await fireEvent.input(within(dialog).getByLabelText("Agent name"), {
+      target: { value: "Nina" },
+    });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Turn into agent" }));
+    expect(await screen.findByRole("heading", { name: "Nina" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Turn into agent" })).not.toBeInTheDocument();
+    expect(listRows("Bot list").filter((name) => name === "Nina")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "View agent settings" })).toBeInTheDocument();
+    await fireEvent.click(railButton("Threads"));
+    expect(listRows("Thread list")).toEqual(["Trip plan"]);
   });
 
   it("offers threads apart in Routines, and never as an agent in Workflows or the new-agent picker", async () => {

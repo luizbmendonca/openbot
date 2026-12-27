@@ -1020,7 +1020,7 @@ export function RoutinesManager(props: RoutinesManagerProps) {
             </label>
             <Show when={current().emailResult}>
               <p class="connections-note">
-                After each run, the agent's final reply is sent to your connected Gmail account.
+                After each run, the final reply is sent to your connected Gmail account.
               </p>
             </Show>
 

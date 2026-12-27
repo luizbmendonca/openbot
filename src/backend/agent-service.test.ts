@@ -1578,7 +1578,8 @@ describe.sequential("AgentService a thread's agent", () => {
     const tools = (start.dynamicTools as Array<{ name: string; tools: Array<{ name: string }> }>)
       .find((tool) => tool.name === "openbot")
       ?.tools.map((tool) => tool.name);
-    expect(tools).toEqual(["list_agents"]);
+    // send_message is refused here, but the session keeps it if the thread becomes an agent.
+    expect(tools).toEqual(["list_agents", "send_message"]);
     // The session just started with these instructions: nothing is injected.
     expect(await injected()).toEqual([]);
 
@@ -1915,6 +1916,234 @@ describe.sequential("AgentService a thread's agent", () => {
     const again = await reopen(agents);
     expect(await notes(again.agents, thread.id)).toEqual(expected);
     expect(store.find(thread.id)?.agentChanges).toHaveLength(expected.length);
+  });
+
+  describe("turned into an agent", () => {
+    const NINA = {
+      name: "Nina",
+      role: "Researcher",
+      description: "Nina answers in tables.",
+      avatarShape: "galet",
+      avatarColor: "blue",
+    } as const;
+    const startsWithTools = async () =>
+      (await protocolMessages())
+        .filter((item) => item.method === "thread/start")
+        .map((item) =>
+          JSON.stringify((item.params as { dynamicTools: unknown }).dynamicTools).includes(
+            '"send_message"',
+          ),
+        );
+
+    it("keeps the conversation and session, and goes on with the new profile", async () => {
+      const { agents, store } = await withAgents();
+      const lia = store.find("lia");
+      const thread = await agents.createThread({ agentId: "lia" });
+      await ask(agents, thread.id, "One");
+      const session = store.find(thread.id)?.threadId;
+      const converted = await agents.convertThread({ botId: thread.id, ...NINA });
+      expect(converted).toMatchObject({ ...NINA, id: thread.id, threadId: session });
+      expect(agents.isAgent(thread.id)).toBe(true);
+      expect(store.find("lia")).toEqual(lia);
+      await ask(agents, thread.id, "Two");
+      const [instructions] = await injected();
+      expect(instructions?.threadId).toBe(session);
+      expect(instructions?.text).toContain("Nina answers in tables.");
+      expect(instructions?.text).toContain("These instructions replace any earlier profile");
+      expect(instructions?.text).toContain("Use openbot.send_message");
+      expect(await startsWithTools()).toEqual([true]);
+      await expect(agents.convertThread({ botId: thread.id, ...NINA })).rejects.toThrow(
+        "already an agent",
+      );
+
+      const expected = ["This thread became the agent Nina."];
+      expect(await notes(agents, thread.id)).toEqual(expected);
+      const again = await reopen(agents);
+      expect(await notes(again.agents, thread.id)).toEqual(expected);
+      const said = (await again.agents.readConversation(thread.id)).messages.map((m) => m.text);
+      expect(said.indexOf("One")).toBeLessThan(said.indexOf(expected[0] as string));
+      expect(said.indexOf(expected[0] as string)).toBeLessThan(said.indexOf("Two"));
+      await ask(again.agents, thread.id, "Three");
+      expect(await injected()).toHaveLength(1);
+      expect(again.store.find(thread.id)?.threadId).toBe(session);
+    });
+
+    it("adds no note to an empty thread", async () => {
+      const { agents, store } = await withAgents();
+      const thread = await agents.createThread({ agentId: "lia" });
+      await agents.convertThread({ botId: thread.id, ...NINA });
+      expect(store.find(thread.id)).not.toHaveProperty("agentChanges");
+      expect(await notes(agents, thread.id)).toEqual([]);
+    });
+
+    it("says it cannot message others in a Codex session older than that tool, until a new one", async () => {
+      const { agents, store } = await withAgents();
+      const thread = await agents.createThread();
+      await ask(agents, thread.id, "One");
+      await agents.stop();
+      const statePath = join(store.userDataPath, "bots.json");
+      const state = JSON.parse(await readFile(statePath, "utf8"));
+      for (const bot of state.bots) delete bot.codexMessagingSession;
+      await writeFile(statePath, JSON.stringify(state));
+
+      const again = await reopen(agents);
+      await again.agents.convertThread({ botId: thread.id, ...NINA });
+      await ask(again.agents, thread.id, "Two");
+      const old = (await injected()).at(-1)?.text;
+      expect(old).toContain("You cannot message other agents from this conversation.");
+      expect(old).not.toContain("Use openbot.send_message");
+
+      // A colleague's request is answered here, not with a tool it lacks.
+      const receipt = await again.mailbox.enqueue({
+        sender: { kind: "bot", botId: "lia" },
+        recipientBotIds: [thread.id],
+        text: "Check this",
+      });
+      await again.agents.setQueuePaused(thread.id, false);
+      await waitFor(
+        () => again.mailbox.deliveryForMessage(receipt.messageId)?.status === "completed",
+      );
+      const request = (await sent()).find((message) => message.text.includes("Check this"))?.text;
+      expect(request).toContain("Answer here: Bastion passes your answer on to Lia.");
+      expect(request).not.toContain("with openbot.send_message");
+
+      await again.store.clearThreadId(thread.id);
+      await ask(again.agents, thread.id, "Three");
+      const start = (await protocolMessages()).findLast((item) => item.method === "thread/start");
+      expect(JSON.stringify(start?.params)).toContain("Use openbot.send_message");
+    });
+
+    it("refuses while a turn runs, and keeps what waits in the paused queue", async () => {
+      const { agents, store } = await open();
+      const thread = await agents.createThread();
+      await agents.sendMessage({ botId: thread.id, text: "Long work" });
+      await agents.sendMessage({ botId: thread.id, text: "Then this" });
+      const queue = () => agents.listQueue(thread.id).deliveries;
+      // Also while it starts.
+      await expect(agents.convertThread({ botId: thread.id, ...NINA })).rejects.toThrow(
+        "Stop the current reply before turning this thread into an agent.",
+      );
+      await waitFor(() => queue()[0]?.status === "running");
+      await expect(agents.convertThread({ botId: thread.id, ...NINA })).rejects.toThrow(
+        "Stop the current reply",
+      );
+      expect(store.find(thread.id)?.kind).toBe("thread");
+
+      await agents.interrupt(thread.id, queue()[0]?.turnId as string);
+      await waitFor(() => queue()[0]?.status === "interrupted");
+      await agents.convertThread({ botId: thread.id, ...NINA });
+      expect(queue()[1]).toMatchObject({ status: "queued", text: "Then this" });
+      await agents.setQueuePaused(thread.id, false);
+      await waitFor(() => queue()[1]?.status === "running");
+    });
+
+    it("refuses during a compaction and a provider change", async () => {
+      process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+      process.env.OPENBOT_FAKE_CONTEXT_USAGE = "82000";
+      process.env.OPENBOT_FAKE_COMPACTION_HANGS = "1";
+      const { store, mailbox } = stores();
+      const claude = fakeClaudeRuntime();
+      const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+        providers: { claude: claude.runtime },
+      });
+      service = agents;
+      await agents.initialize();
+      const thread = await agents.createThread();
+      await agents.sendMessage({ botId: thread.id, text: "Large task" });
+      await waitFor(async () =>
+        (await protocolMessages()).some((message) => message.method === "thread/compact/start"),
+      );
+      await expect(agents.convertThread({ botId: thread.id, ...NINA })).rejects.toThrow(
+        "Wait for the conversation to finish compacting.",
+      );
+      const other = await agents.createThread();
+      const changing = agents.updateBot({ botId: other.id, model: "claude-opus-5" });
+      await expect(agents.convertThread({ botId: other.id, ...NINA })).rejects.toThrow(
+        "Wait for the model change to finish.",
+      );
+      await changing;
+      await expect(agents.convertThread({ botId: other.id, ...NINA })).resolves.toMatchObject({
+        model: "claude-opus-5",
+      });
+      expect(store.find(thread.id)?.kind).toBe("thread");
+    });
+
+    it("refuses when a turn starts while the note waits for its time, and twice at once", async () => {
+      const { agents, store } = await withAgents();
+      const thread = await agents.createThread();
+      await ask(agents, thread.id, "One");
+      // The last message is stamped ahead, so the note waits.
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() - 60_000);
+      const converting = agents.convertThread({ botId: thread.id, ...NINA });
+      const refused = expect(converting).rejects.toThrow("Stop the current reply");
+      const sending = agents.sendMessage({ botId: thread.id, text: "Two" });
+      await refused;
+      vi.restoreAllMocks();
+      await sending;
+      expect(store.find(thread.id)?.kind).toBe("thread");
+      await waitFor(() =>
+        agents.listQueue(thread.id).deliveries.every((item) => item.status === "completed"),
+      );
+
+      const twice = await Promise.allSettled([
+        agents.convertThread({ botId: thread.id, ...NINA }),
+        agents.convertThread({ botId: thread.id, ...NINA }),
+      ]);
+      expect(twice.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+      expect(await notes(agents, thread.id)).toHaveLength(1);
+    });
+
+    it.each([
+      ["claude", "claude-opus-5"],
+      ["copilot", "copilot:gpt-5"],
+      ["gemini", "gemini:gemini-3-pro"],
+    ] as const)(
+      "reopens an open %s session with the agent's tools and profile",
+      async (provider, model) => {
+        const fake = fakeClaudeRuntime();
+        const { createClient } = fake.runtime as unknown as {
+          createClient: (...args: never[]) => object;
+        };
+        const runtime = {
+          ...fake.runtime,
+          createClient: (...args: never[]) => Object.assign(createClient(...args), { provider }),
+        };
+        const { store, mailbox } = stores();
+        const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+          providers: { [provider]: runtime } as never,
+        });
+        service = agents;
+        await agents.initialize();
+        const thread = await agents.createThread();
+        await agents.updateBot({ botId: thread.id, model: model as never });
+        await agents.sendMessage({ botId: thread.id, text: "One" });
+        await waitFor(() => fake.turns.length === 1);
+        const finish = (id: string) => {
+          for (const [method, status] of [
+            ["turn/started", "inProgress"],
+            ["turn/completed", "completed"],
+          ]) {
+            fake.client?.emit("notification", {
+              method,
+              params: { threadId: fake.threadId, turn: { id, status } },
+            });
+          }
+        };
+        finish(fake.turns[0] as string);
+        await waitFor(() => agents.listQueue(thread.id).deliveries[0]?.status === "completed");
+        await agents.convertThread({ botId: thread.id, ...NINA });
+        await agents.sendMessage({ botId: thread.id, text: "Two" });
+        await waitFor(() => fake.turns.length === 2);
+        const resumed = fake.requests.findLast((request) => request.method === "thread/resume");
+        const params = JSON.stringify(resumed?.params);
+        expect(resumed?.params).toMatchObject({ threadId: fake.threadId });
+        expect(params).toContain('"send_message"');
+        expect(params).toContain("Nina answers in tables.");
+        expect(params).toContain("Use openbot.send_message");
+        finish(fake.turns[1] as string);
+        await waitFor(() => agents.listQueue(thread.id).deliveries[1]?.status === "completed");
+      },
+    );
   });
 
   it.each(["completed", "interrupted"])(
@@ -3286,7 +3515,11 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     const openbotTools = (
       parentStart.dynamicTools as Array<{ name: string; tools: Array<{ name: string }> }>
     ).find((tool) => tool.name === "openbot");
-    expect(openbotTools?.tools.map((tool) => tool.name)).toEqual(["list_agents", "research"]);
+    expect(openbotTools?.tools.map((tool) => tool.name)).toEqual([
+      "list_agents",
+      "send_message",
+      "research",
+    ]);
     const child = await childStart();
     expect(child?.cwd).toBe(parentStart.cwd);
     expect(child?.developerInstructions).not.toContain("<agent_profile>");

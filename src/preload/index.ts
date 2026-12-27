@@ -81,6 +81,7 @@ const openbotApi: OpenBotDesktopApi = {
     deleteBot: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentDeleteBot, botId),
     createThread: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentCreateThread, input),
     setThreadAgent: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentSetThreadAgent, input),
+    convertThread: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentConvertThread, input),
     deleteThread: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentDeleteThread, botId),
     saveSetupStep: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentSaveSetupStep, input),
     confirmSetup: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentConfirmSetup, input),

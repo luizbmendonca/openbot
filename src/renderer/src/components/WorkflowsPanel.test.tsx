@@ -871,7 +871,7 @@ describe("WorkflowsPanel runs", () => {
         ?.querySelector("dd")?.textContent;
     const at = (iso: string) => new Date(iso).toLocaleString();
     expect(fact("Triggered")).toBe(at("2026-12-14T11:59:58.000Z"));
-    expect(fact("Queued for the agent")).toBe(at("2026-12-14T11:59:59.000Z"));
+    expect(fact("Queued")).toBe(at("2026-12-14T11:59:59.000Z"));
     expect(fact("Run opened")).toBe(at("2026-12-14T12:00:00.000Z"));
     expect(fact("Reply received")).toBe(at("2026-12-14T12:01:00.000Z"));
     expect(fact("Started")).toBeUndefined();
@@ -1296,7 +1296,10 @@ describe("WorkflowsPanel runs", () => {
     const view = await openRun();
     const source = within(view).getByRole("button", { name: "Open source reply" });
     expect(source).toBeDisabled();
-    expect(source).toHaveAttribute("title", "This run has no reply from the routine's agent.");
+    expect(source).toHaveAttribute(
+      "title",
+      "This run has no reply from the routine's agent or thread.",
+    );
     await fireEvent.click(source);
     expect(onOpenSourceReply).not.toHaveBeenCalled();
     const input = within(view).getByTestId("workflow-run-input");

@@ -1002,7 +1002,8 @@ async function main(): Promise<void> {
         (await view.getByTestId("workflow-run-step").innerText()).includes("Not started") &&
         (await view.getByText("Who needs to act:").first().isVisible()) &&
         (await source.isDisabled()) &&
-        (await source.getAttribute("title")) === "This run has no reply from the routine's agent.",
+        (await source.getAttribute("title")) ===
+          "This run has no reply from the routine's agent or thread.",
       "the run says why the step did not run and who acts; there is no source reply to open",
     );
     await shot(context, page, "11-rotina-interrompida-etapa-nao-roda.png");

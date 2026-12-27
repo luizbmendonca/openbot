@@ -192,7 +192,7 @@ export function ResultsPanel(props: ResultsPanelProps) {
                             props.agentName(input.botId) === null
                               ? "The routine's agent or thread was deleted."
                               : !input.replyMessageId
-                                ? "This run has no reply from the routine's agent."
+                                ? "This run has no reply from the routine's agent or thread."
                                 : undefined
                           }
                           onClick={() => props.onOpenSourceReply?.(run, input)}

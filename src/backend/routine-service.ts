@@ -591,7 +591,7 @@ export class RoutineService {
       );
       if (messageId) {
         occurrence.messageId = messageId;
-        setState(occurrence, "delivered", "Found in the agent's conversation.", this.#clock());
+        setState(occurrence, "delivered", "Found in the conversation.", this.#clock());
         return { occurrence: structuredClone(occurrence), deliver: false };
       }
       setState(occurrence, "delivering", null, this.#clock());

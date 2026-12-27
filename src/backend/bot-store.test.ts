@@ -982,6 +982,77 @@ describe("BotStore", () => {
       expect(store.find("lia")).not.toHaveProperty("sessionInstructions");
     });
 
+    it("turns a thread into an agent in one write, keeping its notes after a restart", async () => {
+      const { store, open } = await setup();
+      const thread = await store.createThread({ agentId: "lia" });
+      await store.setThreadId(thread.id, "session-1");
+      const at = "2026-12-20T10:00:00.000Z";
+      await store.setThreadAgent(thread.id, "rui", { at });
+      const input = {
+        botId: thread.id,
+        name: " Nina ",
+        role: "Researcher",
+        description: "Use tables.",
+        avatarShape: "galet",
+        avatarColor: "blue",
+      } as const;
+      await expect(store.convertThread({ ...input, name: " " })).rejects.toThrow("Agent name");
+      await expect(store.convertThread({ ...input, botId: "lia" })).rejects.toThrow("already");
+      const agent = await store.convertThread(input, { at });
+      expect(agent).toMatchObject({
+        id: thread.id,
+        name: "Nina",
+        role: "Researcher",
+        description: "Use tables.",
+        avatarShape: "galet",
+        avatarColor: "blue",
+        acceptsResearch: false,
+        threadId: "session-1",
+        codexMessagingSession: "session-1",
+        workspacePath: thread.workspacePath,
+        instructionsUpdatedAt: expect.any(String),
+      });
+      for (const field of ["kind", "titlePending", "agentId", "instructionUpdates"]) {
+        expect(agent).not.toHaveProperty(field);
+      }
+      expect(agent.agentChanges).toHaveLength(2);
+      expect(agent.agentChanges?.at(-1)).toEqual({
+        at: "2026-12-20T10:00:00.001Z",
+        from: { id: "rui", name: "Rui" },
+        to: { id: thread.id, name: "Nina" },
+        became: true,
+      });
+      const reloaded = await open();
+      expect(reloaded.find(thread.id)).toEqual(agent);
+      expect(reloaded.listAgents().map((bot) => bot.id)).toContain(thread.id);
+      // It is an agent like any other: a thread can follow it.
+      await expect(reloaded.createThread({ agentId: thread.id })).resolves.toMatchObject({
+        agentId: thread.id,
+      });
+    });
+
+    it("stays a thread when the conversion cannot be saved", async () => {
+      const { store, open, statePath } = await setup();
+      const thread = await store.createThread({ agentId: "lia" });
+      const saved = await readFile(statePath, "utf8");
+      await rm(statePath);
+      await mkdir(statePath);
+      await expect(
+        store.convertThread({
+          botId: thread.id,
+          name: "Nina",
+          role: "",
+          description: "",
+          avatarShape: "galet",
+          avatarColor: "auto",
+        }),
+      ).rejects.toThrow();
+      expect(store.find(thread.id)).toEqual(thread);
+      await rm(statePath, { recursive: true });
+      await writeFile(statePath, saved);
+      expect((await open()).find(thread.id)).toEqual(thread);
+    });
+
     it("drops orphan and malformed values when it loads", async () => {
       const { store, open, statePath } = await setup();
       const draft = await store.createBot();

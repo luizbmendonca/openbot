@@ -31,7 +31,7 @@ const NO_REPLY = "The agent finished without a reply to send; nothing was sent."
 const ENDED: Record<Exclude<TurnResult["terminal"], "completed">, string> = {
   failed: "The agent's turn failed; nothing was sent.",
   interrupted: "The agent's turn was interrupted; nothing was sent.",
-  cancelled: "The request was cancelled before the agent answered; nothing was sent.",
+  cancelled: "The request was cancelled before it was answered; nothing was sent.",
 };
 
 /**
