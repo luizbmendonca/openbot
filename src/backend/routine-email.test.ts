@@ -390,7 +390,7 @@ describe.sequential("routine results by email", () => {
     await current.settle();
     expect(current.sendOf(second)).toMatchObject({
       state: "cancelled",
-      detail: "The routine's agent was deleted before it replied; nothing was sent.",
+      detail: "The routine's agent or thread was deleted before it replied; nothing was sent.",
     });
     expect(received).toHaveLength(0);
   });

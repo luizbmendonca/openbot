@@ -40,16 +40,17 @@ export interface WorkflowObserverPorts {
 }
 
 export const TRIGGER_AGAIN = "You: trigger the routine again. Its next reply starts a new run.";
-export const INPUT_NO_REPLY = "The routine's agent finished without a reply.";
-export const INPUT_AGENT_DELETED = "The routine's agent was deleted before it replied.";
+export const INPUT_NO_REPLY = "The routine's agent or thread finished without a reply.";
+export const INPUT_AGENT_DELETED = "The routine's agent or thread was deleted before it replied.";
 export const INPUT_ENDED: Record<Exclude<TurnResult["terminal"], "completed">, string> = {
   failed: "The routine's turn failed.",
   interrupted: "The routine's turn was interrupted.",
-  cancelled: "The routine's request was cancelled before the agent answered.",
+  cancelled: "The routine's request was cancelled before it was answered.",
 };
 export const INPUT_DELIVERY_GONE =
-  "The routine's request is no longer in its agent's queue, so its reply can no longer be read.";
-const AGENT_DELETED_WHO = "You: choose another agent for the routine and trigger it again.";
+  "The routine's request is no longer in its queue, so its reply can no longer be read.";
+const AGENT_DELETED_WHO =
+  "You: choose another agent or thread for the routine and trigger it again.";
 
 /** A turn of the agent's queue; `hint` when its end was just observed. */
 interface ObservedTurn {
@@ -272,6 +273,11 @@ export class WorkflowObserver {
     const linked = this.#linked(key, board, hint);
     if (!isEnded(origin.status)) {
       if (linked.length) await workflows.linkResearch(key, linked.map(withoutRun));
+      return;
+    }
+    // Deleting an agent or thread first ends its requests: the deletion is the reason.
+    if ((origin.status !== "completed" || linked.length) && !agents.botExists(input.botId)) {
+      await this.#agentDeleted(key);
       return;
     }
     if (origin.status !== "completed") {

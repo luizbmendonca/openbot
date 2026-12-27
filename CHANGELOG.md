@@ -25,6 +25,13 @@ All notable changes to Bastion will be documented here. The project follows
   agent's other steps, then answers in a second session with the findings and their sources: one
   result and one e-mail, after the research. The research never enters the agent's conversation.
   Stopping the step cancels it; closing Bastion while it runs stops the step with the reason.
+- A thread can have routines, in its **Routines** tab or in Routines, by hand, on a schedule or from a
+  webhook, and a workflow can continue from their result. Deleting the thread stops them; they can be
+  pointed to another agent or thread.
+- **Turn into agent…** makes an agent out of a thread, with a name, avatar, title and prompt of its
+  own. It keeps its history, folder, model, queue and routines, and an agent it followed does not
+  change. On Codex, an agent made from a thread started by an earlier version cannot message other
+  agents in that conversation, and says so.
 
 ### Changed
 
