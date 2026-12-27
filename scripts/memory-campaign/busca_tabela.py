@@ -79,6 +79,20 @@ def _summary(name, arm, rows):
     ]
 
 
+def _cost(name, arm, rows):
+    def measure(idx):
+        refusals = [row[idx]["hit"] for row in rows if row[2]["abstention"]]
+        hits = sum(row[idx]["hit"] for row in rows)
+        tokens = total(row[idx]["tokens"] for row in rows)
+        return (
+            _fraction(sum(refusals), len(refusals)),
+            round(tokens / hits, 2) if hits and tokens is not None else None,
+        )
+
+    (old, old_price), (new, new_price) = map(measure, (0, 1))
+    return [name, arm, _pair(old, new), old_price, new_price]
+
+
 def _notices(name, arm, rows):
     hints = [h for _, _, h in rows]
     warnings = [h for h in hints if h["firstWarned"]]
@@ -206,6 +220,20 @@ def report(now, old):
         "Chamadas próximas podem ter ocorrido em paralelo. A ordem não comprova influência. "
         "Uma busca pode trazer vários avisos. Só turno atual conta quando o produto identifica "
         "apenas a pergunta em curso, o que o agente acabou de dizer ou ambos."
+    )
+    table(
+        "Custo por acerto e abstenção após revisão",
+        [
+            "Conjunto", "Braço", "Absteve-se quando devia",
+            "Tokens por acerto C1", "Tokens por acerto atual",
+        ],
+        [_cost(*g) for g in available]
+        + [_cost("Todos os pares", "B + C", [row for _, _, rows in available for row in rows])],
+    )
+    print(
+        "\nA abstenção revista também aceita uma resposta que declare a falta de evidência "
+        "e explique o que foi encontrado, sem inventar o dado pedido. O custo por acerto "
+        "inclui o custo dos erros no conjunto. Sem acerto, o quociente fica indefinido."
     )
     for derived, title in ((False, "Originais"), (True, "Controles derivados")):
         if questions[derived]:

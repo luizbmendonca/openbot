@@ -54,6 +54,13 @@ def read_trace(folder):
     ]
 
 
+def limited(row):
+    return any(
+        re.search(r'"http_status_code":\s*429', e["message"])
+        for e in row.get("errors", [])
+    )
+
+
 def pressure(rows, folder, summary, key):
     events = [
         json.loads(line) for line in (folder / "script.jsonl").read_text().splitlines()
@@ -92,14 +99,20 @@ def pressure(rows, folder, summary, key):
         and c["halved"] == c["compactions"]
         and not c["inferred"]
     )
+    panels = [
+        r
+        for r in rows
+        if r["kind"] == "turn"
+        and re.fullmatch(r"q(?:0[1-9]|1[0-9]|20)", r.get("id") or "")
+        and r["status"] == "completed"
+    ]
     return dict(
+        completedPanels=len(panels),
+        limitedPanels=[r["id"] for r in panels if limited(r)],
         missingReads=[
             r["id"]
-            for r in rows
-            if r["kind"] == "turn"
-            and r.get("id") in ("q03", "q04")
-            and r["status"] == "completed"
-            and not any(
+            for r in panels
+            if not any(
                 c["command"] == "scenario.quadro" for c in r.get("toolCalls", [])
             )
         ],
@@ -199,13 +212,7 @@ def result(folder, gold, decisions, reserve, partial):
         startedMs=info["startedMs"],
         endedMs=info["endedMs"],
         exit=info["exit"],
-        alerts429=sum(
-            any(
-                re.search(r'"http_status_code":\s*429', e["message"])
-                for e in r.get("errors", [])
-            )
-            for r in rows
-        ),
+        alerts429=sum(map(limited, rows)),
         duplicate=duplicates(rows),
         search=search_delta.signals(rows),
     )
@@ -254,6 +261,15 @@ def result(folder, gold, decisions, reserve, partial):
     inspect_short(pre, servers)
     if group == "pressao":
         data.update(pressure(rows, folder, summary, key))
+        if (
+            complete
+            and not data["pressure"]
+            and not {"q03", "q04"}.intersection(data["missingReads"])
+        ):
+            # Apenas diagnóstico. Nunca entra em posicao nem tem numerador
+            # de acertos, mesmo se a sonda e o formulário parecerem corretos.
+            data["items"] = outcome(rows, key, gold, group, reserve)
+            review(data["items"], name, {})
         complete &= data["pressure"]
     if group in ("pressao", "reserva", "processos", "publico"):
         if not complete:

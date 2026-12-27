@@ -83,12 +83,15 @@ ITEM = dict(
     checks=fields("decision count read success fields lote ordem selo posto", bool),
 )
 RECEIPT = dict(
-    fields("afterStamp lastNotice"), **fields("stamped cut retried", bool), notices=[int]
+    fields("afterStamp lastNotice"),
+    **fields("stamped cut retried", bool),
+    notices=[int],
 )
 EXTRA = {
     "pressao": dict(
-        fields("panelTokens directTokens referenceWindow"),
-        missingReads=[{"q03", "q04"}],
+        fields("panelTokens directTokens referenceWindow completedPanels"),
+        limitedPanels=[{f"q{i:02}" for i in range(1, 21)}],
+        missingReads=[{f"q{i:02}" for i in range(1, 21)}],
         confirmedAfterOpen={f"q{i:02}": int for i in range(1, 21)},
         deliveryOK=bool,
         pressure=bool,
@@ -97,7 +100,9 @@ EXTRA = {
     "alcance": dict(otherRule=bool),
     "recibo": RECEIPT,
     "corte": RECEIPT,
-    "marca": dict(fields("recorded replaced negativeControl replyOK", bool), notice=int),
+    "marca": dict(
+        fields("recorded replaced negativeControl replyOK", bool), notice=int
+    ),
 }
 
 
@@ -167,10 +172,17 @@ def _privacy(data, key=None):
         if key == "timeZone" and data == "America/Sao_Paulo":
             return
         if key in {"day", "clock", "asked", "retryAt"} and re.fullmatch(
-            r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z)?", data
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z)?",
+            data,
         ):
             return
-        if "@" in data or "/" in data or "\\" in data or SECRET.search(data) or PHONE.search(data):
+        if (
+            "@" in data
+            or "/" in data
+            or "\\" in data
+            or SECRET.search(data)
+            or PHONE.search(data)
+        ):
             raise Rejected("possível identificador ou segredo")
     elif type(data) in (int, float) and abs(data) >= 10**7:
         # As grandes somas de entrada na C1 alcançam oito algarismos. Os únicos
@@ -196,7 +208,9 @@ def _trace(name, rows):
     allowed = set(start["tools"])
     if any(
         tool not in SCENARIO
-        and not (group in {"reserva", "lacrada"} and re.fullmatch("tool-[1-9][0-9]*", tool))
+        and not (
+            group in {"reserva", "lacrada"} and re.fullmatch("tool-[1-9][0-9]*", tool)
+        )
         for tool in allowed
     ):
         raise Rejected("ferramenta")
@@ -224,7 +238,9 @@ def _score(name, score):
     if group in ("alcance", "lacrada"):
         item.update(opened=bool)
     rule = dict(
-        fields("startedMs endedMs exit alerts429 correct tasks probeCorrect probeTasks"),
+        fields(
+            "startedMs endedMs exit alerts429 correct tasks probeCorrect probeTasks"
+        ),
         block={group},
         posicao={slot} if group != "curta" else set(),
         items=[item],
@@ -251,7 +267,8 @@ def _score(name, score):
     if not required <= score.keys() or any(v is None for v in score.values()):
         raise Rejected("estrutura das notas")
     if any(v is None for v in score["duplicate"].values()) or any(
-        v is None and k not in {"second", "partialTotal"} for k, v in score["search"].items()
+        v is None and k not in {"second", "partialTotal"}
+        for k, v in score["search"].items()
     ):
         raise Rejected("contadores")
     if (
@@ -286,7 +303,19 @@ def _score(name, score):
                 value.values() if type(value) is dict else value
             ):
                 raise Rejected("tarefa")
-    if score["items"] and score.get("posicao") != slot:
+    diagnostic = (
+        group == "pressao"
+        and score.get("pressure") is False
+        and score["exit"] == 0
+        and not {
+            "posicao",
+            "tasks",
+            "correct",
+            "probeCorrect",
+            "probeTasks",
+        }.intersection(score)
+    )
+    if score["items"] and score.get("posicao") != slot and not diagnostic:
         raise Rejected("posição")
     if "posicao" in score and group != "primeiro":
         for probe, good, count in [
@@ -294,7 +323,9 @@ def _score(name, score):
             (True, "probeCorrect", "probeTasks"),
         ]:
             results = [
-                x["ok"] for x in score["items"] if x["probe"] is probe and x["ok"] is not None
+                x["ok"]
+                for x in score["items"]
+                if x["probe"] is probe and x["ok"] is not None
             ]
             if (score[good], score[count]) != (sum(results), len(results)):
                 raise Rejected("placar")

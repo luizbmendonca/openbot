@@ -43,6 +43,7 @@ class SearchReport(unittest.TestCase):
         old = {pos: sample(ok=False, literal=False)}
         out = render(now, old)
         self.assertNotIn(PRIVATE, out)
+        self.assertIn("| Todos os pares | B + C | 0/1 → 1/1 | — | 94.00 |", out)
         self.assertIn(
             "| BEAM 1M | B | 0/1 → 0/1 | 0/1 → 1/1 | 0/1 → 1/1 | 1 → 2 | 0 → 1 | 0/1 → 1/1 | 0/1 → 1/1 | 54 → 94 | +40 | -32 |",
             out,

@@ -117,6 +117,18 @@ class Pressure(unittest.TestCase):
         self.assertNotIn("invalid", text)
         self.assertNotIn("s-l-c", text)
 
+    def test_diagnostic_with_ten_windows_and_missing_read_has_no_score(self):
+        slot = "l-c-1-quadros-b"
+        run, score = sample(slot)
+        for field in ("posicao", "correct", "tasks"):
+            del score[field]
+        score.update(pressure=False, deliveryOK=False, missingReads=["q18"], exit=0)
+        text = report({}, {}, {slot: (run, score)}, {})
+        self.assertIn("**0/9**", text)
+        self.assertIn("sem leitura em q18", text)
+        self.assertIn(f"{slot} | não | sim | sim | sim | sim", text)
+        self.assertNotIn("2/2", text)
+
     def test_current_base_only_common_tasks_and_whole_trajectory_paid(self):
         b, c = "l-b-1-quadros-a", "l-c-1-quadros-a"
         now = {b: sample(b), c: sample(c, cost=150, task=False)}

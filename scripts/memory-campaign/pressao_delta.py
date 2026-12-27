@@ -304,7 +304,7 @@ def report(now, old, attempts, old_attempts=None):
         )
         print(
             f"Das nove posições do owner, tentamos {len(tried.intersection(MISSING))} e "
-            f"corrigimos **{len(valid.intersection(MISSING))}/9**. {split}"
+            f"validamos **{len(valid.intersection(MISSING))}/9**. {split}"
             "As interrupções ficam fora do placar de tarefas.\n"
         )
         print(
@@ -343,6 +343,56 @@ def report(now, old, attempts, old_attempts=None):
             "A conversa soma entrada e saída observadas sem sondas nem manutenção, inclusive "
             "até o corte. Os segundos são de relógio por tentativa e podem se sobrepor."
         )
+        luna = [
+            score
+            for name, (_, score) in recent
+            if position(name).startswith("l-") and "completedPanels" in score
+        ]
+        if luna:
+            panels = sum(s["completedPanels"] for s in luna)
+            limited = sum(len(s["limitedPanels"]) for s in luna)
+            missing = sum(len(s["missingReads"]) for s in luna)
+            both = sum(
+                len(set(s["missingReads"]) & set(s["limitedPanels"])) for s in luna
+            )
+            print(
+                f"\nNo Luna houve {panels} turnos de quadro concluídos, "
+                f"{limited} com registro de HTTP 429. Faltou leitura em {missing}, "
+                f"dos quais {both} com 429. Inclui a base e as tentativas interrompidas. "
+                "A sobreposição não permite atribuir o salto de leitura à limitação do provedor."
+            )
+        diag = []
+        for name, (run, score) in recent:
+            if score.get("posicao") or not score.get("items"):
+                continue
+            observations = {t["id"]: t for t in score["items"]}
+            diag.append(
+                [
+                    name,
+                    "sim" if score["deliveryOK"] else "não",
+                    "sim" if score["panelTokens"] >= 513000 else "não",
+                    *[
+                        ("sim" if t["ok"] else t.get("stage"))
+                        for t in (observations.get(k, {"ok": None}) for k in TASKS)
+                    ],
+                ]
+            )
+        if diag:
+            _table(
+                "Somente diagnóstico fora do placar",
+                [
+                    "Tentativa",
+                    "Entrega integral",
+                    "Dez janelas",
+                    "Topázio",
+                    "Decisão",
+                    "Continuação",
+                ],
+                diag,
+            )
+            print(
+                "\nO agente chegou até a prova, mas a trajetória não atendeu ao protocolo. O resultado não entra nas comparações de acerto, mesmo quando atinge o piso de dez janelas. A coluna de entrega verifica as leituras e os controles da série."
+            )
         missing = [key for key in PRESSURE if key not in tried]
         if missing:
             print("\nSem tentativa nesta medição em " + ", ".join(missing) + ".")
