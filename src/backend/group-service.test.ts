@@ -48,12 +48,16 @@ import {
 } from "./group-voice-bridge";
 
 let root: string;
+const stores: GroupStore[] = [];
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "openbot-group-service-"));
 });
 
 afterEach(async () => {
+  // Some changes are saved in the background, such as a participant's label: the store writes one
+  // at a time, so once this one ends none is left writing into the folder.
+  await Promise.allSettled(stores.splice(0).map((store) => store.update(() => undefined)));
   await rm(root, { recursive: true, force: true });
 });
 
@@ -170,7 +174,7 @@ function fakeAgents(
 }
 
 async function setup(agents = [agent("bia", "Bia"), agent("caio", "Caio")]) {
-  const store = new GroupStore(root);
+  const store = trackedStore(root);
   await store.load();
   const fake = fakeAgents(agents, {
     bia: biaConversation(),
@@ -365,7 +369,7 @@ describe("GroupService", () => {
 
   it("takes a standalone thread as a conversation, never as an agent, and no unknown id", async () => {
     const thread = { ...agent("loose", "Loose"), kind: "thread" as const };
-    const store = new GroupStore(root);
+    const store = trackedStore(root);
     await store.load();
     const service = new GroupService(
       store,
@@ -406,7 +410,7 @@ describe("GroupService", () => {
       () => readFile(join(userData, "bots.json"), "utf8"),
       () => null,
     );
-    const store = new GroupStore(userData);
+    const store = trackedStore(userData);
     await store.load();
     const service = new GroupService(
       store,
@@ -449,7 +453,7 @@ describe("GroupService (S1/S2 fixes)", () => {
   });
 
   it("reads the conversation once per excerpt and leaves unsettled turns out", async () => {
-    const store = new GroupStore(root);
+    const store = trackedStore(root);
     await store.load();
     const fake = fakeAgents(
       [agent("bia", "Bia")],
@@ -520,7 +524,7 @@ describe("GroupService (S1/S2 fixes)", () => {
 
   it("tells the person when the groups file was set aside", async () => {
     await writeFile(join(root, "groups.json"), "{corrupt");
-    const store = new GroupStore(root);
+    const store = trackedStore(root);
     await store.load();
     const service = new GroupService(store, fakeAgents([], {}).ports);
     expect(service.status()).toEqual({ notice: GROUPS_QUARANTINE_NOTICE });
@@ -532,8 +536,14 @@ describe("GroupService (S1/S2 fixes)", () => {
   });
 });
 
-async function loadedStore(path: string): Promise<GroupStore> {
+function trackedStore(path: string): GroupStore {
   const store = new GroupStore(path);
+  stores.push(store);
+  return store;
+}
+
+async function loadedStore(path: string): Promise<GroupStore> {
+  const store = trackedStore(path);
   await store.load();
   return store;
 }
@@ -591,7 +601,7 @@ let setups = 0;
 async function roundSetup(scripts: Record<string, Script>) {
   setups += 1;
   const directory = join(root, `round-${setups}`);
-  const store = new GroupStore(directory);
+  const store = trackedStore(directory);
   await store.load();
   const fake = fakeAgents([agent("bia", "Bia"), agent("caio", "Caio")], {
     bia: biaConversation(),
@@ -813,7 +823,7 @@ describe("GroupService control (S4)", () => {
     expect(group.rounds[0]?.usage.utterances).toBe(3);
     expect(group.rounds[0]?.questionVersion).toBe(2);
     // Same order after a reload, even with equal timestamps.
-    const reloaded = new GroupStore(directory);
+    const reloaded = trackedStore(directory);
     await reloaded.load();
     expect(
       published(reloaded.state.groups.find((item) => item.id === groupId) as Group).map(
@@ -878,7 +888,7 @@ describe("GroupService control (S4)", () => {
     await until(() => voices.requests.length === 1);
     // The app quits while Bia is speaking.
     await service.stop();
-    const store = new GroupStore(directory);
+    const store = trackedStore(directory);
     await store.load();
     const restarted = new GroupService(
       store,

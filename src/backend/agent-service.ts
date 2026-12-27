@@ -4539,6 +4539,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (this.#itemTurns.get(message.id) !== turnId || message.status !== "streaming") continue;
       message.status = normalizeCompletionStatus(status);
     }
+    // Logged before the delivery shows as ended: a session read from then on may have been compacted
+    // during this turn, and only the log still holds the whole reply.
+    const owner = this.#store.find(botId);
+    if (owner) this.#captureConversation(snapshot, owner);
     const delivery = this.#mailbox.findDeliveryByTurn(turnId);
     const latestAssistant = finalAssistantReply(snapshot.messages, turnId);
     const turnError = this.#turnErrors.get(turnId);
@@ -4547,7 +4551,6 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const terminal =
         status === "failed" ? "failed" : status === "interrupted" ? "interrupted" : "completed";
       if (terminal === "failed") {
-        const owner = this.#store.list().find((bot) => bot.id === botId);
         if (owner) this.#recordTurnFailure(owner, delivery.delivery.id, turnError);
       } else if (terminal === "completed") {
         this.#toolJournal.delete(turnId);
