@@ -601,7 +601,10 @@ const INSERT_EVENT =
   "provider, meta, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO NOTHING";
 /** Indexes an event under its `seq`; the body is what indexedBody() makes of its text. */
 const INDEX_EVENT = "INSERT INTO events_fts (rowid, body) VALUES (?, ?)";
-const COUNT_MATCHES = "SELECT count(*) AS total FROM events_fts WHERE events_fts MATCH ?";
+const SAID_IN_TURN = "SELECT seq FROM events WHERE turn_id = ? AND kind = 'answer' AND seq > ?";
+const COUNT_MATCHES =
+  "SELECT count(*) AS total FROM events_fts WHERE events_fts MATCH ? " +
+  "AND rowid NOT IN (SELECT value FROM json_each(?))";
 /** A search hit: its head and the part of its text that is indexed, where its excerpt is cut. */
 const HIT_BY_ID = `SELECT ${HEAD_COLUMNS}, substr(e.text, 1, ?) AS head FROM events e WHERE e.seq = ?`;
 const POSITION_BY_ID = `SELECT e.at FROM events e WHERE e.seq = ? AND ${SHOWN}`;
@@ -1064,6 +1067,16 @@ export interface MemorySearchQuery extends MemoryPeriod {
   types?: readonly MemoryType[] | null;
   /** Hits to return: MEMORY_SEARCH_LIMIT by default, at most MEMORY_SEARCH_LIMIT_MAX. */
   limit?: number | null;
+  /**
+   * Only counts, outside the period and the types given: `total` is how many events match there,
+   * and `hits` stays empty. Nothing is ranked, which is most of the cost of a search.
+   */
+  outside?: boolean;
+  /**
+   * The message under way, by its key, and the turn that answers it. Neither that message nor what
+   * the agent said since in that turn is counted in `partial` or with `outside`; both may be hits.
+   */
+  besides?: { message: string; turnId: string | null } | null;
 }
 
 export interface MemorySearchResult {
@@ -1076,6 +1089,16 @@ export interface MemorySearchResult {
    * one of them. Say so when showing them.
    */
   matched: "all" | "any";
+  /**
+   * How many more events, within the same filters, hold only some of the terms. Only where `hits`
+   * hold them all and there are two terms or more, and absent when it could not be counted.
+   */
+  partial?: number;
+  /**
+   * Of `total`, what `besides` names: whether the message is one, and how many are the agent's own
+   * words since. Only when nothing else matches and `hits` shows them all.
+   */
+  onlyBesides?: { message: boolean; said: number };
   /** The terms searched for, as read from the query; a prefix term ends in `*`. */
   terms: string[];
 }
@@ -2373,6 +2396,21 @@ class SqliteRegistro implements Registro {
         terms: terms.map((term) => `${term.text}${term.prefix ? "*" : ""}`),
       };
       if (!terms.length) return result;
+      if (query.outside) {
+        if (!filter.sql.length) return result;
+        const beyond: Conditions = {
+          sql: [`NOT (${filter.sql.join(" AND ")})`],
+          params: [...filter.params],
+        };
+        const { message, said } = this.#besides(query);
+        const own = [message, ...said];
+        result.total = this.#countMatches(matchExpression(terms, "AND"), beyond, own);
+        if (!result.total && terms.length > 1) {
+          result.total = this.#countMatches(matchExpression(terms, "OR"), beyond, own);
+          if (result.total) result.matched = "any";
+        }
+        return result;
+      }
       let match = matchExpression(terms, "AND");
       let ids = this.#rank(match, filter, limit);
       if (!ids.length && terms.length > 1) {
@@ -2382,6 +2420,20 @@ class SqliteRegistro implements Registro {
       }
       if (!ids.length) return result;
       result.total = ids.length < limit ? ids.length : this.#countMatches(match, filter);
+      try {
+        const { message, said } = this.#besides(query);
+        const own = [message, ...said];
+        if (result.total === ids.length && ids.every((id) => own.includes(id))) {
+          const asked = ids.includes(message);
+          result.onlyBesides = { message: asked, said: ids.length - (asked ? 1 : 0) };
+        }
+        if (result.matched === "all" && terms.length > 1) {
+          const some = `(${matchExpression(terms, "OR")}) NOT (${match})`;
+          result.partial = this.#countMatches(some, filter, own);
+        }
+      } catch {
+        // The hits are there: a count beside them never fails the search.
+      }
       // Terms count as found together when one excerpt can show them.
       const focusOf = excerptFinder(terms, Math.floor(MEMORY_SEARCH_EXCERPT_CHARS / 2));
       for (const id of ids) {
@@ -3466,19 +3518,35 @@ class SqliteRegistro implements Registro {
       .map((row) => Number(row.id));
   }
 
-  #countMatches(match: string, filter: Conditions): number {
+  /** The ids of what a search does not count: the message, 0 when it is not here, and what was said since. */
+  #besides({ besides }: MemorySearchQuery): { message: number; said: number[] } {
+    if (!besides) return { message: 0, said: [] };
+    const message = this.#find(storable(besides.message)) ?? 0;
+    if (besides.turnId === null) return { message, said: [] };
+    const said = this.#statement(SAID_IN_TURN).all(storable(besides.turnId), message);
+    return { message, said: said.map((row) => Number(row.seq)) };
+  }
+
+  /** How many events match, without the ones of `except`: they are passed over in the same read. */
+  #countMatches(match: string, filter: Conditions, except: readonly number[] = []): number {
+    const left = JSON.stringify(except);
     if (!filter.sql.length) {
       // Only searchable events are in the index: with no filter, the index alone can count.
-      const all = this.#statement(COUNT_MATCHES).get(match);
+      const all = this.#statement(COUNT_MATCHES).get(match, left);
       return Number(all?.total ?? 0);
     }
-    const where = ["events_fts MATCH ?", "e.visibility = 'search'", ...filter.sql].join(" AND ");
+    const where = [
+      "events_fts MATCH ?",
+      "events_fts.rowid NOT IN (SELECT value FROM json_each(?))",
+      "e.visibility = 'search'",
+      ...filter.sql,
+    ].join(" AND ");
     const row = this.#db
       .prepare(
         "SELECT count(*) AS total FROM events_fts JOIN events e ON e.seq = events_fts.rowid " +
           `WHERE ${where}`,
       )
-      .get(match, ...filter.params);
+      .get(match, left, ...filter.params);
     return Number(row?.total ?? 0);
   }
 

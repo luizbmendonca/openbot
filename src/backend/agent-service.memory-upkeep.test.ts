@@ -18,7 +18,7 @@ import { MEMORY_WORK_FILE, MemoryWorkStore } from "./memory/work-store";
 import { UPKEEP_REQUESTS_FOLDER } from "./sealed-request";
 import { protocolMessages, waitFor } from "./testing/agent-service-fakes";
 import { attachHelpers, type Bastion, MemoryBench, runWorkflowStep } from "./testing/memory-bench";
-import { MEMORY_PROVIDERS, type MemoryProvider } from "./testing/memory-providers";
+import { asksForLabels, MEMORY_PROVIDERS, type MemoryProvider } from "./testing/memory-providers";
 import { runningTurn, screenAtRest } from "./testing/screen";
 
 /**
@@ -80,6 +80,8 @@ const options = (more: AgentServiceOptions = {}): AgentServiceOptions => ({
   clock: () => now,
   timeZone: ZONE,
   ...more,
+  // Off in the app until the person says: see "notes, a switch of their own".
+  memory: { notes: true, ...more.memory },
 });
 const start = (
   provider: MemoryProvider,
@@ -179,9 +181,10 @@ const file = async () =>
     waiting: string[];
     starting?: string[];
     switchedOn?: { at: number; systemAt: number } | null;
+    notesOn?: { at: number; systemAt: number } | null;
   };
 /**
- * Waits until the system's clock is past the instant upkeep was last switched on. A message of that
+ * Waits until the system's clock is past the instant notes were last switched on. A message of that
  * same instant counts as sent before it and is never read, so after a switch a message that must be
  * read is sent only from here on.
  */
@@ -189,7 +192,7 @@ async function pastTheSwitch(): Promise<void> {
   let at: number | undefined;
   await waitFor(
     async () => {
-      at = (await file()).switchedOn?.systemAt;
+      at = (await file()).notesOn?.systemAt;
       return at !== undefined && Date.now() > at;
     },
     () => `the clock to pass the switch of upkeep (${at ?? "never switched on"})`,
@@ -1206,12 +1209,12 @@ describe("a run that is cut", () => {
   });
 });
 
-describe("the switch", () => {
+describe.each(["enabled", "notes"] as const)("the switch `%s`, for notes", (setting) => {
   it("stops the run under way and lets nothing run; notes asked for still work", async () => {
     const provider = await bench.provider("claude");
     const bastion = await working(provider);
-    const view = await bastion.agents.updateMemoryUpkeep({ enabled: false, botId: "chief" });
-    expect(view).toMatchObject({ enabled: false, usable: true });
+    const view = await bastion.agents.updateMemoryUpkeep({ [setting]: false, botId: "chief" });
+    expect(view).toMatchObject({ [setting]: false, usable: true });
     await released(provider);
     expect(await notesOf()).toEqual([]);
     expect((await quiet(bastion)).working).toBeNull();
@@ -1235,12 +1238,12 @@ describe("the switch", () => {
   it("never lets what was said while it was off be read, also after a restart", async () => {
     const provider = await bench.provider("claude");
     let bastion = await told(provider);
-    await bastion.agents.updateMemoryUpkeep({ enabled: false });
+    await bastion.agents.updateMemoryUpkeep({ [setting]: false });
     await bastion.turn("chief", "Segredo de quando estava desligado.");
     await bastion.agents.stop();
     bastion = await start(provider);
     await bastion.turn("chief", "Outra coisa calada.");
-    await bastion.agents.updateMemoryUpkeep({ enabled: true });
+    await bastion.agents.updateMemoryUpkeep({ [setting]: true });
     await waitFor(async () => (await file()).starting === undefined);
     later(10);
     await expectNoCall(provider);
@@ -1260,12 +1263,12 @@ describe("the switch", () => {
     async (name) => {
       const provider = await bench.provider(name);
       const bastion = await told(provider);
-      await bastion.agents.updateMemoryUpkeep({ enabled: false });
+      await bastion.agents.updateMemoryUpkeep({ [setting]: false });
       await bastion.agents.setQueuePaused("chief", true);
       const sent = await bastion.agents.sendMessage({ botId: "chief", text: "SECRET, queued" });
       await provider.script({ when: "SECRET, queued", answer: "SECRET, repeated" });
       later(60);
-      await bastion.agents.updateMemoryUpkeep({ enabled: true });
+      await bastion.agents.updateMemoryUpkeep({ [setting]: true });
       await waitFor(async () => (await file()).starting === undefined);
       later(60);
       await bastion.agents.setQueuePaused("chief", false);
@@ -1284,12 +1287,12 @@ describe("the switch", () => {
   it("never sends what waited behind a long turn, nor the rest of that turn", async () => {
     const provider = await bench.provider("claude");
     const bastion = await told(provider);
-    await bastion.agents.updateMemoryUpkeep({ enabled: false });
+    await bastion.agents.updateMemoryUpkeep({ [setting]: false });
     await provider.script({ when: "SECRET, long", hold: true });
     await bastion.agents.sendMessage({ botId: "chief", text: "SECRET, long" });
     const turnId = await runningTurn(bastion, "chief");
     const sent = await bastion.agents.sendMessage({ botId: "chief", text: "SECRET, queued" });
-    await bastion.agents.updateMemoryUpkeep({ enabled: true });
+    await bastion.agents.updateMemoryUpkeep({ [setting]: true });
     await waitFor(async () => (await file()).starting === undefined);
     await bastion.agents.interrupt("chief", turnId);
     await waitFor(() => bastion.shown("chief")?.activeTurnId === null);
@@ -1306,7 +1309,7 @@ describe("the switch", () => {
   it("gives a note asked for while it was off without the words it rests on", async () => {
     const provider = await bench.provider("claude");
     const bastion = await told(provider);
-    await bastion.agents.updateMemoryUpkeep({ enabled: false });
+    await bastion.agents.updateMemoryUpkeep({ [setting]: false });
     const asked = "lembre que o SECRET é sexta";
     await bastion.turn("chief", asked, {
       calls: [
@@ -1317,7 +1320,7 @@ describe("the switch", () => {
         },
       ],
     });
-    await bastion.agents.updateMemoryUpkeep({ enabled: true });
+    await bastion.agents.updateMemoryUpkeep({ [setting]: true });
     await pastTheSwitch();
     await bastion.turn("chief", "Oi de novo");
     later(6);
@@ -1329,11 +1332,11 @@ describe("the switch", () => {
   it("reads what was said after it was switched on, though Bastion closed at once", async () => {
     const provider = await bench.provider("claude");
     let bastion = await told(provider);
-    await bastion.agents.updateMemoryUpkeep({ enabled: false });
+    await bastion.agents.updateMemoryUpkeep({ [setting]: false });
     await bastion.turn("chief", "SECRET");
     // The records are not told of it in that run.
     vi.spyOn(AgentMemory.prototype, "skipUnread").mockResolvedValueOnce(false);
-    await bastion.agents.updateMemoryUpkeep({ enabled: true });
+    await bastion.agents.updateMemoryUpkeep({ [setting]: true });
     await bastion.agents.stop();
     expect((await file()).starting).toEqual(["chief"]);
     bastion = await start(provider);
@@ -1362,13 +1365,13 @@ describe("the switch", () => {
       await opened;
       return skipped;
     });
-    await bastion.agents.updateMemoryUpkeep({ enabled: false });
-    await bastion.agents.updateMemoryUpkeep({ enabled: true });
+    await bastion.agents.updateMemoryUpkeep({ [setting]: false });
+    await bastion.agents.updateMemoryUpkeep({ [setting]: true });
     await waitFor(() => skips === 1);
-    await bastion.agents.updateMemoryUpkeep({ enabled: false });
+    await bastion.agents.updateMemoryUpkeep({ [setting]: false });
     await bastion.turn("chief", "SECRET");
     later(1);
-    await bastion.agents.updateMemoryUpkeep({ enabled: true });
+    await bastion.agents.updateMemoryUpkeep({ [setting]: true });
     await waitFor(() => skips === 2);
     gates[0]?.open();
     await pause(60);
@@ -1377,6 +1380,75 @@ describe("the switch", () => {
     await waitFor(async () => (await file()).starting === undefined);
   });
 
+  it("keeps that when Bastion dies before the records were told of it", async () => {
+    const provider = await bench.provider("claude");
+    let bastion = await told(provider);
+    await bastion.agents.updateMemoryUpkeep({ [setting]: false });
+    await bastion.turn("chief", "Segredo de quando estava desligado.");
+    await bastion.agents.stop();
+    // Switched on in the file, and then nothing more.
+    await new MemoryWorkStore(bench.userData, {
+      now: () => now,
+      timeZone: ZONE,
+      notes: true,
+    }).updateSettings({ [setting]: true }, ["chief", "gone"]);
+    expect((await file()).starting).toEqual(["chief", "gone"]);
+    // The record cannot take it for a while either.
+    let broken = true;
+    const open = MemoryStore.prototype.registro;
+    vi.spyOn(MemoryStore.prototype, "registro").mockImplementation(async function (
+      this: MemoryStore,
+      botId,
+    ) {
+      const registro = await open.call(this, botId);
+      return new Proxy(registro, {
+        get(target, property) {
+          if (property === "setMeta" && broken) {
+            return async (key: string, value: string) => {
+              if (key === MEMORY_WORK_CURSOR) throw new Error("No.");
+              return target.setMeta(key, value);
+            };
+          }
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    });
+    bastion = await start(provider);
+    await pastTheSwitch();
+    await bastion.turn("chief", "Já ligado.");
+    // The file is told by the first look that finds the agent idle.
+    await waitFor(async () => {
+      await look();
+      return (await file()).starting?.length === 1;
+    });
+    later(10);
+    await expectNoCall(provider);
+    expect((await file()).starting).toEqual(["chief"]);
+    broken = false;
+    // What was said since it was switched on is read, however late the record could take it.
+    await lookUntil(provider, 1);
+    expect((await file()).starting).toBeUndefined();
+    await bastion.turn("chief", "Agora pode anotar.");
+    later(5);
+    await lookUntil(provider, 2);
+    const [first, second] = (await provider.workRequests()).map(({ prompt }) => prompt);
+    expect(first).toContain("Já ligado.");
+    expect(second).toContain("Agora pode anotar.");
+    expect(await prompts(provider)).not.toContain("Segredo");
+  });
+
+  it("switched on when it is on already, passes nothing", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await told(provider);
+    await bastion.agents.updateMemoryUpkeep({ [setting]: true, dailyLimitTokens: 200_000 });
+    later(5);
+    await lookUntil(provider, 1);
+    expect((await provider.workRequests())[0]?.prompt).toContain(SAID);
+  });
+});
+
+describe("the switch of upkeep", () => {
   it("cuts a pass that looked while it was off, when it is switched on again", async () => {
     const provider = await bench.provider("claude");
     const bastion = await told(provider);
@@ -1428,72 +1500,6 @@ describe("the switch", () => {
     expect(await prompts(provider)).not.toContain(SAID);
   });
 
-  it("keeps that when Bastion dies before the records were told of it", async () => {
-    const provider = await bench.provider("claude");
-    let bastion = await told(provider);
-    await bastion.agents.updateMemoryUpkeep({ enabled: false });
-    await bastion.turn("chief", "Segredo de quando estava desligado.");
-    await bastion.agents.stop();
-    // Switched on in the file, and then nothing more.
-    await new MemoryWorkStore(bench.userData, {
-      now: () => now,
-      timeZone: ZONE,
-    }).updateSettings({ enabled: true }, ["chief", "gone"]);
-    expect((await file()).starting).toEqual(["chief", "gone"]);
-    // The record cannot take it for a while either.
-    let broken = true;
-    const open = MemoryStore.prototype.registro;
-    vi.spyOn(MemoryStore.prototype, "registro").mockImplementation(async function (
-      this: MemoryStore,
-      botId,
-    ) {
-      const registro = await open.call(this, botId);
-      return new Proxy(registro, {
-        get(target, property) {
-          if (property === "setMeta" && broken) {
-            return async (key: string, value: string) => {
-              if (key === MEMORY_WORK_CURSOR) throw new Error("No.");
-              return target.setMeta(key, value);
-            };
-          }
-          const value = Reflect.get(target, property, target);
-          return typeof value === "function" ? value.bind(target) : value;
-        },
-      });
-    });
-    bastion = await start(provider);
-    await pastTheSwitch();
-    await bastion.turn("chief", "Já ligado.");
-    // The file is told by the first look that finds the agent idle.
-    await waitFor(async () => {
-      await look();
-      return (await file()).starting?.length === 1;
-    });
-    later(10);
-    await expectNoCall(provider);
-    expect((await file()).starting).toEqual(["chief"]);
-    broken = false;
-    // What was said since it was switched on is read, however late the record could take it.
-    await lookUntil(provider, 1);
-    expect((await file()).starting).toBeUndefined();
-    await bastion.turn("chief", "Agora pode anotar.");
-    later(5);
-    await lookUntil(provider, 2);
-    const [first, second] = (await provider.workRequests()).map(({ prompt }) => prompt);
-    expect(first).toContain("Já ligado.");
-    expect(second).toContain("Agora pode anotar.");
-    expect(await prompts(provider)).not.toContain("Segredo");
-  });
-
-  it("switched on when it is on already, passes nothing", async () => {
-    const provider = await bench.provider("claude");
-    const bastion = await told(provider);
-    await bastion.agents.updateMemoryUpkeep({ enabled: true, dailyLimitTokens: 200_000 });
-    later(5);
-    await lookUntil(provider, 1);
-    expect((await provider.workRequests())[0]?.prompt).toContain(SAID);
-  });
-
   it("never reads what was said before the update that brought upkeep", async () => {
     const provider = await bench.provider("claude");
     let bastion = await start(provider, { memory: { consolidator: false } });
@@ -1507,6 +1513,192 @@ describe("the switch", () => {
     const prompt = (await provider.workRequests())[0]?.prompt;
     expect(prompt).toContain("Coisa nova.");
     expect(prompt).not.toContain("Coisa antiga.");
+  });
+});
+
+describe("notes, a switch of their own", () => {
+  /** Tools of a scenario: what the agent does with them makes a job of a turn. */
+  const extraTools: AgentServiceOptions["extraTools"] = {
+    namespaces: [
+      {
+        type: "namespace",
+        name: "scenario",
+        description: "The scenario's tools.",
+        tools: ["sales", "save"].map((name) => ({
+          name,
+          description: "A tool of the scenario.",
+          inputSchema: { type: "object" },
+        })),
+      },
+    ],
+    handle: () => ({ contentItems: [{ type: "inputText", text: "ok" }], success: true }),
+  };
+  /** As the app starts: nobody chose anything about notes. */
+  const asInTheApp: AgentServiceOptions = { memory: { notes: undefined }, extraTools };
+  const TWO_STEPS = ["sales", "save"].map((tool) => ({
+    namespace: "scenario",
+    tool,
+    arguments: {},
+  }));
+  const kinds = async (provider: MemoryProvider) =>
+    (await provider.workRequests()).map((request) => (asksForLabels(request) ? "labels" : "notes"));
+  /** Looks until a label was asked for. */
+  const labelled = async (provider: MemoryProvider, times = 1) =>
+    waitFor(async () => {
+      await look();
+      return (await kinds(provider)).filter((kind) => kind === "labels").length >= times;
+    });
+
+  it.each(MEMORY_PROVIDERS)(
+    "is off in the app: on %s nothing is sent for notes, and jobs get their labels",
+    async (name) => {
+      const provider = await bench.provider(name);
+      const bastion = await start(provider, asInTheApp);
+      await bastion.agent("chief");
+      expect(await quiet(bastion)).toMatchObject({ usable: true, enabled: true, notes: false });
+      await bastion.turn("chief", SAID);
+      await turnOver();
+      later(10);
+      await expectNoCall(provider);
+      await bastion.turn("chief", "Monte o relatório", { calls: TWO_STEPS });
+      later(61);
+      await labelled(provider);
+      await look(2);
+      expect(await kinds(provider)).toEqual(["labels"]);
+      expect(await notesOf()).toEqual([]);
+      const { settings } = await file();
+      expect(settings).not.toHaveProperty("notes");
+    },
+  );
+
+  it("off, lets the agent note, replace and withdraw what it is asked to", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await start(provider, asInTheApp);
+    await bastion.agent("chief");
+    const book = async (text: string, tool: string, args: object) =>
+      bastion.turn("chief", text, {
+        calls: [{ namespace: "bastion_notebook", tool, arguments: args as never }],
+      });
+    await book("lembre que o prazo é sexta", "note", {
+      text: "O prazo é sexta",
+      quote: "lembre que o prazo é sexta",
+    });
+    const [first] = await notesOf();
+    await book("mudou, o prazo é segunda", "replace", {
+      note: `n${first?.id}`,
+      text: "O prazo é segunda",
+      quote: "mudou, o prazo é segunda",
+    });
+    const second = (await notesOf()).find(({ text }) => text === "O prazo é segunda");
+    expect(second).toMatchObject({ origin: "agent", closure: null, replaces: [first?.id] });
+    await book("esqueça o prazo", "withdraw", { note: `n${second?.id}`, quote: "esqueça o prazo" });
+    expect((await notesOf()).find(({ id }) => id === second?.id)?.closure).not.toBeNull();
+    later(DAY);
+    await expectNoCall(provider);
+  });
+
+  it("switched on, sends nothing said before, and a job from before still gets its label", async () => {
+    const provider = await bench.provider("claude");
+    let bastion = await start(provider, asInTheApp);
+    await bastion.agent("chief");
+    await bastion.turn("chief", "SECRET, monte o relatório", { calls: TWO_STEPS });
+    later(1);
+    const view = await bastion.agents.updateMemoryUpkeep({ notes: true, botId: "chief" });
+    expect(view).toMatchObject({ enabled: true, notes: true });
+    expect(await file()).not.toHaveProperty("switchedOn");
+    await pastTheSwitch();
+    await bastion.agents.stop();
+    // It stays on, whatever the app's own default is.
+    bastion = await start(provider, asInTheApp);
+    expect(await quiet(bastion)).toMatchObject({ notes: true });
+    await bastion.turn("chief", "Agora pode anotar.");
+    later(61);
+    await labelled(provider);
+    expect(await kinds(provider)).toEqual(["notes", "labels"]);
+    const [notes, labels] = (await provider.workRequests()).map(({ prompt }) => prompt);
+    expect(notes).toContain("Agora pode anotar.");
+    expect(notes).not.toContain("SECRET");
+    expect(labels).toContain("SECRET, monte o relatório");
+    const [job] = await bastion.agents.jobMemories("chief");
+    expect(job?.tries?.code).not.toBe("said_while_off");
+  });
+
+  it("switched off in the middle of a request, ends it, and labels go on", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await start(provider, { extraTools });
+    await bastion.agent("chief");
+    await bastion.turn("chief", SAID, { calls: TWO_STEPS });
+    await provider.work({ answer: await adding(), usage: USAGE, hold: true });
+    later(5);
+    await lookUntil(provider, 1);
+    await bastion.agents.updateMemoryUpkeep({ notes: false });
+    await waitFor(async () => (await quiet(bastion)).working === null);
+    expect((await file()).runs).toMatchObject([{ outcome: "stopped" }]);
+    await released(provider);
+    expect(await notesOf()).toEqual([]);
+    later(61);
+    await labelled(provider);
+    expect(await kinds(provider)).toEqual(["notes", "labels"]);
+  });
+
+  it.each([undefined, true, false])(
+    "sends nothing where upkeep was switched off before there were two (notes: %s)",
+    async (notes) => {
+      const provider = await bench.provider("claude");
+      await mkdir(bench.userData, { recursive: true });
+      const settings = {
+        enabled: false,
+        dailyLimitTokens: 100_000,
+        ...(notes === undefined ? {} : { notes }),
+      };
+      const stored = { version: 1, settings, day: "2026-12-24", runs: [], waiting: ["chief"] };
+      await writeFile(join(bench.userData, MEMORY_WORK_FILE), JSON.stringify(stored));
+      const bastion = await start(provider, asInTheApp);
+      await bastion.agent("chief");
+      expect(await quiet(bastion)).toMatchObject({ enabled: false, notes: notes ?? false });
+      await bastion.turn("chief", SAID, { calls: TWO_STEPS });
+      later(DAY);
+      await expectNoCall(provider);
+      expect(await bastion.agents.runUpkeep("chief")).toEqual([]);
+      expect((await file()).settings).toEqual(settings);
+      // Its jobs are remembered all the same.
+      await waitFor(async () => (await bastion.agents.jobMemories("chief")).length === 1);
+    },
+  );
+
+  it("at the day's limit stop by themselves: a job still gets its label", async () => {
+    const provider = await bench.provider("claude");
+    const bastion = await start(provider, { extraTools });
+    await bastion.agent("chief");
+    await bastion.agents.updateMemoryUpkeep({ dailyLimitTokens: 50_000 });
+    await bastion.turn("chief", "Um recado");
+    // What they cost is what the next ones are expected to; labels go by their own.
+    await provider.work({
+      usage: { inputTokens: 26_000, outputTokens: 0 },
+      labels: { usage: { inputTokens: 1_000, outputTokens: 0 } },
+    });
+    await bastion.turn("chief", "Monte o relatório", { calls: TWO_STEPS });
+    const store = new MemoryWorkStore(bench.userData, { now: () => now, timeZone: ZONE });
+    const paid = await store.reserve({
+      botId: "x",
+      provider: "claude",
+      model: "m",
+      estimate: 1_000,
+      work: "labels",
+    });
+    if (!paid.ok) throw new Error(paid.reason);
+    const cost = { outcome: "nothing", outputTokens: 0, estimated: false } as const;
+    await store.settle(paid.id, { ...cost, inputTokens: 1_000, accepted: 0, discarded: 0 });
+    later(5);
+    await lookUntil(provider, 1);
+    await waitFor(async () => (await quiet(bastion)).usedTokens === 27_000);
+    await bastion.turn("chief", "Outro recado");
+    later(61);
+    await labelled(provider);
+    expect(await kinds(provider)).toEqual(["notes", "labels"]);
+    expect(await quiet(bastion)).toMatchObject({ limitReached: true });
+    await look(3);
+    expect(await kinds(provider)).toEqual(["notes", "labels"]);
   });
 });
 
@@ -1536,6 +1728,7 @@ describe("the day's budget", () => {
     expect(await quiet(bastion)).toEqual({
       usable: true,
       enabled: true,
+      notes: true,
       dailyLimitTokens: 100_000,
       limits: [50_000, 100_000, 200_000, 500_000],
       usedTokens: 99_500,
@@ -1633,6 +1826,7 @@ describe("the day's budget", () => {
     expect(await quiet(bastion)).toEqual({
       usable: false,
       enabled: true,
+      notes: true,
       dailyLimitTokens: 200_000,
       limits: [50_000, 100_000, 200_000, 500_000],
       usedTokens: 0,

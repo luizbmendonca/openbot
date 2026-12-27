@@ -36,6 +36,7 @@ let emitUpdateStatus: ((status: UpdateStatus) => void) | undefined;
 const MEMORY_UPKEEP: MemoryUpkeepView = {
   usable: true,
   enabled: true,
+  notes: false,
   dailyLimitTokens: 100_000,
   limits: [50_000, 100_000, 200_000, 500_000],
   usedTokens: 23_400,
@@ -5525,7 +5526,10 @@ describe("OpenBot connected desktop shell", () => {
     await fireEvent.click(within(panel).getByRole("tab", { name: "Context" }));
     expect(within(panel).getByText("Thread prompt")).toBeInTheDocument();
     expect(within(panel).getByText("Answer in bullet points")).toBeInTheDocument();
-    expect(within(panel).queryByLabelText(/name|role/i)).not.toBeInTheDocument();
+    // No name nor role of its own: the one control that has the word is a switch of memory upkeep.
+    expect(within(panel).queryAllByLabelText(/name|role/i)).toEqual([
+      within(panel).getByRole("switch", { name: "Name past jobs in the background" }),
+    ]);
     await fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
     await fireEvent.input(within(panel).getByLabelText("Edit thread prompt"), {
       target: { value: "Always answer in bullet points" },

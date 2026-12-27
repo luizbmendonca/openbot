@@ -1584,6 +1584,7 @@ describe("memory upkeep in a backup", () => {
       provider: "codex",
       model: "gpt-5.6-luna",
       estimate: 5_000,
+      work: "labels",
     });
     if (!run.ok) throw new Error(run.reason);
     await upkeep.settle(run.id, {

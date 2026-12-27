@@ -8,6 +8,7 @@ import { MemoryUpkeep } from "./MemoryUpkeep";
 const VIEW: MemoryUpkeepView = {
   usable: true,
   enabled: true,
+  notes: false,
   dailyLimitTokens: 100_000,
   limits: [50_000, 100_000, 200_000, 500_000],
   usedTokens: 23_400,
@@ -17,9 +18,10 @@ const VIEW: MemoryUpkeepView = {
   limitReached: false,
   working: null,
 };
-const SWITCH = "Keep notes up to date in the background";
+const SWITCH = "Name past jobs in the background";
+const NOTES = "Also add notes in the background";
 const UNUSABLE = "Today's use could not be read, so nothing runs in the background.";
-const REACHED = "The daily limit was reached. It goes on tomorrow.";
+const REACHED = "What is left of today's limit is too little for more notes. They go on tomorrow.";
 const TOO_OLD =
   "Not running for agents on Codex: it needs Codex CLI 0.150.0 or newer, and Bastion is using 0.144.1. Update Codex CLI and open Bastion again. What is said until then is not sent later.";
 const TOO_OLD_VIEW = {
@@ -59,6 +61,7 @@ const today = () =>
     (line) => line.textContent,
   );
 const upkeepSwitch = () => screen.getByRole("switch", { name: SWITCH });
+const notesSwitch = () => screen.getByRole("switch", { name: NOTES });
 const limit = () => screen.getByRole<HTMLSelectElement>("combobox", { name: "Daily limit" });
 
 beforeEach(() => {
@@ -71,17 +74,29 @@ beforeEach(() => {
 });
 
 describe("MemoryUpkeep", () => {
-  it("says what it is, with the switch and the daily limit", async () => {
+  it("says what it is, with the two switches and the daily limit", async () => {
     show();
     const section = screen.getByRole("region", { name: "Memory upkeep" });
     expect(await screen.findByRole("switch", { name: SWITCH })).toBeChecked();
     expect(section.querySelector(".memory-upkeep-intro")).toHaveTextContent(
-      /^While an agent is idle, Bastion can add notes to its notebook from what was said, and give the jobs it did a name and a group, with a small model of the agent's own provider\. Bastion wrote nothing in the prompt above\.$/,
+      /^What Bastion may do in the background, for all your agents and threads\. Bastion wrote nothing in the prompt above\.$/,
     );
     expect(within(section).getByText(SWITCH)).toBeInTheDocument();
     expect(upkeepSwitch()).toHaveAccessibleDescription(
-      "For all your agents and threads. Notes you ask for always work, and jobs are remembered either way.",
+      "While an agent is idle, Bastion sends excerpts of the jobs it did to a small model of the agent's provider, to give each a title, a group and what you said of the result.",
     );
+    expect(within(section).getByText(NOTES)).toBeInTheDocument();
+    expect(notesSwitch()).toHaveAccessibleDescription(
+      "While an agent is idle, Bastion sends what you and the agent said since the last time to a small model of the agent's provider, which proposes notes for the notebook. What was said while this was off is not sent.",
+    );
+    // A new profile: jobs are named, and no notes are added.
+    expect(notesSwitch()).not.toBeChecked();
+    expect(notesSwitch()).toBeEnabled();
+    expect(
+      within(section).getByText(
+        "Notes you ask an agent for, and the memories of its jobs, work with both off.",
+      ),
+    ).toBeInTheDocument();
     expect(limit()).toHaveValue("100000");
     expect([...limit().options].map((option) => option.textContent)).toEqual([
       "50,000 tokens a day",
@@ -215,6 +230,7 @@ describe("MemoryUpkeep", () => {
     show();
     await waitFor(() => expect(today()).toEqual([UNUSABLE]));
     expect(upkeepSwitch()).toBeDisabled();
+    expect(notesSwitch()).toBeDisabled();
     expect(limit()).toBeDisabled();
   });
 
@@ -230,6 +246,50 @@ describe("MemoryUpkeep", () => {
     expect(updateMemoryUpkeep.mock.calls).toEqual([[{ enabled: false, botId: "chief" }]]);
     expect(upkeepSwitch()).not.toBeChecked();
     expect(upkeepSwitch()).toHaveFocus();
+  });
+
+  it("switches notes on by themselves, and off again", async () => {
+    show();
+    await screen.findByText(totalLine);
+    updateMemoryUpkeep.mockResolvedValueOnce({ ...VIEW, notes: true });
+    await fireEvent.click(notesSwitch());
+    expect(notesSwitch()).toBeChecked();
+    await settle();
+    expect(notesSwitch()).toBeChecked();
+    expect(upkeepSwitch()).toBeChecked();
+    updateMemoryUpkeep.mockResolvedValueOnce(VIEW);
+    await fireEvent.click(notesSwitch());
+    await settle();
+    expect(notesSwitch()).not.toBeChecked();
+    expect(updateMemoryUpkeep.mock.calls).toEqual([
+      [{ notes: true, botId: "chief" }],
+      [{ notes: false, botId: "chief" }],
+    ]);
+  });
+
+  it("shows notes as off, and lets nobody change them, while the first switch is off", async () => {
+    getMemoryUpkeep.mockResolvedValue({ ...VIEW, notes: true });
+    show();
+    await screen.findByText(totalLine);
+    expect(notesSwitch()).toBeChecked();
+    updateMemoryUpkeep.mockResolvedValueOnce({ ...VIEW, notes: true, enabled: false });
+    await fireEvent.click(upkeepSwitch());
+    // At once, before the answer.
+    expect(notesSwitch()).not.toBeChecked();
+    expect(notesSwitch()).toBeDisabled();
+    await screen.findByText("Off.");
+    expect(notesSwitch()).not.toBeChecked();
+    expect(notesSwitch()).toBeDisabled();
+    // What was chosen for them was kept.
+    updateMemoryUpkeep.mockResolvedValueOnce({ ...VIEW, notes: true });
+    await fireEvent.click(upkeepSwitch());
+    await settle();
+    expect(notesSwitch()).toBeChecked();
+    expect(notesSwitch()).toBeEnabled();
+    expect(updateMemoryUpkeep.mock.calls).toEqual([
+      [{ enabled: false, botId: "chief" }],
+      [{ enabled: true, botId: "chief" }],
+    ]);
   });
 
   it("changes the daily limit with the agent's id and shows the answer", async () => {

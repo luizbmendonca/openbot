@@ -173,7 +173,7 @@ import {
 } from "./memory/agent-memory";
 import { isTimeZone, systemTimeZone } from "./memory/clock";
 import { memoryWorkModel } from "./memory/consolidator";
-import type { MemoryEvent, MemoryEventInput } from "./memory/events";
+import { type MemoryEvent, type MemoryEventInput, messageKey } from "./memory/events";
 import {
   type HistoryNames,
   historyEvents,
@@ -580,9 +580,11 @@ export interface AgentServiceOptions {
    * and its instructions say so. `notebook`: the tools to keep notes with validity, the notes in
    * force, their changes and the commitments that fall due at the head of a turn, and what its
    * instructions say of them.
-   * `consolidator`: notes proposed outside the conversation, while the agent is idle, which needs
-   * `notebook`, and labels for its jobs when `processes` is on. The person switches it on and off in
-   * the app: `updateMemoryUpkeep`.
+   * `consolidator`: work outside the conversation, while the agent is idle, which needs `notebook`:
+   * labels for its jobs when `processes` is on, and notes when they are on too. The person switches
+   * each on and off in the app: `updateMemoryUpkeep`.
+   * `notes`: whether that work proposes notes until the person says. The one that is off when
+   * absent, as in the app.
    * `processes`: a memory of each job of several steps, made from the record by program after the
    * turns that end, which needs `notebook` too. The app has no switch for it.
    */
@@ -591,6 +593,7 @@ export interface AgentServiceOptions {
     notice?: boolean;
     notebook?: boolean;
     consolidator?: boolean;
+    notes?: boolean;
     processes?: boolean;
   };
   /**
@@ -1031,6 +1034,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #autoRetryTimers = new Map<AgentProvider, NodeJS.Timeout>();
   /** Agents whose latest queue snapshot showed the person a switch offer. */
   readonly #visibleSwitchOffers = new Set<string>();
+  /** The texts given to each agent's running turn that Codex did not show as received yet. */
+  readonly #steersWaiting = new Map<string, Array<{ turnId: string } & AfterCompaction>>();
   /** By agent: how many times its latest steered turn was steered after a compaction. */
   readonly #midTurnSteers = new Map<string, { turnId: string; times: number }>();
   /** Test seams: all unset in Bastion itself. See AgentServiceOptions. */
@@ -1105,6 +1110,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       store: new MemoryWorkStore(store.userDataPath, {
         now: this.#clock,
         timeZone: this.#timeZone,
+        notes: options.memory?.notes,
       }),
       now: this.#clock,
       timeZone: this.#timeZone,
@@ -1984,6 +1990,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     await this.#upkeep.forget(botId);
     this.#snapshots.delete(botId);
     this.#midTurnSteers.delete(botId);
+    this.#steersWaiting.delete(botId);
     this.#lastConversationSignatures.delete(botId);
     this.#turnAgents.delete(botId);
     this.#drainingBots.delete(botId);
@@ -3183,8 +3190,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   /**
-   * Switches memory upkeep on or off for all agents and threads, or sets its daily limit. Rejects
-   * when the change could not be kept; then nothing changed.
+   * Switches memory upkeep, or the notes it proposes, on or off for all agents and threads, or sets
+   * its daily limit. Rejects when the change could not be kept; then nothing changed.
    */
   async updateMemoryUpkeep({
     botId,
@@ -3199,6 +3206,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       return {
         usable: false,
         enabled: false,
+        notes: false,
         dailyLimitTokens: MEMORY_WORK_DAILY_LIMIT,
         ...view.settings,
         limits,
@@ -3317,6 +3325,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             this.#turnHeads && !isCommandText(text)
               ? await this.#memory.turnHead(botId, {
                   ...this.#turnHeadRequest(botId, bot.threadId),
+                  message: text,
                   probe: true,
                 })
               : null,
@@ -5377,6 +5386,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             turnId: last.turnId,
             ended:
               last.status === "completed" || last.status === "failed" ? last.status : "interrupted",
+            messageKey: messageKey(last.id),
           }
         : null,
       waiting: others.filter((delivery) => delivery.status === "queued").length,
@@ -5428,13 +5438,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   // --- Right after a compaction, in the same turn --------------------------------------------------
-  // Beside what the next turn is told: nothing here is settled, and nothing that fails, is late or
-  // is refused is told to anybody, since the next turn says all of it.
+  // What the agent went on from is not told again with the next message. Nothing that fails, is late
+  // or is refused is told to anybody, since the next turn says all of it.
 
   /**
    * What an agent is given in the middle of this turn, whose provider has just compacted its
-   * context: null when there is nothing, or when the turn ended meanwhile. `given` tells the test
-   * seam that the agent got it. Takes less than the head of a turn. Never rejects.
+   * context: null when there is nothing, or when the turn ended meanwhile. `given` tells memory
+   * and the test seam that the agent got it. Takes less than the head of a turn. Never rejects.
    */
   async #midTurnHead(
     botId: string,
@@ -5454,7 +5464,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       });
       const text = composeMidTurnHead(this.#clock(), this.#timeZone, head);
       if (text === null || this.#stopping || !running()) return null;
-      return { text, given: () => this.#observeHead({ botId, deliveryId }, head, true) };
+      return {
+        text,
+        given: () => {
+          this.#observeHead({ botId, deliveryId }, head, true);
+          if (head?.receipt) this.#memory.midTurnGiven(botId, turnId, head.receipt);
+        },
+      };
     } catch {
       return null;
     }
@@ -5488,15 +5504,29 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       const times = steered?.turnId === turnId ? steered.times : 0;
       if (times >= MID_TURN_STEERS) return;
       this.#midTurnSteers.set(botId, { turnId, times: times + 1 });
+      // Taken is not received: Codex may first end a request that was under way, and a turn that is
+      // stopped then never has the text. Its own item for it comes when it joins the conversation.
+      this.#steersWaiting.set(botId, [
+        ...(this.#steersWaiting.get(botId) ?? []).filter((waiting) => waiting.turnId === turnId),
+        { turnId, ...head },
+      ]);
       await client.request("turn/steer", {
         threadId,
         expectedTurnId: turnId,
         input: [{ type: "text", text: head.text }],
       });
-      head.given();
     } catch {
       // The turn ended meanwhile, or this Codex cannot be steered.
     }
+  }
+
+  /** The item Codex makes of a text that Bastion gave to a running turn, once the agent has it. */
+  #steerReceived(botId: string, turnId: string, item: Record<string, unknown>): void {
+    const waiting = this.#steersWaiting.get(botId);
+    if (!waiting || !Array.isArray(item.content)) return;
+    const text = item.content.map((part) => getString(part, "text") ?? "").join("\n");
+    const at = waiting.findIndex((steer) => steer.turnId === turnId && steer.text === text);
+    if (at >= 0) waiting.splice(at, 1)[0]?.given();
   }
 
   /** Reads one provider's models; the others' entries stay as they were last read. */
@@ -6179,6 +6209,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         // The adapters end every turn with an answer item, empty when nothing was said.
         if (item.type !== "userMessage" && (item.type !== "agentMessage" || item.text)) {
           this.#noteProduced(turnId);
+        }
+        if (item.type === "userMessage" && notification.method === "item/completed") {
+          this.#steerReceived(botId, turnId, item);
         }
         const itemId = getString(item, "id");
         if (item.type === "contextCompaction") {

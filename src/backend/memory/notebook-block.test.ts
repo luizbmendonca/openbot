@@ -18,10 +18,10 @@ import {
   NOTEBOOK_JOBS_LEAST_CHARS,
   NOTEBOOK_JOBS_MOST_CHARS,
   type NotebookBlock,
+  type NotebookBlocksRequest,
   type NotebookKnown,
   notebookBlocks,
   notebookChangesBlock,
-  notebookNoticeLine,
   parseNotebookKnown,
   quotedEndings,
 } from "./notebook-block";
@@ -293,9 +293,6 @@ describe("the changes", () => {
       "[end of Bastion notebook changes]",
     ]);
     expect(text).not.toMatch(/35 mil|4321|Marina|azul/);
-    expect(notebookNoticeLine({ ...(await view()), knownIds: known.ids })).toBe(
-      "Changed in your notebook since your last notice: n5 added; n1 replaced by n5; n2 expired; n3 withdrawn; n4 done.",
-    );
   });
 
   it("say once which notes came and went since the session was last told", async () => {
@@ -325,8 +322,6 @@ describe("the changes", () => {
     // What was stored before the ids were kept is judged by its time.
     const { last: _, ...older } = first.known;
     expect((await turn(older)).notebook).toEqual(told.notebook);
-    // The notice's line is of the notes that were told, as it was.
-    expect(told.noticeLine).toBe("Changed in your notebook since your last notice: n4 added.");
   });
 
   describe("of a note still to start that another note was told after", () => {
@@ -414,8 +409,6 @@ describe("the changes", () => {
     await noted("o teto do projeto é R$ 35 mil");
     const same = { ...(await view()), knownIds: [1] };
     expect(notebookChangesBlock(same)).toBeNull();
-    expect(notebookNoticeLine(same)).toBeNull();
-    expect(notebookNoticeLine({ ...same, knownIds: null })).toBeNull();
   });
 
   it("tell which scheduled note took the place of one given after it", async () => {
@@ -448,7 +441,6 @@ describe("the changes", () => {
     expect(added[0]).toMatch(/^\+ n60 /);
     expect(added.join("\n").length).toBeLessThanOrEqual(NOTEBOOK_CHANGES_CHARS);
     expect(lines).toContain(`+ ${60 - added.length} more: bastion_notebook.list shows them.`);
-    expect(notebookNoticeLine({ ...(await view()), knownIds: [] })).toMatch(/; 40 more\.$/);
   });
 });
 
@@ -724,15 +716,13 @@ describe("all of it for one turn", () => {
       notebookBlocks({ ...(await view()), mode, session: "s1", known });
     const first = await turn("changes", null);
     expect(first.notebook?.name).toBe("notebook");
-    expect(first).toMatchObject({ commitments: null, noticeLine: null });
+    expect(first).toMatchObject({ commitments: null });
     expect((await turn("changes", first.known)).notebook).toBeNull();
     await corrected("n1", "o teto agora é R$ 40 mil");
     const next = await turn("changes", first.known);
     expect(next.notebook?.name).toBe("notebook changes");
     expect(next.known.ids).toEqual([2]);
-    expect((await turn("full", first.known)).noticeLine).toBe(
-      "Changed in your notebook since your last notice: n2 added; n1 replaced by n2.",
-    );
+    expect((await turn("full", first.known)).notebook?.name).toBe("notebook");
   });
 
   it("may leave out an empty list, and still says what is known", async () => {
@@ -740,7 +730,6 @@ describe("all of it for one turn", () => {
     expect(notebookBlocks({ ...request, omitEmpty: true })).toEqual({
       notebook: null,
       commitments: null,
-      noticeLine: null,
       known: { session: "s1", ids: [], at: now, last: 0 },
     });
     expect(notebookBlocks(request).notebook?.lines).toContain("- The notebook is empty.");
@@ -823,6 +812,196 @@ describe("all of it for one turn", () => {
       } as const;
       expect(notebookBlocks(request).notebook?.lines[2]).toContain("35 mil");
     }
+  });
+});
+
+describe("the notes again, after an interruption in the same session", () => {
+  const OPENING =
+    "Written by Bastion; the person does not see it. Your notes in force now. This list replaces earlier ones: where older text gives another value, the note here is current, unless the person said otherwise after its source.";
+  const JOBS =
+    "- You have memories of 12 jobs you did before: bastion_memory.search finds them by their words, bastion_memory.open shows one by its number.";
+  const told: NotebookKnown = { session: "s1", ids: [], at: 0, last: 0 };
+  const again = async (known: NotebookKnown, more: Partial<NotebookBlocksRequest> = {}) =>
+    notebookBlocks({
+      ...(await view()),
+      mode: "renewed",
+      session: "s1",
+      known,
+      keepsInstructions: true,
+      ...more,
+    });
+  const jobCount = { count: 12, more: false, newest: 40 };
+
+  it("are all listed, known or not, and without how to use them", async () => {
+    await noted("o teto do projeto é R$ 35 mil");
+    await noted("o prazo é sexta");
+    const { notebook, known } = await again({ ...told, ids: [1], last: 1 });
+    expect(notebook).toEqual({
+      name: "notebook",
+      lines: [
+        OPENING,
+        expect.stringMatching(
+          /^- n2 decision, since 2026-12-24: o prazo é sexta\. Source: person, /,
+        ),
+        expect.stringMatching(
+          /^- n1 decision, since 2026-12-24: o teto do projeto é R\$ 35 mil\. /,
+        ),
+      ],
+    });
+    expect(known).toEqual({ session: "s1", ids: [1, 2], at: now, last: 2 });
+  });
+
+  it("say how to use them where the session does not keep its instructions", async () => {
+    await noted("o prazo é sexta");
+    const lines = (await again(told, { keepsInstructions: false })).notebook?.lines;
+    expect(lines).toEqual([OPENING, expect.stringMatching(/^- n1 /), GUIDANCE]);
+  });
+
+  it("keep what no standing instruction says: how the tools are loaded and called", async () => {
+    await noted("o prazo é sexta");
+    expect((await again(told, { claude: true })).notebook?.lines.at(-1)).toBe(
+      NOTEBOOK_CLAUDE_SENTENCE,
+    );
+    const bridged = { notebook: true, memory: true };
+    expect((await again(told, { bridged })).notebook?.lines.at(-1)).toMatch(
+      /^In this session the notebook's tools are named mcp__bastion_notebook__note, /,
+    );
+  });
+
+  it("are no block without a note, when the session was told of none", async () => {
+    expect(await again(told)).toMatchObject({ notebook: null, known: { ids: [] } });
+    // One that does not keep its instructions is still told how the notebook is used.
+    expect((await again(told, { keepsInstructions: false })).notebook?.lines).toEqual([
+      OPENING,
+      "- No note is in force now.",
+      GUIDANCE,
+    ]);
+  });
+
+  it("say that none is in force to a session that was told of some, or saw one made", async () => {
+    await noted("a senha da sala é 4321 até hoje", { until: "2026-12-24" });
+    now = at("2026-12-25", "09:00");
+    const none = [OPENING, "- n1 is no longer in force: expired.", "- No note is in force now."];
+    expect((await again({ ...told, ids: [1], last: 1 })).notebook?.lines).toEqual(none);
+    const seen = await again(told);
+    expect(seen.notebook?.lines).toEqual(none);
+    // Once: from then on it was told of none.
+    expect((await again(seen.known)).notebook).toBeNull();
+  });
+
+  it("say first which ones ended, once, and then list those in force", async () => {
+    await noted("o prazo é sexta");
+    await noted("a senha da sala é 4321 até hoje", { until: "2026-12-24" });
+    now = at("2026-12-25", "09:00");
+    const { notebook, known } = await again({ ...told, ids: [1, 2], last: 2 });
+    const inForce = expect.stringMatching(/^- n1 decision, /);
+    expect(notebook?.lines).toEqual([OPENING, "- n2 is no longer in force: expired.", inForce]);
+    expect((await again(known)).notebook?.lines).toEqual([OPENING, inForce]);
+  });
+
+  it("have the commitments that are due, with or without a block", async () => {
+    await noted("entregar o relatório hoje", { kind: "commitment", due: "2026-12-24" });
+    expect((await again({ ...told, ids: [1], last: 1 })).commitments?.lines[1]).toMatch(
+      /^- n1 due /,
+    );
+  });
+
+  it("stay within the size of the block, and count the rest", async () => {
+    const event = await entry("uma frase dela que vale como fonte");
+    await registro.changeNotes(() => ({
+      value: null,
+      writes: Array.from({ length: 60 }, () => creation(event, {})),
+    }));
+    const { notebook } = await again(told);
+    expect(written(notebook).length).toBeLessThanOrEqual(NOTEBOOK_BLOCK_CHARS);
+    expect(notebook?.lines.at(-1)).toMatch(/^\d+ more notes in force are not listed here: /);
+  });
+
+  it("list the notes in force as if none had ended, however many did, and cut none of those", async () => {
+    const event = await entry("uma frase dela que vale como fonte");
+    const notes = (count: number, more: object) =>
+      registro.changeNotes(() => ({
+        value: null,
+        writes: Array.from({ length: count }, () => creation(event, more)),
+      }));
+    await notes(200, { validUntil: "2026-12-24" });
+    await notes(60, {});
+    now = at("2026-12-25", "09:00");
+    const last = 260;
+    const ids = Array.from({ length: last }, (_, index) => index + 1);
+    for (const keepsInstructions of [true, false]) {
+      const over = await again({ ...told, ids, last }, { keepsInstructions });
+      const lines = over.notebook?.lines ?? [];
+      expect(lines.slice(1, 201)).toEqual(
+        ids.slice(0, 200).map((id) => `- n${id} is no longer in force: expired.`),
+      );
+      const without = (await again(over.known, { keepsInstructions })).notebook;
+      expect(lines.toSpliced(1, 200)).toEqual(without?.lines);
+      expect(
+        without?.lines.filter((line) => line.includes("Source: person")).length,
+      ).toBeGreaterThan(10);
+      expect(written(without).length).toBeLessThanOrEqual(NOTEBOOK_BLOCK_CHARS);
+    }
+  });
+
+  it("come with how many jobs there are, not with their list", async () => {
+    const jobs = {
+      list: () => {
+        throw new Error("The list is not asked for.");
+      },
+      changes: () => {
+        throw new Error("Nor what changed.");
+      },
+    };
+    const before: NotebookKnown = { ...told, jobs: [["j:1", "x"]], jobsTo: 7 };
+    const alone = await again(before, { jobs, jobCount });
+    expect(alone.notebook).toEqual({
+      name: "notebook",
+      lines: ["Written by Bastion; the person does not see it.", JOBS],
+    });
+    // What it was told of them stays, and none of those counted is new at the next message.
+    expect(alone.known).toMatchObject({ jobs: [["j:1", "x"]], jobsTo: 40 });
+    const higher = { ...before, jobsTo: 99 };
+    expect((await again(higher, { jobs, jobCount })).known.jobsTo).toBe(99);
+    // A session that was never told of its jobs.
+    expect((await again(told, { jobs, jobCount })).known).toMatchObject({ jobs: [], jobsTo: 40 });
+
+    await noted("o prazo é sexta");
+    expect((await again(before, { jobs, jobCount })).notebook?.lines).toEqual([
+      OPENING,
+      expect.stringMatching(/^- n1 /),
+      JOBS,
+    ]);
+  });
+
+  it.each([
+    [1, false, "1 job"],
+    [2, false, "2 jobs"],
+    [2_000, true, "2,000 or more jobs"],
+  ])("count %i jobs (more: %s)", async (count, more, text) => {
+    const { notebook } = await again(told, { jobCount: { count, more, newest: count } });
+    expect(notebook?.lines[1]).toContain(`- You have memories of ${text} you did before: `);
+  });
+
+  it("say nothing of jobs when there is none, or while they are not read", async () => {
+    const before: NotebookKnown = { ...told, jobs: [["j:1", "x"]], jobsTo: 7 };
+    const none = await again(before, {
+      jobs: null,
+      jobCount: { count: 0, more: false, newest: 0 },
+    });
+    expect(none).toMatchObject({ notebook: null, known: { jobs: [["j:1", "x"]], jobsTo: 7 } });
+    expect(await again(before, { jobs: null })).toMatchObject({
+      notebook: null,
+      known: { jobs: [["j:1", "x"]], jobsTo: 7 },
+    });
+  });
+
+  it("are the full block when nobody knows what the session was told", async () => {
+    await noted("o prazo é sexta");
+    const request = { ...(await view()), session: "s1", known: null, keepsInstructions: true };
+    expect(notebookBlocks({ ...request, mode: "renewed" })).toEqual(
+      notebookBlocks({ ...request, mode: "full" }),
+    );
   });
 });
 

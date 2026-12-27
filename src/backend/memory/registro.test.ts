@@ -1030,6 +1030,138 @@ describe("search", () => {
     });
   });
 
+  it("counts, within the filters, the events that hold only some of the terms", async () => {
+    const registro = await openStore().registro("chief");
+    const at = (index: number) => NOON + index * MINUTE;
+    await registro.appendMany([
+      said("ipê roxo na praça", { at: at(0) }),
+      said("ipê amarelo", { at: at(1) }),
+      said("muro roxo", { at: at(2), kind: "answer", actor: "agent" }),
+      said("roxo de ipê", { at: at(3) }),
+      said("ipê branco", { at: at(4) }),
+      said("ipê roxo só no rastro", { at: at(5), visibility: "trace" }),
+    ]);
+    const partial = async (query: Parameters<Registro["search"]>[0]) =>
+      (await registro.search(query)).partial;
+    expect(await partial({ query: "ipê roxo" })).toBe(3);
+    // The same whatever the size of the page.
+    expect(await partial({ query: "ipê roxo", limit: 1 })).toBe(3);
+    expect(await partial({ query: "ipê roxo", types: ["person"] })).toBe(2);
+    expect(await partial({ query: "ipê roxo", from: at(2) })).toBe(2);
+    expect(await partial({ query: "ipê roxo", to: at(3), types: ["agent", "person"] })).toBe(2);
+    // As many hold any of the terms as hold them all.
+    expect(await partial({ query: "ipê roxo", to: at(1) })).toBe(0);
+    // Words between quotation marks are one term.
+    expect(await partial({ query: '"ipê roxo"' })).toBeUndefined();
+    expect(await partial({ query: '"ipê roxo" praça' })).toBe(0);
+    expect(await partial({ query: '"roxo de" ipê' })).toBe(3);
+    // Nothing to count: one term, or no event with every term.
+    expect(await partial({ query: "ipê" })).toBeUndefined();
+    expect(await partial({ query: "ipê ausente" })).toBeUndefined();
+    expect(await partial({ query: "nada disto" })).toBeUndefined();
+  });
+
+  it("counts, outside the filters, the events that match, and one of them can be left out", async () => {
+    const registro = await openStore().registro("chief");
+    const at = (index: number) => NOON + index * MINUTE;
+    const asking = said("roxo de ipê", { at: at(3) });
+    await registro.appendMany([
+      said("ipê roxo na praça", { at: at(0) }),
+      said("ipê amarelo", { at: at(1) }),
+      said("ipê roxo", { at: at(2), kind: "answer", actor: "agent" }),
+      asking,
+      said("ipê roxo só no rastro", { at: at(4), visibility: "trace" }),
+    ]);
+    const outside = async (query: Parameters<Registro["search"]>[0]) => {
+      const { hits, total, matched, partial } = await registro.search({ ...query, outside: true });
+      expect(hits).toEqual([]);
+      expect(partial).toBeUndefined();
+      return [total, matched];
+    };
+    expect(await outside({ query: "ipê roxo", to: at(2) })).toEqual([2, "all"]);
+    expect(
+      await outside({
+        query: "ipê roxo",
+        to: at(2),
+        besides: { message: asking.key, turnId: null },
+      }),
+    ).toEqual([1, "all"]);
+    // Outside both together: what fails either of them.
+    expect(await outside({ query: "ipê roxo", to: at(3), types: ["person"] })).toEqual([2, "all"]);
+    expect(await outside({ query: "ipê ausente", from: at(1) })).toEqual([1, "any"]);
+    expect(await outside({ query: "ausente", from: at(1) })).toEqual([0, "all"]);
+    // Nothing is outside no filter.
+    expect(await outside({ query: "ipê" })).toEqual([0, "all"]);
+  });
+
+  it("answers without that count when it fails", async () => {
+    const registro = await openStore().registro("chief");
+    await registro.appendMany([said("ipê roxo"), said("ipê amarelo")]);
+    // The one statement of the search that counts: the page is not full, so nothing else does.
+    const prepare = DatabaseSync.prototype.prepare;
+    let refused = 0;
+    vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+      this: DatabaseSync,
+      ...args
+    ) {
+      if (/count\(\*\).*events_fts MATCH/.test(args[0])) {
+        refused += 1;
+        throw new Error("disk I/O error");
+      }
+      return prepare.apply(this, args);
+    });
+    const result = await registro.search({ query: "ipê roxo" });
+    vi.restoreAllMocks();
+    expect(refused).toBe(1);
+    expect(result).toMatchObject({ total: 1, matched: "all" });
+    expect(result.hits).toHaveLength(1);
+    expect(result.partial).toBeUndefined();
+  });
+
+  it("leaves out of its counts the message under way and what the agent said since", async () => {
+    const registro = await openStore().registro("chief");
+    const at = (index: number) => NOON + index * MINUTE;
+    const inTurn = (turnId: string) => ({
+      kind: "answer" as const,
+      actor: "agent" as const,
+      turnId,
+    });
+    const asking = said("onde está o ipê?", { at: at(2) });
+    await registro.appendMany([
+      said("ipê roxo", { at: at(0) }),
+      // Said in the same turn id, but before the message: it is an entry like any other.
+      said("ipê antigo", { at: at(1), ...inTurn("t2") }),
+      asking,
+      said("procuro o ipê", { at: at(3), ...inTurn("t2") }),
+      said("procuro o cedro e o ipê", { at: at(4), ...inTurn("t2") }),
+      said("lista: ipê", { at: at(5), kind: "tool_result", actor: "tool", turnId: "t2" }),
+      said("ipê de outro turno", { at: at(6), ...inTurn("t3") }),
+    ]);
+    const besides = { message: asking.key, turnId: "t2" };
+    const count = async (query: Parameters<Registro["search"]>[0]) => registro.search(query);
+    expect((await count({ query: "ipê roxo" })).partial).toBe(6);
+    // What is left: the old one, the tool's and the one of another turn.
+    expect((await count({ query: "ipê roxo", besides })).partial).toBe(3);
+    expect(
+      (await count({ query: "ipê roxo", besides: { ...besides, turnId: null } })).partial,
+    ).toBe(5);
+    expect((await count({ query: "ipê", to: at(1), outside: true, besides })).total).toBe(3);
+    // Only where nothing else matches, and the page shows it.
+    expect((await count({ query: "ipê", besides })).onlyBesides).toBeUndefined();
+    const only = async (query: string, more = {}) => {
+      const result = await count({ query, besides, ...more });
+      expect(result.hits.length).toBeGreaterThan(0);
+      return result.onlyBesides;
+    };
+    expect(await only("onde")).toEqual({ message: true, said: 0 });
+    expect(await only("cedro")).toEqual({ message: false, said: 1 });
+    expect(await only("procuro")).toEqual({ message: false, said: 2 });
+    expect(await only("procuro", { limit: 1 })).toBeUndefined();
+    expect(await only("ipê", { from: at(2), to: at(5) })).toEqual({ message: true, said: 2 });
+    expect(await only("ipê", { from: at(2), to: at(6) })).toBeUndefined();
+    expect(await only("cedro", { besides: null })).toBeUndefined();
+  });
+
   it("reads phrases and prefixes, and nothing else as syntax", async () => {
     const registro = await openStore().registro("chief");
     const cobranca = await registro.append(

@@ -891,12 +891,14 @@ export type MemoryUpkeepHold = "codex_servers" | "codex_unanswered" | "codex_fol
 /** Memory upkeep: what the person set, and what it used today, in tokens, input plus output. */
 export interface MemoryUpkeepView {
   /**
-   * False: today's use cannot be read or kept, so nothing runs. `enabled` and `dailyLimitTokens`
-   * are then still what the person set when that could be read; the use says nothing.
+   * False: today's use cannot be read or kept, so nothing runs. The settings are then still what
+   * the person set when that could be read; the use says nothing.
    */
   usable: boolean;
-  /** For all agents and threads. */
+  /** Whether jobs are named in the background, for all agents and threads. */
   enabled: boolean;
+  /** Whether notes are proposed there too. What was chosen: with `enabled` off none is. */
+  notes: boolean;
   dailyLimitTokens: number;
   /** The values `dailyLimitTokens` can take, lowest first. */
   limits: number[];
@@ -908,10 +910,11 @@ export interface MemoryUpkeepView {
   agentTokens: number;
   agentEstimated: boolean;
   /**
-   * The last request for notes did not fit in what is left of today: the next run is tomorrow's.
+   * The last request for notes did not fit in what is left of today: the next one is tomorrow's.
+   * Jobs have a share of the limit of their own.
    */
   limitReached: boolean;
-  /** Whose notes are being kept up to date at this moment. */
+  /** Whose jobs or notes are being worked on at this moment. */
   working: { botId: string; name: string } | null;
   /**
    * Why nothing is asked of the provider of the agent or thread asked about; absent when nothing
@@ -925,6 +928,7 @@ export interface MemoryUpkeepView {
 
 export interface UpdateMemoryUpkeepInput {
   enabled?: boolean;
+  notes?: boolean;
   /** One of `MemoryUpkeepView.limits`. */
   dailyLimitTokens?: number;
   /** The agent or thread `agentTokens` of the answer is about. It limits the change to nobody. */

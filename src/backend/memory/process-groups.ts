@@ -189,6 +189,11 @@ function correctionsOf(jobs: readonly ProcessHead[]): ProcessCorrection[] {
   return [...corrections.values()].sort((left, right) => left.eventId - right.eventId);
 }
 
+/** The last thing that a label of these jobs quotes as corrected or refused, or null. */
+export function newestCorrection(jobs: readonly ProcessHead[]): ProcessCorrection | null {
+  return correctionsOf(jobs).at(-1) ?? null;
+}
+
 /** What an answer about one job shows of its group. */
 export interface ProcessSelection {
   /** The jobs whose bodies are shown, oldest first: the one asked for and the newest good ones. */

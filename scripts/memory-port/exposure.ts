@@ -13,17 +13,25 @@ export function estimatedTokens(...texts: string[]): number {
   return Math.ceil(texts.reduce((sum, text) => sum + text.length, 0) / CHARS_PER_TOKEN);
 }
 
+/** How each kind of notebook block begins; any other is the full one. */
+const CHANGES_OPENING = "[Bastion notebook changes]";
+const LEAN_OPENING = "[Bastion notebook] Written by Bastion;";
+
 /** The blocks one turn got. `null` is a block it did not get; a number is the block's bytes. */
 export interface Exposure {
   /** Given in the middle of the turn, not at its head. */
   midTurn: boolean;
   notice: number | null;
   notebook: number | null;
-  /** `full`: every note in force. `changes`: only what changed since the session was last told. */
-  notebookBlock: "full" | "changes" | null;
-  /** The part of `notebook` that lists the jobs the agent did, in bytes; null without one. */
+  /**
+   * `full`: every note in force, how to use them and the list of jobs. `lean`: what a session that
+   * goes on after an interruption gets, the notes in force again and how many jobs there are.
+   * `changes`: only what changed since the session was last told.
+   */
+  notebookBlock: "full" | "lean" | "changes" | null;
+  /** The part of `notebook` that lists the jobs the agent did, or counts them, in bytes. */
   jobs: number | null;
-  /** The jobs it tells the agent to open, by their numbers, in its order. */
+  /** The jobs it tells the agent to open, by their numbers, in its order; none when it counts. */
   jobsListed: number[];
   /** That part alone, which `estimatedTokens` holds too. */
   jobsEstimatedTokens: number;
@@ -39,6 +47,12 @@ export interface Exposure {
   estimatedTokens: number;
 }
 
+function notebookBlockOf(notebook: string | null): Exposure["notebookBlock"] {
+  if (notebook === null) return null;
+  if (notebook.startsWith(CHANGES_OPENING)) return "changes";
+  return notebook.startsWith(LEAN_OPENING) ? "lean" : "full";
+}
+
 /** The sizes of what a turn was given, or null when it was given no block. */
 export function exposureOf(
   head: Pick<MemoryHeadObservation, "midTurn" | "notice" | "notebook" | "commitments" | "job">,
@@ -52,12 +66,7 @@ export function exposureOf(
     midTurn,
     notice: size(notice),
     notebook: size(notebook),
-    notebookBlock:
-      notebook === null
-        ? null
-        : notebook.startsWith("[Bastion notebook changes]")
-          ? "changes"
-          : "full",
+    notebookBlock: notebookBlockOf(notebook),
     jobs: size(listed?.text ?? null),
     jobsListed: listed?.jobs ?? [],
     jobsEstimatedTokens: listed ? estimatedTokens(listed.text) : 0,

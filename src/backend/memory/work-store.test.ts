@@ -10,6 +10,7 @@ import {
   type MemoryWorkSettlement,
   MemoryWorkStore,
   type MemoryWorkView,
+  notesSince,
 } from "./work-store";
 
 const ZONE = "America/Sao_Paulo";
@@ -21,7 +22,10 @@ let root: string;
 let now: number;
 let store: MemoryWorkStore;
 
-const open = () => new MemoryWorkStore(root, { now: () => now, timeZone: ZONE });
+/** The account is mostly tested with notes, which these stores propose until somebody says not to. */
+const open = () => new MemoryWorkStore(root, { now: () => now, timeZone: ZONE, notes: true });
+/** As the app opens it. */
+const openDefault = () => new MemoryWorkStore(root, { now: () => now, timeZone: ZONE });
 const path = () => join(root, MEMORY_WORK_FILE);
 const onDisk = async () => JSON.parse(await readFile(path(), "utf8"));
 
@@ -67,10 +71,10 @@ async function afterCrash(): Promise<void> {
 }
 
 describe("the day's account", () => {
-  it("starts on, with 100,000 tokens a day, and writes no file until something changes", async () => {
-    expect(await store.read()).toEqual({
+  it("starts on, without notes, with 100,000 tokens a day, and writes no file until something changes", async () => {
+    expect(await openDefault().read()).toEqual({
       usable: true,
-      settings: { enabled: true, dailyLimitTokens: 100_000 },
+      settings: { enabled: true, notes: false, dailyLimitTokens: 100_000 },
       day: "2026-12-24",
       runs: [],
       waiting: [],
@@ -327,6 +331,9 @@ describe("switch, waiting and deleted agents", () => {
       { dailyLimitTokens: 1e9 },
       { dailyLimitTokens: "50000" },
       { enabled: 1 },
+      { notes: "false" },
+      { notes: null },
+      { enabled: true, notes: 1 },
     ]) {
       await expect(store.updateSettings(change as never)).rejects.toThrow(TypeError);
     }
@@ -404,6 +411,158 @@ describe("when upkeep was last switched on", () => {
     await store.updateSettings({ enabled: false });
     await writeFile(path(), JSON.stringify({ ...(await onDisk()), switchedOn: { at: 5 } }));
     expect(await store.read()).toEqual({ usable: false });
+  });
+});
+
+describe("notes, a setting of their own", () => {
+  const HOUR_LATER = EVENING + HOUR;
+  const labels = { ...request(1), work: "labels" } as const;
+  /** The file of a profile in use, with these settings and nothing else of the switches. */
+  const profile = async (settings: object, more: object = {}) => {
+    await writeFile(
+      path(),
+      JSON.stringify({ version: 1, settings, day: "2026-12-24", runs: [], waiting: [], ...more }),
+    );
+    store = openDefault();
+  };
+  const OLD = { at: 1, systemAt: 1 };
+  const reasonFor = async (run: Parameters<MemoryWorkStore["reserve"]>[0]) => {
+    const reserved = await store.reserve(run);
+    if (!reserved.ok) return reserved.reason;
+    await store.settle(reserved.id, cost(0));
+    return "ok";
+  };
+
+  it("are off in a profile that never heard of them, whose labels go on", async () => {
+    await profile({ enabled: true, dailyLimitTokens: 100_000 });
+    expect((await usable()).settings).toEqual({
+      enabled: true,
+      notes: false,
+      dailyLimitTokens: 100_000,
+    });
+    expect([await reasonFor(request(1)), await reasonFor(labels)]).toEqual(["notes_off", "ok"]);
+    // Using it writes no choice that nobody made.
+    expect((await onDisk()).settings).toEqual({ enabled: true, dailyLimitTokens: 100_000 });
+    expect(await onDisk()).not.toHaveProperty("notesOn");
+  });
+
+  it.each([{}, { notes: true }])("run nothing at all where upkeep is off (%j)", async (chosen) => {
+    await profile({ enabled: false, dailyLimitTokens: 100_000, ...chosen });
+    expect([await reasonFor(request(1)), await reasonFor(labels)]).toEqual(["off", "off"]);
+  });
+
+  it("switched on with upkeep on, mark their own time and leave the rest", async () => {
+    await profile({ enabled: true, dailyLimitTokens: 100_000 }, { switchedOn: OLD });
+    await store.setWaiting("chief", true);
+    now = HOUR_LATER;
+    const view = await store.updateSettings({ notes: true }, ["chief", "scout"]);
+    expect(view).toMatchObject({
+      settings: { enabled: true, notes: true },
+      switchedOn: OLD,
+      notesOn: { at: HOUR_LATER },
+      waiting: ["chief"],
+      starting: ["chief", "scout"],
+    });
+    expect(await onDisk()).toMatchObject({
+      settings: { notes: true },
+      notesOn: { at: HOUR_LATER },
+    });
+    expect([await reasonFor(request(1)), await reasonFor(labels)]).toEqual(["ok", "ok"]);
+    // On already: nothing begins.
+    now += HOUR;
+    await store.setStarted("chief");
+    await store.setStarted("scout");
+    await store.updateSettings({ notes: true, enabled: true }, ["chief"]);
+    expect(await usable()).toMatchObject({ notesOn: { at: HOUR_LATER }, waiting: ["chief"] });
+    expect(await usable()).not.toHaveProperty("starting");
+  });
+
+  it("begin again with upkeep when they were on, and what waited is dropped", async () => {
+    await profile(
+      { enabled: false, notes: true, dailyLimitTokens: 100_000 },
+      { switchedOn: OLD, notesOn: OLD, waiting: ["chief"] },
+    );
+    const view = await store.updateSettings({ enabled: true }, ["chief"]);
+    expect(view).toMatchObject({
+      switchedOn: { at: EVENING },
+      notesOn: { at: EVENING },
+      waiting: [],
+      starting: ["chief"],
+    });
+  });
+
+  it("do not begin with upkeep when they are off", async () => {
+    await profile(
+      { enabled: false, notes: false, dailyLimitTokens: 100_000 },
+      { switchedOn: OLD, notesOn: OLD, waiting: ["chief"] },
+    );
+    const view = await store.updateSettings({ enabled: true }, ["chief"]);
+    expect(view).toMatchObject({ switchedOn: { at: EVENING }, notesOn: OLD, waiting: [] });
+  });
+
+  it("chosen while upkeep is off, begin only once it is on", async () => {
+    await profile({ enabled: false, dailyLimitTokens: 100_000 });
+    await store.updateSettings({ notes: true }, ["chief"]);
+    expect(await onDisk()).not.toHaveProperty("notesOn");
+    expect(await onDisk()).not.toHaveProperty("starting");
+    now = HOUR_LATER;
+    expect(await store.updateSettings({ enabled: true })).toMatchObject({
+      notesOn: { at: HOUR_LATER },
+    });
+  });
+
+  it("mark no time when anything is switched off", async () => {
+    const marks = { switchedOn: OLD, notesOn: OLD, waiting: ["chief"] };
+    for (const change of [{ notes: false }, { enabled: false }, { enabled: false, notes: false }]) {
+      await profile({ enabled: true, notes: true, dailyLimitTokens: 100_000 }, marks);
+      await store.updateSettings(change, ["chief"]);
+      expect(await onDisk()).toMatchObject(marks);
+      expect(await onDisk()).not.toHaveProperty("starting");
+    }
+  });
+
+  it("go by the later of the two times, which an older build can have moved alone", () => {
+    const [early, late] = [
+      { at: 5, systemAt: 7 },
+      { at: 9, systemAt: 11 },
+    ];
+    expect(notesSince({})).toBeNull();
+    expect(notesSince({ switchedOn: late })).toEqual(late);
+    expect(notesSince({ notesOn: early })).toEqual(early);
+    expect(notesSince({ switchedOn: early, notesOn: late })).toEqual(late);
+    expect(notesSince({ switchedOn: late, notesOn: early })).toEqual(late);
+  });
+
+  it("that did not fit today are not shown as the limit once they are off, nor by labels that fit", async () => {
+    await profile({ enabled: true, notes: true, dailyLimitTokens: 50_000 });
+    expect(await reasonFor(request(50_001))).toBe("limit");
+    expect(await reasonFor(labels)).toBe("ok");
+    expect((await usable()).limitReached).toBe(true);
+    await store.updateSettings({ notes: false });
+    expect((await usable()).limitReached).toBe(false);
+    await store.updateSettings({ notes: true });
+    expect((await usable()).limitReached).toBe(true);
+  });
+
+  it("leave a file that the version before them reads, and keep what they do not know", async () => {
+    await profile({ enabled: true, dailyLimitTokens: 100_000, tone: "dry" }, { later: { a: [1] } });
+    await store.updateSettings({ notes: true }, ["chief"]);
+    const state = await onDisk();
+    expect(isStoredStateBefore(state)).toBe(true);
+    expect(state).toMatchObject({ version: 1, settings: { tone: "dry" }, later: { a: [1] } });
+  });
+
+  it.each([
+    { settings: { enabled: true, notes: "yes", dailyLimitTokens: 100_000 } },
+    { settings: { enabled: true, notes: null, dailyLimitTokens: 100_000 } },
+    { notesOn: { at: 5 } },
+    { notesOn: null },
+  ])("make a file unusable when they are of another type (%j)", async (more) => {
+    await profile({ enabled: true, dailyLimitTokens: 100_000 }, more);
+    const before = await readFile(path(), "utf8");
+    expect((await store.read()).usable).toBe(false);
+    expect(await reasonFor(labels)).toBe("unusable");
+    expect(await readFile(path(), "utf8")).toBe(before);
   });
 });
 
@@ -525,11 +684,12 @@ describe("a file that cannot be used", () => {
     const unwritable = new MemoryWorkStore(join(root, "dangling", "data"), {
       now: () => now,
       timeZone: ZONE,
+      notes: true,
     });
     expect(await unwritable.read()).toMatchObject({ usable: true });
     expect(await unwritable.reserve(request(1))).toEqual({ ok: false, reason: "unusable" });
     // Nothing can run now, and the person is told so, with what she had set.
-    const settings = { enabled: true, dailyLimitTokens: 100_000 };
+    const settings = { enabled: true, notes: true, dailyLimitTokens: 100_000 };
     expect(await unwritable.read()).toEqual({ usable: false, settings });
     expect(await unwritable.retried()).toEqual({ usable: false, settings });
     await mkdir(join(root, "nowhere", "deep"), { recursive: true });

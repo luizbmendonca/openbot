@@ -119,7 +119,7 @@ describe("nothing is born from a recovered entry", () => {
   it("no upkeep request, and no line of one that other entries make", async () => {
     await startWorkCursor(registro);
     const requests: string[] = [];
-    const work = new MemoryWorkStore(root, { now: () => now, timeZone: ZONE });
+    const work = new MemoryWorkStore(root, { now: () => now, timeZone: ZONE, notes: true });
     const generate: MemoryWorkGenerator = async (request) => {
       requests.push(JSON.stringify(request));
       request.onUsage({ inputTokens: 1_500, outputTokens: 60 });

@@ -49,7 +49,7 @@ beforeEach(async () => {
   memory = new MemoryStore(root);
   registro = await memory.registro("chief");
   now = NOON;
-  store = new MemoryWorkStore(root, { now: () => now, timeZone: ZONE });
+  store = new MemoryWorkStore(root, { now: () => now, timeZone: ZONE, notes: true });
   calls = 0;
   requests = [];
   await startWorkCursor(registro);

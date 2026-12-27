@@ -13,6 +13,7 @@ import {
   type MemoryEventInput,
   markerKey,
   messageKey,
+  promptKey,
   toolCallKey,
   toolResultKey,
 } from "./events";
@@ -29,6 +30,8 @@ import {
   memoryDynamicTools,
   runMemoryTool,
 } from "./memory-tools";
+import { buildProcesses, firstProcessState } from "./process-builder";
+import type { ProcessRow } from "./process-types";
 import {
   MEMORY_NEIGHBOUR_EXCERPT_CHARS,
   MEMORY_OPEN_CHARS,
@@ -56,8 +59,9 @@ const NOW = Date.parse("2026-12-19T17:23:00Z");
 const CLOCK_NOTE =
   "Times are local: America/Sao_Paulo (UTC-03:00). Now: 2026-12-19 14:23 Saturday.";
 
-const NOT_FOUND_UNICORN =
-  'Nothing found in memory for "unicórnio" (no filters). The record holds 10 entries from 2026-12-17 to 2026-12-18.';
+const OTHER_WORDING =
+  "No entry has any of these words. The same thing may be written another way (a name, a number, another word): try one other wording before you say it is not in memory. If that finds nothing either, say so and do not guess.";
+const NOT_FOUND_UNICORN = `Nothing found in memory for "unicórnio" (no filters). The record holds 10 entries from 2026-12-17 to 2026-12-18.\n${OTHER_WORDING}`;
 
 let root: string;
 let store: MemoryStore;
@@ -835,13 +839,14 @@ describe("search", () => {
       'Memory search for "prazo unicórnio" (no filters): no entry has all of these words. 1 entry has at least one of them.',
       CLOCK_NOTE,
       "#6 [2026-12-17 10:06 Thu] agent Scout: Scout aqui: o prazo da licitação é dia 30.",
+      "Search for fewer words at a time.",
     ]);
     const several = await call(registro, "search", { query: "prazo diário unicórnio", limit: 1 });
     expect(several.lines[0]).toBe(
       'Memory search for "prazo diário unicórnio" (no filters): no entry has all of these words. 2 entries have at least one of them; showing the 1 most relevant.',
     );
     expect(several.lines.at(-1)).toBe(
-      "1 more match is not shown. Search for fewer words at a time, or add a period (from, to) or types, or raise limit (at most 20).",
+      "1 more match is not shown. Before you add up, count or say this is all, see them too. Search for fewer words at a time, or add a period (from, to) or types, or raise limit (at most 20).",
     );
   });
 
@@ -858,13 +863,13 @@ describe("search", () => {
     );
     expect(ids(byDefault.lines)).toEqual([25, 24, 23, 22, 21, 20, 19, 18]);
     expect(byDefault.lines.at(-1)).toBe(
-      "17 more matches are not shown. Add words, a period (from, to) or types to narrow the search, or raise limit (at most 20).",
+      "17 more matches are not shown. Before you add up, count or say this is all, see them too. Add words, a period (from, to) or types to narrow the search, or raise limit (at most 20).",
     );
     const most = await call(registro, "search", { query: "pauta", limit: 500 });
     expect(ids(most.lines)).toHaveLength(20);
     expect(most.lines[0]).toContain("25 matches; showing the 20 most relevant.");
     expect(most.lines.at(-1)).toBe(
-      "5 more matches are not shown. Add words, a period (from, to) or types to narrow the search.",
+      "5 more matches are not shown. Before you add up, count or say this is all, see them too. Add words, a period (from, to) or types to narrow the search.",
     );
     expect(ids((await call(registro, "search", { query: "pauta", limit: "3" })).lines)).toEqual([
       25, 24, 23,
@@ -880,7 +885,8 @@ describe("search", () => {
     expect(all.lines[0]).toBe(
       'Memory search for "pauta" (from 2026-12-17 09:20): 5 matches, most relevant first.',
     );
-    expect(all.lines.at(-1)).toMatch(/^#21 /);
+    expect(ids(all.lines).at(-1)).toBe(21);
+    expect(all.lines.at(-1)).toMatch(/^20 more entries match outside these filters\. /);
   });
 
   it("says that nothing was found, with the filters and what the record holds", async () => {
@@ -895,7 +901,7 @@ describe("search", () => {
       types: ["tool"],
     });
     expect(filtered.text).toBe(
-      'Nothing found in memory for "licitação" (from 2026-12-19; to 2026-12-19 12:00; types tool). The record holds 10 entries from 2026-12-17 to 2026-12-18.',
+      'Nothing found in memory for "licitação" (from 2026-12-19; to 2026-12-19 12:00; types tool). The record holds 10 entries from 2026-12-17 to 2026-12-18.\nWithout these filters, 4 entries match. Search again without them, or with others.',
     );
     // Nothing with a letter or a digit is nothing to look for.
     expect((await call(registro, "search", { query: "!!! ..." })).text).toBe(
@@ -907,7 +913,330 @@ describe("search", () => {
     );
     await empty.append(entry("2026-12-19T03:30:00Z", "Só isto."));
     expect((await call(empty, "search", { query: "licitação" })).text).toBe(
-      'Nothing found in memory for "licitação" (no filters). The record holds 1 entry from 2026-12-19 to 2026-12-19.',
+      `Nothing found in memory for "licitação" (no filters). The record holds 1 entry from 2026-12-19 to 2026-12-19.\n${OTHER_WORDING}`,
+    );
+  });
+
+  it("says how many entries match without the filters when nothing does within them", async () => {
+    const registro = await conversation();
+    const second = async (args: Record<string, unknown>) => {
+      const { lines } = await call(registro, "search", args);
+      expect(lines[0]).toMatch(/^Nothing found in memory for /);
+      expect(lines).toHaveLength(2);
+      return lines[1];
+    };
+    const late = { from: "2026-12-19" };
+    expect(await second({ query: "licitação", ...late })).toBe(
+      "Without these filters, 4 entries match. Search again without them, or with others.",
+    );
+    expect(await second({ query: "prazo", types: ["person"] })).toBe(
+      "Without these filters, 1 entry matches. Search again without them, or with others.",
+    );
+    expect(await second({ query: "prazo diário unicórnio", ...late })).toBe(
+      "Without these filters, 2 entries have at least one of these words. Search again without them, or with others.",
+    );
+    expect(await second({ query: "prazo unicórnio", to: "2026-12-16" })).toBe(
+      "Without these filters, 1 entry has at least one of these words. Search again without them, or with others.",
+    );
+    // Not there either: the filters are not what hides it.
+    expect(await second({ query: "unicórnio", ...late })).toBe(OTHER_WORDING);
+    // Nothing to look for, or nowhere to look: no advice.
+    expect((await call(registro, "search", { query: "!!!", ...late })).lines).toHaveLength(1);
+    const empty = await store.registro("nova");
+    expect((await call(empty, "search", { query: "prazo", ...late })).text).toBe(
+      'Nothing found in memory for "prazo" (from 2026-12-19). The record holds 0 entries.',
+    );
+  });
+
+  it("says how many more entries have only some of the words when others have them all", async () => {
+    const registro = await store.registro("ana");
+    await registro.appendMany([
+      entry("2026-12-17T12:00:00Z", "Recibo da oficina: 120 reais."),
+      entry("2026-12-17T12:01:00Z", "A oficina ligou."),
+    ]);
+    const last = async (args: Record<string, unknown>) =>
+      (await call(registro, "search", args)).lines.at(-1);
+    expect(await last({ query: "recibo oficina" })).toBe(
+      "1 more entry has only some of these words. Before you add up, count or say this is all, search for fewer words to see them.",
+    );
+    await registro.appendMany([
+      entry("2026-12-18T12:00:00Z", "Recibo da padaria: 30 reais.", {
+        kind: "answer",
+        actor: "agent",
+      }),
+      entry("2026-12-18T12:01:00Z", "Recibo da oficina: 80 reais."),
+    ]);
+    const more =
+      "2 more entries have only some of these words. Before you add up, count or say this is all, search for fewer words to see them.";
+    const found = await call(registro, "search", { query: "recibo oficina" });
+    expect(found.lines[0]).toBe(
+      'Memory search for "recibo oficina" (no filters): 2 matches, most relevant first.',
+    );
+    expect(ids(found.lines)).toEqual([4, 1]);
+    expect(found.lines).toHaveLength(5);
+    expect(found.lines.at(-1)).toBe(more);
+    // After the line about the matches that are not shown.
+    const one = await call(registro, "search", { query: "recibo oficina", limit: 1 });
+    expect(one.lines.slice(-2)).toEqual([
+      "1 more match is not shown. Before you add up, count or say this is all, see them too. Add words, a period (from, to) or types to narrow the search, or raise limit (at most 20).",
+      more,
+    ]);
+    // Within the same filters; and not when there is none, nor for one word or one phrase.
+    expect(await last({ query: "recibo oficina", types: ["person"] })).toMatch(/^1 more entry has/);
+    const none = await call(registro, "search", {
+      query: "recibo oficina",
+      from: "2026-12-18T09:01",
+    });
+    expect(ids(none.lines)).toEqual([4]);
+    expect(none.text).not.toContain("only some of these words");
+    expect(await last({ query: "recibo reais" })).toMatch(/^#\d /);
+    expect(await last({ query: "recibo" })).toMatch(/^#\d /);
+    expect(await last({ query: '"recibo da oficina"' })).toMatch(/^#\d /);
+  });
+
+  it("says how many more entries match outside the filters when some match within them", async () => {
+    const registro = await conversation();
+    const check =
+      " outside these filters. Before you add up, count or say this is all, search without them to see whether they belong.";
+    const asked = (args: Record<string, unknown>) => call(registro, "search", args);
+    // #1, #3, #6 and #8 hold the word.
+    const one = await asked({ query: "licitação", from: "2026-12-18" });
+    expect(ids(one.lines)).toEqual([8]);
+    expect(one.lines).toHaveLength(4);
+    expect(one.lines.at(-1)).toBe(`3 more entries match${check}`);
+    expect((await asked({ query: "licitação", to: "2026-12-17" })).lines.at(-1)).toBe(
+      `1 more entry matches${check}`,
+    );
+    expect((await asked({ query: "licitação", types: ["tool"] })).lines.at(-1)).toBe(
+      `3 more entries match${check}`,
+    );
+    // It counts from all that match within the filters, not from what is shown of them.
+    expect(
+      (await asked({ query: "licitação", to: "2026-12-17", limit: 1 })).lines.slice(-2),
+    ).toEqual([
+      "2 more matches are not shown. Before you add up, count or say this is all, see them too. Add words, a period (from, to) or types to narrow the search, or raise limit (at most 20).",
+      `1 more entry matches${check}`,
+    ]);
+
+    // Only some of the words on both sides: #6 and #7 hold one of them each.
+    expect(
+      (await asked({ query: "prazo diário unicórnio", to: "2026-12-17" })).lines.slice(-2),
+    ).toEqual([
+      "Search for fewer words at a time.",
+      `1 more entry has at least one of these words${check}`,
+    ]);
+    expect(
+      (await asked({ query: "licitação diário unicórnio", types: ["agent"] })).lines.at(-1),
+    ).toBe(`4 more entries have at least one of these words${check}`);
+    // Only some of the words within, all of them outside: no "more", for these are the first.
+    expect((await asked({ query: "prazo licitação", types: ["tool"] })).lines.at(-1)).toBe(
+      `1 entry has all of these words${check}`,
+    );
+    await registro.append(entry("2026-12-18T13:00:00Z", "A licitação tem novo prazo."));
+    expect((await asked({ query: "prazo licitação", types: ["tool"] })).lines.at(-1)).toBe(
+      `2 entries have all of these words${check}`,
+    );
+  });
+
+  it("does not count the message under way among what the filters leave out", async () => {
+    const registro = await store.registro("ana");
+    const asking = entry("2026-12-19T17:00:00Z", "Quanto paguei na oficina até ontem?");
+    await registro.appendMany([entry("2026-12-17T12:00:00Z", "Paguei a oficina."), asking]);
+    const asked = (args: Record<string, unknown>) =>
+      call(registro, "search", args, { underWay: asking.key });
+    const past = { query: "paguei oficina", to: "2026-12-18" };
+    expect((await asked(past)).text).not.toContain("outside these filters");
+    expect((await asked({ query: "quanto oficina", types: ["tool"] })).lines.at(-1)).toBe(
+      "Without these filters, 1 entry has at least one of these words, not counting the message you are answering or what you said since. Search again without them, or with others.",
+    );
+    // Only the question has the words: another wording is what helps.
+    expect((await asked({ query: "ontem", types: ["tool"] })).lines.at(-1)).toBe(
+      OTHER_WORDING.replace("No entry has", "No entry before this message has"),
+    );
+    await registro.append(entry("2026-12-19T12:00:00Z", "Paguei outra oficina."));
+    expect((await asked(past)).lines.at(-1)).toBe(
+      "1 more entry matches outside these filters, not counting the message you are answering or what you said since. Before you add up, count or say this is all, search without them to see whether they belong.",
+    );
+  });
+
+  it("does not take the message under way for an entry that has only some of the words", async () => {
+    const registro = await store.registro("ana");
+    const asking = entry("2026-12-19T17:00:00Z", "Quanto paguei na oficina?");
+    await registro.appendMany([entry("2026-12-17T12:00:00Z", "Recibo da oficina."), asking]);
+    const asked = (args: Record<string, unknown>) =>
+      call(registro, "search", args, { underWay: asking.key });
+    expect((await asked({ query: "recibo oficina" })).lines.at(-1)).toMatch(/^#1 /);
+    await registro.append(entry("2026-12-18T12:00:00Z", "A oficina ligou."));
+    expect((await asked({ query: "recibo oficina" })).lines.at(-1)).toBe(
+      "1 more entry has only some of these words, not counting the message you are answering or what you said since. Before you add up, count or say this is all, search for fewer words to see them.",
+    );
+    // The question holds both words and is the only match of today: what holds one is told.
+    expect((await asked({ query: "paguei oficina", from: "2026-12-19" })).lines.at(-1)).toBe(
+      "2 entries have at least one of these words outside these filters, not counting the message you are answering or what you said since. Before you add up, count or say this is all, search without them to see whether they belong.",
+    );
+    // With only some of the words in the question alone, fewer words find nothing else.
+    const some = await asked({ query: "quanto farmácia" });
+    expect(some.lines.at(-1)).toMatch(/^The only match is the message you are answering\. /);
+  });
+
+  it("does not take what the agent said since the message for something found", async () => {
+    const registro = await store.registro("ana");
+    const asking = entry("2026-12-19T17:00:00Z", "Quanto gastei na farmácia?");
+    const said = (text: string) =>
+      entry("2026-12-19T17:01:00Z", text, { kind: "answer", actor: "agent", turnId: "turn-1" });
+    await registro.appendMany([
+      entry("2026-12-17T12:00:00Z", "Paguei a drogaria."),
+      asking,
+      said("Vou procurar os gastos da farmácia."),
+    ]);
+    const context = { underWay: asking.key, turnId: "turn-1" };
+    const asked = (args: Record<string, unknown>) => call(registro, "search", args, context);
+    const another = OTHER_WORDING.replace("No entry has any of these words. ", "");
+    // It may be a result of this turn, which a compaction took out of its context.
+    const first = "Read what you said first: it may already hold the answer.";
+    // They stay listed: nothing found is hidden.
+    const both = await asked({ query: "farmácia" });
+    expect(ids(both.lines).sort()).toEqual([2, 3]);
+    expect(both.lines.at(-1)).toBe(
+      `The only matches are the message you are answering and what you said since. ${first} ${another}`,
+    );
+    expect((await asked({ query: "procurar" })).lines.at(-1)).toBe(
+      `The only match is what you said since the message you are answering. ${first} ${another}`,
+    );
+    expect((await asked({ query: "farmácia", types: ["tool"] })).lines.at(-1)).toBe(
+      `No entry before this message has any of these words. ${another}`,
+    );
+    await registro.append(said("Procurar também o recibo."));
+    expect((await asked({ query: "procurar" })).lines.at(-1)).toBe(
+      `The only matches are what you said since the message you are answering. ${first} ${another}`,
+    );
+    // What a tool returned in this very turn counts.
+    await registro.append(
+      toolResult("2026-12-19T17:02:00Z", "shell", "farmácia: 40 reais", "call-1"),
+    );
+    expect((await asked({ query: "farmácia" })).text).not.toContain("The only match");
+    expect((await asked({ query: "farmácia", types: ["person"] })).lines.at(-1)).toMatch(
+      /^1 more entry matches outside these filters, not counting the message you are answering or what you said since\. /,
+    );
+  });
+
+  it("tells to try another wording when the only match is the message under way", async () => {
+    const registro = await store.registro("ana");
+    const asking = entry("2026-12-19T17:00:00Z", "Quanto gastei na farmácia?");
+    await registro.appendMany([entry("2026-12-17T12:00:00Z", "Paguei a drogaria."), asking]);
+    const asked = (query: string) => call(registro, "search", { query }, { underWay: asking.key });
+    const found = await asked("farmácia");
+    expect(ids(found.lines)).toEqual([2]);
+    expect(found.lines.at(-1)).toBe(
+      OTHER_WORDING.replace(
+        "No entry has any of these words.",
+        "The only match is the message you are answering.",
+      ),
+    );
+    expect((await asked("drogaria")).lines.at(-1)).toMatch(/^#1 /);
+    await registro.append(entry("2026-12-18T12:00:00Z", "Farmácia: 40 reais."));
+    expect((await asked("farmácia")).text).not.toContain("The only match");
+  });
+
+  it("says nothing of other entries when none matches outside the filters, or without any", async () => {
+    const registro = await conversation();
+    const search = vi.spyOn(registro, "search");
+    for (const [args, reads] of [
+      [{ query: "licitação" }, 1],
+      [{ query: "licitação", types: [...MEMORY_TYPES] }, 1],
+      [{ query: "licitação", from: "2026-12-17", to: "2026-12-18" }, 2],
+      [{ query: "prazo", types: ["other"] }, 2],
+      [{ query: "prazo unicórnio", types: ["other"] }, 2],
+    ] as const) {
+      search.mockClear();
+      const found = await call(registro, "search", args);
+      expect(ids(found.lines).length).toBeGreaterThan(0);
+      expect(found.text).not.toContain("outside these filters");
+      expect(search).toHaveBeenCalledTimes(reads);
+    }
+
+    // Nor when it cannot be read, or cannot be compared: the hits are answered as they are.
+    search.mockRestore();
+    const within = await registro.search({ query: "licitação", types: ["tool"] });
+    const args = { query: "licitação", types: ["tool"] };
+    const failing = vi
+      .spyOn(registro, "search")
+      .mockResolvedValueOnce(within)
+      .mockRejectedValueOnce(new MemoryUnavailableError("io"));
+    const failed = await call(registro, "search", args);
+    expect(failed.outcome).toMatchObject({ unavailable: false, code: null });
+    expect(failed.lines).toHaveLength(3);
+    expect(failed.lines.at(-1)).toMatch(/^#3 /);
+    failing
+      .mockResolvedValueOnce(within)
+      .mockResolvedValueOnce({ ...within, matched: "any", total: 9 });
+    expect((await call(registro, "search", args)).text).toBe(failed.text);
+  });
+
+  it("says that a phrase is absent, not its words, when only the phrase was looked for", async () => {
+    const registro = await store.registro("ana");
+    await registro.appendMany([
+      entry("2026-12-17T12:00:00Z", "A chave do portão ficou com o vizinho."),
+      entry("2026-12-17T12:01:00Z", "Comprei um porta retrato azul."),
+    ]);
+    const another = OTHER_WORDING.replace("No entry has any of these words. ", "");
+    const phrase =
+      "No entry has these words as you wrote them. Words in quotation marks, or joined by a sign, are found only together and in that order: search for them as separate words.";
+    const second = async (query: string) => {
+      const { lines } = await call(registro, "search", { query });
+      expect(lines[0]).toMatch(/^Nothing found in memory for /);
+      expect(lines).toHaveLength(2);
+      return lines[1];
+    };
+    // In another order, apart, and joined by a sign.
+    for (const query of ['"portão da chave"', '"chave vizinho"', "retrato-porta", "azul/porta"]) {
+      expect(await second(query), query).toBe(`${phrase} ${another}`);
+    }
+    for (const query of ["janela", "janela telhado", '"janela"']) {
+      expect(await second(query), query).toBe(OTHER_WORDING);
+    }
+    // What it advises finds the entry.
+    expect(ids((await call(registro, "search", { query: "retrato porta" })).lines)).toEqual([2]);
+  });
+
+  it("advises to leave out the most common words when over 100 entries have only some", async () => {
+    const registro = await store.registro("ana");
+    await registro.appendMany([
+      entry("2026-12-17T12:00:00Z", "chave de casa"),
+      ...Array.from({ length: 100 }, (_, index) =>
+        entry(at("2026-12-17T13:00:00Z") + index * MINUTE, `conta de luz ${index}`),
+      ),
+    ]);
+    const last = async () =>
+      (await call(registro, "search", { query: "chave de casa" })).lines.at(-1);
+    const more = (count: number) =>
+      `${count} more entries have only some of these words. Before you add up, count or say this is all, search for fewer words to see them.`;
+    expect(await last()).toBe(more(100));
+    await registro.append(entry("2026-12-18T12:00:00Z", "conta de gás"));
+    expect(await last()).toBe(`${more(101)} Leave out the most common words first.`);
+  });
+
+  it("asks the record one more time at most, and answers without the advice when that fails", async () => {
+    const registro = await conversation();
+    const search = vi.spyOn(registro, "search");
+    await call(registro, "search", { query: "licitação" });
+    await call(registro, "search", { query: "unicórnio" });
+    expect(search).toHaveBeenCalledTimes(2);
+    search.mockClear();
+    const args = { query: "licitação", from: "2026-12-19" };
+    await call(registro, "search", args);
+    expect(search).toHaveBeenCalledTimes(2);
+
+    search.mockRestore();
+    const within = await registro.search({ query: "licitação", from: NOW });
+    vi.spyOn(registro, "search")
+      .mockResolvedValueOnce(within)
+      .mockRejectedValueOnce(new MemoryUnavailableError("io"));
+    const failed = await call(registro, "search", args);
+    expect(failed.outcome).toMatchObject({ unavailable: false, code: null });
+    expect(failed.success).toBe(true);
+    expect(failed.text).toBe(
+      'Nothing found in memory for "licitação" (from 2026-12-19). The record holds 10 entries from 2026-12-17 to 2026-12-18.',
     );
   });
 
@@ -2046,7 +2375,7 @@ describe("arguments", () => {
       const named = Object.keys(extra);
       const cofre = await call(ana, "search", { query: "cofre senha segredo", ...extra });
       expect(cofre.text).toBe(
-        'Nothing found in memory for "cofre senha segredo" (no filters). The record holds 10 entries from 2026-12-17 to 2026-12-18.',
+        `Nothing found in memory for "cofre senha segredo" (no filters). The record holds 10 entries from 2026-12-17 to 2026-12-18.\n${OTHER_WORDING}`,
       );
       const licitacao = await call(ana, "search", { query: "licitação", ...extra });
       expect(ids(licitacao.lines).sort()).toEqual([1, 3, 6, 8]);
@@ -2073,8 +2402,12 @@ describe("arguments", () => {
     expect(ids(own.lines)).toEqual([1]);
     expect(own.text).toContain("9911");
     expect((await call(bruno, "search", { query: "edital", agent: "ana" })).text).toBe(
-      'Nothing found in memory for "edital" (no filters). The record holds 2 entries from 2026-12-17 to 2026-12-17.',
+      `Nothing found in memory for "edital" (no filters). The record holds 2 entries from 2026-12-17 to 2026-12-17.\n${OTHER_WORDING}`,
     );
+    // Nor does what is counted beside a search: the word is in Bruno's record only.
+    expect(
+      (await call(ana, "search", { query: "cofre", types: ["tool"], agent: "bruno" })).lines[1],
+    ).toBe(OTHER_WORDING);
   });
 
   it("ignores what is no parameter of the tool, on every tool, and says so", async () => {
@@ -2534,6 +2867,349 @@ describe("failure", () => {
   });
 });
 
+// --- The jobs ------------------------------------------------------------------------------------
+
+describe("what the person said after a job, when it is opened", () => {
+  const REACH =
+    "These are the person's words. Some may be about something else, or ask for another job: those are no correction of this one. A correction, or what a refusal says was wrong, holds for this request too, unless the words limit it to that time or this request says otherwise. Ask only when the words can be read both ways and the answer would change what you do.";
+  const heading = (job: number) =>
+    `What the person said after job -${job}, newest first (Bastion does not know if it is about that job, or a correction):`;
+  const JOBS = { processes: true };
+
+  /** An exchange of the turn `turn`: a message, so many tool calls with their results, an answer. */
+  function exchange(
+    time: string,
+    turn: string,
+    text: string,
+    { steps = 0, message = {} as Partial<MemoryEventInput>, answer = `Resposta de ${turn}.` } = {},
+  ): MemoryEventInput[] {
+    const inTurn = { turnId: turn };
+    return [
+      entry(time, text, { ...inTurn, ...message }),
+      ...Array.from({ length: steps }, (_, index) => {
+        const call = { ...inTurn, callId: `${turn}-${index}`, tool: "scenario.sales" };
+        return [
+          entry(time, "{}", { ...call, kind: "tool_call", actor: "agent" }),
+          entry(time, `resultado de ${turn}`, { ...call, kind: "tool_result", actor: "tool" }),
+        ];
+      }).flat(),
+      entry(time, answer, { ...inTurn, kind: "answer", actor: "agent" }),
+    ];
+  }
+  const job = () =>
+    exchange("2026-12-17T12:00:00Z", "job", "Monte a planilha de despesas", { steps: 2 });
+
+  async function recorded(...events: MemoryEventInput[]): Promise<Registro> {
+    const registro = await store.registro("ana");
+    await registro.startProcesses(firstProcessState);
+    await registro.appendMany(events);
+    await built(registro);
+    return registro;
+  }
+  async function built(registro: Registro): Promise<void> {
+    await buildProcesses({
+      registro,
+      start: async () => ({
+        ...(await registro.startProcesses(firstProcessState)),
+        underWay: null,
+      }),
+      now: () => NOW,
+      timeZone: SAO_PAULO,
+    });
+  }
+  /** The entry that holds this text. */
+  async function idOf(registro: Registro, text: string): Promise<number> {
+    const page = await registro.timeline({ from: 0, limit: 100 });
+    const found = page?.entries.find((one) => one.excerpt === text);
+    if (!found) throw new Error("No such entry.");
+    return found.id;
+  }
+  /** The record, with one of its methods in other hands. */
+  const having = (registro: Registro, own: Partial<MemoryToolRegistro>): MemoryToolRegistro =>
+    new Proxy(registro, {
+      get: (target, key) => {
+        const value = Reflect.get(own, key) ?? Reflect.get(target, key);
+        return typeof value === "function" && !(key in own) ? value.bind(target) : value;
+      },
+    });
+  const opened = async (registro: MemoryToolRegistro, id = -1) => {
+    const result = await call(registro, "open", { id }, JOBS);
+    expect(result.success).toBe(true);
+    const { lines } = result;
+    const how = lines.findIndex((line) => line.startsWith("How to use them: "));
+    return { ...result, first: lines.slice(2, how) };
+  };
+
+  it("are listed beside the message under way, which is then not the only match", async () => {
+    const registro = await recorded(...job());
+    const asking = entry("2026-12-19T17:00:00Z", "Quais planilhas você montou?");
+    await registro.append(asking);
+    const context = { ...JOBS, underWay: asking.key };
+    const found = await call(registro, "search", { query: "planilhas" }, context);
+    expect(found.lines[0]).toContain(": 1 match.");
+    expect(found.text).toMatch(/\bjob -1\b/);
+    expect(found.text).not.toContain("The only match");
+  });
+
+  it("begins with her six newest sentences, and with nothing that another said or did", async () => {
+    const routine = { actor: "routine" as const };
+    const registro = await recorded(
+      ...job(),
+      ...exchange("2026-12-17T12:10:00Z", "t1", "a mais antiga das seis"),
+      ...exchange("2026-12-17T12:20:00Z", "t2", "separe por mês", { steps: 1 }),
+      ...exchange("2026-12-17T12:30:00Z", "t3", "Confira os prazos", { message: routine }),
+      ...exchange("2026-12-17T12:40:00Z", "t4", "e some no final"),
+      // It goes on with that one, so the job keeps seven messages of hers: it is not told.
+      ...exchange("2026-12-17T12:50:00Z", "t5", "continue", { steps: 1 }),
+      ...exchange("2026-12-17T13:00:00Z", "t6", "falta o total"),
+      ...exchange("2026-12-17T13:10:00Z", "t7", "que horas são?"),
+      ...exchange("2026-12-18T12:00:00Z", "t8", "obrigada"),
+    );
+    const line = async (day: number, text: string) =>
+      `- 2026-12-${day} (#${await idOf(registro, text)}): "${text}"`;
+    const expected = [
+      heading(1),
+      await line(18, "obrigada"),
+      await line(17, "que horas são?"),
+      await line(17, "falta o total"),
+      await line(17, "e some no final"),
+      await line(17, "separe por mês"),
+      await line(17, "a mais antiga das seis"),
+      REACH,
+    ];
+    const { first, text } = await opened(registro);
+    expect(first).toEqual(expected);
+    expect(text).toContain("\nNo label yet: ");
+
+    // Who said an entry is asked of the entry, whatever it is to the job.
+    const all = having(registro, {
+      processes: async (ids) =>
+        (await registro.processes(ids)).map((row): ProcessRow => {
+          const eventIds = Array.from({ length: row.lastSaid }, (_, index) => index + 1);
+          return { ...row, sources: eventIds.map((eventId) => ({ eventId, role: "after" })) };
+        }),
+    });
+    expect((await opened(all)).first).toEqual(expected);
+  });
+
+  it("keeps the correction when seven messages that only say to go on came after it", async () => {
+    const goOn = ["continue", "ok", "Pode continuar.", "sim", "continua", "vai", "Continue!"];
+    const registro = await recorded(
+      ...job(),
+      // Turns that ended with no answer: each message goes on with the correction, so the job keeps
+      // them all, past its six.
+      ...["faltou a coluna de total", ...goOn].flatMap((text, index) =>
+        exchange(`2026-12-17T12:1${index}:00Z`, `t${index}`, text).slice(0, 1),
+      ),
+    );
+    const [row] = await registro.processes([1]);
+    expect(row.lastSaid).toBe(await idOf(registro, "Continue!"));
+    expect((await opened(registro)).first).toEqual([
+      heading(1),
+      `- 2026-12-17 (#${await idOf(registro, "faltou a coluna de total")}): "faltou a coluna de total"`,
+      REACH,
+    ]);
+  });
+
+  it("never tells a message that only says to go on, but one that says more", async () => {
+    const only = await recorded(...job(), ...exchange("2026-12-17T12:10:00Z", "t1", "ok"));
+    expect((await opened(only)).first).toEqual([]);
+    const more = "continue, mas sem os centavos";
+    await only.appendMany(exchange("2026-12-17T12:20:00Z", "t2", more));
+    await built(only);
+    expect((await opened(only)).first).toEqual([
+      heading(1),
+      `- 2026-12-17 (#${await idOf(only, more)}): "${more}"`,
+      REACH,
+    ]);
+  });
+
+  it("opens the job without that part when it cannot be read, and never says why", async () => {
+    const registro = await recorded(
+      ...job(),
+      ...exchange("2026-12-17T12:10:00Z", "t1", "separe por mês"),
+    );
+    const whole = await opened(registro);
+    expect(whole.first).toHaveLength(3);
+    const warn = vi.spyOn(console, "warn");
+    const failed = await opened(
+      having(registro, {
+        eventParts: () => Promise.reject(new Error("a private text that must not leak")),
+      }),
+    );
+    expect(failed.first).toEqual([]);
+    expect(failed.text).toBe(whole.text.replace(`${whole.first.join("\n")}\n`, ""));
+    expect(failed.outcome).toMatchObject({ unavailable: false, code: null, consulted: true });
+    expect(warn).not.toHaveBeenCalled();
+    // An entry that the record no longer has, or one that is empty now, is left out alone.
+    for (const gone of [[], [{ head: "", length: 0 }]]) {
+      const without = having(registro, {
+        eventParts: async (ids, ends) =>
+          (await registro.eventParts(ids, ends)).flatMap((part) =>
+            gone.map((more) => ({ ...part, ...more })),
+          ),
+      });
+      expect((await opened(without)).text).toBe(failed.text);
+    }
+  });
+
+  it("reads nothing more, and says nothing of it, when she said nothing", async () => {
+    const registro = await recorded(...job());
+    const read: unknown[] = [];
+    const watched = having(registro, {
+      eventParts: async (...given) => {
+        read.push(given);
+        return registro.eventParts(...given);
+      },
+    });
+    const { first, text } = await opened(watched);
+    expect(first).toEqual([]);
+    expect(text).not.toContain("What the person said after job");
+    expect(read).toEqual([]);
+  });
+
+  it("leaves out what she sent before the job ended, and what she answered to the agent's question", async () => {
+    const early = { meta: { sentAt: at("2026-12-17T11:59:00Z") } };
+    const answer = entry("2026-12-17T12:21:00Z", "Prazo: sexta\nFormato: PDF", {
+      key: promptKey("t2:1", "a"),
+      turnId: "t2",
+    });
+    const [asked, ...rest] = exchange("2026-12-17T12:20:00Z", "t2", "não ficou bom");
+    const registro = await recorded(
+      ...job(),
+      ...exchange("2026-12-17T12:10:00Z", "t1", "ande logo", { message: early }),
+      asked,
+      answer,
+      ...rest,
+    );
+    const { first, text } = await opened(registro);
+    expect(first).toEqual([
+      heading(1),
+      `- 2026-12-17 (#${await idOf(registro, "não ficou bom")}): "não ficou bom"`,
+      REACH,
+    ]);
+    // The body tells both, each for what it is.
+    expect(text).toContain('"ande logo"');
+    expect(text).toContain("The person answered you (#");
+  });
+
+  it("leaves out what she said once another job had begun, but for its request", async () => {
+    const registro = await recorded(
+      ...job(),
+      ...exchange("2026-12-17T12:10:00Z", "t1", "separe por mês"),
+      ...exchange("2026-12-17T12:20:00Z", "t2", "Agora a ata da reunião", { steps: 2 }),
+      // About the second, for all Bastion knows.
+      ...exchange("2026-12-17T12:30:00Z", "t3", "faltou quem esteve lá"),
+      ...exchange("2026-12-17T12:40:00Z", "t4", "e a hora em que acabou"),
+      ...exchange("2026-12-17T12:50:00Z", "t5", "perfeito"),
+    );
+    const other = await idOf(registro, "Agora a ata da reunião");
+    expect((await opened(registro)).first).toEqual([
+      heading(1),
+      `- 2026-12-17 (#${other}): "Agora a ata da reunião"`,
+      expect.stringContaining('"separe por mês"'),
+      REACH,
+    ]);
+    expect((await opened(registro, -other)).first).toEqual([
+      heading(other),
+      expect.stringContaining('"perfeito"'),
+      expect.stringContaining('"e a hora em que acabou"'),
+      expect.stringContaining('"faltou quem esteve lá"'),
+      REACH,
+    ]);
+  });
+
+  it("marks a sentence that goes on, and tells no name of a file as her words", async () => {
+    const files = "[attached: nota.pdf, recibo.pdf]";
+    const long = "s".repeat(400);
+    const registro = await recorded(
+      ...job(),
+      ...exchange("2026-12-17T12:10:00Z", "t1", `${long.slice(1)}é`),
+      ...exchange("2026-12-17T12:20:00Z", "t2", `${long}e mais`),
+      ...exchange(
+        "2026-12-17T12:30:00Z",
+        "t3",
+        `use estas notas\n[attached: ${"nota ".repeat(99)}.pdf]`,
+      ),
+      ...exchange("2026-12-17T12:40:00Z", "t4", files),
+    );
+    const { first } = await opened(registro);
+    expect(first.slice(1, 4).map((line) => line.replace(/^.*?: /, ""))).toEqual([
+      '"use estas notas"',
+      `"${long.slice(1)}…"`,
+      `"${long.slice(1)}é"`,
+    ]);
+  });
+
+  it.each([392, 396, 399, 400])(
+    "quotes nothing of the line of files after a message of %i characters",
+    async (length) => {
+      const words = "s".repeat(length);
+      const registro = await recorded(
+        ...job(),
+        ...exchange("2026-12-17T12:10:00Z", "t1", `${words}\n[attached: nota.pdf]`),
+      );
+      const { first } = await opened(registro);
+      // All of it is hers and nothing of hers was cut.
+      expect(first[1].replace(/^.*?: /, "")).toBe(`"${words}"`);
+      expect(first).toHaveLength(3);
+    },
+  );
+
+  it("quotes nothing of the line of files when blank lines are folded in a message past the cut", async () => {
+    const [before, after] = ["a".repeat(195), "b".repeat(195)];
+    const registro = await recorded(
+      ...job(),
+      ...exchange(
+        "2026-12-17T12:10:00Z",
+        "t1",
+        `${before}${"\n".repeat(12)}${after}\n[attached: nota.pdf]`,
+      ),
+    );
+    const { first } = await opened(registro);
+    // 402 characters are hers: the first 400, on one line, and the mark of the cut.
+    expect(first[1].replace(/^.*?: /, "")).toBe(`"${before} ${after.slice(0, 193)}…"`);
+    expect(first).toHaveLength(3);
+  });
+
+  it("is of a job whose body is not shown, when that is the last she said something after", async () => {
+    const registro = await recorded(
+      ...job(),
+      ...exchange("2026-12-17T12:10:00Z", "t1", "separe por mês"),
+      ...[2, 3, 4].flatMap((day) =>
+        exchange(`2026-12-1${day + 5}T18:00:00Z`, `j${day}`, "Monte a planilha", {
+          steps: 2,
+          message: { actor: "routine" },
+        }),
+      ),
+    );
+    const jobs = (await registro.processHeads()).map(({ id }) => id);
+    expect(jobs).toHaveLength(4);
+    await registro.changeLabels(jobs, () => ({
+      value: null,
+      writes: jobs.map((id) => ({
+        type: "label",
+        id,
+        label: {
+          title: "Planilha",
+          family: "planilha",
+          familyKey: "planilha",
+          keywords: [],
+          verdict: "no_answer",
+          saidTo: 0,
+          relabelled: false,
+          labelledAt: NOW,
+          runId: null,
+          sources: [],
+        },
+      })),
+    }));
+    const { first, text } = await opened(registro, -Math.max(...jobs));
+    expect(text).not.toContain("=== job -1 (");
+    expect(first).toEqual([heading(1), expect.stringContaining('"separe por mês"'), REACH]);
+  });
+});
+
 // --- The cap -------------------------------------------------------------------------------------
 
 describe("the cap", () => {
@@ -2596,7 +3272,8 @@ describe("the cap", () => {
       );
     }
     const nothing = await call(registro, "search", { query: `unicórnio ${"x".repeat(100_000)}` });
-    expect(nothing.text.length).toBeLessThan(400);
+    expect(nothing.lines[0].length).toBeLessThan(400);
+    expect(nothing.lines.slice(1)).toEqual([OTHER_WORDING]);
     expect(nothing.text).toMatch(/^Nothing found in memory for "unicórnio x+…" \(no filters\)\. /);
     const opened = await call(registro, "open", { id: 100, before: 5, after: 5 });
     expect(ids(opened.lines.slice(0, 13))).toHaveLength(11);
@@ -2657,8 +3334,23 @@ describe("the cap", () => {
       `Memory search for "licitação" (no filters): 60 matches; showing the ${shown} most relevant.`,
     );
     expect(found.lines.at(-1)).toBe(
-      `${60 - shown} more matches are not shown. Add words, a period (from, to) or types to narrow the search.`,
+      `${60 - shown} more matches are not shown. Before you add up, count or say this is all, see them too. Add words, a period (from, to) or types to narrow the search.`,
     );
+
+    // The advice is inside the cap: entries make room for it, and it is whole.
+    await registro.append(entry("2026-12-17T13:00:00Z", "licitação sem a outra"));
+    for (const [query, last] of [
+      ["licitação palavra", /^1 more entry has only some of these words\. .* to see them\.$/],
+      [
+        "licitação unicórnio",
+        /^\d+ more matches are not shown\. Before you add up, count or say this is all, see them too\. Search for fewer words at a time, /,
+      ],
+    ] as const) {
+      const cut = await call(registro, "search", { query, limit: 20 }, { maxChars });
+      expect(ids(cut.lines).length, query).toBeGreaterThan(3);
+      expect(ids(cut.lines).length, query).toBeLessThan(20);
+      expect(cut.lines.at(-1), query).toMatch(last);
+    }
   });
 
   it("ends a text earlier under a smaller cap, without its neighbours when they take its room", async () => {

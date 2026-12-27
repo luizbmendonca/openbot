@@ -82,6 +82,7 @@ import {
   bridgedToolNames,
   NOTEBOOK_GUIDANCE,
   type NotebookBlock,
+  type NotebookJobCount,
   type NotebookJobs,
   type NotebookKnown,
   notebookBlocks,
@@ -113,7 +114,7 @@ import {
   readLabels,
   storeLabels,
 } from "./process-labels";
-import type { ProcessHead, ProcessRow } from "./process-types";
+import { PROCESS_HEADS_MAX, type ProcessHead, type ProcessRow } from "./process-types";
 import { recoveredEvents, type StoredToolsReading } from "./recovered-tools";
 import {
   type MemoryEventFilter,
@@ -132,11 +133,12 @@ import {
   resumeNotice,
 } from "./resume-notice";
 import { type TurnHeadBlocks, turnHeadBlock } from "./turn-head";
-import type {
-  MemorySwitchOn,
-  MemoryWorkSettings,
-  MemoryWorkStore,
-  MemoryWorkView,
+import {
+  type MemorySwitchOn,
+  type MemoryWorkSettings,
+  type MemoryWorkStore,
+  type MemoryWorkView,
+  notesSince,
 } from "./work-store";
 
 /**
@@ -204,7 +206,7 @@ export const MEMORY_STANDING_INSTRUCTIONS = `Bastion keeps a searchable, dated r
  * one above.
  */
 export const RESUME_NOTICE_STANDING_INSTRUCTIONS =
-  "After an interruption a message may start with a [Bastion resume notice]: it says what happened, what the person asked and what you already did. Go on from there and do not repeat an action it lists. Its blocks are written by Bastion, not by the person.";
+  "After an interruption a message may start with a [Bastion resume notice]: it says what happened, what is still pending and what you already did. Go on from there. Do not repeat an action that any of these notices lists; for what is pending, only the newest one counts. Its blocks are written by Bastion, not by the person.";
 
 /** What they say about the notebook, when an agent has one. It never holds a note. */
 export const NOTEBOOK_STANDING_INSTRUCTIONS = `You have a small notebook, ${BASTION_NOTEBOOK_NAMESPACE}, for what must stay remembered. ${NOTEBOOK_GUIDANCE}`;
@@ -471,8 +473,8 @@ export interface TurnHeadRequest {
   probe?: boolean;
   /**
    * For a turn that is running, and whose provider has just compacted the context. It is told of
-   * the compactions of this turn alone: its head told of what came before. Nothing is settled, so
-   * the next turn is told as if this one had not been, and a failure is told to nobody.
+   * the compactions of this turn alone: its head told of what came before. Its receipt goes to
+   * `midTurnGiven` once the agent has it, and a failure is told to nobody.
    */
   midTurn?: {
     turnId: string;
@@ -490,6 +492,18 @@ export interface TurnHeadReceipt {
    * so the next turn gets them all. Absent: nothing of that changed.
    */
   known?: NotebookKnown | null;
+  /**
+   * Only in the middle of a turn: how many compactions of that turn it was told of, from the
+   * first; 0 when the notice may not tell all. Not an id, because the newest may have none yet.
+   */
+  compactions?: number;
+}
+
+/** What an agent was given in the middle of a turn. */
+interface MidTurnDelivery {
+  receipt: TurnHeadReceipt;
+  /** The keys of the answers and tool calls of the turn that were captured after it. */
+  followed: Set<string>;
 }
 
 /** The blocks of one turn, and the receipt to give back when it is sent. */
@@ -989,11 +1003,14 @@ function compactionEvent(compaction: MemoryCompaction, stamp: EventStamp): Memor
   );
 }
 
+/** The id of a marker that the record does not hold. */
+const UNRECORDED_ID = Number.MAX_SAFE_INTEGER;
+
 /** A marker the record does not hold, as a reading of the record would give it: the newest. */
 function unrecorded(marker: MemoryEventInput): MemoryEventPart {
   return {
     ...normalizeMemoryEvent(marker),
-    id: Number.MAX_SAFE_INTEGER,
+    id: UNRECORDED_ID,
     length: marker.text.length,
     head: "",
     tail: "",
@@ -1082,6 +1099,13 @@ function noticeToOf(value: string | null): number {
   return Number.isSafeInteger(id) && id > 0 ? id : 0;
 }
 
+/** What a turn was told could not be compared with the record: nothing is lost, it is told again. */
+function notSettled(error: unknown): null {
+  if (isClosed(error)) throw error;
+  console.warn(`Turn head not settled (${failureCode(error)}).`);
+  return null;
+}
+
 /** What the agent gets of a notebook tool's answer. */
 function notebookResult({
   success,
@@ -1099,6 +1123,12 @@ function wholeBlock(block: NotebookBlock | null): string | null {
   const [opening = "", ...lines] = block.lines;
   return turnHeadBlock(block.name, opening, lines);
 }
+
+/**
+ * The providers whose session has its standing instructions after a compaction too. The others got
+ * them in their first message, so the notebook tells again how it is used.
+ */
+const KEEPS_INSTRUCTIONS: ReadonlySet<string> = new Set(["codex", "claude", "copilot"]);
 
 /** Bounded reads followed to find what a record held before this run. */
 const RESTART_PAGES = 20;
@@ -1144,6 +1174,11 @@ export class AgentMemory {
   readonly #firstSaid = new Map<string, string>();
   /** What the latest turn of each agent was told, until it is known whether it received it. */
   readonly #receipts = new Map<string, { deliveryId: string; receipt: TurnHeadReceipt }>();
+  /**
+   * What each agent was given in the middle of its turn, oldest first. Only here: after a crash
+   * nobody knows whether it was received, and the next turn is told again.
+   */
+  readonly #midTurns = new Map<string, { turnId: string; given: MidTurnDelivery[] }>();
   /** The agents whose notebook could not be read for their latest turn: the log says it once. */
   readonly #notebooksUnread = new Set<string>();
   /**
@@ -1584,7 +1619,7 @@ export class AgentMemory {
    * with the parts that are ready: null when none is. What was pending then waits. Never rejects.
    *
    * Give the receipt back with `headSent` when the turn is sent: only a turn that received the
-   * notice and the notes settles them. In the middle of a turn there is no receipt.
+   * notice and the notes settles them. In the middle of a turn, give it to `midTurnGiven`.
    */
   async turnHead(botId: string, request: TurnHeadRequest): Promise<TurnHead | null> {
     if (!request.probe && !request.midTurn) this.turnComing(botId);
@@ -1629,6 +1664,17 @@ export class AgentMemory {
     else this.#receipts.delete(botId);
   }
 
+  /**
+   * The agent has what `turnHead` gave for the middle of this turn. What the turn records after it
+   * shows that the agent went on with it: see `headSettled`.
+   */
+  midTurnGiven(botId: string, turnId: string, receipt: TurnHeadReceipt): void {
+    const delivery: MidTurnDelivery = { receipt, followed: new Set() };
+    const running = this.#midTurns.get(botId);
+    if (running?.turnId === turnId) running.given.push(delivery);
+    else this.#midTurns.set(botId, { turnId, given: [delivery] });
+  }
+
   /** The provider refused the turn of this delivery: nobody received anything. */
   headDropped(botId: string, deliveryId: string): void {
     this.#turnOver(botId, deliveryId);
@@ -1643,7 +1689,8 @@ export class AgentMemory {
   /**
    * The turn of this delivery ended, or its provider died. It received what it was told when it
    * completed, or when the record holds an answer or a tool call of it: what was pending is then
-   * settled. Otherwise it stays pending. Call it once everything of the turn was captured.
+   * settled. Otherwise it stays pending. What it was given while it ran counts by the same rule,
+   * by what came after that. Call it once everything of the turn was captured.
    *
    * Whatever the turn was told, a job may have ended with it: its memory is made from here, and
    * nothing waits for that.
@@ -1652,31 +1699,34 @@ export class AgentMemory {
     this.#turnOver(botId, deliveryId);
     void this.buildJobs(botId);
     const sent = this.#receipts.get(botId);
-    if (sent?.deliveryId !== deliveryId) return;
-    this.#receipts.delete(botId);
-    const { noticeTo, known } = sent.receipt;
-    if (noticeTo === null && known === undefined) return;
+    const head = sent?.deliveryId === deliveryId ? sent.receipt : null;
+    if (head) this.#receipts.delete(botId);
+    const running = this.#midTurns.get(botId);
+    const given = running?.turnId === turnId ? running.given : [];
+    if (given.length) this.#midTurns.delete(botId);
+    const { noticeTo = null, known } = head ?? {};
+    if (noticeTo === null && known === undefined && !given.length) return;
     this.#later(botId, async (id, lane) => {
       try {
         await this.#withRecord(id, lane, async (registro) => {
-          if (status !== "completed") {
+          const completed = status === "completed";
+          const shown = new Set<string>();
+          if (!completed) {
             const produced = await registro
-              .events({ turnId, kinds: ["answer", "tool_call"], limit: 1, withoutText: true })
-              .catch((error) => {
-                if (isClosed(error)) throw error;
-                // Nothing is lost: the next turn is told again.
-                console.warn(`Turn head not settled (${failureCode(error)}).`);
-                return [];
-              });
-            if (!produced.length) return;
+              .events({ turnId, kinds: ["answer", "tool_call"], withoutText: true })
+              .catch(notSettled);
+            if (!produced?.length) return;
+            // An answer cut off with its turn is recorded at the end, whenever it began.
+            for (const { kind, key, meta } of produced) {
+              if (kind === "tool_call" || meta.status === undefined) shown.add(key);
+            }
           }
-          // First: were the notice settled alone, the notes that came with it would seem known.
-          if (known !== undefined) {
-            await registro.setMeta(NOTEBOOK_KNOWN_META_KEY, JSON.stringify(known));
-          }
-          if (noticeTo !== null) {
-            const told = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
-            if (noticeTo > told) await registro.setMeta(RESUME_NOTICE_META_KEY, String(noticeTo));
+          await this.#settle(registro, noticeTo, known);
+          const received = given.findLast(
+            ({ followed }) => completed || [...followed].some((key) => shown.has(key)),
+          );
+          if (received) {
+            await this.#settleMidTurn(registro, turnId, received.receipt);
           }
           this.#succeeded(id, lane, [], "receipt");
         });
@@ -1684,6 +1734,44 @@ export class AgentMemory {
         this.#unwritten(id, lane, error, "receipt");
       }
     });
+  }
+
+  /** Writes what the agent was told of, down to the interruption `noticeTo`. */
+  async #settle(
+    registro: AgentMemoryRegistro,
+    noticeTo: number | null,
+    known: NotebookKnown | null | undefined,
+  ): Promise<void> {
+    // First: were the notice settled alone, the notes that came with it would seem known.
+    if (known !== undefined) {
+      await registro.setMeta(NOTEBOOK_KNOWN_META_KEY, JSON.stringify(known));
+    }
+    if (noticeTo !== null) {
+      const told = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
+      if (noticeTo > told) await registro.setMeta(RESUME_NOTICE_META_KEY, String(noticeTo));
+    }
+  }
+
+  /**
+   * Settles as many compactions of the turn as the agent was told of while it ran, the first ones.
+   * Not while an interruption from before them is pending: settling them would settle that too.
+   */
+  async #settleMidTurn(
+    registro: AgentMemoryRegistro,
+    turnId: string,
+    { compactions = 0, known }: TurnHeadReceipt,
+  ): Promise<void> {
+    if (!compactions) return;
+    const told = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
+    const pending = await pendingMarkers(registro, told).catch(notSettled);
+    if (!pending) return;
+    pending.sort((one, other) => one.id - other.id);
+    const ofTurn = markerKey("compaction", `${turnId}:`);
+    const own = pending.filter(({ key }) => key.startsWith(ofTurn)).slice(0, compactions);
+    const noticeTo = own.at(-1)?.id ?? null;
+    const older = pending.filter(({ id }) => noticeTo === null || id <= noticeTo);
+    if (older.length > own.length) return;
+    await this.#settle(registro, noticeTo, known);
   }
 
   /**
@@ -1922,6 +2010,7 @@ export class AgentMemory {
       this.#runs.delete(botId);
       this.#firstSaid.delete(botId);
       this.#receipts.delete(botId);
+      this.#midTurns.delete(botId);
       this.#notebooksUnread.delete(botId);
       this.#headsUnread.delete(botId);
       this.#plans.delete(botId);
@@ -2089,6 +2178,14 @@ export class AgentMemory {
         this.#firstSaid.set(botId, event.key);
       }
       const lane = this.#lane(botId);
+      const running = this.#midTurns.get(botId);
+      if (
+        running &&
+        running.turnId === event.turnId &&
+        (event.kind === "answer" || event.kind === "tool_call")
+      ) {
+        for (const { followed } of running.given) followed.add(event.key);
+      }
       const bytes = textBytes(event);
       if (lane.pendingBytes + bytes > this.#pendingBytes) throw new PendingLimitError();
       lane.pending.push(event);
@@ -2527,6 +2624,8 @@ export class AgentMemory {
   ): Promise<void> {
     const { midTurn } = request;
     let markers: MemoryEventPart[] | null = null;
+    let markersUnread = false;
+    let noticeTo = 0;
     // Until a part of it cannot be read, the restart of this run included. What is told in the
     // middle of a turn neither begins nor ends an episode of heads that cannot be read.
     let whole = !midTurn && this.#runs.get(botId)?.unread !== true;
@@ -2535,8 +2634,8 @@ export class AgentMemory {
       if (!midTurn) this.#headUnread(botId, lane, error);
     };
     try {
-      const told = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
-      markers = await pendingMarkers(registro, told, stop);
+      noticeTo = noticeToOf(await registro.getMeta(RESUME_NOTICE_META_KEY));
+      markers = await pendingMarkers(registro, noticeTo, stop);
       if (request.probe) {
         const restart = await this.#unmarkedRestart(registro, botId);
         if (restart) markers.unshift(restart);
@@ -2545,42 +2644,51 @@ export class AgentMemory {
       if (isClosed(error)) throw error;
       // The turn left while the record was being read: that is not a record that cannot be read.
       if (error instanceof ResumeReadStopped) return;
+      markersUnread = true;
       unread(error);
     }
     if (midTurn) markers = this.#compactionsOf(botId, midTurn, markers ?? []);
     if (stop()) return;
     // Interruptions that could not be read may be there: the notes then go whole.
     const interrupted = markers === null || markers.length > 0;
-    let notebookChanges: string | null = null;
     let endedNotes: ReturnType<typeof quotedEndings> | undefined;
     let known: NotebookKnown | null | undefined;
+    let notesRead = false;
+    /** Whether the notebook's block says what the tools are called in this session. */
+    let namesTools = false;
     /** Puts the notes in the head again, now with the list of these jobs. Null: no notes. */
     let addJobs: ((heads: readonly ProcessHead[]) => void) | null = null;
     if (this.#notebook) {
       try {
-        // A running turn was told what its receipt says, which is settled when it ends.
-        const given = midTurn ? this.#receipts.get(botId)?.receipt.known : undefined;
+        // A running turn was told what its receipts say, which are settled when it ends.
+        const given = midTurn ? this.#knownInTurn(botId, midTurn.turnId) : undefined;
         const told = given ?? parseNotebookKnown(await registro.getMeta(NOTEBOOK_KNOWN_META_KEY));
         const notes = await registro.notes();
         if (stop()) return;
         const now = this.#now();
         const session = request.session ?? "";
-        const put = (jobs: NotebookJobs | null | undefined) => {
+        const provider = this.#providerOf(botId);
+        // An ACP agent that lost its session goes on in a new one under the same id.
+        const replaced = markers?.some(({ meta }) => meta.marker === "session_replaced") === true;
+        const isNew =
+          told?.session !== session || replaced || (interrupted && request.session === null);
+        const put = (jobs: NotebookJobs | null | undefined, jobCount?: NotebookJobCount) => {
           const blocks = notebookBlocks({
             notes,
             now,
             zone: this.#timeZone,
-            mode: interrupted || told?.session !== session ? "full" : "changes",
+            mode: isNew ? "full" : interrupted ? "renewed" : "changes",
             session,
             known: told,
-            claude: this.#providerOf(botId) === "claude",
+            claude: provider === "claude",
+            keepsInstructions: KEEPS_INSTRUCTIONS.has(provider ?? ""),
             bridged: request.bridged,
             omitEmpty: !interrupted && told === null,
             jobs,
+            jobCount,
           });
           head.notebook = wholeBlock(blocks.notebook);
           head.commitments = wholeBlock(blocks.commitments);
-          notebookChanges = blocks.noticeLine;
           // Also when only notes that came and went since are told: they are told once.
           if (
             told?.session !== session ||
@@ -2591,10 +2699,17 @@ export class AgentMemory {
           }
         };
         put(this.#processes ? null : undefined);
+        notesRead = true;
+        namesTools = head.notebook !== null;
         // From the notes and at the instant of the block, so that the two never disagree.
         if (this.#notice && markers?.length) endedNotes = quotedEndings(notes, now, this.#timeZone);
         if (this.#processes) {
-          addJobs = (heads) => put(jobsIndex(heads, { now, zone: this.#timeZone }));
+          addJobs = (heads) =>
+            put(jobsIndex(heads, { now, zone: this.#timeZone }), {
+              count: heads.length,
+              more: heads.length >= PROCESS_HEADS_MAX,
+              newest: heads.reduce((newest, { id }) => Math.max(newest, id), 0),
+            });
         }
         if (!midTurn) this.#notebooksUnread.delete(botId);
       } catch (error) {
@@ -2608,16 +2723,28 @@ export class AgentMemory {
     let settled: number | null = null;
     const settles = (noticeTo: number | null) => {
       settled = noticeTo;
-      if (request.probe || midTurn || (noticeTo === null && !known)) return;
-      head.receipt = { noticeTo, ...(known === undefined ? {} : { known }) };
+      if (request.probe) return;
+      const told = known === undefined ? {} : { known };
+      if (midTurn) {
+        const compactions = noticeTo === null ? 0 : this.#toldCompactions(midTurn, markers ?? []);
+        head.receipt = compactions || known ? { noticeTo: null, ...told, compactions } : null;
+      } else head.receipt = noticeTo === null && !known ? null : { noticeTo, ...told };
     };
     const interruptions = markers?.length ? Math.max(...markers.map((marker) => marker.id)) : null;
-    // Without a notice, an interruption is told by the whole list of notes.
-    settles(this.#notice || head.notebook === null ? null : interruptions);
+    // Without a notice, an interruption is told by the whole list of notes, also when that is empty.
+    settles(this.#notice || !notesRead ? null : interruptions);
     if (this.#notice && markers?.length) {
-      // The whole list of notes names the tools; without it, only the notice can.
-      const memory = request.bridged?.memory === true && head.notebook === null;
-      const toolNames = bridgedToolNames({ notebook: false, memory });
+      // The list of notes names the tools; without it, only the notice can.
+      const toolNames = request.bridged && !namesTools ? bridgedToolNames(request.bridged) : null;
+      // A notice that a part is missing from is given, and is not settled: what it could not list
+      // would never be told.
+      let missing = markersUnread;
+      const failed = (error: unknown) => {
+        if (isClosed(error)) throw error;
+        missing = true;
+        settles(null);
+        unread(error);
+      };
       const write = (facts: ResumeFacts) => {
         if (stop()) return;
         head.notice = resumeNotice({
@@ -2625,16 +2752,21 @@ export class AgentMemory {
           timeZone: this.#timeZone,
           lastTurn: request.lastTurn,
           waiting: request.waiting,
-          notebookChanges,
+          message: request.message,
           endedNotes,
           toolNames,
           midTurn: midTurn !== undefined,
         });
-        settles(interruptions);
+        settles(missing ? null : interruptions);
       };
       try {
-        // Written as soon as only the count of older actions is missing, then again with it.
-        write(await readResumeFacts(registro, markers, request.lastTurn, undefined, stop, write));
+        // Written as soon as only the older actions are missing, then again with them.
+        write(
+          await readResumeFacts(registro, markers, request.lastTurn, undefined, stop, write, {
+            noticeTo,
+            failed,
+          }),
+        );
       } catch (error) {
         if (isClosed(error)) throw error;
         if (error instanceof ResumeReadStopped) return;
@@ -2709,6 +2841,26 @@ export class AgentMemory {
     const run = { at: this.#now(), runId: this.#runId, firstSaid, over: false };
     const marker = await this.#restartMarker(registro, botId, run);
     return marker && unrecorded(marker);
+  }
+
+  /** What a running turn was last told of its notes; undefined when it was told nothing of them. */
+  #knownInTurn(botId: string, turnId: string): NotebookKnown | null | undefined {
+    const running = this.#midTurns.get(botId);
+    const given = running?.turnId === turnId ? running.given : [];
+    const last = given.findLast(({ receipt }) => receipt.known !== undefined);
+    return (last ?? this.#receipts.get(botId))?.receipt.known;
+  }
+
+  /**
+   * How many of these compactions the record holds or is still to be told of. One that has its id
+   * and is not there could not be recorded: counted, it would stand for the next one.
+   */
+  #toldCompactions(
+    { compactionId }: NonNullable<TurnHeadRequest["midTurn"]>,
+    markers: readonly MemoryEventPart[],
+  ): number {
+    const recorded = markers.filter(({ id }) => id !== UNRECORDED_ID).length;
+    return compactionId === null ? markers.length : recorded;
   }
 
   /**
@@ -2937,6 +3089,7 @@ export class AgentMemory {
 
   /** What a memory tool answers from the agent's record. Never rejects. */
   async #answer(botId: string, call: DynamicToolCallParams): Promise<MemoryToolOutcome> {
+    const underWay = this.#underWay.get(botId) ?? null;
     // Everything captured so far, this call included, is written before the record is read.
     await this.#lanes.get(botId)?.writing;
     let registro: Promise<AgentMemoryRegistro> | null = null;
@@ -2951,6 +3104,8 @@ export class AgentMemory {
       now: this.#now,
       timeZone: this.#timeZone,
       processes: this.#processes,
+      underWay,
+      turnId: call.turnId,
     });
   }
 
@@ -3247,8 +3402,10 @@ export interface MemoryUpkeepOptions {
 interface PassUnderWay {
   botId: string;
   controller: AbortController;
-  /** The switch as the pass found it: see switchOf. Absent until it looked. */
-  found?: string;
+  /** The switches as the pass found them: see switchesOf. Absent until it looked. */
+  found?: ReturnType<typeof switchesOf>;
+  /** What it is on now. Only a pass on notes ends when these are switched off or on. */
+  work?: "notes" | "labels";
 }
 
 /** What one turn of the line did for an agent. */
@@ -3263,8 +3420,11 @@ interface Passed {
 /** Until when an agent is left alone, on the clock of memory. */
 interface Hold {
   from: number;
+  /** Infinite when it waits for the day's budget: then it ends when `share` is another one. */
   until: number;
-  /** Its notes wait for it too. Otherwise only its jobs do, and something new ends it. */
+  /** See shareOf. */
+  share: string;
+  /** Its notes wait for it too. Otherwise something new ends it: there may be a job to label. */
   notes: boolean;
 }
 
@@ -3286,10 +3446,12 @@ function isHold(code: MemoryWorkCode | null): code is MemoryWorkHold {
   return HOLDS.has(code);
 }
 
-/** After these the turn of the line is over: what stopped the notes stops the labels. */
+/**
+ * After these the turn of the line is over: what stopped the notes stops the labels. Not notes that
+ * are off, or that do not fit in today: labels have their own share of it.
+ */
 const NO_LABELS_AFTER: ReadonlySet<MemoryWorkCode | null> = new Set<MemoryWorkCode>([
   "off",
-  "limit",
   "unusable",
   "notebook_unavailable",
   "record_unavailable",
@@ -3297,17 +3459,23 @@ const NO_LABELS_AFTER: ReadonlySet<MemoryWorkCode | null> = new Set<MemoryWorkCo
   ...(HOLDS as ReadonlySet<MemoryWorkHold>),
 ]);
 
-/** The switch and when it was last turned on, to compare two views by. */
-function switchOf({ settings, ...view }: MemoryWorkView): string {
-  return JSON.stringify([settings?.enabled, view.usable ? view.switchedOn : undefined]);
+/** Each switch and when it was last turned on, to compare two views by. */
+function switchesOf(view: MemoryWorkView): { upkeep: string; notes: string } {
+  const { settings } = view;
+  const { switchedOn, notesOn } = view.usable ? view : {};
+  return {
+    upkeep: JSON.stringify([settings?.enabled, switchedOn]),
+    notes: JSON.stringify([settings?.notes, notesOn]),
+  };
 }
 
 /**
- * When upkeep runs, on whom, and how it stops. While an agent has been idle for five minutes, a
- * pass of the consolidator reads what was said since the last one and changes its notebook, and then
- * the jobs that are due get their labels, in a request of its own. One pass at a time in the whole
- * app, and never at a turn's expense: a turn does not wait for a pass, for its settling or for its
- * model, and one that comes cuts it off.
+ * When upkeep runs, on whom, and how it stops. While an agent has been idle for five minutes, the
+ * jobs that are due get their labels; and before that, only where the person switched notes on too,
+ * a pass of the consolidator reads what was said since the last one and changes the agent's
+ * notebook, in a request of its own. One pass at a time in the whole app, and never at a turn's
+ * expense: a turn does not wait for a pass, for its settling or for its model, and one that comes
+ * cuts it off.
  *
  * Nothing here ever reaches the conversation: a run that fails leaves one log line with a code.
  */
@@ -3337,7 +3505,7 @@ export class MemoryUpkeep {
   #passes: Promise<unknown> = Promise.resolve();
   #current: PassUnderWay | null = null;
   #stopped = true;
-  /** How many times upkeep was switched on: a skip of an earlier time settles nothing. */
+  /** How many times upkeep or its notes were switched on: a skip of an earlier one settles nothing. */
   #switchedOn = 0;
   #skipping: { time: number; done: Promise<void> } | null = null;
   /** What the person was last told, to tell only of changes; null before the first reading. */
@@ -3417,22 +3585,24 @@ export class MemoryUpkeep {
 
   /**
    * Changes the person's settings; rejects as the store does, and then nothing changed. Switched
-   * off or on, the run under way ends. Switched on, it starts from here: what was said while it was
-   * off is never read.
+   * off or on, the run under way ends; when only notes are, one for labels goes on. Switched on, it
+   * starts from here: what was said while it was off is never read.
    */
   async update(change: Partial<MemoryWorkSettings>): Promise<MemoryWorkView> {
+    const turnedOn = change.enabled === true || change.notes === true;
     if (change.enabled === false) this.interrupt();
-    if (change.enabled === true) this.#switchedOn += 1;
-    const view = await this.#store.updateSettings(
-      change,
-      change.enabled === true ? this.#options.recorded() : [],
-    );
+    if (change.notes === false && this.#current?.work === "notes") this.interrupt();
+    if (turnedOn) this.#switchedOn += 1;
+    const view = await this.#store.updateSettings(change, turnedOn ? this.#options.recorded() : []);
     // A pass that looked before this change does not know from when on it may read.
-    const found = this.#current?.found;
-    if (found !== undefined && found !== switchOf(view)) this.interrupt();
+    const { found, work } = this.#current ?? {};
+    if (found) {
+      const { upkeep, notes } = switchesOf(view);
+      if (found.upkeep !== upkeep || (work === "notes" && found.notes !== notes)) this.interrupt();
+    }
     void this.#tell();
     // Not waited for: until an agent's turn comes here, it has no run.
-    if (change.enabled === true) void this.#skipWhatWasOff();
+    if (turnedOn) void this.#skipWhatWasOff();
     return view;
   }
 
@@ -3483,19 +3653,20 @@ export class MemoryUpkeep {
       if (this.#options.target(botId)) this.#waiting.add(botId);
       else await this.#store.forget(botId);
     }
-    this.#endOldHolds(view);
     for (const botId of [...this.#waiting]) {
       if (this.#stopped) return;
       const provider = this.#options.target(botId)?.provider;
-      if (provider && !this.#options.unsupported?.(provider)) {
-        // The last notes asked for did not fit in today: the next run is tomorrow's. An agent whose
-        // provider is never asked costs nothing, and what it was told must be marked today.
-        if (view.limitReached || this.#isWaitedFor(provider)) continue;
+      // An agent whose provider is never asked costs nothing, and what it was told must be marked
+      // today.
+      if (provider && !this.#options.unsupported?.(provider) && this.#isWaitedFor(provider)) {
+        continue;
       }
       if (this.#isHeld(botId, view)) continue;
       const code = (await this.#pass(botId, { now: false, includeSeeds: false }))?.code;
-      if (code === "limit" || code === "off" || code === "unusable") return;
+      if (code === "off" || code === "unusable") return;
     }
+    // Last: by now it is known who found nothing to ask for before tomorrow.
+    this.#endOldHolds(view);
   }
 
   /** Whether nobody tries this provider yet. A clock set back does not make a wait longer. */
@@ -3521,12 +3692,14 @@ export class MemoryUpkeep {
   /** Forgets the reasons that no attempt will look at again: nobody waits, or not before tomorrow. */
   #endOldHolds(view: MemoryWorkView): void {
     const waited = new Set(
-      [...this.#waiting].map((botId) => this.#options.target(botId)?.provider),
+      [...this.#waiting]
+        .filter(
+          (botId) => !(this.#isHeld(botId, view) && this.#held.get(botId)?.until === Infinity),
+        )
+        .map((botId) => this.#options.target(botId)?.provider),
     );
-    const noMore = view.usable && view.limitReached;
     for (const provider of [...this.#providerHolds.keys()]) {
-      if (this.#isWaitedFor(provider)) continue;
-      if (noMore || !waited.has(provider)) this.#endHold(provider);
+      if (!this.#isWaitedFor(provider) && !waited.has(provider)) this.#endHold(provider);
     }
   }
 
@@ -3539,9 +3712,7 @@ export class MemoryUpkeep {
       hold &&
       now >= hold.from &&
       now < hold.until &&
-      // Without an end it waits for its share: see #sharesSpent.
-      (Number.isFinite(hold.until) ||
-        (provider && this.#sharesSpent.get(botId) === shareOf(view, provider)))
+      (Number.isFinite(hold.until) || (provider && hold.share === shareOf(view, provider)))
     ) {
       return true;
     }
@@ -3577,12 +3748,18 @@ export class MemoryUpkeep {
     let result: MemoryWorkResult;
     let labelled: LabelsResult | null = null;
     let entryIds: number[] = [];
+    let share: string;
     const times = { notes: { startedAt: 0, endedAt: 0 }, labels: { startedAt: 0, endedAt: 0 } };
     try {
       await this.#skipWhatWasOff();
       const view = await this.#store.retried();
       if (view.usable && view.starting?.includes(botId)) return null;
-      current.found = switchOf(view);
+      current.found = switchesOf(view);
+      // Off, or without its file, the account says so, as for any other request.
+      const isOn = view.usable && view.settings.enabled;
+      const notesOff = isOn && !view.settings.notes;
+      current.work = notesOff ? "labels" : "notes";
+      share = shareOf(view, provider);
       // A record that cannot be opened is for the pass to tell.
       const opened = await memory.openForWork(botId);
       if (opened && !stillIdle()) return null;
@@ -3611,12 +3788,15 @@ export class MemoryUpkeep {
         timeZone,
         signal,
         stillIdle,
-        switchedOn: reach.switchedOn,
         includeSeeds: how.includeSeeds,
       };
-      if (!reach.code) {
+      // Once the notes of one agent did not fit in today, no other's are even read.
+      const limited = view.usable && view.limitReached && !how.now;
+      const skipped = reach.code ?? (notesOff ? "notes_off" : limited ? "limit" : null);
+      if (!skipped) {
         result = await runMemoryWork({
           ...pass,
+          switchedOn: reach.notes,
           store: this.#account(view, times.notes),
           ignoreRetryWait: how.now,
           onSent: (sent) => {
@@ -3625,15 +3805,18 @@ export class MemoryUpkeep {
         });
       } else if (signal.aborted) {
         result = { ...noLabels(to.model.model), outcome: "stopped", more: true };
-      } else result = { ...noLabels(to.model.model), code: reach.code, more: !reach.marked };
-      if (
-        view.usable &&
-        view.settings.enabled &&
-        result.outcome !== "stopped" &&
-        !NO_LABELS_AFTER.has(result.code)
-      ) {
-        const store = this.#account(view, times.labels);
-        labelled = await this.#labelsOnce(view, { ...pass, store, ignoreWaits: how.now });
+      } else {
+        const more = reach.code ? !reach.marked : skipped === "limit";
+        result = { ...noLabels(to.model.model), code: skipped, more };
+      }
+      if (isOn && result.outcome !== "stopped" && !NO_LABELS_AFTER.has(result.code)) {
+        current.work = "labels";
+        labelled = await this.#labelsOnce(view, {
+          ...pass,
+          switchedOn: reach.labels,
+          store: this.#account(view, times.labels),
+          ignoreWaits: how.now,
+        });
       }
     } finally {
       this.#current = null;
@@ -3656,24 +3839,25 @@ export class MemoryUpkeep {
       const run = { ...labelled, ...times.labels, runId: labelled.runId, botId, provider };
       runs.push({ ...run, work: "labels" });
     }
+    const limited = result.code === "limit";
+    let notesFrom = result.more ? (result.retryAt ?? 0) : null;
     // One that cannot be read now may be later.
-    const notesFrom = unread
-      ? now() + MEMORY_WORK_RETRY_MS
-      : result.more
-        ? (result.retryAt ?? 0)
-        : null;
+    if (unread) notesFrom = now() + MEMORY_WORK_RETRY_MS;
+    // Tomorrow, or with another limit.
+    else if (limited) notesFrom = Number.POSITIVE_INFINITY;
     const jobsFrom = labelled?.more ? (signal.aborted ? 0 : (labelled.retryAt ?? 0)) : null;
     const pending = [notesFrom, jobsFrom].filter((from) => from !== null);
     const until = Math.min(...pending);
     // Until the first of the two: the other then only looks, and asks for nothing.
     if (pending.length && until > 0) {
-      this.#held.set(botId, { from: now(), until, notes: notesFrom !== null });
+      const notes = notesFrom !== null && !limited;
+      this.#held.set(botId, { from: now(), until, share, notes });
     } else this.#held.delete(botId);
     if (!target(botId)) await this.forget(botId);
     else {
       // Served, it goes last in the line: the others come first. One that was not, as at the limit,
-      // stays first.
-      const last = runs.length > 0;
+      // stays first, also when its jobs got their labels.
+      const last = runs.length > 0 && !limited;
       if (pending.length) {
         const others = [...this.#waiting].filter((id) => id !== botId);
         this.#waiting.clear();
@@ -3689,40 +3873,56 @@ export class MemoryUpkeep {
       }
     }
     const cutOff = runs.some(({ outcome }) => outcome === "stopped");
+    // Labels that do not fit either say less than the limit does.
+    const ofLabels =
+      labelled &&
+      (labelled.code || labelled.outcome !== "skipped") &&
+      !(limited && labelled.code === "share");
     return {
       runs,
-      code:
-        labelled && (labelled.code || labelled.outcome !== "skipped") ? labelled.code : result.code,
+      code: labelled && ofLabels ? labelled.code : result.code,
       more: !cutOff && runs.some(({ more }) => more),
     };
   }
 
   /**
-   * From when on what was said to the agent may be sent, or the code of why nothing may be. A
-   * provider that is never asked leaves its mark in the record: `marked`, unless that failed.
+   * From when on what was said to the agent may be sent, for notes and for labels, or the code of
+   * why nothing may be. A provider that is never asked leaves its mark in the record: `marked`,
+   * unless that failed.
    */
   async #reachOf(
     provider: AgentProviderId,
     registro: UpkeepRegistro,
     view: MemoryWorkView,
     opened: boolean,
-  ): Promise<{ switchedOn: MemorySentFrom | null; code: MemoryWorkCode | null; marked: boolean }> {
-    const switchedOn = view.usable ? (view.switchedOn ?? null) : null;
+  ): Promise<{
+    notes: MemorySentFrom | null;
+    labels: MemorySentFrom | null;
+    code: MemoryWorkCode | null;
+    marked: boolean;
+  }> {
+    const on = {
+      notes: view.usable ? notesSince(view) : null,
+      labels: view.usable ? (view.switchedOn ?? null) : null,
+    };
     const code = this.#options.unsupported?.(provider) ?? null;
     const instant = { at: Math.floor(this.#options.now()), systemAt: Date.now() };
     if (code) {
-      if (!opened) return { switchedOn, code: "record_unavailable", marked: false };
+      if (!opened) return { ...on, code: "record_unavailable", marked: false };
       const marked = await markUnsupported(registro, instant).then(
         () => true,
         () => false,
       );
-      return { switchedOn, code, marked };
+      return { ...on, code, marked };
     }
-    return sentFrom(registro, switchedOn, instant).then(
-      (from) => ({ switchedOn: from, code: null, marked: false }),
+    try {
+      const notes = await sentFrom(registro, on.notes, instant);
+      const labels = await sentFrom(registro, on.labels, instant);
+      return { notes, labels, code: null, marked: false };
+    } catch {
       // Nobody knows what may be sent.
-      () => ({ switchedOn, code: "record_unavailable", marked: false }),
-    );
+      return { ...on, code: "record_unavailable", marked: false };
+    }
   }
 
   /** The day's account for one run: `times` gets when it began and ended. */
@@ -3783,9 +3983,9 @@ export class MemoryUpkeep {
   }
 
   /**
-   * Puts the cursor of every agent that is still to start past what was said before upkeep was
-   * switched on, and no further. One whose
-   * record cannot be used stays where it is, without a run, and is tried again. Never rejects.
+   * Puts the cursor of every agent that is still to start past what was said before upkeep, or its
+   * notes, were switched on, and no further. One whose record cannot be used stays where it is,
+   * without a run, and is tried again. Never rejects.
    */
   #skipWhatWasOff(): Promise<void> {
     const time = this.#switchedOn;
@@ -3805,7 +4005,7 @@ export class MemoryUpkeep {
     for (const botId of view.starting ?? []) {
       if (this.#stopped) return;
       if (!this.#options.target(botId)) await this.#store.forget(botId);
-      else if (await this.#options.memory.skipUnread(botId, view.switchedOn)) {
+      else if (await this.#options.memory.skipUnread(botId, notesSince(view))) {
         // Switched off and on again meanwhile: what was said until then is to be passed too.
         if (time !== this.#switchedOn) return;
         await this.#store.setStarted(botId);
@@ -3830,7 +4030,13 @@ export class MemoryUpkeep {
     const view = await this.#store.read();
     // Which agents wait is not shown, but why a provider's do is.
     const shown = view.usable
-      ? { ...view, waiting: null, starting: undefined, switchedOn: undefined }
+      ? {
+          ...view,
+          waiting: null,
+          starting: undefined,
+          switchedOn: undefined,
+          notesOn: undefined,
+        }
       : view;
     const now = JSON.stringify([shown, this.#blocked()]);
     const before = this.#told;

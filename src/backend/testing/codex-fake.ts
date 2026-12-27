@@ -57,7 +57,8 @@ import { join } from "node:path";
  * anything sent after one.
  *
  * It takes turn/steer as a real one does: only for the turn that is running, whose messages the text
- * joins, live and in a later thread/read. OPENBOT_FAKE_STEER="refused" makes it refuse every one.
+ * joins, live and in a later thread/read. OPENBOT_FAKE_STEER="refused" makes it refuse every one,
+ * and "waiting" makes it take each one and never show that the turn has it.
  *
  * OPENBOT_FAKE_OWN_MCP_SERVER names a server of the person's own Codex settings that is a program: as
  * a real one does, it refuses to resume a thread with an address for a server of that name.
@@ -656,8 +657,11 @@ process.stdin.on("data", (chunk) => {
           turn.items.push(item);
           if (scriptPath) saveTurns();
           write({ id: message.id, result: { turnId } });
-          write({ method: "item/started", params: { threadId, turnId, item } });
-          write({ method: "item/completed", params: { threadId, turnId, item } });
+          // A request that was under way ends first: the text has no item until the next one takes it.
+          if (process.env.OPENBOT_FAKE_STEER !== "waiting") {
+            write({ method: "item/started", params: { threadId, turnId, item } });
+            write({ method: "item/completed", params: { threadId, turnId, item } });
+          }
           scriptedTurns.get(turnId)?.steers.push(input.map((part) => part.text || "").join("\\n"));
         }
       }

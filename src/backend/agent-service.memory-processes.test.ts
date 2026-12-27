@@ -326,6 +326,41 @@ describe.sequential("a memory of each job", () => {
       expect(warned).toEqual([]);
     });
 
+    it("begins with what she said after it when the agent opens it, without a label", async () => {
+      const provider = await bench.provider(name);
+      const bastion = await start(provider);
+      await bastion.agent("chief");
+      await bastion.turn("chief", REQUEST, { calls: [SALES, SAVE], answer: "Está em report.md." });
+      const [made] = await jobsWhen(bastion, (jobs) => jobs.length > 0);
+      later(15);
+      await bastion.turn("chief", CORRECTION, { calls: [SAVE], answer: "Corrigi." });
+      later(5);
+      await routine(bastion, "Confira os prazos do dia", { answer: "Nada vence hoje." });
+      later(5);
+      await bastion.turn("chief", "agora sim, obrigada", { answer: "De nada." });
+      const [job] = await jobsWhen(bastion, ([one]) => one?.body.includes("agora sim") === true);
+      expect(job?.label).toBeNull();
+      later(7 * 24 * 60);
+      await bastion.turn("chief", "faça o relatório desta semana", {
+        calls: [{ namespace: "bastion_memory", tool: "open", arguments: { id: made?.number } }],
+      });
+      const events = await bastion.agents.memoryEvents("chief");
+      const entry = (text: string) => events.find((event) => event.text === text)?.id;
+      const lines = (await provider.answers()).at(-1)?.text.split("\n") ?? [];
+      const how = lines.findIndex((line) => line.startsWith("How to use them: "));
+      expect(lines.slice(0, how)).toEqual([
+        "A job you did before, on 2027-01-04. Bastion wrote it from the record.",
+        "Times are local: America/Sao_Paulo (UTC-03:00). Now: 2027-01-11 09:25 Monday.",
+        `What the person said after job ${made?.number}, newest first (Bastion does not know if it is about that job, or a correction):`,
+        `- 2027-01-04 (#${entry("agora sim, obrigada")}): "agora sim, obrigada"`,
+        `- 2027-01-04 (#${entry(CORRECTION)}): "${CORRECTION}"`,
+        "These are the person's words. Some may be about something else, or ask for another job: those are no correction of this one. A correction, or what a refusal says was wrong, holds for this request too, unless the words limit it to that time or this request says otherwise. Ask only when the words can be read both ways and the answer would change what you do.",
+      ]);
+      // What follows is the memory as it is kept.
+      expect(lines.join("\n")).toContain(`\n${job?.body}\n=== end of the jobs ===\n`);
+      expect(warned).toEqual([]);
+    });
+
     it("says how the turn ended when it failed", async () => {
       const provider = await bench.provider(name);
       const bastion = await start(provider);

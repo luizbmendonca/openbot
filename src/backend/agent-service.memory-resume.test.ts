@@ -417,7 +417,9 @@ describe.sequential("a Codex session that was started without the memory tools",
     for (const answer of opened.slice(0, 3)) {
       expect(answer).toEqual(opened[0]);
       expect(answer.success).toBe(true);
-      expect(answer.text).toContain("\nHow to use them: follow the newest one that finished");
+      expect(answer.text).toContain(
+        "\nHow to use them: first compare this request with the jobs below.",
+      );
       expect(answer.text).toContain(`\nRequest (#${job.id}): "Monte o relatório semanal"\n`);
     }
     expect(opened[3]?.text).toContain(`bastion_memory.open with id ${job.number} shows how`);

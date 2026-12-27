@@ -24,14 +24,21 @@ export const MEMORY_WORK_DAILY_LIMIT = 100_000;
 export const MEMORY_WORK_DAILY_LIMITS = [50_000, 100_000, 200_000, 500_000] as const;
 
 export interface MemoryWorkSettings {
+  /** Whether Bastion works in the background at all. By itself that is the labels of jobs. */
   enabled: boolean;
+  /**
+   * Whether it also proposes notes there, which needs `enabled` too. In the file it is absent until
+   * the person chooses: then the store's own default counts. A build that knows only `enabled`
+   * reads the file all the same.
+   */
+  notes?: boolean;
   dailyLimitTokens: number;
 }
 
 /**
- * When upkeep was last switched on, in epoch milliseconds: `at` by the clock of memory, which
- * dates what is recorded, and `systemAt` by the system's, which dates the messages of the queue.
- * They are one clock, unless a test gives memory another.
+ * When a kind of upkeep was last switched on, in epoch milliseconds: `at` by the clock of memory,
+ * which dates what is recorded, and `systemAt` by the system's, which dates the messages of the
+ * queue. They are one clock, unless a test gives memory another.
  */
 export interface MemorySwitchOn {
   at: number;
@@ -88,6 +95,12 @@ interface MemoryWorkState {
    * while it was never switched off.
    */
   switchedOn?: MemorySwitchOn;
+  /**
+   * The same for notes alone, written in the step from which they are proposed. It is apart so that
+   * notes switched on later leave `switchedOn` where it is: a job done in between can still get its
+   * label.
+   */
+  notesOn?: MemorySwitchOn;
 }
 
 /**
@@ -95,23 +108,26 @@ interface MemoryWorkState {
  * or its last write failed. `settings` are the person's, when it could be read.
  */
 export type MemoryWorkView =
-  | { usable: false; settings?: MemoryWorkSettings }
+  | { usable: false; settings?: Required<MemoryWorkSettings> }
   | ({ usable: true } & UsableView);
 
 interface UsableView {
-  settings: MemoryWorkSettings;
+  /** `notes` is what the person chose, or the default: with `enabled` off none is proposed. */
+  settings: Required<MemoryWorkSettings>;
   day: string;
   runs: MemoryWorkRun[];
   waiting: string[];
   /** Agents that may not run before their cursor passes what was said while upkeep was off. */
   starting?: string[];
   switchedOn?: MemorySwitchOn;
+  /** When notes were: see `notesSince`. */
+  notesOn?: MemorySwitchOn;
   usedTokens: number;
   /** Some of `usedTokens` is an estimate. */
   estimated: boolean;
   /**
    * The last request for notes did not fit in what is left of today; one for labels never says so.
-   * Not kept across a restart.
+   * Never while notes are off. Not kept across a restart.
    */
   limitReached: boolean;
 }
@@ -119,11 +135,11 @@ interface UsableView {
 export type MemoryWorkReservation =
   | { ok: true; id: string }
   /**
-   * `off`: switched off. `limit`: notes that do not fit today. `share`: labels that do not fit in
-   * what they may take of the day, or in what is left of it; notes may still. `busy`: another run is
-   * under way.
+   * `off`: switched off. `notes_off`: only notes are, and this was for them. `limit`: notes that do
+   * not fit today. `share`: labels that do not fit in what they may take of the day, or in what is
+   * left of it; notes may still. `busy`: another run is under way.
    */
-  | { ok: false; reason: "off" | "limit" | "share" | "busy" | "unusable" };
+  | { ok: false; reason: "off" | "notes_off" | "limit" | "share" | "busy" | "unusable" };
 
 export interface MemoryWorkSettlement {
   outcome: Exclude<MemoryWorkOutcome, "running">;
@@ -132,6 +148,22 @@ export interface MemoryWorkSettlement {
   estimated: boolean;
   accepted: number;
   discarded: number;
+}
+
+/**
+ * From when on what was said may be sent for notes, or null when they were always on. By each clock
+ * the later of the two times: a build that knows only one switch may have turned that off and on,
+ * and then knew nothing of `notesOn`.
+ */
+export function notesSince({
+  switchedOn,
+  notesOn,
+}: Pick<UsableView, "switchedOn" | "notesOn">): MemorySwitchOn | null {
+  if (!switchedOn || !notesOn) return notesOn ?? switchedOn ?? null;
+  return {
+    at: Math.max(switchedOn.at, notesOn.at),
+    systemAt: Math.max(switchedOn.systemAt, notesOn.systemAt),
+  };
 }
 
 export function isMemoryWorkLimit(value: unknown): value is number {
@@ -163,12 +195,22 @@ export class MemoryWorkStore {
   readonly #path: string;
   readonly #now: () => number;
   readonly #timeZone: string;
+  readonly #notesByDefault: boolean;
   readonly #shared: SharedFile;
 
-  constructor(userDataPath: string, clock: { now: () => number; timeZone: string }) {
+  /** `notes`: whether notes are proposed until the person says; not when absent. */
+  constructor(
+    userDataPath: string,
+    {
+      now,
+      timeZone,
+      notes = false,
+    }: { now: () => number; timeZone: string; notes?: boolean | undefined },
+  ) {
     this.#path = resolve(join(userDataPath, MEMORY_WORK_FILE));
-    this.#now = clock.now;
-    this.#timeZone = clock.timeZone;
+    this.#now = now;
+    this.#timeZone = timeZone;
+    this.#notesByDefault = notes;
     const shared = sharedFiles.get(this.#path) ?? {
       queue: Promise.resolve(),
       live: new Set<string>(),
@@ -204,28 +246,39 @@ export class MemoryWorkStore {
   /**
    * Rejects with a TypeError for a value that is not a choice; then nothing changes. When it
    * switches upkeep on, the time of that and `agents`, all that have a record, in `starting`, go
-   * in the same write, and nothing waits any more.
+   * in the same write, and nothing waits any more. The same when notes begin to be proposed, with
+   * their own time: then what waits stays, since it can wait for a label.
    */
   async updateSettings(
     change: Partial<MemoryWorkSettings>,
     agents: readonly string[] = [],
   ): Promise<MemoryWorkView> {
-    const { enabled, dailyLimitTokens } = change;
+    const { enabled, notes, dailyLimitTokens } = change;
     if (enabled !== undefined && typeof enabled !== "boolean") {
       throw new TypeError("Invalid memory upkeep switch.");
+    }
+    if (notes !== undefined && typeof notes !== "boolean") {
+      throw new TypeError("Invalid switch for notes in the background.");
     }
     if (dailyLimitTokens !== undefined && !isMemoryWorkLimit(dailyLimitTokens)) {
       throw new TypeError("Invalid memory upkeep limit.");
     }
     // Now, not when its turn to be written comes: what is said meanwhile is said with it on.
-    const switchedOn = { at: Math.floor(this.#now()), systemAt: Date.now() };
+    const instant = { at: Math.floor(this.#now()), systemAt: Date.now() };
     const written = await this.#change((state) => {
-      if (enabled === true && !state.settings.enabled) {
-        state.switchedOn = switchedOn;
-        state.starting = [...new Set([...(state.starting ?? []), ...agents])];
+      const before = { enabled: state.settings.enabled, notes: this.#proposesNotes(state) };
+      if (enabled !== undefined) state.settings.enabled = enabled;
+      if (notes !== undefined) state.settings.notes = notes;
+      const upkeepBegins = !before.enabled && state.settings.enabled;
+      const notesBegin = !before.notes && this.#proposesNotes(state);
+      if (upkeepBegins) {
+        state.switchedOn = { ...instant };
         state.waiting = [];
       }
-      if (enabled !== undefined) state.settings.enabled = enabled;
+      if (notesBegin) state.notesOn = { ...instant };
+      if (upkeepBegins || notesBegin) {
+        state.starting = [...new Set([...(state.starting ?? []), ...agents])];
+      }
       if (dailyLimitTokens !== undefined && dailyLimitTokens !== state.settings.dailyLimitTokens) {
         state.settings.dailyLimitTokens = dailyLimitTokens;
         this.#shared.limitDay = null;
@@ -253,7 +306,7 @@ export class MemoryWorkStore {
     share?: number;
   }): Promise<MemoryWorkReservation> {
     const id = randomUUID();
-    let refused: "off" | "limit" | "share" | "busy" | null = null;
+    let refused: Exclude<MemoryWorkReservation, { ok: true }>["reason"] | null = null;
     try {
       await this.#change((state) => {
         const paid = state.runs.filter(
@@ -267,6 +320,7 @@ export class MemoryWorkStore {
         const { dailyLimitTokens } = state.settings;
         const ofThisWork = usedBy(state.runs.filter(({ work }) => work === run.work));
         if (!state.settings.enabled) refused = "off";
+        else if (!run.work && !this.#proposesNotes(state)) refused = "notes_off";
         else if (state.runs.some(({ outcome }) => outcome === "running")) refused = "busy";
         else if (
           run.share !== undefined &&
@@ -304,7 +358,8 @@ export class MemoryWorkStore {
       return { ok: false, reason: "unusable" };
     }
     if (refused) return { ok: false, reason: refused };
-    this.#shared.limitDay = null;
+    // Labels that fit say nothing of whether the notes that did not would now.
+    if (!run.work) this.#shared.limitDay = null;
     return { ok: true, id };
   }
 
@@ -395,6 +450,10 @@ export class MemoryWorkStore {
     }
   }
 
+  #proposesNotes({ settings }: Pick<MemoryWorkState, "settings">): boolean {
+    return settings.enabled && (settings.notes ?? this.#notesByDefault);
+  }
+
   /** Runs one piece of work at a time over the file, across the stores of this process. */
   #alone<T>(work: () => Promise<T>): Promise<T> {
     const run = this.#shared.queue.then(work);
@@ -469,7 +528,8 @@ export class MemoryWorkStore {
   }
 
   #view(state: MemoryWorkState): MemoryWorkView {
-    const { settings, day, runs, waiting, starting, switchedOn } = structuredClone(state);
+    const { day, runs, waiting, starting, switchedOn, notesOn, ...rest } = structuredClone(state);
+    const settings = { ...rest.settings, notes: rest.settings.notes ?? this.#notesByDefault };
     if (this.#shared.unwritten) return { usable: false, settings };
     return {
       usable: true,
@@ -479,9 +539,10 @@ export class MemoryWorkStore {
       waiting,
       ...(starting?.length ? { starting } : {}),
       ...(switchedOn ? { switchedOn } : {}),
+      ...(notesOn ? { notesOn } : {}),
       usedTokens: usedBy(runs),
       estimated: runs.some((run) => run.estimated && tokensOf(run) > 0),
-      limitReached: this.#shared.limitDay === day,
+      limitReached: this.#shared.limitDay === day && this.#proposesNotes(state),
     };
   }
 }
@@ -498,12 +559,17 @@ function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+function isSwitchOn(value: unknown): value is MemorySwitchOn {
+  return isRecord(value) && Number.isFinite(value.at) && Number.isFinite(value.systemAt);
+}
+
 function isStoredState(value: unknown): value is MemoryWorkState {
   return (
     isRecord(value) &&
     value.version === MEMORY_WORK_STATE_VERSION &&
     isRecord(value.settings) &&
     typeof value.settings.enabled === "boolean" &&
+    (value.settings.notes === undefined || typeof value.settings.notes === "boolean") &&
     isCount(value.settings.dailyLimitTokens) &&
     typeof value.day === "string" &&
     /^\d{4}-\d{2}-\d{2}$/.test(value.day) &&
@@ -513,10 +579,8 @@ function isStoredState(value: unknown): value is MemoryWorkState {
     value.waiting.every((id) => typeof id === "string") &&
     (value.starting === undefined ||
       (Array.isArray(value.starting) && value.starting.every((id) => typeof id === "string"))) &&
-    (value.switchedOn === undefined ||
-      (isRecord(value.switchedOn) &&
-        Number.isFinite(value.switchedOn.at) &&
-        Number.isFinite(value.switchedOn.systemAt)))
+    (value.switchedOn === undefined || isSwitchOn(value.switchedOn)) &&
+    (value.notesOn === undefined || isSwitchOn(value.notesOn))
   );
 }
 

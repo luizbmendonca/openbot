@@ -3002,6 +3002,34 @@ describe("ClaudeAgentClient after a compaction in a turn", () => {
     await client.stop();
   });
 
+  it("gives a text that just fits in its hooks, and of a longer one the first blocks, not as received", async () => {
+    const { client, threadId, run, tells, compacts } = await agentSession();
+    await startTurn(client, threadId, TURN);
+    const full = "x".repeat(10_000);
+    const fits = `${full}\n${full}`;
+    const notice = "[clock]\n\n[notice]\n- done\n[end of notice]";
+    const notebook = `[notebook]\n${fits}\n[end of notebook]`;
+    for (const [text, parts] of [
+      [fits, [full, full]],
+      // Without a block to leave out, none of it.
+      [`${fits}\nx`, null],
+      [`${notice}\n\n${notebook}`, [notice]],
+      [`${notice}\n\n${notebook}\n\n[commitments]`, [notice]],
+      [`${notice}\n\n[notebook]\n\n${notebook}`, [`${notice}\n\n[notebook]`]],
+    ] as const) {
+      const given = vi.fn();
+      client.afterCompaction = async () => ({ text, given });
+      await compacts();
+      const answers = await run("SessionStart", { source: "compact" });
+      if (parts) expect(added(answers)).toEqual(parts);
+      else expect(answers).toEqual(NOTHING);
+      // Otherwise the next turn is told all of it.
+      expect(given).toHaveBeenCalledTimes(text === fits ? 1 : 0);
+      await tells(null);
+    }
+    await client.stop();
+  });
+
   it("gives nothing when a session starts or resumes, is compacted by hand, or has no turn", async () => {
     const { client, threadId, run, tells, compacts, asked } = await agentSession();
     // Claude Code may compact before a turn of Bastion's is there.

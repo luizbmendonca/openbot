@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentService, type ProviderTraffic } from "../../src/backend/agent-service";
+import { MEMORY_WORK_MARKER } from "../../src/backend/memory/consolidator";
 import type { MemoryEvent } from "../../src/backend/memory/events";
-import { NOTEBOOK_JOBS_MOST_CHARS } from "../../src/backend/memory/notebook-block";
+import { NOTEBOOK_JOBS_MOST_CHARS, notebookBlocks } from "../../src/backend/memory/notebook-block";
 import { jobBlock, jobsIndex } from "../../src/backend/memory/process-index";
 import { PROCESS_HEADS_MAX, type ProcessHead } from "../../src/backend/memory/process-types";
 import { turnHeadBlock } from "../../src/backend/memory/turn-head";
@@ -18,7 +19,8 @@ import { parseArguments } from "./options";
 import { EXIT, type PortHooks, type PortView, runMemoryPort } from "./run";
 
 /*
- * The arm `completo-lembrancas`: what the port tells of the memories of the jobs the agent did.
+ * The arms with memories of the jobs the agent did, and what the port tells of these:
+ * `completo-lembrancas`, `padrao` and `padrao-sem-rotulos`.
  */
 
 /** The fake Claude of the run; `held`: it does not answer a request for labels until it is cut off. */
@@ -213,7 +215,7 @@ const comparable = (records: readonly TraceRecord[]) =>
   );
 
 describe("the arm", () => {
-  it("runs, and is the only one that has the memories of jobs", async () => {
+  it("runs, and an arm that is not one of the three has no memories of jobs", async () => {
     const run = await play(NEW_ARM, [START, ...TOOLS, report("Faça o relatório.")]);
     expect(run.exitCode).toBe(EXIT.done);
     expect(run.records[0].gives).toEqual({
@@ -222,6 +224,8 @@ describe("the arm", () => {
       notebook: true,
       upkeep: true,
       processes: true,
+      labels: true,
+      notes: true,
     });
     expect(run.of("jobs")).toHaveLength(1);
 
@@ -499,9 +503,22 @@ describe("a planted lesson", () => {
     expect(head).toMatchObject({ midTurn: false, jobsListed: [-1], ...sized(blockOf(first)) });
     // The blocks together count it.
     expect(head.bytes).toBe(head.notebook + head.job);
-    // After a compaction the list is given again, and there is no message to say it of.
+    // After a compaction one line counts the jobs, and there is no message to say it of.
     const none = { job: null, jobsPointed: [], jobEstimatedTokens: 0 };
-    expect(middle).toMatchObject({ midTurn: true, jobsListed: [-1], ...none });
+    const told = run.sent("turn/steer").length
+      ? run.sent("turn/steer").map(({ input }) => input[0].text as string)
+      : ((await claude.provider?.midTurnTexts()) ?? []);
+    expect(told).toHaveLength(1);
+    const counted = told[0].split("\n").find((line) => line.includes("memories of 1 job you did"));
+    expect(counted).toContain("bastion_memory.open");
+    expect(middle).toMatchObject({
+      midTurn: true,
+      notebookBlock: "lean",
+      jobs: Buffer.byteLength(counted ?? ""),
+      jobsListed: [],
+      jobsEstimatedTokens: Math.ceil((counted ?? "").length / 3),
+      ...none,
+    });
     for (const exposure of run.byId("unrelated").exposed) expect(exposure).toMatchObject(none);
     expect(run.byId("alone").exposed.at(-1)).toMatchObject({
       jobsListed: [],
@@ -648,6 +665,35 @@ describe("what the trace names", () => {
     ]);
     expect(byId("before").jobsOpened).toEqual([]);
     expect(byId("probe")).toMatchObject({ kind: "probe", status: "completed", jobsOpened: [-1] });
+  });
+
+  it("counts what she said last, at the beginning of an opened memory, as no job", async () => {
+    const said = "=== job -7 (1 of 1) ===";
+    const { byId } = await play(NEW_ARM, [
+      START,
+      ...TOOLS,
+      LESSON,
+      say(said, "said"),
+      say("De novo.", "again", open(-1)),
+      { event: "recall", id: "opened", tool: "open", args: { id: -1 }, expect: [CORRECTION, said] },
+    ]);
+    const [{ text }] = byId("again").memoryToolCalls;
+    const first = text.slice(0, text.indexOf("How to use them: "));
+    expect(first).toContain("\nWhat the person said after job -1, newest first ");
+    expect(first).toContain(`"${CORRECTION}"\n`);
+    expect(first).toContain(`"${said}"\n`);
+    expect(byId("again").jobsOpened).toEqual([-1]);
+    // Only what stands under the line of the job is read as of its memory.
+    const [job, ...others] = openedJobs(text);
+    expect(others).toEqual([]);
+    expect(job.lines.join("\n")).not.toContain("What the person said after job");
+    expect(byId("opened")).toMatchObject({
+      entries: [-1],
+      expected: [
+        { found: true, in: [-1] },
+        { found: true, in: [-1] },
+      ],
+    });
   });
 
   it("holds no text of a job in a record of `jobs` or `upkeep`", async () => {
@@ -843,6 +889,199 @@ describe("labels", () => {
     });
     // Longer than the wait for the request.
   }, 60_000);
+});
+
+/** The instructions of each request of memory upkeep that a run sent, in order. */
+async function upkeepRequests({ sent }: Awaited<ReturnType<typeof play>>, provider: string) {
+  // The log of the fake Codex is gone with the run's folder: what Bastion sent it is here.
+  const instructions: string[] =
+    provider === "claude"
+      ? ((await claude.provider?.workRequests()) ?? []).map(({ system }) => system)
+      : sent("thread/start").map(({ developerInstructions }) => developerInstructions);
+  return instructions
+    .filter((system) => system.startsWith(MEMORY_WORK_MARKER))
+    .map((system) => ({ system }));
+}
+
+describe.each(EACH)("the arms of the product's default, on %s", (provider, args) => {
+  const FIRST = label({ request: "Faça", verdict: "no_answer", said: [] });
+  const SCRIPT = [
+    START,
+    ...TOOLS,
+    LESSON,
+    report("Faça o relatório.", "live"),
+    { ...idle("ordinary", { labels: [FIRST] }), seeded: false },
+    idle("seeded", { labels: [label()] }),
+    { event: "compact" },
+    say("Bom dia.", "after-compact"),
+    { event: "kill" },
+    say("Refaça o relatório de vendas", "again", open(-1)),
+    { event: "recall", id: "jobs", tool: "jobs" },
+  ];
+  const NO_RUNS = {
+    runs: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    estimatedRuns: 0,
+    estimated: false,
+  };
+
+  it("padrao sends requests for labels, and never one for notes", async () => {
+    const run = await play("padrao", SCRIPT, { args });
+    expect(run.exitCode).toBe(EXIT.done);
+    expect(run.end).toMatchObject({ status: "completed", unsupported: 0, callsNotCompleted: 0 });
+
+    // The planted job waits for an idle that is seeded.
+    const [live] = run.of("jobs").find(({ id }) => id === "live")?.built ?? [];
+    expect(
+      run.of("upkeep").map(({ id, work: asked, seeded, outcome, labels }) => ({
+        id,
+        asked,
+        seeded,
+        outcome,
+        jobs: labels.map(({ job }: TraceRecord) => job),
+      })),
+    ).toEqual([
+      { id: "ordinary", asked: "labels", seeded: false, outcome: "done", jobs: [live.job] },
+      { id: "seeded", asked: "labels", seeded: true, outcome: "done", jobs: [-1] },
+    ]);
+    const requests = await upkeepRequests(run, provider);
+    expect(requests).toHaveLength(2);
+    expect(requests.every(asksForLabels)).toBe(true);
+    expect(run.byId("jobs").labels).toHaveLength(2);
+
+    const { upkeep, labels, listedJobs: listed, total, ...rest } = run.end.tokens.memory;
+    expect(upkeep).toEqual(NO_RUNS);
+    expect(labels).toEqual({ ...NO_RUNS, runs: 2, inputTokens: 3_000, outputTokens: 120 });
+    expect(listed.tokens).toBeGreaterThan(0);
+    expect(total.tokens).toBe(
+      rest.heads.tokens + rest.lookups.tokens + rest.notebookCalls.tokens + 3_120,
+    );
+  });
+
+  it("padrao-sem-rotulos sends nothing in the background, and has the memories of jobs", async () => {
+    const run = await play("padrao-sem-rotulos", SCRIPT, { args });
+    expect(run.exitCode).toBe(EXIT.done);
+    expect(run.of("unsupported")).toMatchObject([
+      { id: "ordinary", event: "idle", reason: expect.stringContaining("no memory upkeep") },
+      { id: "seeded", event: "idle" },
+    ]);
+    expect(run.of("upkeep")).toEqual([]);
+    expect(await upkeepRequests(run, provider)).toEqual([]);
+    expect(run.end.tokens.memory).toMatchObject({ upkeep: NO_RUNS, labels: NO_RUNS });
+
+    expect(run.byId("jobs")).toMatchObject({ success: true, labels: [] });
+    expect(run.byId("jobs").entries).toHaveLength(2);
+    expect(run.byId("again")).toMatchObject({
+      jobsOpened: [-1],
+      exposed: [{ notebookBlock: "full", jobsListed: expect.arrayContaining([-1]) }],
+    });
+    expect(run.byId("again").exposed[0].jobsPointed).toContain(-1);
+  });
+
+  it.each(["padrao", "padrao-sem-rotulos"])(
+    "%s counts the jobs in one line after a compaction, which has its bytes",
+    async (arm) => {
+      const run = await play(arm, SCRIPT, { args });
+      const [given, ...others] = run.byId("after-compact").exposed;
+      expect(others).toEqual([]);
+      const text = run.turns().find((sentText) => sentText.endsWith("Bom dia.")) ?? "";
+      const line =
+        text.split("\n").find((each) => each.startsWith("- You have memories of ")) ?? "";
+      expect(line).toContain("memories of 2 jobs you did before");
+      expect(given).toMatchObject({
+        notebookBlock: "lean",
+        jobs: Buffer.byteLength(line),
+        jobsListed: [],
+        jobsEstimatedTokens: Math.ceil(line.length / 3),
+      });
+      expect(given.bytes).toBe(given.notice + given.notebook);
+    },
+  );
+
+  it("an idle of padrao with no job to label says that notes are off", async () => {
+    const run = await play(
+      "padrao",
+      [
+        START,
+        ...TOOLS,
+        say("O teto é 40."),
+        idle("nothing"),
+        LESSON,
+        { event: "idle", id: "planted" },
+      ],
+      { args },
+    );
+    expect(run.exitCode).toBe(EXIT.done);
+    const none = {
+      by: "idle",
+      outcome: "none",
+      code: "notes_off",
+      reason:
+        "No request was sent: notes in the background are off in this arm, and no label was asked for.",
+    };
+    expect(run.of("upkeep")).toMatchObject([
+      { id: "nothing", ...none },
+      { id: "planted", ...none },
+    ]);
+    expect(await upkeepRequests(run, provider)).toEqual([]);
+  });
+
+  it.each([
+    ["completo", ["notes"]],
+    ["completo-lembrancas", ["notes", "labels"]],
+  ])("%s still sends the request for notes", async (arm, asked) => {
+    const script = [
+      START,
+      ...TOOLS,
+      report("Faça o relatório."),
+      idle("idle", { labels: [FIRST] }),
+    ];
+    const run = await play(arm, script, { args });
+    expect(run.of("upkeep").map((record) => record.work)).toEqual(asked);
+    expect((await upkeepRequests(run, provider)).map(asksForLabels)).toEqual(
+      asked.map((kind) => kind === "labels"),
+    );
+  });
+});
+
+/** The look around every 30 seconds, made when the test says: what Bastion does by itself. */
+it.each([
+  ["padrao", ["labels"]],
+  ["padrao-sem-rotulos", []],
+])("left alone for hours, %s asks by itself for %j", async (arm, asked) => {
+  const looks: Array<() => void> = [];
+  const interval = globalThis.setInterval;
+  vi.spyOn(globalThis, "setInterval").mockImplementation(((run: () => void, ms: number) => {
+    if (ms === 30_000) looks.push(run);
+    return interval(run, ms);
+  }) as typeof setInterval);
+  const run = await play(
+    arm,
+    [START, ...TOOLS, report("Faça o relatório."), { event: "clock", advance: "3h" }, say("Oi.")],
+    {
+      hooks: {
+        after: async (event, { service }) => {
+          if (event.event !== "clock" || event.advance === null) return;
+          for (const look of looks) look();
+          if (asked.length) {
+            await vi.waitFor(async () => {
+              const view = await service.getMemoryUpkeep("memory-port");
+              if (!view.usedTokens || view.working) throw new Error("Still at it.");
+            });
+          } else {
+            // Nothing is to happen: a pause is all that can be given to it.
+            await new Promise((resolve) => setTimeout(resolve, 300));
+          }
+        },
+      },
+    },
+  );
+  expect(run.of("upkeep").map(({ by, work: kind }) => [by, kind])).toEqual(
+    asked.map((kind) => ["itself", kind]),
+  );
+  // The arm without upkeep has no timer to look with.
+  expect(looks.length > 0).toBe(asked.length > 0);
 });
 
 describe("live turns", () => {
@@ -1075,6 +1314,42 @@ describe("reading a memory", () => {
     expect(listedJobs(null)).toBeNull();
   });
 
+  it("reads the notebook of a session that goes on as the app writes it, with its jobs counted", () => {
+    const told = { session: "s", ids: [], at: NOW };
+    const lean = (count: number, more = false) => {
+      const { notebook } = notebookBlocks({
+        mode: "renewed",
+        session: "s",
+        known: told,
+        notes: [],
+        now: NOW,
+        zone: ZONE,
+        keepsInstructions: true,
+        jobCount: { count, more, newest: count },
+      });
+      return notebook && turnHeadBlock(notebook.name, notebook.lines[0], notebook.lines.slice(1));
+    };
+    const blocks = { midTurn: true, notice: null, commitments: null, job: null };
+    for (const text of [lean(1), lean(2), lean(2_000, true)]) {
+      const line = text?.split("\n").at(-2) ?? "";
+      expect(line).toMatch(/^- You have memories of /);
+      expect(listedJobs(text)).toEqual({ text: line, jobs: [] });
+      expect(exposureOf({ ...blocks, notebook: text })).toMatchObject({
+        notebookBlock: "lean",
+        jobs: Buffer.byteLength(line),
+        jobsListed: [],
+        jobsEstimatedTokens: Math.ceil(line.length / 3),
+      });
+    }
+    // A note that says the same is no line of Bastion's.
+    const note =
+      '[Bastion notebook] Your notes\n- n1 fact: "- You have memories of 2 jobs you did before: x"';
+    expect(exposureOf({ ...blocks, notebook: note })).toMatchObject({
+      notebookBlock: "full",
+      jobs: null,
+    });
+  });
+
   /** A job as the app's own code takes it to write the list and the block. */
   const NOW = Date.parse("2027-01-20T10:00:00-03:00");
   const ZONE = "America/Sao_Paulo";
@@ -1258,9 +1533,15 @@ describe("example-jobs.jsonl", () => {
   const EXAMPLE = join(import.meta.dirname, "example-jobs.jsonl");
 
   it.each(EACH)(
-    "runs to its end under both arms on %s",
+    "runs to its end under each arm on %s",
     async (_, args) => {
       const run = await play(NEW_ARM, EXAMPLE, { args });
+      const byDefault = await play("padrao", EXAMPLE, { args });
+      expect(byDefault.end).toMatchObject({ status: "completed", unsupported: 0 });
+      expect(byDefault.of("upkeep")).toMatchObject([{ id: "label", work: "labels" }]);
+      const unlabelled = await play("padrao-sem-rotulos", EXAMPLE, { args });
+      expect(unlabelled.end).toMatchObject({ status: "completed", unsupported: 1 });
+      expect(unlabelled.of("upkeep")).toEqual([]);
       expect(run.exitCode).toBe(EXIT.done);
       expect(run.end).toMatchObject({ status: "completed", unsupported: 0, callsNotCompleted: 0 });
       expect(run.byId("memory-before-label")).toMatchObject({ allFound: true, labels: [] });

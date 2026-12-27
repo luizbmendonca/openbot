@@ -227,7 +227,10 @@ const STOPPED_TOOL_NOTICES = [
 const AFTER_COMPACTION_MS = 1_000;
 /** A hook's text longer than this goes to a file, and the model sees the start of it. */
 const HOOK_TEXT_CHARS = 10_000;
-/** The clock line and the three blocks have fewer than 12,500 characters together. */
+/**
+ * The clock line and the blocks have fewer than 12,500 characters together, unless hundreds of
+ * notes ended at once: each has a line. The last blocks are then left out.
+ */
 const HOOK_TEXT_PARTS = 2;
 /** A compaction that has not ended after this long failed, and Claude Code told of it to nobody. */
 const COMPACTION_LOST_MS = 30 * 60_000;
@@ -730,8 +733,18 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> implements Sto
       });
       const answer = await Promise.race([this.afterCompaction?.(threadId) ?? null, late]);
       if (!answer) return [];
-      const parts = hookTexts(answer.text);
-      answer.given();
+      let { text } = answer;
+      let parts = hookTexts(text);
+      // The notice comes first and always goes: without it the agent could repeat what it did. The
+      // last blocks are left out whole, since a list cut short would pass for all of it.
+      while (parts.length > HOOK_TEXT_PARTS) {
+        const block = text.lastIndexOf("\n\n");
+        if (block <= 0) return [];
+        text = text.slice(0, block);
+        parts = hookTexts(text);
+      }
+      // What was left out is not received: the next turn is told all of it again.
+      if (text === answer.text) answer.given();
       return parts;
     } catch {
       // The turn goes on without it, and the next one is told.

@@ -16,6 +16,8 @@ export const ARMS = [
   "busca-retomada",
   "completo",
   "completo-lembrancas",
+  "padrao",
+  "padrao-sem-rotulos",
   "nativo",
   "contexto-cheio",
   "oraculo",
@@ -27,32 +29,52 @@ export interface ArmMemory {
   search: boolean;
   notice: boolean;
   notebook: boolean;
-  /** Memory upkeep: notes proposed outside the conversation. */
-  upkeep: boolean;
-  /** The memories of the jobs it did, their list in front of it, and their labels by upkeep. */
+  /** The memories of the jobs it did, and what tells it of them. */
   processes: boolean;
+  /** Memory upkeep names those jobs, outside the conversation. */
+  labels: boolean;
+  /** Memory upkeep proposes notes, outside the conversation. */
+  notes: boolean;
+}
+
+/** The arm has memory upkeep: requests to a small model while the agent is idle. */
+export function hasUpkeep({ labels, notes }: Pick<ArmMemory, "labels" | "notes">): boolean {
+  return labels || notes;
 }
 
 const NO_MEMORY: ArmMemory = {
   search: false,
   notice: false,
   notebook: false,
-  upkeep: false,
   processes: false,
+  labels: false,
+  notes: false,
 };
 const COMPLETE: ArmMemory = {
   search: true,
   notice: true,
   notebook: true,
-  upkeep: true,
   processes: false,
+  labels: false,
+  notes: true,
+};
+/** What the app gives an agent when the person changed no setting. */
+const DEFAULT: ArmMemory = {
+  search: true,
+  notice: true,
+  notebook: true,
+  processes: true,
+  labels: true,
+  notes: false,
 };
 
 export const ARM_MEMORY: Readonly<Record<Arm, ArmMemory>> = {
   busca: { ...NO_MEMORY, search: true },
   "busca-retomada": { ...NO_MEMORY, search: true, notice: true },
   completo: COMPLETE,
-  "completo-lembrancas": { ...COMPLETE, processes: true },
+  "completo-lembrancas": { ...COMPLETE, processes: true, labels: true },
+  padrao: DEFAULT,
+  "padrao-sem-rotulos": { ...DEFAULT, labels: false },
   nativo: NO_MEMORY,
   "contexto-cheio": NO_MEMORY,
   oraculo: NO_MEMORY,

@@ -81,6 +81,8 @@ const start = (provider: MemoryProvider, more: AgentServiceOptions = {}) =>
       if (event.kind === "upkeep") observed.push(event);
     },
     ...more,
+    // Off in the app until the person says, and then labels go without them.
+    memory: { notes: true, ...more.memory },
   });
 const later = (minutes: number) => {
   now += minutes * MINUTE;
@@ -381,19 +383,21 @@ it("on Codex, a job waits for its label while a tool server is on, and loses no 
   expect(await bastion.agents.getMemoryUpkeep("chief")).not.toHaveProperty("blocked");
 });
 
-describe("a job done while upkeep was off", () => {
+describe.each([true, false])("a job done while upkeep was off, with notes %s", (notes) => {
+  const memory = { notes };
+
   it("is never sent, also after a restart, and the next one is", async () => {
     const provider = await bench.provider("claude");
-    let { bastion } = await worked(provider);
+    let { bastion } = await worked(provider, { memory });
     await bastion.agents.updateMemoryUpkeep({ enabled: false });
     expect(await bastion.agents.runUpkeep("chief")).toEqual([]);
     await bastion.agents.stop();
-    bastion = await start(provider);
+    bastion = await start(provider, { memory });
     await bastion.turn("chief", "Calcule a folha sigilosa", WORK);
     await bastion.agents.updateMemoryUpkeep({ enabled: true });
     await pastTheSwitch();
     await bastion.agents.stop();
-    bastion = await start(provider);
+    bastion = await start(provider, { memory });
     expect(await labelRuns(bastion)).toEqual([]);
 
     await provider.work({ labels: { answer: labelling() } });
@@ -417,7 +421,7 @@ describe("a job done while upkeep was off", () => {
     "is never sent when the switch is turned on in the middle of it (%s)",
     async (name) => {
       const provider = await bench.provider(name);
-      const bastion = await start(provider);
+      const bastion = await start(provider, { memory });
       await bastion.agent("chief");
       await bastion.agents.updateMemoryUpkeep({ enabled: false });
       const text = "Calcule a folha sigilosa";
@@ -568,6 +572,34 @@ it("labels stop at their share of the day while notes go on, and the limit is no
     // Two requests for notes and one for labels.
     usedTokens: 18_120,
     agentTokens: 18_120,
+  });
+});
+
+it("with notes off labels alone are asked for, up to their share of the day", async () => {
+  const provider = await bench.provider("claude");
+  const { bastion, job } = await worked(provider, { memory: { notes: false } });
+  await bastion.agents.updateMemoryUpkeep({ dailyLimitTokens: 50_000 });
+  await provider.work({
+    labels: {
+      answer: labelling(label(job.number)),
+      usage: { inputTokens: 15_000, outputTokens: 0 },
+    },
+  });
+  const codes: unknown[] = [];
+  const ended = (code: unknown) => codes.push(code);
+  const run = async () =>
+    (await bastion.agents.runUpkeep("chief", { ended })).map(({ work }) => work);
+  expect(await run()).toEqual(["labels"]);
+  expect(await run()).toEqual([]);
+  await bastion.turn("chief", "Traduza o contrato", WORK);
+  expect(await run()).toEqual([]);
+  expect(codes).toEqual([null, "notes_off", "share"]);
+  expect(await provider.workRequests()).toHaveLength(1);
+  expect(await bastion.agents.getMemoryUpkeep("chief")).toMatchObject({
+    enabled: true,
+    notes: false,
+    limitReached: false,
+    usedTokens: 15_000,
   });
 });
 

@@ -28,6 +28,7 @@ import { BASTION_MEMORY_NAMESPACE } from "../../src/backend/memory/memory-tools"
 import { MEMORY_FOLDER, MemoryStore } from "../../src/backend/memory/registro";
 import type { ProbeBridge, ProbeResult } from "../../src/backend/probe-bridge";
 import { getRecord, getString } from "../../src/backend/protocol";
+import type { MemoryUpkeepView } from "../../src/shared/ipc";
 import { providerLabel, providerOfModel } from "../../src/shared/providers";
 import { canCompact, cannotKeepWhole, checkScenario, timeOf, unsupportedSwitch } from "./check";
 import { PortClock } from "./clock";
@@ -59,6 +60,7 @@ import {
   ARM_MEMORY,
   type ArmMemory,
   type FakeWork,
+  hasUpkeep,
   PortUsageError,
   type ProviderId,
   readScript,
@@ -83,6 +85,9 @@ interface UpkeepCursor {
   read: () => Promise<number | null>;
   move: (to: number) => Promise<void>;
 }
+
+/** What of memory upkeep is on in the Bastion that runs now. */
+type UpkeepSettings = Pick<MemoryUpkeepView, "enabled" | "notes" | "dailyLimitTokens">;
 
 /** The one agent of a run. */
 export const PORT_AGENT = "memory-port";
@@ -134,8 +139,8 @@ const SENT_WAIT_MS = 5_000;
  * How long a seeded `idle` waits for a run that Bastion began by itself: as long as its requests may
  * take, one for notes and one for the labels of jobs, and some more for what is written around them.
  */
-const ownRunWait = ({ processes }: ArmMemory) =>
-  MEMORY_WORK_TIMEOUT_MS * (processes ? 2 : 1) + 15_000;
+const ownRunWait = ({ labels, notes }: ArmMemory) =>
+  MEMORY_WORK_TIMEOUT_MS * [labels, notes].filter(Boolean).length + 15_000;
 
 const OWN_RUN_LOOK_MS = 50;
 
@@ -156,6 +161,8 @@ const NOTHING_SENT: Partial<Record<MemoryWorkCode, string>> = {
   limit: "The daily limit was reached: no request was sent.",
   share:
     "No request was sent: one for the labels of jobs may not fit in their part of the daily limit, or in what is left of the day.",
+  notes_off:
+    "No request was sent: notes in the background are off in this arm, and no label was asked for.",
   off: "No request was sent: memory upkeep is switched off.",
   busy: "No request was sent: another run of memory upkeep is under way.",
   unusable:
@@ -349,7 +356,7 @@ class Run {
         (provider) => this.#workModel(provider),
       );
       const cliVersion = await this.#prepare();
-      this.#start(cliVersion);
+      this.#start(cliVersion, await this.#upkeepSettings());
       for (event of this.#events) {
         this.#checkInterrupted();
         await this.#hooks.before?.(event, this.#view());
@@ -462,7 +469,7 @@ class Run {
     const { model } = this.#options.config.upkeep;
     if (
       model &&
-      this.#gives.upkeep &&
+      hasUpkeep(this.#gives) &&
       this.#namedProviders().has(providerOfModel(model)) &&
       !this.#service.listModels().some(({ id }) => id === model)
     ) {
@@ -512,7 +519,9 @@ class Run {
           mode: this.#memory,
           notice: this.#gives.notice,
           notebook: this.#gives.notebook,
-          consolidator: this.#gives.upkeep,
+          // Bastion labels whenever upkeep is on and there are memories of jobs: nothing says it apart.
+          consolidator: hasUpkeep(this.#gives),
+          notes: this.#gives.notes,
           processes: this.#gives.processes,
         },
         clock: this.#clock.now,
@@ -566,7 +575,7 @@ class Run {
    * a clock set back gives no new budget.
    */
   async #limitUpkeep(): Promise<void> {
-    if (!this.#gives.upkeep || this.#limited) return;
+    if (!hasUpkeep(this.#gives) || this.#limited) return;
     this.#limited = true;
     const { dailyLimitTokens } = this.#options.config.upkeep;
     await this.#service.updateMemoryUpkeep({ dailyLimitTokens });
@@ -947,7 +956,7 @@ class Run {
 
   /** Runs memory upkeep as if the agent had been left alone, without waiting for it. */
   async #idle(event: ScriptEvent & { event: "idle" }): Promise<void> {
-    if (!this.#gives.upkeep) {
+    if (!hasUpkeep(this.#gives)) {
       throw new UnsupportedError(`The arm "${this.#options.arm}" has no memory upkeep.`);
     }
     if (this.#memory === "off") {
@@ -962,7 +971,8 @@ class Run {
     // One that ran by itself up to here is told as such.
     await this.#traceUpkeep();
     if (!free) return this.#nothingSent(event, "busy");
-    const seeds = event.seeded ? await this.#seededEntries() : null;
+    // Only notes are read from a cursor. Labels go by the jobs, planted or not.
+    const seeds = event.seeded && this.#gives.notes ? await this.#seededEntries() : null;
     await this.#providers.playWork(event.fake && (await this.#workOf(event.fake)));
     let sent: string[] = [];
     let refused: string | null = null;
@@ -974,7 +984,7 @@ class Run {
       const running = seeds
         ? this.#runWithSeeds(seeds, ended)
         : this.#service
-            .runUpkeep(PORT_AGENT, { ended })
+            .runUpkeep(PORT_AGENT, { includeSeeds: event.seeded, ended })
             .then((runs) => runs.map(({ runId }) => runId));
       // Kept when an interrupt ends the wait: what it sent is traced after Bastion closed.
       this.#idling = { event, sent: running.catch(() => []) };
@@ -1152,6 +1162,20 @@ class Run {
     }
   }
 
+  /**
+   * What Bastion says of upkeep, or null while the agent has none: the settings are those of the
+   * profile, which say "on" also where this run gives the agent no upkeep for them to govern.
+   */
+  async #upkeepSettings(): Promise<UpkeepSettings | null> {
+    if (!hasUpkeep(this.#gives) || this.#memory === "off") return null;
+    const view = await this.#service.getMemoryUpkeep(PORT_AGENT).catch(() => null);
+    if (!view) return null;
+    const { enabled, notes } = view;
+    // Set only when the clock is first used: see `#limitUpkeep`. Nothing is sent before that.
+    const { dailyLimitTokens } = this.#limited ? view : this.#options.config.upkeep;
+    return { enabled, notes, dailyLimitTokens };
+  }
+
   /** The day's account as the app shows it; null when it cannot be read. */
   async #budget() {
     const view = await this.#service.getMemoryUpkeep(PORT_AGENT).catch(() => null);
@@ -1258,6 +1282,7 @@ class Run {
       current: this.#mainThread(),
       memoryBefore,
       memoryAfter: this.#memory,
+      upkeepSettings: await this.#upkeepSettings(),
       ...(event.newRecord ? { recovered: this.#recovered() } : {}),
     });
   }
@@ -1548,15 +1573,16 @@ class Run {
     return this.#errors.find(({ code }) => !code.endsWith("_diagnostic"))?.message ?? status;
   }
 
-  #start(cliVersion: string | null): void {
+  #start(cliVersion: string | null, upkeepSettings: UpkeepSettings | null = null): void {
     const { arm, timeZone, config, fake, keep } = this.#options;
     this.#record("start", {
       fake,
       ...(fake ? { fakes: this.#providers?.fakes ?? [] } : {}),
       cliVersion,
       memory: this.#memory,
-      gives: this.#gives,
-      ...(this.#gives.upkeep ? { upkeep: config.upkeep } : {}),
+      gives: { ...this.#gives, upkeep: hasUpkeep(this.#gives) },
+      upkeepSettings,
+      ...(hasUpkeep(this.#gives) ? { upkeep: config.upkeep } : {}),
       upgrade: this.#hasUpgrade,
       contextCompaction: arm !== "contexto-cheio",
       timeZone,

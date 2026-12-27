@@ -6,11 +6,11 @@ import type {
 } from "../../../shared/ipc";
 import { errorMessage } from "../errors";
 
-type Settings = Pick<MemoryUpkeepView, "enabled" | "dailyLimitTokens">;
+type Settings = Pick<MemoryUpkeepView, "enabled" | "notes" | "dailyLimitTokens">;
 
 /**
- * What Bastion spent today keeping notes and naming jobs in the background, and the two settings of
- * it: on or off, and the daily limit. Both are for all agents and threads; only one line is about
+ * What Bastion spent today naming jobs and adding notes in the background, and the settings of it: a
+ * switch for each, and one daily limit. All are for all agents and threads; only one line is about
  * this agent.
  */
 export function MemoryUpkeep(props: {
@@ -102,6 +102,8 @@ export function MemoryUpkeep(props: {
     return current && { ...current, ...chosen() };
   };
   const enabled = () => settings()?.enabled === true;
+  // Without the first switch nothing runs, whatever was chosen here: that choice is kept for later.
+  const notes = () => enabled() && settings()?.notes === true;
   // An unusable file has one line that says it all.
   const error = () => (view()?.usable === false ? null : (saveError() ?? readError()));
 
@@ -111,35 +113,35 @@ export function MemoryUpkeep(props: {
         <strong id="memory-upkeep-heading">Memory upkeep</strong>
       </div>
       <p class="memory-upkeep-intro">
-        While an agent is idle, Bastion can add notes to its notebook from what was said, and give
-        the jobs it did a name and a group, with a small model of the agent's own provider. Bastion
-        wrote nothing in the prompt above.
+        What Bastion may do in the background, for all your agents and threads. Bastion wrote
+        nothing in the prompt above.
       </p>
       <Show when={view()}>
         {(current) => (
           <>
             <div class="memory-upkeep-controls">
+              <UpkeepSwitch
+                id="memory-upkeep-jobs"
+                name="Name past jobs in the background"
+                description="While an agent is idle, Bastion sends excerpts of the jobs it did to a small model of the agent's provider, to give each a title, a group and what you said of the result."
+                on={enabled()}
+                disabled={!usable()}
+                onToggle={() => void save({ enabled: !enabled() })}
+              />
+              <UpkeepSwitch
+                id="memory-upkeep-notes"
+                name="Also add notes in the background"
+                description="While an agent is idle, Bastion sends what you and the agent said since the last time to a small model of the agent's provider, which proposes notes for the notebook. What was said while this was off is not sent."
+                on={notes()}
+                disabled={!usable() || !enabled()}
+                onToggle={() => void save({ notes: !notes() })}
+              />
               <div class="memory-upkeep-row">
                 <div>
-                  <strong>Keep notes up to date in the background</strong>
-                  <span id="memory-upkeep-scope">
-                    For all your agents and threads. Notes you ask for always work, and jobs are
-                    remembered either way.
+                  <span>
+                    Notes you ask an agent for, and the memories of its jobs, work with both off.
                   </span>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  class="settings-switch"
-                  classList={{ "settings-switch-on": enabled() }}
-                  aria-label="Keep notes up to date in the background"
-                  aria-describedby="memory-upkeep-scope"
-                  aria-checked={enabled()}
-                  disabled={!usable()}
-                  onClick={() => void save({ enabled: !enabled() })}
-                >
-                  <span />
-                </button>
               </div>
               <label class="memory-upkeep-row memory-upkeep-limit">
                 <span>Daily limit</span>
@@ -177,6 +179,37 @@ export function MemoryUpkeep(props: {
         )}
       </Show>
     </section>
+  );
+}
+
+function UpkeepSwitch(props: {
+  id: string;
+  name: string;
+  description: string;
+  on: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div class="memory-upkeep-row">
+      <div>
+        <strong>{props.name}</strong>
+        <span id={props.id}>{props.description}</span>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        class="settings-switch"
+        classList={{ "settings-switch-on": props.on }}
+        aria-label={props.name}
+        aria-describedby={props.id}
+        aria-checked={props.on}
+        disabled={props.disabled}
+        onClick={() => props.onToggle()}
+      >
+        <span />
+      </button>
+    </div>
   );
 }
 
@@ -218,6 +251,8 @@ function stateLine(view: MemoryUpkeepView): string | null {
   if (!view.enabled) return "Off.";
   if (view.blocked) return blockedLine(view.blocked);
   if (view.working) return `Working on ${view.working.name} now.`;
-  if (view.limitReached) return "The daily limit was reached. It goes on tomorrow.";
+  if (view.limitReached) {
+    return "What is left of today's limit is too little for more notes. They go on tomorrow.";
+  }
   return null;
 }

@@ -24,10 +24,19 @@ import {
   noJobText,
   openedJobsText,
   PROCESS_SEARCH_READ,
+  type SaidAfterJob,
 } from "./process-answers";
-import { PROCESS_HEADS_MAX } from "./process-types";
+import { isPromptEntry, sentBeforeEnd } from "./process-jobs";
+import { PROCESS_HEADS_MAX, type ProcessRow } from "./process-types";
 // Types only: ./registro loads node:sqlite, and this file must load where that cannot.
-import type { MemoryOpened, MemorySearchResult, MemoryTimelinePage, Registro } from "./registro";
+import type {
+  MemoryOpened,
+  MemorySearchQuery,
+  MemorySearchResult,
+  MemoryTimelinePage,
+  Registro,
+} from "./registro";
+import { isBareContinuation } from "./resume-notice";
 
 /**
  * The memory tools: what an agent calls to look into the record of its own conversation. This
@@ -240,6 +249,13 @@ export interface MemoryToolContext {
    * Otherwise nothing of them is read, and every answer is as if there were none.
    */
   processes?: boolean;
+  /**
+   * The key of the message the agent is answering, when known: a search does not count it among
+   * the entries that its period or types leave out.
+   */
+  underWay?: string | null;
+  /** The turn that calls: what the agent said in it since that message is not counted either. */
+  turnId?: string | null;
 }
 
 export interface MemoryToolOutcome {
@@ -275,6 +291,8 @@ interface Environment {
   cap: number;
   /** The memories of jobs may be read. */
   jobs: boolean;
+  /** The message the agent is answering and the turn that calls, or null when not known. */
+  underWay: MemorySearchQuery["besides"];
 }
 
 const answered = (text: string): Answer => ({ success: true, text, consulted: true });
@@ -344,6 +362,9 @@ export async function runMemoryTool(
       zone: isTimeZone(context.timeZone) ? context.timeZone : systemTimeZone(),
       cap: readCap(context.maxChars),
       jobs: context.processes === true,
+      underWay: context.underWay
+        ? { message: context.underWay, turnId: context.turnId ?? null }
+        : null,
     });
     return {
       result: toResult(answer),
@@ -847,6 +868,120 @@ async function jobsMatching(
   }
 }
 
+/** What a search kept to a period or types was asked, to look at what these leave out. */
+interface Filtered {
+  query: string;
+  period: Period;
+  types: readonly MemoryType[] | null;
+}
+
+/**
+ * How many entries the same words find outside the period and types of a search, and whether these
+ * hold all of the words or only some; null when it could not be read. It never fails the search
+ * that asks. The message under way is not counted, nor what the agent said since in the same turn: a
+ * question holds the words it asks about, and so does "I will look for…". Finding them again tells
+ * the agent nothing.
+ */
+async function outsideFilters(
+  { query, period, types }: Filtered,
+  { registro, underWay }: Environment,
+): Promise<{ count: number; matched: MemorySearchResult["matched"] } | null> {
+  try {
+    const { total, matched } = await registro.search({
+      query,
+      from: period.from?.at,
+      to: period.to?.at,
+      types,
+      outside: true,
+      besides: underWay,
+    });
+    return { count: total, matched };
+  } catch {
+    return null;
+  }
+}
+
+const besidesMessage = ({ underWay }: Environment): string =>
+  underWay ? ", not counting the message you are answering or what you said since" : "";
+
+/**
+ * What else the same words find outside the filters of a search that has hits, or null when there
+ * is nothing true to say. Without this, agents added up what a period or a type let through.
+ */
+async function moreOutside(
+  filtered: Filtered,
+  within: MemorySearchResult["matched"],
+  onlyAsked: boolean,
+  environment: Environment,
+): Promise<string | null> {
+  const outside = await outsideFilters(filtered, environment);
+  if (!outside || outside.count <= 0) return null;
+  const { count, matched } = outside;
+  let match = count === 1 ? "entry has all of these words" : "entries have all of these words";
+  if (within === "all" && matched === "any") {
+    // Every hit holds all of the words: entries with only some of them are not more of the same.
+    // But where the only hit is the question, they are all there is.
+    if (!onlyAsked) return null;
+    match = `${count === 1 ? "entry has" : "entries have"} at least one of these words`;
+  } else if (matched === within) {
+    match =
+      matched === "any"
+        ? `more ${count === 1 ? "entry has" : "entries have"} at least one of these words`
+        : `more ${count === 1 ? "entry matches" : "entries match"}`;
+  }
+  return `${count} ${match} outside these filters${besidesMessage(environment)}. Before you add up, count or say this is all, search without them to see whether they belong.`;
+}
+
+/** After a compaction in the middle of a turn, what it said may be a result it no longer sees. */
+const READ_WHAT_YOU_SAID = "Read what you said first: it may already hold the answer.";
+
+function onlyBesidesText({ message, said }: { message: boolean; said: number }): string {
+  if (message && said) {
+    return `The only matches are the message you are answering and what you said since. ${READ_WHAT_YOU_SAID}`;
+  }
+  if (message) return "The only match is the message you are answering.";
+  return `The only ${said === 1 ? "match is" : "matches are"} what you said since the message you are answering. ${READ_WHAT_YOU_SAID}`;
+}
+
+const OTHER_WORDING =
+  "The same thing may be written another way (a name, a number, another word): try one other wording before you say it is not in memory. If that finds nothing either, say so and do not guess.";
+
+/**
+ * What to do after a search that found nothing, or null when there is nothing to say: whether the
+ * same words match outside the filters, else to try other words. Without this, agents gave up
+ * after one wording, or took what a filter left out for what is not in memory.
+ */
+async function nextStep(
+  terms: readonly string[],
+  filtered: Filtered | null,
+  environment: Environment,
+): Promise<string | null> {
+  if (filtered) {
+    const outside = await outsideFilters(filtered, environment);
+    // Not known, so not said: the answer to the search that was asked for stands by itself.
+    if (!outside) return null;
+    const { count, matched } = outside;
+    if (count > 0) {
+      const match =
+        matched === "any"
+          ? `${count === 1 ? "1 entry has" : `${count} entries have`} at least one of these words`
+          : count === 1
+            ? "1 entry matches"
+            : `${count} entries match`;
+      return `Without these filters, ${match}${besidesMessage(environment)}. Search again without them, or with others.`;
+    }
+  }
+  // A term of several words is found only as it is written, so its words may be there apart.
+  const inOrder = terms.some((term) => /[\p{L}\p{N}][^\p{L}\p{N}\p{M}]+[\p{L}\p{N}]/u.test(term));
+  // The message under way was not counted, and may hold them.
+  const nobody =
+    filtered && environment.underWay ? "No entry before this message has" : "No entry has";
+  const none = inOrder
+    ? `${nobody} these words as you wrote them. Words in quotation marks, or joined by a sign, are found only together and in that order: search for them as separate words.`
+    : `${nobody} any of these words.`;
+  return `${none} ${OTHER_WORDING}`;
+}
+
 async function search(args: unknown, environment: Environment): Promise<Answer> {
   const read = readArguments("search", args, ["query", "from", "to", "types", "limit"]);
   if (isAnswer(read)) return read;
@@ -870,7 +1005,16 @@ async function search(args: unknown, environment: Environment): Promise<Answer> 
     to: period.to?.at,
     types,
     limit,
+    besides: environment.underWay,
   });
+  // The question itself is no answer: with nothing else found, it is as if nothing was.
+  const askedOnly = Boolean(found.onlyBesides);
+  const filtered = period.from || period.to || types ? { query, period, types } : null;
+  // Right after the search it is compared with: what is recorded in between would count as outside.
+  const outside =
+    filtered && found.hits.length
+      ? await moreOutside(filtered, found.matched, askedOnly, environment)
+      : null;
   const about = `"${clipped(oneLine(query), QUERY_CHARS_SHOWN)}" (${filtersText(period, types)})`;
   // A job is no person's, agent's or tool's entry: with only some of these asked for, none is meant.
   const jobs =
@@ -894,12 +1038,24 @@ async function search(args: unknown, environment: Environment): Promise<Answer> 
       summary.entries > 0 && summary.firstAt !== null && summary.lastAt !== null
         ? `${plural(summary.entries, "entry", "entries")} from ${localTime(summary.firstAt, environment.zone).date} to ${localTime(summary.lastAt, environment.zone).date}`
         : "0 entries";
-    return answered(`Nothing found in memory for ${about}. The record holds ${holds}.`);
+    // A query without a letter or digit has no terms, and an empty record holds no other wording.
+    const next =
+      summary.entries > 0 && found.terms.length
+        ? await nextStep(found.terms, filtered, environment)
+        : null;
+    return answered(
+      [
+        `Nothing found in memory for ${about}. The record holds ${holds}.`,
+        ...(next ? [next] : []),
+      ].join("\n"),
+    );
   }
 
   const total = Math.max(found.total, found.hits.length);
   const lines = found.hits.map((hit) => lineOf(hit, environment.zone));
   const any = found.matched === "any";
+  const partial = found.partial ?? 0;
+  const onlyAsked = askedOnly && !partial && !outside && !jobs.lines.length;
   const render = (shownLines: number): string => {
     const order =
       shownLines < total
@@ -924,9 +1080,22 @@ async function search(args: unknown, environment: Environment): Promise<Answer> 
       ...(read.ignored ? [read.ignored] : []),
       ...jobs.lines,
       ...lines.slice(0, shownLines),
-      ...(rest > 0
-        ? [`${rest} more ${rest === 1 ? "match is" : "matches are"} not shown. ${narrow}${raise}.`]
+      ...(onlyAsked && found.onlyBesides
+        ? [`${onlyBesidesText(found.onlyBesides)} ${OTHER_WORDING}`]
         : []),
+      ...(rest > 0
+        ? [
+            `${rest} more ${rest === 1 ? "match is" : "matches are"} not shown. Before you add up, count or say this is all, see them too. ${narrow}${raise}.`,
+          ]
+        : any && !onlyAsked
+          ? ["Search for fewer words at a time."]
+          : []),
+      ...(partial > 0
+        ? [
+            `${partial} more ${partial === 1 ? "entry has" : "entries have"} only some of these words${besidesMessage(environment)}. Before you add up, count or say this is all, search for fewer words to see them.${partial > 100 ? " Leave out the most common words first." : ""}`,
+          ]
+        : []),
+      ...(outside ? [outside] : []),
     ].join("\n");
   };
   return answered(fitted(lines.length, environment.cap, render));
@@ -1056,6 +1225,7 @@ async function openJob(
         bodies: new Map(rows.map((row) => [row.id, row.body])),
         read: new Map(rows.map(({ id, ended, label }) => [id, { ended, label }])),
         times: await timesOf(read.entries, environment),
+        said: await saidAfter(read.saidAfter, rows, environment),
         zone,
         notes: [clockNote(environment), ...(ignored ? [ignored] : [])],
         cap,
@@ -1080,6 +1250,64 @@ async function timesOf(
     return new Map(parts.map(({ id, at }) => [id, at]));
   } catch {
     return new Map();
+  }
+}
+
+/** How many of her sentences after a job an answer tells, and how much of each is read. */
+const SAID_AFTER = 6;
+const SAID_AFTER_CHARS = 400;
+/** So many more are read that the start of the line of files is known where the text is cut. */
+const SAID_AFTER_HEAD = SAID_AFTER_CHARS + "\n[attached: ".length;
+/**
+ * How many of the newest entries after a job are read to find them. There are seldom more than a
+ * few: what does two steps is a job itself, and past it nothing is looked at.
+ */
+const SAID_AFTER_READ = 50;
+
+/** The last line of a message that files came with, or what is left of it: Bastion's, not hers. */
+const FILES_LINE = /(?:^|\n)\[attached: [^\n]*$/;
+
+/**
+ * The newest things the person said after job `id`, newest first. What cannot be read is left out,
+ * never the answer: they are an extra to it. `rows`: the jobs that were read already.
+ *
+ * What the agent did with her messages is among the sources of a job too, under the same roles, so
+ * who said an entry is asked of the entry. Three of hers are left out: one that only says to go on,
+ * which would take the place of one that says something; one sent before the job ended, for she had
+ * not seen its result; and an answer to a question the agent asked with its tool, which can hold the
+ * agent's words and says little without the question. The body tells each as what it is.
+ */
+async function saidAfter(
+  id: number | null,
+  rows: readonly ProcessRow[],
+  { registro }: Environment,
+): Promise<SaidAfterJob[]> {
+  if (id === null) return [];
+  try {
+    const job = rows.find((row) => row.id === id) ?? (await registro.processes([id]))[0];
+    if (!job) return [];
+    // Past `lastSaid` another job had begun: what she said may be about that one.
+    const ids = job.sources
+      .filter(({ role }) => role === "after" || role === "other_job")
+      .map(({ eventId }) => eventId)
+      .filter((eventId) => eventId > id && eventId <= job.lastSaid)
+      .sort((left, right) => right - left);
+    const parts = await registro.eventParts(ids.slice(0, SAID_AFTER_READ), {
+      headChars: SAID_AFTER_HEAD,
+    });
+    const said = parts.flatMap((part): SaidAfterJob[] => {
+      if (part.kind !== "message" || part.actor !== "person") return [];
+      if (isPromptEntry(part) || sentBeforeEnd(part, job.endedAt)) return [];
+      const text = part.head.replace(FILES_LINE, "");
+      if (!text.trim() || isBareContinuation(text)) return [];
+      const isCut = text === part.head && part.length > SAID_AFTER_HEAD;
+      // Past them a cut can fall inside the line of files.
+      const kept = isCut ? [...text].slice(0, SAID_AFTER_CHARS).join("") : text;
+      return [{ job: id, id: part.id, at: part.at, text: kept, isCut }];
+    });
+    return said.slice(0, SAID_AFTER);
+  } catch {
+    return [];
   }
 }
 

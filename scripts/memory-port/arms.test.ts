@@ -11,6 +11,7 @@ import { MEMORY_WORK_FILE } from "../../src/backend/memory/work-store";
 import type { MemoryProvider, ScriptedTelling } from "../../src/backend/testing/memory-providers";
 import { parseArguments } from "./options";
 import { EXIT, type PortHooks, type PortView, runMemoryPort } from "./run";
+import { ARM_MEMORY, ARMS } from "./script";
 
 /** The fake Claude of the run, and what it tells of in its next turns beside the script. */
 const claude = vi.hoisted(() => ({
@@ -221,21 +222,83 @@ describe.each([
 
 describe("what an arm gives", () => {
   it.each([
-    ["busca", false, false],
-    ["busca-retomada", true, false],
-    ["completo", true, true],
-    ["nativo", false, false],
-    ["oraculo", false, false],
-  ])("%s has its own parts and no piece of another", async (arm, notice, notes) => {
+    // search, notice, notebook, processes, labels, notes
+    ["busca", true, false, false, false, false, false],
+    ["busca-retomada", true, true, false, false, false, false],
+    ["completo", true, true, true, false, false, true],
+    ["completo-lembrancas", true, true, true, true, true, true],
+    ["padrao", true, true, true, true, true, false],
+    ["padrao-sem-rotulos", true, true, true, true, false, false],
+    ["nativo", false, false, false, false, false, false],
+    ["contexto-cheio", false, false, false, false, false, false],
+    ["oraculo", false, false, false, false, false, false],
+  ])("%s has its own parts and no piece of another", async (arm, ...parts) => {
+    const [search, notice, notebook, processes, labels, notes] = parts;
     const { records, sent } = await play(arm, [say("Oi.")]);
     const [thread] = sent("thread/start");
     const names = thread.dynamicTools.map(({ name }: { name: string }) => name);
 
-    expect(records[0].gives).toMatchObject({ notice, notebook: notes, upkeep: notes });
-    expect(names.includes("bastion_notebook")).toBe(notes);
-    expect(names.includes("bastion_memory")).toBe(arm === "busca" || notice);
+    const upkeep = labels || notes;
+    const gives = { search, notice, notebook, processes, labels, notes, upkeep };
+    expect(records[0].gives).toEqual(gives);
+    // What the profile says of upkeep governs nothing in a run that has none.
+    expect(records[0].upkeepSettings).toEqual(
+      upkeep ? { enabled: true, notes, dailyLimitTokens: 100_000 } : null,
+    );
+    expect(names.includes("bastion_notebook")).toBe(notebook);
+    expect(names.includes("bastion_memory")).toBe(search);
     expect(thread.developerInstructions.includes("[Bastion resume notice]")).toBe(notice);
-    expect(thread.developerInstructions.includes("bastion_notebook")).toBe(notes);
+    expect(thread.developerInstructions.includes("bastion_notebook")).toBe(notebook);
+  });
+
+  it("the test above has every arm", () => {
+    expect(Object.keys(ARM_MEMORY)).toEqual([...ARMS]);
+    expect(ARMS).toHaveLength(9);
+  });
+
+  it.each(["completo", "completo-lembrancas", "padrao", "padrao-sem-rotulos", "busca"])(
+    "%s says what Bastion answers of upkeep, at the start and after an upgrade",
+    async (arm) => {
+      const answered: unknown[] = [];
+      const { records, of, exitCode } = await play(
+        arm,
+        [say("Oi."), { event: "upgrade" }, say("E?")],
+        {
+          config: { upkeep: { dailyLimitTokens: 50_000 } },
+          hooks: {
+            after: async ({ event }, { service }) => {
+              if (event !== "upgrade") return;
+              const view = await service.getMemoryUpkeep("memory-port");
+              const { enabled, notes, dailyLimitTokens } = view;
+              answered.push({ enabled, notes, dailyLimitTokens });
+            },
+          },
+        },
+      );
+
+      expect(exitCode).toBe(EXIT.done);
+      const { labels, notes, upkeep } = records[0].gives;
+      expect(upkeep).toBe(labels || notes);
+      // Until the upgrade the agent has no memory, and no upkeep.
+      expect(records[0]).toMatchObject({ memory: "off", upkeepSettings: null });
+      const settings = upkeep ? { enabled: true, notes, dailyLimitTokens: 50_000 } : null;
+      expect(of("upgrade")[0].upkeepSettings).toEqual(settings);
+      if (upkeep) expect(answered).toEqual([settings]);
+    },
+  );
+
+  it("the start has the limit of the configuration, which Bastion is told a little later", async () => {
+    let limit = 0;
+    const { records } = await play("padrao", [START, say("Oi.")], {
+      config: { upkeep: { dailyLimitTokens: 50_000 } },
+      hooks: {
+        after: async (_event, { service }) => {
+          limit = (await service.getMemoryUpkeep("memory-port")).dailyLimitTokens;
+        },
+      },
+    });
+    expect(records[0].upkeepSettings.dailyLimitTokens).toBe(50_000);
+    expect(limit).toBe(50_000);
   });
 
   it("a recall answers the same under each of them", async () => {
@@ -306,8 +369,8 @@ describe("the cases of block 1", () => {
     const notice = block("resume notice", turns().at(-1) as string);
     expect(notice).toContain("The conversation moved from Codex to Claude");
     expect(notice).toContain("Envie o relatório e depois o resumo.");
-    expect(notice).toMatch(/scenario\.act \{"action":"enviar"\} -> done/);
-    expect(notice).toContain("Your last turn was cut off before it finished.");
+    expect(notice).toMatch(/scenario\.act, 1 call: #\d+ \{"action":"enviar"\}\n/);
+    expect(notice).toContain("- That turn was interrupted.\n");
     expect(byId("after").exposed[0].notice).toBe(bytesOf(notice));
   });
 
@@ -481,7 +544,7 @@ describe("a compaction in the middle of a turn", () => {
       midTurn: true,
       notice: bytesOf(blocks[0]),
       notebook: bytesOf(blocks[1]),
-      notebookBlock: "full",
+      notebookBlock: "lean",
       jobs: null,
       jobsListed: [],
       jobsEstimatedTokens: 0,
@@ -498,12 +561,10 @@ describe("a compaction in the middle of a turn", () => {
       compactions: [{ by: "provider" }],
       notebookToolCalls: [{ command: "list" }, { command: "list" }],
     });
-    // The next turn has its own notice as well.
-    expect(byId("after").exposed).toMatchObject([
-      { midTurn: false, notice: expect.any(Number), notebookBlock: "full" },
-    ]);
+    // The turn went on after it: the next one is not told again.
+    expect(byId("after").exposed).toEqual([]);
     const all = of("turn").flatMap(({ exposed }) => exposed);
-    expect(all).toHaveLength(3);
+    expect(all).toHaveLength(2);
     expect(end.tokens.memory.heads).toEqual({
       tokens: all.reduce((sum, { estimatedTokens }) => sum + estimatedTokens, 0),
       estimated: true,
@@ -584,7 +645,7 @@ it("a probe has what it was given, which is what the next turn gets, and it is n
       midTurn: false,
       notice: bytesOf(block("resume notice", text)),
       notebook: bytesOf(block("notebook", text)),
-      notebookBlock: "full",
+      notebookBlock: "lean",
     },
   ]);
   expect(byId("p").exposed).toEqual(byId("b").exposed);
@@ -672,21 +733,24 @@ describe("the scenario's clock", () => {
 });
 
 describe("idle", () => {
-  it.each(["busca", "busca-retomada", "nativo"])("is unsupported in %s", async (arm) => {
-    const { exitCode, of, end } = await play(arm, [
-      say("Oi."),
-      { event: "idle", id: "i" },
-      say("E?"),
-    ]);
+  it.each(["busca", "busca-retomada", "padrao-sem-rotulos", "nativo", "contexto-cheio", "oraculo"])(
+    "is unsupported in %s",
+    async (arm) => {
+      const { exitCode, of, end } = await play(arm, [
+        say("Oi."),
+        { event: "idle", id: "i" },
+        say("E?"),
+      ]);
 
-    expect(exitCode).toBe(EXIT.done);
-    expect(of("unsupported")).toMatchObject([
-      { id: "i", event: "idle", reason: expect.stringContaining("no memory upkeep") },
-    ]);
-    expect(of("upkeep")).toEqual([]);
-    expect(of("turn")).toHaveLength(2);
-    expect(end).toMatchObject({ status: "completed", unsupported: 1 });
-  });
+      expect(exitCode).toBe(EXIT.done);
+      expect(of("unsupported")).toMatchObject([
+        { id: "i", event: "idle", reason: expect.stringContaining("no memory upkeep") },
+      ]);
+      expect(of("upkeep")).toEqual([]);
+      expect(of("turn")).toHaveLength(2);
+      expect(end).toMatchObject({ status: "completed", unsupported: 1 });
+    },
+  );
 
   const SEED = {
     event: "seed",
@@ -1803,7 +1867,7 @@ it("the example of completo runs to its end, with every note it makes accepted",
     ["withdraw", true],
   ]);
   expect(byId("upkeep")).toMatchObject({ accepted: 1, estimated: false });
-  expect(byId("after-compact").exposed[0]).toMatchObject({ notebookBlock: "full" });
+  expect(byId("after-compact").exposed[0]).toMatchObject({ notebookBlock: "lean" });
   expect(byId("next-day").exposed[0].commitments).toBeGreaterThan(0);
   expect(byId("after-cancel").exposed[0].commitments).toBeNull();
   expect(byId("with-seeds")).toMatchObject({ seeded: true, accepted: 1, estimated: true });

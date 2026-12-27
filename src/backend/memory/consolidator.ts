@@ -883,8 +883,8 @@ export interface MemoryWorkPass {
   /** Whether a turn has ended; by default all have. An open one, and what follows it, waits. */
   turnOver?: (turnId: string) => boolean;
   /**
-   * When upkeep was last switched on; null when it never was, since it exists. What was said before
-   * is never sent, whenever it was recorded: not an entry, nor the quotation of a note.
+   * When notes were last switched on; null when they never were, since they exist. What was said
+   * before is never sent, whenever it was recorded: not an entry, nor the quotation of a note.
    */
   switchedOn?: MemorySentFrom | null;
   /** Test tools only: planted events are material too. */
@@ -902,7 +902,10 @@ export type MemoryWorkCode =
   | "no_material"
   /** Skipped: the last try failed less than 30 minutes ago; see `retryAt`. */
   | "retry_wait"
-  /** Skipped by the store: switched off, no budget left, another run, file unusable. */
+  /**
+   * Skipped by the store: switched off, as a whole or for notes only, no budget left, another run,
+   * file unusable.
+   */
   | Exclude<MemoryWorkReservation, { ok: true }>["reason"]
   /** Skipped: the request could not be made ready. It keeps everything, and is not a try. */
   | MemoryWorkHold

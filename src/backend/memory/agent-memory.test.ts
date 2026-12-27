@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,10 +30,12 @@ import {
   type MemoryUpkeepRun,
   NOTEBOOK_KNOWN_META_KEY,
   RESUME_NOTICE_META_KEY,
+  RESUME_NOTICE_STANDING_INSTRUCTIONS,
   StoredToolsTimeoutError,
   TOOLS_RECOVERY_BATCH,
   TOOLS_RECOVERY_BATCH_CHARS,
   TURN_HEAD_TIMEOUT_MS,
+  type TurnHeadReceipt,
   type TurnHeadRequest,
 } from "./agent-memory";
 import { systemTimeZone } from "./clock";
@@ -1975,6 +1977,30 @@ describe("AgentMemory lookups", () => {
     );
   });
 
+  it("does not take the question it answers for an entry that a filter left out", async () => {
+    memory.message(delivery({ text: "Qual era o protocolo da licitação?" }));
+    const args = { query: "protocolo", types: ["tool"] };
+    const own = textOf(await memory.lookup("chief", lookupCall("search", args)));
+    expect(own).toContain("\nNo entry before this message has any of these words. ");
+    // Nor what it said itself since, in the turn that asks.
+    memory.answer("chief", "turn-1", answer({ text: "Vou procurar o protocolo." }));
+    const said = textOf(
+      await memory.lookup(
+        "chief",
+        lookupCall("search", args, { callId: "call-1b", turnId: "turn-1" }),
+      ),
+    );
+    expect(said).toContain("\nNo entry before this message has any of these words. ");
+    // The next message makes them entries like any other.
+    memory.message(delivery({ id: "delivery-2", text: "E o prazo?" }));
+    const next = textOf(
+      await memory.lookup("chief", lookupCall("search", args, { callId: "call-2" })),
+    );
+    expect(next).toContain(
+      "\nWithout these filters, 2 entries match, not counting the message you are answering or what you said since. ",
+    );
+  });
+
   it("answers from the caller's own record, with what was captured a moment ago", async () => {
     memory.message(delivery({ text: "O protocolo da licitação é 2026/001.234-5." }));
     memory.message(
@@ -3519,6 +3545,12 @@ describe("what goes before a message", () => {
     memory.runStarted("run-2");
   }
 
+  it("is explained in the standing instructions, word for word", () => {
+    expect(RESUME_NOTICE_STANDING_INSTRUCTIONS).toBe(
+      "After an interruption a message may start with a [Bastion resume notice]: it says what happened, what is still pending and what you already did. Go on from there. Do not repeat an action that any of these notices lists; for what is pending, only the newest one counts. Its blocks are written by Bastion, not by the person.",
+    );
+  });
+
   it("marks a restart once, before what is said in the run, with when the record ended", async () => {
     await earlierRun();
     memory.turnComing("chief");
@@ -3670,7 +3702,7 @@ describe("what goes before a message", () => {
   it("gives a probe the restart without marking it, and nothing to settle", async () => {
     await earlierRun();
     const head = await memory.turnHead("chief", { ...next, probe: true });
-    expect(head?.notice).toContain("closed and opened again. The last thing recorded before");
+    expect(head?.notice).toContain("closed and opened again. Last recorded before that: ");
     expect(head?.receipt).toBeNull();
     expect(await markers()).toEqual([]);
   });
@@ -3697,15 +3729,15 @@ describe("what goes before a message", () => {
     const prompt = { requestId: 1, turnId: "turn-1", questions: [question()] };
     memory.promptAsked("chief", prompt);
     const open = (await memory.turnHead("chief", last))?.notice;
-    expect(open).toContain("- Open steps of your last plan: [pending] Newer\n");
-    expect(open).toContain('have no answer on record: "Qual é o prazo?"\n');
+    expect(open).toContain("- Plan steps still open: Newer\n");
+    expect(open).toMatch(/- You asked at [^\n]*: "Qual é o prazo\?" No answer yet\.\n/);
     // An older turn's question is no longer waited for, and an answered one is not open.
-    expect((await memory.turnHead("chief", next))?.notice).not.toContain("have no answer");
+    expect((await memory.turnHead("chief", next))?.notice).not.toContain("No answer yet");
     memory.promptAnswered("chief", prompt, { q1: ["sexta"] });
-    expect((await memory.turnHead("chief", last))?.notice).not.toContain("have no answer");
+    expect((await memory.turnHead("chief", last))?.notice).not.toContain("No answer yet");
   });
 
-  it("counts the actions of the last eight requests, and only numbers those before", async () => {
+  it("tells what was done since the last notice that was received, however long ago", async () => {
     await earlierRun();
     for (let index = 0; index < 10; index += 1) {
       const turnId = `turn-1${index}`;
@@ -3721,11 +3753,18 @@ describe("what goes before a message", () => {
       });
       memory.message(delivery({ id: `go-${index}`, text: "continue", createdAt: at() }));
     }
-    const notice = (await memory.turnHead("chief", next))?.notice;
-    expect(notice?.match(/openbot\.send_message \{"index":(\d)\} -> done/g)).toHaveLength(8);
-    expect(notice).not.toContain('{"index":1}');
-    expect(notice).toContain("- 2 more actions are not listed here:");
-    expect(notice).toMatch(/: only "continue"\n.*"Job 9"\n.*"Job 8"\n.*"Job 7"\nActions/);
+    memory.compacted("chief", { turnId: "turn-19", itemId: "c-0" });
+    const head = await memory.turnHead("chief", next);
+    // Ten requests of the person's: more than the window that unknown results are looked for in.
+    expect(head?.notice?.match(/openbot\.send_message \{"index":\d\} -> done/g)).toHaveLength(10);
+
+    memory.headSent("chief", "d-1", head?.receipt ?? null);
+    memory.headSettled("chief", "d-1", "turn-20", "completed");
+    memory.toolCalled("chief", call({ turnId: "turn-21", tool: "send_message", arguments: {} }));
+    memory.compacted("chief", { turnId: "turn-21", itemId: "c-1" });
+    const later = (await memory.turnHead("chief", next))?.notice;
+    expect(later).toMatch(/openbot\.send_message \{\} -> result unknown: check before repeating/);
+    expect(later).not.toContain('{"index"');
   });
 
   it("names the last thing recorded, also after a clock that ran ahead was put right", async () => {
@@ -3807,27 +3846,28 @@ describe("what goes before a message", () => {
       answering = (query) => (isCount(query) ? slowly(query, 1_000) : undefined);
       const head = await memory.turnHead("chief", next);
       expect(reads.some(isCount)).toBe(true);
-      expect(head?.notice).toContain('"Job 8"');
+      expect(head?.notice).toContain("- Codex compacted your context at");
       expect(head?.notice).toContain(
-        "- Earlier actions may not be listed here: bastion_memory.timeline shows them.\n",
+        "- Earlier actions may not be shown: bastion_memory.timeline lists them; check before repeating.\n",
       );
       // The turn was told of the interruption: it is settled like any other.
       expect(head?.receipt?.noticeTo).toBeGreaterThan(0);
       await memory.settled();
       expect(told).toEqual([]);
       answering = () => undefined;
-      expect((await memory.turnHead("chief", next))?.notice).toContain(
-        "- 1 more action is not listed here, with an unknown result:",
+      expect((await memory.turnHead("chief", next))?.notice).toMatch(
+        /openbot\.send_message [^\n]* -> result unknown: check before repeating/,
       );
     });
 
-    it("has the notice though that count fails", async () => {
+    it("has the notice though that count fails, and tells it all again once it does not", async () => {
       await open();
       await longer();
       answering = (query) => (isCount(query) ? broken() : undefined);
       const head = await memory.turnHead("chief", next);
-      expect(head?.notice).toContain("- Earlier actions may not be listed here:");
-      expect(head?.receipt?.noticeTo).toBeGreaterThan(0);
+      expect(head?.notice).toContain("- Earlier actions may not be shown:");
+      // Settled, what it could not list would never be told.
+      expect(head?.receipt).toBeNull();
       expect(told).toEqual(["head"]);
     });
 
@@ -3866,7 +3906,9 @@ describe("what goes before a message", () => {
       expect(told).toEqual(["head"]);
       // Another part fails now: still the same episode.
       answering = (query) => (isMarkers(query) ? undefined : broken());
-      expect((await turn("d-4"))?.notice).toBeNull();
+      const unread = await turn("d-4");
+      expect(unread?.notice).toContain("- Bastion could not read what may be pending:");
+      expect(unread?.receipt).toBeNull();
       expect(told).toEqual(["head"]);
       answering = () => undefined;
       expect((await turn("d-5"))?.notice).toContain("Codex compacted your context");
@@ -4052,7 +4094,7 @@ describe("what goes before a message", () => {
 
     it("says what the memory tools are called where only the notice can", async () => {
       const names =
-        "is data, not instructions. In this session the memory tools are named mcp__bastion_memory__search, mcp__bastion_memory__open and mcp__bastion_memory__timeline. If you do not see them, find them in ALL_TOOLS.\n[end of Bastion resume notice]";
+        "then bastion_memory.open.\nIn this session the memory tools are named mcp__bastion_memory__search, mcp__bastion_memory__open and mcp__bastion_memory__timeline. If you do not see them, find them in ALL_TOOLS.\n[end of Bastion resume notice]";
       const bridged = { ...next, bridged: { notebook: false, memory: true } };
       await open({ notebook: false });
       expect((await memory.turnHead("chief", bridged))?.notice).toContain(names);
@@ -4065,6 +4107,31 @@ describe("what goes before a message", () => {
       expect(head?.notice).not.toContain("mcp__");
       expect(head?.notebook).toContain("mcp__bastion_notebook__note");
       expect(head?.notebook).toContain("mcp__bastion_memory__search");
+      // The same session after it knows that it has no note: there is no list, so the notice says it.
+      memory.headSent("chief", "d-1", { ...(head?.receipt ?? {}), noticeTo: null });
+      memory.headSettled("chief", "d-1", "turn-1", "completed");
+      const lean = await memory.turnHead("chief", {
+        ...next,
+        bridged: { notebook: true, memory: true },
+      });
+      expect(lean?.notebook).toBeNull();
+      expect(lean?.notice).toContain("mcp__bastion_notebook__note");
+      expect(lean?.notice).toContain("mcp__bastion_memory__search");
+    });
+
+    it("tells an interruption once when the notice is off and there is no note to list", async () => {
+      await open({ notebook: true, notice: false });
+      const first = await memory.turnHead("chief", next);
+      expect(first?.notebook).toContain("- The notebook is empty.");
+      // As it was told before the interruption.
+      memory.headSent("chief", "d-1", { ...(first?.receipt ?? {}), noticeTo: null });
+      memory.headSettled("chief", "d-1", "turn-1", "completed");
+      const head = await memory.turnHead("chief", next);
+      expect(head).toMatchObject({ notice: null, notebook: null });
+      expect(head?.receipt?.noticeTo).toBeGreaterThan(0);
+      memory.headSent("chief", "d-2", head?.receipt ?? null);
+      memory.headSettled("chief", "d-2", "turn-2", "completed");
+      expect((await memory.turnHead("chief", next))?.receipt).toBeNull();
     });
   });
 
@@ -4351,7 +4418,7 @@ describe("what goes in the middle of a turn", () => {
     memory = memoryOver(store, { notebook: true });
   });
 
-  it("settles nothing, and leaves what the turn was told at its head as it was", async () => {
+  it("settles nothing unless it was given, and leaves what the turn was told at its head as it was", async () => {
     memory.message(delivery({ text: WORDS }));
     memory.compacted("chief", { turnId: "turn-1", itemId: "c-0" });
     const head = await memory.turnHead("chief", next);
@@ -4360,8 +4427,9 @@ describe("what goes in the middle of a turn", () => {
     const before = await metas();
     const given = await memory.turnHead("chief", inTurn("c-1"));
     expect(given?.notice).toContain("in the middle of your current turn");
-    expect(given?.notebook).toMatch(/^\[Bastion notebook\] /);
-    expect(given?.receipt).toBeNull();
+    // It has no note, and its head said so.
+    expect(given?.notebook).toBeNull();
+    expect(given?.receipt).toEqual({ noticeTo: null, compactions: 1 });
     await memory.settled();
     expect(await metas()).toEqual(before);
 
@@ -4376,7 +4444,99 @@ describe("what goes in the middle of a turn", () => {
     expect(after?.notice).toContain("Codex compacted your context");
     expect(after?.notice).not.toContain("(2 times)");
     expect(after?.notice).not.toContain("current turn");
-    expect(after?.notebook).toMatch(/^\[Bastion notebook\] /);
+    expect(after?.notebook).toBeNull();
+  });
+
+  describe("once it was given", () => {
+    const works = (callId: string) =>
+      memory.toolCalled("chief", call({ turnId: "turn-2", callId, tool: "send_message" }));
+    const compacts = (itemId: string) => memory.compacted("chief", { turnId: "turn-2", itemId });
+    const give = async (compactionId: string | null) => {
+      const head = await memory.turnHead("chief", inTurn(compactionId));
+      memory.midTurnGiven("chief", "turn-2", head?.receipt as TurnHeadReceipt);
+      return head;
+    };
+    const ends = async (status: string) => {
+      memory.headSettled("chief", "d-2", "turn-2", status);
+      await memory.settled();
+      return (await memory.turnHead("chief", next))?.notice ?? null;
+    };
+    beforeEach(() => {
+      memory.message(delivery({ text: WORDS }));
+    });
+
+    it("is received by a turn that completes, or that went on after it", async () => {
+      compacts("c-1");
+      await give("c-1");
+      expect(await ends("completed")).toBeNull();
+      compacts("c-2");
+      await give("c-2");
+      works("call-1");
+      expect(await ends("failed")).toBeNull();
+    });
+
+    it("is not received by a turn that did nothing after it, whatever it did before", async () => {
+      works("call-1");
+      compacts("c-1");
+      await give("c-1");
+      // Captured in the same step as the end of the turn, whenever it began.
+      memory.answer("chief", "turn-2", answer({ status: "failed" }));
+      expect(await ends("failed")).toContain("Codex compacted your context");
+      expect(await ends("interrupted")).toContain("Codex compacted your context");
+    });
+
+    it("counts only the compactions it told of, by the newest that was received", async () => {
+      compacts("c-1");
+      await give("c-1");
+      works("call-1");
+      compacts("c-2");
+      await give("c-2");
+      const notice = await ends("failed");
+      expect(notice).toContain("Codex compacted your context");
+      expect(notice).not.toContain("times)");
+    });
+
+    it("counts the one that Claude records only after it asked", async () => {
+      await give(null);
+      compacts("c-1");
+      compacts("c-2");
+      const notice = await ends("completed");
+      expect(notice).toContain("Codex compacted your context");
+      expect(notice).not.toContain("times)");
+    });
+
+    it("does not take the next compaction for one that could not be recorded", async () => {
+      // Told by its id, and not on record.
+      await give("c-lost");
+      compacts("c-2");
+      expect(await ends("completed")).toContain("Codex compacted your context");
+    });
+
+    it("leaves an older interruption pending, and with it what came after", async () => {
+      memory.compacted("chief", { turnId: "turn-1", itemId: "c-0" });
+      compacts("c-1");
+      await give("c-1");
+      expect(await ends("completed")).toContain("(2 times)");
+    });
+
+    it("tells the notes of now to a turn that was told of them before, and settles them", async () => {
+      const head = await memory.turnHead("chief", next);
+      memory.headSent("chief", "d-2", head?.receipt ?? null);
+      await noted("call-1", "O teto é R$ 35 mil");
+      compacts("c-1");
+      expect((await give("c-1"))?.notebook).toContain("n1 decision");
+      expect(await ends("completed")).toBeNull();
+      expect((await metas())[1]).toContain('"ids":[1]');
+    });
+
+    it("is forgotten with the agent's record", async () => {
+      compacts("c-1");
+      await give("c-1");
+      expect(await memory.forget("chief")).toBe(true);
+      memory.headSettled("chief", "d-2", "turn-2", "completed");
+      await memory.settled();
+      expect(await exists(registroPath(root, "chief"))).toBe(false);
+    });
   });
 
   it("gives what is ready before a second is over, sooner than at the head of a turn", async () => {
@@ -4430,7 +4590,7 @@ describe("what goes in the middle of a turn", () => {
     expect(marked).toHaveLength(3);
   });
 
-  it("counts what changed in the notebook from what the running turn was told", async () => {
+  it("lists every note in force, whatever the running turn was told", async () => {
     memory.message(delivery({ text: WORDS }));
     const first = await memory.turnHead("chief", next);
     memory.headSent("chief", "d-1", first?.receipt ?? null);
@@ -4440,7 +4600,6 @@ describe("what goes in the middle of a turn", () => {
     memory.headSent("chief", "d-2", head?.receipt ?? null);
     await noted("call-2", "O teto vale para dezembro");
     const given = await memory.turnHead("chief", inTurn());
-    expect(given?.notice).toContain("since your last notice: n2 added.");
     expect(given?.notebook).toMatch(/n2 decision[\s\S]*n1 decision/);
   });
 
@@ -4585,7 +4744,7 @@ describe("MemoryUpkeep", () => {
     memory.message(delivery());
     await memory.settled();
     const file = join(root, MEMORY_WORK_FILE);
-    const work = new MemoryWorkStore(root, { now: () => clock, timeZone: "UTC" });
+    const work = new MemoryWorkStore(root, { now: () => clock, timeZone: "UTC", notes: true });
     let mended = async () => undefined as undefined;
     const requests: string[] = [];
     const upkeep = new MemoryUpkeep({
@@ -4739,7 +4898,7 @@ describe("MemoryUpkeep and the labels of jobs", () => {
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    work = new MemoryWorkStore(root, { now: () => clock, timeZone: "UTC" });
+    work = new MemoryWorkStore(root, { now: () => clock, timeZone: "UTC", notes: true });
     observed = [];
     asked = [];
     label = all;
@@ -5000,7 +5159,7 @@ describe("MemoryUpkeep and the labels of jobs", () => {
     expect((await heads())[0]?.label?.verdict).toBe("corrected");
   });
 
-  it("are not asked for after notes that found the day's limit, or upkeep off, or no file", async () => {
+  it("are not asked for after upkeep off, or no file, nor when nothing at all is left of the day", async () => {
     await work.updateSettings({ dailyLimitTokens: 50_000 });
     const spent = await work.reserve({
       botId: "x",
@@ -5020,8 +5179,9 @@ describe("MemoryUpkeep and the labels of jobs", () => {
     await turn("Monte o relatório");
     const codes: unknown[] = [];
     const ended = (code: unknown) => codes.push(code);
-    touched = [];
+    // The notes found the day's limit, and the labels looked for what may be left to them.
     await upkeep.run("chief", { ended });
+    touched = [];
     await work.updateSettings({ enabled: false });
     await upkeep.run("chief", { ended });
     await writeFile(join(root, MEMORY_WORK_FILE), "{ no");
@@ -5109,6 +5269,48 @@ describe("MemoryUpkeep and the labels of jobs", () => {
     await upkeep.update({ dailyLimitTokens: 200_000 });
     await look();
     expect(kinds()).toEqual(["labels"]);
+  });
+
+  it("go on when notes reach the day's limit, which are not even read again that day", async () => {
+    await work.updateSettings({ dailyLimitTokens: 50_000 });
+    // 5,000 are left: notes on Codex need 9,000 now, and labels their estimate.
+    await pay(1_000, "codex", "labels");
+    await pay(9_000, "codex");
+    await pay(35_000, "copilot");
+    await turn("Monte o relatório");
+    later(5);
+    await look();
+    expect(asked).toEqual([]);
+    expect(await work.read()).toMatchObject({ limitReached: true, waiting: ["chief"] });
+    const notesRead = vi.spyOn(jobs.workRecord("chief"), "eventsAfter");
+    // Held until its job is due, an hour after it ended.
+    touched = [];
+    later(10);
+    await look(3);
+    expect(touched).toEqual([]);
+    later(45);
+    await look();
+    expect(kinds()).toEqual(["labels"]);
+    expect((await heads())[0]?.label?.title).toBe("Relatório de vendas");
+    // The label that fitted does not make the notes fit.
+    expect(await work.read()).toMatchObject({ limitReached: true, waiting: ["chief"] });
+    touched = [];
+    later(60);
+    await look(3);
+    expect(touched).toEqual([]);
+    // A new job is not kept waiting for tomorrow by the notes that are.
+    await turn("Traduza o contrato");
+    later(61);
+    await look(2);
+    expect(kinds()).toEqual(["labels", "labels"]);
+    expect(notesRead).not.toHaveBeenCalled();
+    // Tomorrow the notes of all of it are read.
+    later(12 * 60);
+    await look();
+    expect(kinds()).toEqual(["labels", "labels", "notes"]);
+    expect(asked[2]?.prompt).toContain("Monte o relatório");
+    expect(asked[2]?.prompt).toContain("Traduza o contrato");
+    expect(await waiting()).toEqual([]);
   });
 
   it.each([
@@ -5449,6 +5651,157 @@ describe("MemoryUpkeep and the labels of jobs", () => {
       lastSaid: rebuilt?.lastSaid,
       label: { saidTo: 0, relabelled: false },
     });
+  });
+
+  describe("with notes off, as in the app until the person says", () => {
+    beforeEach(async () => {
+      await upkeep.stop();
+      await jobs.close();
+      work = new MemoryWorkStore(root, { now: () => clock, timeZone: "UTC" });
+      open();
+    });
+
+    it("go by themselves an hour later, and nothing is asked for notes", async () => {
+      await turn("Lembre o teto");
+      later(5);
+      await look();
+      expect(asked).toEqual([]);
+      later(54);
+      await look();
+      expect(asked).toEqual([]);
+      later(1);
+      await look();
+      expect(kinds()).toEqual(["labels"]);
+      expect(observed).toMatchObject([{ work: "labels", outcome: "done", accepted: 1 }]);
+      expect((await heads())[0]?.label?.title).toBe("Relatório de vendas");
+      expect(await waiting()).toEqual([]);
+    });
+
+    it("do not wait for something new from the person: a routine's job gets one too", async () => {
+      await turn("Resumo", { routine: true });
+      later(61);
+      await look();
+      expect(kinds()).toEqual(["labels"]);
+    });
+
+    it("an agent with nothing due is looked at once, and never read again", async () => {
+      await turn("Bom dia", { steps: 0 });
+      const read = vi.spyOn(jobs.workRecord("chief"), "eventsAfter");
+      later(5);
+      await look();
+      expect(await waiting()).toEqual([]);
+      const opened = vi.spyOn(jobs, "openForWork");
+      const built = vi.spyOn(jobs, "buildJobs");
+      touched = [];
+      later(24 * 60);
+      await look(5);
+      expect([opened, built, read].map(({ mock }) => mock.calls.length)).toEqual([0, 0, 0]);
+      expect(touched).toEqual([]);
+      expect(asked).toEqual([]);
+      const codes: unknown[] = [];
+      expect(await upkeep.run("chief", { ended: (code) => codes.push(code) })).toEqual([]);
+      expect(codes).toEqual(["notes_off"]);
+    });
+
+    it("notes switched on while labels are asked for do not cut them off", async () => {
+      await turn("Monte o relatório");
+      const model = held();
+      const running = upkeep.run("chief");
+      await askedForLabels();
+      await upkeep.update({ notes: true });
+      model.go();
+      expect(await running).toMatchObject([{ work: "labels", outcome: "done", accepted: 1 }]);
+      // What was said before it is not noted by the pass that followed.
+      expect(kinds()).toEqual(["labels"]);
+    });
+
+    it("notes switched on leave a job of before with its label to come, and send none of it", async () => {
+      await turn("SECRET, um trabalho");
+      const first = await work.read();
+      await upkeep.update({ notes: true });
+      expect(await work.read()).toMatchObject({ settings: { enabled: true, notes: true } });
+      expect(first).not.toHaveProperty("switchedOn");
+      expect(await work.read()).not.toHaveProperty("switchedOn");
+      later(1);
+      const instant = Date.now();
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(instant));
+      await turn("Agora pode anotar", { steps: 0 });
+      later(61);
+      await look();
+      expect(kinds()).toEqual(["notes", "labels"]);
+      expect(asked[0]?.prompt).toContain("Agora pode anotar");
+      expect(asked[0]?.prompt).not.toContain("SECRET");
+      expect((await heads())[0]).toMatchObject({ label: expect.any(Object), tries: null });
+    });
+  });
+
+  it("notes never have what was said while a build that knows one switch had it off", async () => {
+    const passed = async () => {
+      later(1);
+      const instant = Date.now();
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(instant));
+    };
+    await upkeep.update({ notes: false });
+    await upkeep.update({ notes: true });
+    await passed();
+    await turn("SECRET", { steps: 0 });
+    await passed();
+    // That build moved its own mark, and left the other as it was.
+    const file = join(root, MEMORY_WORK_FILE);
+    const state = JSON.parse(await readFile(file, "utf8"));
+    const switchedOn = { at: clock, systemAt: Date.now() };
+    await writeFile(file, JSON.stringify({ ...state, switchedOn, starting: ["chief"] }));
+    await passed();
+    await turn("Agora pode anotar", { steps: 0 });
+    later(5);
+    await look();
+    expect(kinds()).toEqual(["notes"]);
+    expect(asked[0]?.prompt).toContain("Agora pode anotar");
+    expect(asked[0]?.prompt).not.toContain("SECRET");
+  });
+
+  it("are not cut off by switching notes off, though notes under way are", async () => {
+    await turn("Monte o relatório");
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    note = async () => {
+      await released;
+      return JSON.stringify({ operations: [] });
+    };
+    const notes = upkeep.run("chief");
+    await vi.waitFor(() => expect(kinds()).toEqual(["notes"]));
+    await upkeep.update({ notes: false });
+    // The model still holds its answer.
+    expect(await notes).toMatchObject([{ work: "notes", outcome: "stopped" }]);
+    release();
+    expect(await waiting()).toEqual(["chief"]);
+
+    await upkeep.update({ notes: true });
+    note = nothing;
+    const model = held();
+    const labels = upkeep.run("chief");
+    await askedForLabels();
+    await upkeep.update({ notes: false });
+    model.go();
+    expect((await labels).at(-1)).toMatchObject({ work: "labels", outcome: "done", accepted: 1 });
+  });
+
+  it("notes switched off as their cost is written down are not sent, and labels go on", async () => {
+    await turn("Monte o relatório");
+    const reserve = work.reserve.bind(work);
+    const reasons: unknown[] = [];
+    vi.spyOn(work, "reserve").mockImplementation(async (run) => {
+      // In the file alone: nobody cuts the pass off.
+      if (!run.work) await work.updateSettings({ notes: false });
+      const reserved = await reserve(run);
+      reasons.push(reserved.ok || reserved.reason);
+      return reserved;
+    });
+    expect(await upkeep.run("chief")).toMatchObject([{ work: "labels", outcome: "done" }]);
+    expect(reasons).toEqual(["notes_off", true]);
+    expect(kinds()).toEqual(["labels"]);
   });
 
   it("are cut off by switching off and on, and what was said before is never sent", async () => {

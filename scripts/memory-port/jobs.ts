@@ -44,14 +44,23 @@ const LIST_HEADINGS = ["Jobs you did before, by the record", "New in your list o
 const LISTED_JOB = /^[-+] .* Open (-\d+)\.$/;
 const NOT_LISTED = /^[\d,]+ more jobs? (?:is|are) not listed here: /;
 
-/** The part of a notebook block that lists jobs, and the numbers it gives; null without one. */
+/** The one line a session that goes on after an interruption gets in the place of the list. */
+const COUNTED_JOBS = /^- You have memories of [\d,]+(?: or more)? jobs? you did before: /;
+
+/**
+ * The part of a notebook block that lists jobs, and the numbers it gives; null without one. A line
+ * that only counts the jobs is that part too, and gives none.
+ */
 export function listedJobs(notebook: string | null): { text: string; jobs: number[] } | null {
   const lines = notebook?.split("\n") ?? [];
   // Whatever a note or a request holds stands on one line, after a mark: none begins like this.
   const first = lines.findIndex((line) =>
     LIST_HEADINGS.some((heading) => line.startsWith(heading)),
   );
-  if (first < 0) return null;
+  if (first < 0) {
+    const counted = lines.find((line) => COUNTED_JOBS.test(line));
+    return counted === undefined ? null : { text: counted, jobs: [] };
+  }
   const jobs: number[] = [];
   let end = first + 1;
   for (; end < lines.length; end += 1) {

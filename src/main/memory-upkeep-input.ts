@@ -1,7 +1,7 @@
 import { isMemoryWorkLimit } from "../backend/memory/work-store";
 import type { UpdateMemoryUpkeepInput } from "../shared/ipc";
 
-const FIELDS = new Set(["enabled", "dailyLimitTokens", "botId"]);
+const FIELDS = new Set(["enabled", "notes", "dailyLimitTokens", "botId"]);
 
 /** Validates an untrusted renderer request to change memory upkeep. */
 export function parseUpdateMemoryUpkeep(value: unknown): UpdateMemoryUpkeepInput {
@@ -11,11 +11,15 @@ export function parseUpdateMemoryUpkeep(value: unknown): UpdateMemoryUpkeepInput
   if (Object.keys(value).some((key) => !FIELDS.has(key))) {
     throw new Error("Invalid memory upkeep request.");
   }
-  const { enabled, dailyLimitTokens, botId } = value as Record<string, unknown>;
+  const { enabled, notes, dailyLimitTokens, botId } = value as Record<string, unknown>;
   const result: UpdateMemoryUpkeepInput = {};
   if (enabled !== undefined) {
     if (typeof enabled !== "boolean") throw new Error("Invalid memory upkeep switch.");
     result.enabled = enabled;
+  }
+  if (notes !== undefined) {
+    if (typeof notes !== "boolean") throw new Error("Invalid memory upkeep switch.");
+    result.notes = notes;
   }
   if (dailyLimitTokens !== undefined) {
     if (!isMemoryWorkLimit(dailyLimitTokens)) throw new Error("Invalid memory upkeep limit.");

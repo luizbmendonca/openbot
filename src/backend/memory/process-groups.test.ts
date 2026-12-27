@@ -6,6 +6,7 @@ import {
   groupsOf,
   isGoodJob,
   jobName,
+  newestCorrection,
   PROCESS_REDO_MS,
   selectJobs,
 } from "./process-groups";
@@ -61,6 +62,20 @@ const only = (heads: ProcessHead[]) => {
   return groups[0];
 };
 const ids = (jobs: readonly ProcessHead[]) => jobs.map(({ id }) => id);
+
+describe("the newest correction of some jobs", () => {
+  it("is the last entry that a label calls corrected or refused, with the newest job that quotes it", () => {
+    const jobs = [
+      head(10, 0, { label: said("corrected", 11, 31) }),
+      head(20, DAY, { label: said("refused", 21) }),
+      head(30, 2 * DAY, { label: said("corrected", 31) }),
+      head(40, 3 * DAY, { label: { ...said("corrected", 41), verdict: "accepted" } }),
+    ];
+    expect(newestCorrection(jobs)).toEqual({ eventId: 31, quote: "frase 31", job: jobs[2] });
+    expect(newestCorrection(jobs.slice(1, 2))).toMatchObject({ eventId: 21, job: { id: 20 } });
+    expect(newestCorrection([jobs[3], head(50, 0, { label: null })])).toBeNull();
+  });
+});
 
 describe("the key of a group's name", () => {
   it("ignores accents, case, punctuation and repeated spaces", () => {

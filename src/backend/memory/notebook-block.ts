@@ -28,8 +28,6 @@ export const NOTEBOOK_JOBS_MOST_CHARS = 1_500;
 export const NOTEBOOK_JOBS_LEAST_CHARS = 900;
 /** Where a block cuts a source sentence. The tools' answers show it whole. */
 export const NOTEBOOK_BLOCK_QUOTE_CHARS = 120;
-/** The most changes the resume notice's one line names. */
-const NOTICE_CHANGES = 20;
 
 /** The block's name as it stands in `[Bastion <name>]` and `[end of Bastion <name>]`. */
 export type NotebookBlockName = "notebook" | "notebook changes" | "commitments";
@@ -58,7 +56,7 @@ export interface BridgedTools {
 /**
  * What the tools of a Codex session are called when it has them through the bridge: Codex puts the
  * server's name before each, and not every version tells the model that they are there. Null when
- * none comes that way. `memory` alone is also said by the resume notice.
+ * none comes that way. The resume notice says it when no list of notes does.
  */
 export function bridgedToolNames({ notebook, memory }: BridgedTools): string | null {
   const names = (server: string, tools: readonly string[]) => {
@@ -121,6 +119,15 @@ export interface NotebookJobs {
   list(room: number): { lines: string[]; known: NotebookKnownJobs };
   /** What is new to a session that was told `known`. No line when nothing is. */
   changes(known: NotebookKnownJobs): { lines: string[]; known: NotebookKnownJobs };
+}
+
+/** How many jobs the agent did, for a session that is not given their list again. */
+export interface NotebookJobCount {
+  count: number;
+  /** There may be older ones that are not counted. */
+  more: boolean;
+  /** The highest number of a job; 0 without one. */
+  newest: number;
 }
 
 /** When a session was last told of its notes: see `changesSince`. */
@@ -398,6 +405,8 @@ export interface NotebookFullOptions extends NotebookView {
   claude?: boolean;
   /** What the session has through the bridge: the block then tells what those tools are called. */
   bridged?: BridgedTools | null;
+  /** The session keeps its standing instructions after a compaction. Only for `renewed` notes. */
+  keepsInstructions?: boolean;
   /** The jobs it did before. Null when they could not be read; absent when none are kept. */
   jobs?: NotebookJobs | null;
 }
@@ -425,6 +434,27 @@ function withJobs(
 
 function notesBlock(options: NotebookFullOptions): NotebookBlock {
   const { now, zone } = settled(options.now, options.zone);
+  return notesInForce(options, {
+    opening: [
+      `Your notes in force on ${wall(now, zone).minute}. Bastion wrote this block; the person does not see it.`,
+      "This list replaces every earlier [Bastion notebook] block. When something older that you see, in this conversation, a transcript or a search result, gives another value, the note here is current. Only what the person said after a note's source is newer.",
+    ],
+    none: "- The notebook is empty.",
+    guidance: true,
+  });
+}
+
+/** The lines of the notes in force, or as many as fit, between an opening and how to use them. */
+function notesInForce(
+  options: NotebookFullOptions,
+  {
+    opening,
+    ended = [],
+    none,
+    guidance,
+  }: { opening: string[]; ended?: string[]; none: string; guidance: boolean },
+): NotebookBlock {
+  const { now, zone } = settled(options.now, options.zone);
   const statuses = noteStatuses(options.notes, now, zone);
   const lines = options.notes
     .filter(({ id }) => statuses.get(id)?.state === "in_force")
@@ -434,8 +464,8 @@ function notesBlock(options: NotebookFullOptions): NotebookBlock {
         `- ${noteLine(note, { zone, state: "in_force", quoteChars: NOTEBOOK_BLOCK_QUOTE_CHARS })}`,
     );
   const names = options.bridged ? bridgedToolNames(options.bridged) : null;
-  const guidance = [
-    NOTEBOOK_GUIDANCE,
+  const use = [
+    ...(guidance ? [NOTEBOOK_GUIDANCE] : []),
     ...(options.claude ? [NOTEBOOK_CLAUDE_SENTENCE] : []),
     ...(names ? [names] : []),
   ].join(" ");
@@ -444,22 +474,59 @@ function notesBlock(options: NotebookFullOptions): NotebookBlock {
     return {
       name: "notebook",
       lines: [
-        `Your notes in force on ${wall(now, zone).minute}. Bastion wrote this block; the person does not see it.`,
-        "This list replaces every earlier [Bastion notebook] block. When something older that you see, in this conversation, a transcript or a search result, gives another value, the note here is current. Only what the person said after a note's source is newer.",
-        ...(lines.length ? shown : ["- The notebook is empty."]),
+        ...opening,
+        // Never cut, and beyond the size of the block: they take the place of no note in force.
+        ...ended,
+        ...(lines.length ? shown : [none]),
         ...(rest === 1
           ? ["1 more note in force is not listed here: bastion_notebook.list shows it."]
           : rest
             ? [`${rest} more notes in force are not listed here: bastion_notebook.list shows them.`]
             : []),
-        guidance,
+        ...(use ? [use] : []),
       ],
     };
   };
+  const most = NOTEBOOK_BLOCK_CHARS + ended.reduce((sum, line) => sum + line.length + 1, 0);
   const whole = block(lines);
-  if (sizeOf(whole) <= NOTEBOOK_BLOCK_CHARS) return whole;
+  if (sizeOf(whole) <= most) return whole;
   // The line that counts the rest is never longer than the one that counts them all.
-  return block(fitting(lines, NOTEBOOK_BLOCK_CHARS - sizeOf(block([]))));
+  return block(fitting(lines, most - sizeOf(block([]))));
+}
+
+const WRITTEN_BY = "Written by Bastion; the person does not see it.";
+const RENEWED_OPENING = `${WRITTEN_BY} Your notes in force now. This list replaces earlier ones: where older text gives another value, the note here is current, unless the person said otherwise after its source.`;
+
+/**
+ * The same notes for a session that was told of them before and had its context shortened since.
+ * On Codex every such block stays in the context, so it says only what the session may not have:
+ * nothing when there is no note and it was told of none, unless its instructions are gone too.
+ */
+function renewedNotesBlock(
+  options: NotebookFullOptions,
+  known: Pick<NotebookKnown, "ids"> & Partial<NotebookKnown>,
+): NotebookBlock | null {
+  const { now, zone } = settled(options.now, options.zone);
+  const { added, ended } = changesSince({ notes: options.notes, now, zone }, known.ids, known);
+  const keeps = options.keepsInstructions === true;
+  if (keeps && !known.ids.length && !added.length && !ended.length) return null;
+  return notesInForce(options, {
+    // Its absence from the list is not enough: what it said may still be read further up.
+    opening: [RENEWED_OPENING],
+    ended: ended.map(endedLine),
+    none: "- No note is in force now.",
+    guidance: !keeps,
+  });
+}
+
+/** One line in the place of the list of jobs; none when there is no job. */
+function jobCountLines(jobs: NotebookJobCount | null | undefined): string[] {
+  if (!jobs?.count) return [];
+  const { count, more } = jobs;
+  const many = `${count.toLocaleString("en-US")}${more ? " or more" : ""} job${count === 1 ? "" : "s"}`;
+  return [
+    `- You have memories of ${many} you did before: bastion_memory.search finds them by their words, bastion_memory.open shows one by its number.`,
+  ];
 }
 
 /** The characters of a block once its first and last lines are written. */
@@ -504,6 +571,15 @@ function changesSince(
         note: notes.find((note) => note.id === id) ?? null,
       })),
   };
+}
+
+function endedLine({ id, status, note }: NotebookChanges["ended"][number]): string {
+  if (status === null) return `- n${id} is no longer in force.`;
+  // Told as in force, and not started now: the clock or the time zone moved back.
+  if (status.state === "later") {
+    return `- n${id} is no longer in force: starts on ${shownNoteDate(note?.validFrom ?? "")}.`;
+  }
+  return `- n${id} is no longer in force: ${noteEnding(status)}.`;
 }
 
 export interface NotebookChangesOptions extends NotebookView {
@@ -553,42 +629,11 @@ export function notebookChangesBlock(options: NotebookChangesOptions): NotebookB
       ...shown,
       ...(rest ? [`+ ${rest} more: bastion_notebook.list shows them.`] : []),
       // Never cut: a note left out here would go on being used.
-      ...ended.map(({ id, status, note }) => {
-        if (status === null) return `- n${id} is no longer in force.`;
-        // Told as in force, and not started now: the clock or the time zone moved back.
-        if (status.state === "later") {
-          return `- n${id} is no longer in force: starts on ${shownNoteDate(note?.validFrom ?? "")}.`;
-        }
-        return `- n${id} is no longer in force: ${noteEnding(status)}.`;
-      }),
+      ...ended.map(endedLine),
       "Do not use a note that is no longer in force as a current value.",
       ...jobLines,
     ],
   };
-}
-
-/**
- * The resume notice's line about the notebook: ids and what happened, never a text. Null when
- * nothing changed, and when nothing was ever told (`knownIds` null), for then nothing is a change.
- */
-export function notebookNoticeLine(
-  options: NotebookView & { knownIds: readonly number[] | null },
-): string | null {
-  if (options.knownIds === null) return null;
-  const { now, zone } = settled(options.now, options.zone);
-  const { added, ended } = changesSince({ notes: options.notes, now, zone }, options.knownIds);
-  const changes = [
-    ...added.map(({ id }) => `n${id} added`),
-    ...ended.map(({ id, status }) =>
-      status === null || status.state === "later"
-        ? `n${id} no longer in force`
-        : `n${id} ${noteEnding(status)}`,
-    ),
-  ];
-  if (!changes.length) return null;
-  const rest = changes.length - NOTICE_CHANGES;
-  const shown = rest > 0 ? [...changes.slice(0, NOTICE_CHANGES), `${rest} more`] : changes;
-  return `Changed in your notebook since your last notice: ${shown.join("; ")}.`;
 }
 
 /**
@@ -642,8 +687,12 @@ export function commitmentsBlock(options: NotebookView): NotebookBlock | null {
 // --- All of it, for one turn ---------------------------------------------------------------------
 
 export interface NotebookBlocksRequest extends NotebookFullOptions {
-  /** `full`: list every note in force. `changes`: only what differs from `known`. */
-  mode: "full" | "changes";
+  /**
+   * `full`: list every note in force and the jobs. `renewed`: the notes again, for the session of
+   * `known` after an interruption, and how many jobs there are. `changes`: only what differs from
+   * `known`. Without `known`, always `full`.
+   */
+  mode: "full" | "renewed" | "changes";
   /** The provider's thread id the turn goes to. */
   session: string;
   /** What was last told, to this session or another; null when nothing was. */
@@ -653,14 +702,14 @@ export interface NotebookBlocksRequest extends NotebookFullOptions {
    * that has nothing to know. One whose notes all ended is told that none is in force.
    */
   omitEmpty?: boolean;
+  /** The jobs of `jobs`, counted, for `renewed`. Absent while they are not read. */
+  jobCount?: NotebookJobCount;
 }
 
 export interface NotebookBlocks {
   /** `notebook` or `notebook changes`; null when neither is due. */
   notebook: NotebookBlock | null;
   commitments: NotebookBlock | null;
-  /** The resume notice's line about the notebook; null when nothing changed. */
-  noticeLine: string | null;
   /** The value of `resume.known` to store once the session has received the blocks. */
   known: NotebookKnown;
 }
@@ -674,14 +723,28 @@ export function notebookBlocks(request: NotebookBlocksRequest): NotebookBlocks {
   const idsIn = (state: NoteStatus["state"]) =>
     notes.flatMap(({ id }) => (statuses.get(id)?.state === state ? [id] : []));
   const later = idsIn("later");
-  const changes = request.mode === "changes" && known !== null;
   let notebook: NotebookBlock | null;
   let knownJobs: NotebookKnownJobs = {};
-  if (changes) {
-    const before: NotebookKnownJobs = {
-      ...(known.jobs ? { jobs: known.jobs } : {}),
-      ...(known.jobsTo === undefined ? {} : { jobsTo: known.jobsTo }),
-    };
+  const before: NotebookKnownJobs = {
+    ...(known?.jobs ? { jobs: known.jobs } : {}),
+    ...(known?.jobsTo === undefined ? {} : { jobsTo: known.jobsTo }),
+  };
+  if (known && request.mode === "renewed") {
+    const block = renewedNotesBlock({ ...request, ...view }, known);
+    const counted = jobCountLines(request.jobCount);
+    const { jobCount } = request;
+    notebook = counted.length
+      ? { name: "notebook", lines: [...(block?.lines ?? [WRITTEN_BY]), ...counted] }
+      : block;
+    if (jobs !== undefined) knownJobs = before;
+    if (jobCount?.count) {
+      // They were counted: the next message does not list them as new.
+      knownJobs = {
+        jobs: before.jobs ?? [],
+        jobsTo: Math.max(before.jobsTo ?? 0, jobCount.newest),
+      };
+    }
+  } else if (known && request.mode === "changes") {
     const news = jobs?.changes(before);
     notebook = notebookChangesBlock({
       ...view,
@@ -701,7 +764,6 @@ export function notebookBlocks(request: NotebookBlocksRequest): NotebookBlocks {
   return {
     notebook,
     commitments: commitmentsBlock(view),
-    noticeLine: notebookNoticeLine({ ...view, knownIds: known?.ids ?? null }),
     known: {
       session: request.session,
       ids: idsIn("in_force"),
