@@ -3,9 +3,25 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { templatePrompt } from "../shared/agent-setup";
 import { BotStore } from "./bot-store";
+
+/** How many of the next state writes fail. */
+const failing = vi.hoisted(() => ({ renames: 0 }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    rename: async (from: string, to: string) => {
+      if (failing.renames > 0) {
+        failing.renames -= 1;
+        throw new Error("disk full");
+      }
+      await fs.rename(from, to);
+    },
+  };
+});
 
 const temporaryRoots: string[] = [];
 
@@ -1051,6 +1067,40 @@ describe("BotStore", () => {
       await rm(statePath, { recursive: true });
       await writeFile(statePath, saved);
       expect((await open()).find(thread.id)).toEqual(thread);
+    });
+
+    it("keeps what else changed while a conversion failed to save, in memory and on disk", async () => {
+      const { store, open } = await setup();
+      const thread = await store.createThread({ agentId: "lia" });
+      failing.renames = 1;
+      const conversion = store.convertThread(
+        {
+          botId: thread.id,
+          name: "Nina",
+          role: "Researcher",
+          description: "Use tables.",
+          avatarShape: "galet",
+          avatarColor: "blue",
+        },
+        { at: "2026-12-20T10:00:00.000Z" },
+      );
+      const [failed] = await Promise.allSettled([
+        conversion,
+        store.setThreadId(thread.id, "session-1"),
+        store.deleteBot("lia"),
+      ]);
+      expect(failed).toMatchObject({ status: "rejected", reason: new Error("disk full") });
+
+      const kept = store.find(thread.id);
+      const { agentId: _agentId, ...unfollowed } = thread;
+      expect(kept).toEqual({
+        ...unfollowed,
+        threadId: "session-1",
+        codexMessagingSession: "session-1",
+        providerThreads: { codex: "session-1" },
+        updatedAt: expect.any(String),
+      });
+      expect((await open()).find(thread.id)).toEqual(kept);
     });
 
     it("drops orphan and malformed values when it loads", async () => {

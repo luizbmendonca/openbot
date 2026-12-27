@@ -193,7 +193,8 @@ export class BotStore {
   /**
    * Turns a thread into an agent in one write: same id, session, folder, model and notes, now with
    * a name, role, prompt and avatar of its own. `change` is given when it already has a
-   * conversation, whose note shows at `at`. A failed write leaves the thread as it was.
+   * conversation, whose note shows at `at`. A failed write leaves it a thread, with whatever else
+   * changed meanwhile.
    */
   async convertThread(input: ConvertThreadInput, change?: { at: string }): Promise<BotSummary> {
     const thread = this.#requireBot(input.botId);
@@ -222,10 +223,36 @@ export class BotStore {
     try {
       await this.#persist();
     } catch (error) {
-      this.#replaceBot(agent, thread);
+      this.#undoConversion(agent, thread, now);
+      // A write queued meanwhile may have saved the agent: the thread goes over it.
+      await this.#persist().catch(() => undefined);
       throw error;
     }
     return { ...agent };
+  }
+
+  /** Gives the record back what its conversion changed, and only that. */
+  #undoConversion(agent: StoredBot, thread: StoredBot, convertedAt: string): void {
+    const { kind, titlePending, agentId, instructionsUpdatedAt, agentChanges } = thread;
+    // The agent it followed may be gone by now.
+    const followed = this.#state.bots.some((bot) => bot.id === agentId) ? agentId : undefined;
+    const undone: StoredBot = {
+      ...agent,
+      name: thread.name,
+      role: thread.role,
+      description: thread.description,
+      avatarShape: thread.avatarShape,
+      avatarColor: thread.avatarColor,
+      acceptsResearch: thread.acceptsResearch,
+      updatedAt: agent.updatedAt === convertedAt ? thread.updatedAt : agent.updatedAt,
+      instructionsUpdatedAt,
+      ...(kind ? { kind } : {}),
+      ...(titlePending ? { titlePending } : {}),
+      ...(followed ? { agentId: followed } : {}),
+    };
+    if (agentChanges) undone.agentChanges = agentChanges;
+    else delete undone.agentChanges;
+    this.#replaceBot(agent, undone);
   }
 
   #replaceBot(current: StoredBot, next: StoredBot): void {
