@@ -264,7 +264,7 @@ function progressEntries(run: Readonly<ResearchRun>, revoked: string[]): Excerpt
       .map((page, index) => ({
         ...entryBase(run, `page-${index + 1}`),
         author: "page" as const,
-        text: page.title ? `${page.title}\n${page.url}` : page.url,
+        text: page.title ? `${oneLine(page.title)}\n${page.url}` : page.url,
         sourceUrls: [page.url],
       })),
   ];
@@ -282,13 +282,13 @@ function resultEntries(run: Readonly<ResearchRun>, revoked: string[]): ExcerptEn
     ...sections.contradictions.map((item, index) => ({
       ...entryBase(run, `contradiction-${index + 1}`),
       author: "contradiction" as const,
-      text: [item.topic, ...item.sides.map((side) => `- ${findingText(side)}`)].join("\n"),
+      text: [oneLine(item.topic), ...item.sides.map((side) => `- ${findingText(side)}`)].join("\n"),
       sourceUrls: [...new Set(item.sides.map((side) => side.url))],
     })),
     ...sections.pending.map((text, index) => ({
       ...entryBase(run, `gap-${index + 1}`),
       author: "gap" as const,
-      text,
+      text: oneLine(text),
     })),
   ];
 }
@@ -299,7 +299,12 @@ function entryBase(run: Readonly<ResearchRun>, suffix: string) {
 
 function findingText(finding: SupportedFinding): string {
   const support = finding.supported ? "" : ` (${UNSUPPORTED_LABEL})`;
-  return `${finding.claim}${support}\nSource: ${finding.url}\nQuote: “${finding.quote}”`;
+  return `${oneLine(finding.claim)}${support}\nSource: ${oneLine(finding.url)}\nQuote: “${oneLine(finding.quote)}”`;
+}
+
+/** Text a page or a model wrote, on one line: it can't look like another item or its source. */
+function oneLine(text: string): string {
+  return text.replace(/[\s\u0085]+/g, " ").trim();
 }
 
 /** What the step origin reads; the app's come from WorkflowService. Local and synchronous. */
@@ -344,10 +349,13 @@ export function stepOrigin(reader: StepReader): OriginResolver {
       } else if (
         (session.status === "failed" || session.status === "interrupted") &&
         run.step.sessionId === id &&
+        // While a retry waits, the run may end for a reason of its own (its workflow was removed):
+        // only one recorded with this attempt's end is this attempt's.
+        run.step.state === session.status &&
+        run.step.endedAt === session.finishedAt &&
         run.step.reason
       ) {
-        // The run keeps the reason of its latest attempt only.
-        entries.push({ ...entry, author: "gap", text: run.step.reason });
+        entries.push({ ...entry, author: "gap", text: oneLine(run.step.reason) });
       }
       return boundedExcerpt({
         source: { origin: { kind: "step", id }, threadId: null, cutoffTurnId: null },
@@ -370,6 +378,7 @@ function stepFingerprint(session: WorkflowStepSession): string {
 
 const REMOVED_AGENT_NAME = "Removed agent";
 const RESEARCH_QUESTION_MAX = 300;
+const SHORTENED_LABEL = "(shortened: it was too long to share whole)";
 /** Room kept for "N more items left out.". */
 const LEFT_OUT_ROOM = 40;
 
@@ -398,8 +407,28 @@ function boundedExcerpt(
       leftOut += paragraphs.length - kept;
     } else leftOut += 1;
   }
+  const [first] = built.entries;
+  if (first && entries.length === 0) {
+    // Not even one item fits: the first comes shortened, and says so.
+    for (let max = 4_000; entries.length === 0; max /= 2) {
+      const cut = { ...first, text: shortenLines(first.text, Math.floor(max)) };
+      if (fits([cut]) || max < 50) entries.push(cut);
+    }
+    leftOut -= 1;
+  }
   const excerpt = { ...base, entries, ...(leftOut > 0 ? { leftOut } : {}) };
   return { ...excerpt, text: originText(excerpt) };
+}
+
+/** Each line cut to `max` characters, keeping what tells it is not supported. */
+function shortenLines(text: string, max: number): string {
+  const unsupported = ` (${UNSUPPORTED_LABEL})`;
+  const lines = text.split("\n").map((line) => {
+    if (line.length <= max) return line;
+    const end = line.endsWith(unsupported) ? unsupported : "";
+    return `${line.slice(0, max).trimEnd()}…${end}`;
+  });
+  return `${SHORTENED_LABEL}\n${lines.join("\n")}`;
 }
 
 /** The identity of a research or step: who ran it, even when that agent was deleted since. */

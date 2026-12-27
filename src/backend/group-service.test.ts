@@ -1719,6 +1719,36 @@ describe("GroupService with researches and step attempts (phase 02)", () => {
     expect(service.get(groupId).excerpts).toEqual(before.excerpts);
   });
 
+  it("discards what a voice said on a source revoked meanwhile, and asks it again", async () => {
+    let calls = 0;
+    let release = (_outcome: GroupVoiceOutcome) => {};
+    const { service, work, voices, groupId } = await workSetup({
+      bia: (request) => {
+        calls += 1;
+        if (calls > 1) return reply({ say: `Told: ${request.prompt.includes("Source revoked")}` });
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      },
+    });
+    await service.start({ groupId, startKey: "k1" });
+    await until(() => voices.requests.length === 1);
+    const [first] = voices.requests;
+    expect(first?.isRevoked?.(PAGE)).toBe(false);
+    // Revoked for Caio, who asked; Bia only ran it.
+    work.revoked.caio = [PAGE];
+    expect(first?.isRevoked?.(`${PAGE}#top`)).toBe(true);
+    expect(first?.isRevoked?.("https://other.example/")).toBe(false);
+    release(reply({ say: "Built on the page." }));
+    await service.settle();
+    const group = service.get(groupId);
+    expect(group.calls[0]?.state).toBe("discarded");
+    const said = published(group).map((item) => item.text);
+    expect(said).not.toContain("Built on the page.");
+    expect(new Set(said)).toEqual(new Set(["Told: true"]));
+    expect(group.rounds[0]?.usage.utterances).toBe(group.calls.length);
+  });
+
   it("keeps speaking from what was shared once the research leaves the history", async () => {
     const { service, work, voices, bots, target, groupId } = await workSetup();
     work.runs.clear();

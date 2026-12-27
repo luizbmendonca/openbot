@@ -653,6 +653,8 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #startedDeliveries = new Set<string>();
   readonly #restartTimers = new Map<AgentProvider, NodeJS.Timeout>();
   #models = structuredClone(FALLBACK_MODELS);
+  /** Providers whose own model list was read. */
+  readonly #listedModels = new Set<AgentProvider>();
   #research: ResearchBridge | null = null;
   /** Workflow step sessions; like research children, their threads are not agents. */
   #steps: WorkflowStepBridge | null = null;
@@ -855,6 +857,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   listModels(): AgentModelOption[] {
     return structuredClone(this.#models);
+  }
+
+  /** Whether the provider told its models; until then listModels offers its fallback ones. */
+  hasListedModels(provider: AgentProvider): boolean {
+    return this.#listedModels.has(provider);
   }
 
   /**
@@ -3724,6 +3731,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           ),
         );
       }
+      if (discovered.length > 0) this.#listedModels.add(provider);
     } catch {
       discovered.push(...FALLBACK_MODELS.filter((model) => providerOfModel(model.id) === provider));
     }

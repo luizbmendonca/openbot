@@ -288,15 +288,29 @@ describe("a standalone thread in a group, on a real AgentService", () => {
 });
 
 describe("the model of a research", () => {
-  it("is used when a provider lists it, or while no list came yet", () => {
-    const models: Array<{ id: string }> = [];
-    const agents = { listModels: () => models } as unknown as AgentService;
+  it("is used while its provider has not listed its models, then only if listed", () => {
+    // Before any provider answers, listModels offers fallback models of several of them.
+    const models: Array<{ id: string }> = [{ id: "gpt-5.6-luna" }, { id: "claude-opus-5" }];
+    const listed = new Set<string>();
+    const agents = {
+      listModels: () => models,
+      hasListedModels: (provider: string) => listed.has(provider),
+    } as unknown as AgentService;
     const ports = portsOf(agents, {} as MailboxStore);
-    expect(ports.usableModel("gpt-5.6-luna")).toBe("gpt-5.6-luna");
+    expect(ports.usableModel("gpt-5.9-new")).toBe("gpt-5.9-new");
     expect(ports.usableModel("not a model")).toBeNull();
-    models.push({ id: "claude-opus-5" });
-    expect(ports.usableModel("gpt-5.6-luna")).toBeNull();
+    listed.add("claude");
+    expect(ports.usableModel("gpt-5.9-new")).toBe("gpt-5.9-new");
+    listed.add("codex");
+    expect(ports.usableModel("gpt-5.9-new")).toBeNull();
     expect(ports.usableModel("claude-opus-5")).toBe("claude-opus-5");
+  });
+
+  it("tells a provider's own list from the fallback one", async () => {
+    const { agents } = await agentWithConversation();
+    expect(agents.hasListedModels("codex")).toBe(true);
+    expect(agents.hasListedModels("claude")).toBe(false);
+    expect(agents.listModels().some((model) => model.id === "claude-opus-5")).toBe(true);
   });
 });
 

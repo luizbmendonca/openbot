@@ -61,6 +61,7 @@ import {
   voicePrompt,
 } from "./group-voice-prompt";
 import type { DynamicToolCallParams, DynamicToolResult } from "./protocol";
+import { normalizeResearchUrl } from "./research-service";
 
 export interface GroupServiceOptions {
   now?: () => Date;
@@ -113,6 +114,8 @@ interface PlannedCall {
   callId: string;
   /** Who speaks, as the call is told: its utterance keeps that name. */
   identity: ParticipantIdentity;
+  /** The shared sources already revoked when it was told: its prompt said so. */
+  revoked: ReadonlySet<string>;
   roundId: string;
   participationId: string;
 }
@@ -1101,7 +1104,13 @@ export class GroupService {
         group.updatedAt = stamp;
         const identity = this.#identities(group).get(participationId);
         if (!identity) return null;
-        return { callId, roundId: round.id, participationId, identity };
+        return {
+          callId,
+          roundId: round.id,
+          participationId,
+          identity,
+          revoked: this.#revokedInGroup(group),
+        };
       })
       .catch((error) => {
         console.error("Unable to plan the group's next voice:", error);
@@ -1135,6 +1144,7 @@ export class GroupService {
     const snapshot = this.#asNow(group);
     const speaker = snapshot.participations.find((item) => item.id === self.id) ?? self;
     planned.identity = speaker.identity;
+    planned.revoked = this.#revokedInGroup(group);
     const request = {
       callId: planned.callId,
       groupId,
@@ -1148,6 +1158,7 @@ export class GroupService {
         questionUtteranceId: round.questionUtteranceId,
         revokedUrls: (excerpt) => this.#revokedIn(excerpt),
       }),
+      isRevoked: (url: string) => this.#isRevokedIn(groupId, self.botId, url),
     };
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<GroupVoiceOutcome>((resolve) => {
@@ -1194,7 +1205,9 @@ export class GroupService {
           call.generation === group.generation &&
           call.questionVersion === round.questionVersion &&
           round.state === "running" &&
-          activeIds(group).includes(call.participationId);
+          activeIds(group).includes(call.participationId) &&
+          // A source revoked while it answered: it speaks again, told that it supports nothing.
+          [...this.#revokedInGroup(group)].every((url) => planned.revoked.has(url));
         if (!current) {
           if (call.state === "running" || call.state === "pending") call.state = "discarded";
           call.endedAt ??= stamp;
@@ -1601,6 +1614,30 @@ export class GroupService {
     if (revoked.size === 0) return [];
     const sources = excerpt.entries.flatMap((entry) => entry.sourceUrls ?? []);
     return [...new Set(sources)].filter((url) => revoked.has(url));
+  }
+
+  /** Every shared source revoked now, in what the group's participants bring. */
+  #revokedInGroup(group: Group): Set<string> {
+    return new Set(
+      group.participations
+        .filter((item) => item.removedAt === null)
+        .flatMap((item) => this.#revokedIn(currentExcerpt(group, item))),
+    );
+  }
+
+  /** Whether a page was revoked for the voice's record, or for who asked for a research here. */
+  #isRevokedIn(groupId: string, botId: string, rawUrl: string): boolean {
+    let url: string;
+    try {
+      url = normalizeResearchUrl(rawUrl);
+    } catch {
+      return false;
+    }
+    const group = this.#store.state.groups.find((candidate) => candidate.id === groupId);
+    const askers = (group?.participations ?? [])
+      .filter((item) => item.removedAt === null)
+      .flatMap((item) => currentExcerpt(group as Group, item)?.source.askedBy ?? []);
+    return [...new Set([botId, ...askers])].some((id) => this.#ports.revokedUrls(id).includes(url));
   }
 
   /**

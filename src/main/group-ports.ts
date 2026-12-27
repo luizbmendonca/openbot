@@ -11,6 +11,7 @@ import type { MailboxStore } from "../backend/mailbox-store";
 import type { ResearchService } from "../backend/research-service";
 import type { WorkflowService } from "../backend/workflow-service";
 import { isAgentModel } from "../shared/ipc";
+import { providerOfModel } from "../shared/providers";
 
 /**
  * The production ports of the group service: the agents and threads, and one resolver per kind of
@@ -22,6 +23,7 @@ export function createGroupPorts(
     | "loaded"
     | "listBots"
     | "listModels"
+    | "hasListedModels"
     | "readConversation"
     | "lastSettledTurn"
     | "isConversationWorking"
@@ -47,9 +49,9 @@ export function createGroupPorts(
     revokedUrls: (botId) => research.revokedUrls(botId),
     usableModel: (model) => {
       if (!isAgentModel(model)) return null;
-      // Until a provider answers, its models are not listed: a valid id is enough.
-      const models = agents.listModels();
-      return models.length === 0 || models.some((option) => option.id === model) ? model : null;
+      // Until its provider lists its models, a valid id is enough.
+      if (!agents.hasListedModels(providerOfModel(model))) return model;
+      return agents.listModels().some((option) => option.id === model) ? model : null;
     },
   };
   return {
