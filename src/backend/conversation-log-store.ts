@@ -71,6 +71,7 @@ export class ConversationLogStore {
   /** Until the file is read, nothing is written: it would replace everything it holds. */
   #loaded = false;
   readonly #excludedBeforeLoad: Array<{ botId: string; id: string }> = [];
+  readonly #deletedBeforeLoad = new Set<string>();
   #writeQueue: Promise<void> = Promise.resolve();
 
   constructor(userDataPath: string) {
@@ -82,6 +83,10 @@ export class ConversationLogStore {
     this.#state = await this.#readState();
     this.#loaded = true;
     for (const { botId, id } of this.#excludedBeforeLoad.splice(0)) this.exclude(botId, id);
+    if (this.#deletedBeforeLoad.size === 0) return;
+    for (const botId of this.#deletedBeforeLoad) delete this.#state.bots[botId];
+    this.#deletedBeforeLoad.clear();
+    this.#persistInBackground();
   }
 
   /** The agent's logged messages, in the order they were logged. Read-only: never change them. */
@@ -152,6 +157,10 @@ export class ConversationLogStore {
   }
 
   async deleteBot(botId: string): Promise<void> {
+    if (!this.#loaded) {
+      this.#deletedBeforeLoad.add(botId);
+      return;
+    }
     if (!this.#state.bots[botId]) return;
     delete this.#state.bots[botId];
     await this.#persist();

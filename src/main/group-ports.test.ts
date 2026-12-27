@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -9,6 +10,8 @@ import type { BrowserHost } from "../backend/browser-host";
 import { GroupService } from "../backend/group-service";
 import { GroupStore } from "../backend/group-store";
 import { MailboxStore } from "../backend/mailbox-store";
+import { RoutineService } from "../backend/routine-service";
+import { RoutineStore } from "../backend/routine-store";
 import { createGroupPorts } from "./group-ports";
 
 /**
@@ -284,6 +287,109 @@ describe("a standalone thread in a group, on a real AgentService", () => {
       excerpt: { version: 2 },
     });
     expect((await protocol()).map((message) => message.method)).not.toContain("turn/start");
+  });
+});
+
+describe("a grouped thread and what main does to threads", () => {
+  /** A finished thread alone in a group, and what the app wires to groups. */
+  async function groupedThread() {
+    const setup = await agentWithConversation();
+    const { agents, mailbox } = setup;
+    const thread = await agents.createThread();
+    await agents.sendMessage({ botId: thread.id, text: "When is the team free?" });
+    await waitFor(() => agents.lastSettledTurn(thread.id) !== null);
+    await waitFor(() => !agents.isConversationWorking(thread.id));
+    const groups = new GroupService(await loaded(join(root, "groups")), portsOf(agents, mailbox), {
+      voices: agents.attachGroupVoices(),
+    });
+    const { group, participationId } = await groups.invite({
+      target: { newGroupTitle: "Agenda" },
+      origin: { kind: "conversation", id: thread.id },
+    });
+    agents.on("event", (event) => {
+      if (event.type === "bots-changed") groups.refreshOrigins();
+    });
+    const hasNews = () => groups.preview(group.id).participants[0]?.hasNews;
+    return { ...setup, thread, groups, groupId: group.id, participationId, hasNews };
+  }
+
+  it("keeps one participant when the thread turns into an agent, and speaks with its prompt", async () => {
+    const { agents, thread, groups, groupId, participationId, hasNews } = await groupedThread();
+    const before = groups.get(groupId);
+    expect(before.participations[0]?.identity.mark).toBe("thread");
+    await agents.convertThread({
+      botId: thread.id,
+      name: "Nina",
+      role: "Researcher",
+      description: "Nina answers in tables.",
+      avatarShape: "galet",
+      avatarColor: "blue",
+    });
+    expect(agents.isAgent(thread.id)).toBe(true);
+    const { participations, excerpts } = groups.get(groupId);
+    expect(participations).toHaveLength(1);
+    expect(participations[0]).toMatchObject({
+      id: participationId,
+      origin: { kind: "conversation", id: thread.id },
+      removedAt: null,
+      identity: { name: "Nina", label: "Nina · conversation", role: "Researcher", mark: "agent" },
+    });
+    expect(excerpts).toEqual(before.excerpts);
+    expect(hasNews()).toBe(false);
+    // Invited again, now as an agent's conversation: still the same participant.
+    const again = await groups.invite({
+      target: { groupId },
+      origin: { kind: "conversation", id: thread.id },
+    });
+    expect(again).toMatchObject({ participationId, review: true });
+    expect(again.group.participations).toHaveLength(1);
+
+    await writeFile(logPath, "");
+    await groups.start({ groupId, startKey: "k1" });
+    await groups.settle();
+    expect(groups.get(groupId).utterances).toEqual([
+      expect.objectContaining({
+        state: "published",
+        author: expect.objectContaining({ participationId, name: "Nina · conversation" }),
+      }),
+    ]);
+    const starts = (await protocol()).filter((message) => message.method === "thread/start");
+    expect(starts).toHaveLength(1);
+    expect(String(starts[0]?.params?.developerInstructions)).toContain("Nina answers in tables.");
+    expect(hasNews()).toBe(false);
+  });
+
+  it("tells about the reply to a routine of the thread", async () => {
+    const { agents, mailbox, thread, groups, groupId, participationId, hasNews } =
+      await groupedThread();
+    const store = new RoutineStore(join(root, "routines"));
+    await store.load();
+    const routines = new RoutineService(store, {
+      botExists: (botId) => agents.listBots().some((bot) => bot.id === botId),
+      enqueue: (input) => agents.enqueueRoutineMessage(input),
+      findDelivered: (key) => mailbox.findByIdempotencyKey(key),
+    });
+    await routines.start();
+    const routine = await routines.save(null, 0, {
+      name: "Hours",
+      botId: thread.id,
+      text: "Check the team's hours.",
+      schedule: null,
+      requiresApproval: false,
+      emailResult: false,
+    });
+    expect(hasNews()).toBe(false);
+    await writeFile(controlPath, JSON.stringify({ parentReply: "Open from 9 to 6." }));
+    await routines.fire(routine.id, randomUUID());
+    await waitFor(() => hasNews() === true);
+    const review = await groups.reviewOrigin(groupId, participationId);
+    if (review.status !== "ready") throw new Error("expected a new result");
+    expect(review.excerpt.entries.map((entry) => entry.text)).toEqual([
+      "Check the team's hours.",
+      "Open from 9 to 6.",
+    ]);
+    expect(groups.get(groupId).excerpts).toHaveLength(1);
+    await routines.stop();
   });
 });
 

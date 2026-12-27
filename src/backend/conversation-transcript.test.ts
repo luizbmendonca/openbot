@@ -176,6 +176,26 @@ describe("ConversationLogStore", () => {
     expect(reopened.upsert("scout", [entry({ id: "early" })], at)).toBe(true);
   });
 
+  it("removes a conversation deleted before its file is read", async () => {
+    const { log, root } = await store();
+    const at = "2026-12-14T15:30:00.000Z";
+    log.upsert("chief", [entry({ id: "kept" })], at);
+    log.upsert("thread", [entry({ id: "gone", text: "PRIVATE-TEXT" })], at);
+    await log.flush();
+    const reopened = new ConversationLogStore(root);
+    openLogs.push(reopened);
+    reopened.exclude("thread", "gone");
+    await reopened.deleteBot("thread");
+    await reopened.initialize();
+    await reopened.flush();
+    expect(reopened.entries("thread")).toEqual([]);
+    expect(reopened.entries("chief")).toHaveLength(1);
+    const file = await readFile(join(root, "conversation-log.json"), "utf8");
+    expect(file).toContain("kept");
+    expect(file).not.toContain("PRIVATE-TEXT");
+    expect(Object.keys(JSON.parse(file).bots)).toEqual(["chief"]);
+  });
+
   it("never lets another provider's message overwrite one logged under the same id", async () => {
     const { log } = await store();
     const at = "2026-12-14T15:30:00.000Z";
