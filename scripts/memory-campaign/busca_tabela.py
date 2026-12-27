@@ -141,6 +141,9 @@ def report(now, old):
     """Imprime apenas pares válidos da mesma pergunta e braço, derivados em painel próprio."""
     groups = defaultdict(list)
     questions = defaultdict(list)
+    originals = []
+    clear = []
+    pairs = []
     for pos in sorted(now):
         match = _POSITION.fullmatch(pos)
         if not match:
@@ -152,6 +155,13 @@ def report(now, old):
         h = now[pos][1]["search"]
         if h["searches"] != b["searches"] or len(h["words"]) != b["searches"]:
             raise ValueError("Contagens de busca divergentes")
+        if not derivative:
+            originals.append((a, b, h))
+            if slug not in ("beam-01", "beam-02", "beam-07"):
+                clear.append((a, b, h))
+        elif pos[:-3] in now:
+            pair = [int(_read(d[pos])["hit"] and _read(d[pos[:-3]])["hit"]) for d in (old, now)]
+            pairs.append([slug, arm.upper(), _pair(*pair)])
         key = "cf" if derivative else dataset
         groups[key, arm.upper()].append((a, b, h))
         questions[bool(derivative)].append(_detail(slug + (derivative or ""), arm.upper(), a, b, h))
@@ -171,6 +181,10 @@ def report(now, old):
         for arm in ("B", "C")
         if (key, arm) in groups
     ]
+    if originals:
+        available.append(("Originais", "B + C", originals))
+    if clear:
+        available.append(("Sem os três ambíguos", "B + C", clear))
     table(
         "Perguntas em comum",
         [
@@ -227,14 +241,20 @@ def report(now, old):
             "Conjunto", "Braço", "Absteve-se quando devia",
             "Tokens por acerto C1", "Tokens por acerto atual",
         ],
-        [_cost(*g) for g in available]
-        + [_cost("Todos os pares", "B + C", [row for _, _, rows in available for row in rows])],
+        [_cost(*g) for g in available],
     )
     print(
         "\nA abstenção revista também aceita uma resposta que declare a falta de evidência "
         "e explique o que foi encontrado, sem inventar o dado pedido. O custo por acerto "
         "inclui o custo dos erros no conjunto. Sem acerto, o quociente fica indefinido."
     )
+    if pairs:
+        table(
+            "Acertou o original e o derivado juntos",
+            ["Par", "Braço", "C1 → agora"],
+            sorted(pairs),
+        )
+        print("\nCada par muda um dígito do histórico e mantém a pergunta. Os derivados não entram no total dos originais.")
     for derived, title in ((False, "Originais"), (True, "Controles derivados")):
         if questions[derived]:
             table(

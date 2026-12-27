@@ -43,7 +43,7 @@ class SearchReport(unittest.TestCase):
         old = {pos: sample(ok=False, literal=False)}
         out = render(now, old)
         self.assertNotIn(PRIVATE, out)
-        self.assertIn("| Todos os pares | B + C | 0/1 → 1/1 | — | 94.00 |", out)
+        self.assertIn("| Originais | B + C | 0/1 → 1/1 | — | 94.00 |", out)
         self.assertIn(
             "| BEAM 1M | B | 0/1 → 0/1 | 0/1 → 1/1 | 0/1 → 1/1 | 1 → 2 | 0 → 1 | 0/1 → 1/1 | 0/1 → 1/1 | 54 → 94 | +40 | -32 |",
             out,
@@ -69,6 +69,19 @@ class SearchReport(unittest.TestCase):
         self.assertIn("| menor | 0 | 1 | 0 | +40 | -32 |", text)
         self.assertEqual(text.count("lme-02-cf"), 1)
         self.assertGreater(text.index("lme-02-cf"), text.index("### Controles derivados"))
+
+    def test_pairs_and_multispan(self):
+        from recontar import captured, detail
+        case = "l-b-1-lme-02"
+        new = {case: sample(now=True), case + "-cf": sample(now=True, ok=False, literal=False)}
+        text = render(new, {k: sample() for k in new})
+        self.assertIn("| lme-02 | B | 1 → 0 |", text)
+        self.assertIn("| Originais | B + C | 1/1 → 1/1 |", text)
+        item = dict(n=4, id="q", probe=False, ok=True, recovered=[True, True], exposed=[True, False])
+        rows = {case: ({}, dict(items=[item], block="publico"))}
+        self.assertIn("| recovered |", captured(detail, rows))
+        item["exposed"][1] = True
+        self.assertIn("| recovered exposed |", captured(detail, rows))
 
     def test_invalid_or_empty_inputs(self):
         self.assertIn("Nenhuma posição", render({}, {}))

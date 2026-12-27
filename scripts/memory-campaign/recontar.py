@@ -95,7 +95,7 @@ def detail(now):
                         "stationSeen",
                         "ruleSeen",
                     )
-                    if t.get(a)
+                    if t.get(a) and (not isinstance(t[a], list) or all(t[a]))
                 ),
                 " ".join(
                     a
@@ -119,6 +119,7 @@ def detail(now):
     )
     print(
         "\nAs marcas são indicadores positivos. Para distinguir falso de ausente, consulte notas.json. "
+        "Em perguntas públicas, recovered e exposed exigem todos os trechos de controle. "
         "Os controles não capturam toda a conversa nativa. Uma referência precária permanece na conta literal para permitir a comparação."
     )
     rows = []
@@ -488,6 +489,8 @@ def inventory(now, attempts):
                     totals[0] + totals[2] + sum(costs),
                 ]
             )
+    grand = sum(row[-1] for row in lines)
+    missing_usage = sum(row[3] for row in lines)
     table(
         "Despesa observável incluindo tentativas, controles e sondas",
         [
@@ -506,9 +509,59 @@ def inventory(now, attempts):
         lines,
     )
     print(
-        "\nEntrada inclui cache. Os tokens da manutenção são adicionais e podem ser estimados. Zero com uso ausente significa que nada foi informado. "
+        f"\nSoma observada e estimada de {grand} tokens, com {missing_usage} chamadas sem uso informado. "
+        + "Entrada inclui cache. Os tokens da manutenção são adicionais e podem ser estimados. Zero com uso ausente significa que nada foi informado. "
         "O total do Claude não é comparável ao do Codex. Os pedidos da manutenção têm provedor próprio."
     )
+
+    by_arm = defaultdict(list)
+    for name, run, score in blocks["processos"]:
+        model, arm, rep = retest.position(name).split("-")[:3]
+        if run["model"].startswith("codex/"):
+            by_arm[(model, arm, rep)].append((run, score))
+    lines = []
+    for (model, arm, rep), series in sorted(by_arm.items()):
+        hits = sum(s.get("correct", 0) for r, s in series)
+        spent = sum(
+            r["conversation"]["observed"]["inputTokens"]
+            + r["conversation"]["observed"]["outputTokens"]
+            + (r["notes"]["totalTokens"] or 0)
+            + (r["labels"]["totalTokens"] or 0)
+            for r, s in series
+        )
+        lines.append(
+            [
+                retest.MODELS[model],
+                retest.ARMS[arm],
+                rep,
+                len(series),
+                sum(not s.get("posicao") for r, s in series),
+                sum(r["conversation"]["callsWithoutUsage"] for r, s in series),
+                hits,
+                spent,
+                metrics.ratio(spent, hits),
+            ]
+        )
+    if lines:
+        table(
+            "Sensibilidade do custo dos processos a novas tentativas",
+            [
+                "Modelo",
+                "Braço",
+                "Rep.",
+                "Tentativas",
+                "Excluídas",
+                "Chamadas sem uso",
+                "Acertos",
+                "Tokens",
+                "Por acerto",
+            ],
+            lines,
+        )
+        print(
+            "\nMesmos acertos de PROCESSOS.md. Aqui o numerador inclui também o consumo conhecido das trajetórias interrompidas, "
+            "sem sondas ou controles curtos. A conta da manutenção inclui estimativas. Só Codex."
+        )
 
 
 def render(directory, reference):
