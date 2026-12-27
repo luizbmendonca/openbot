@@ -125,31 +125,60 @@ function stepsIn(request) {
   );
 }
 
-/** The newest job in view: among the requests a notice quotes, else in a message that is kept. */
+/** The requests that a resume notice quotes whole: the one still pending, or the last one. */
+const requestsIn = (notice) =>
+  notice.flatMap((line) => {
+    const [, quote] =
+      /^- [\d-]+ [\d:]+ \(#\d+\), the person, not fully answered: "(.*)"(?: \[.*\])?$/.exec(line) ??
+      /^- The last request was at [\d: -]+ \(#\d+\): "(.*)"(?: \[.*\])?$/.exec(line) ??
+      [];
+    // Of one that was cut it does not know every step.
+    return quote && !quote.endsWith("…") ? [quote] : [];
+  });
+
+/** What the person said in the transcript that the first message after a change of session brings. */
+const saidBefore = (sent) =>
+  (/(?:^|\n)<transcript>\n([\s\S]*?)\n<\/transcript>\n/.exec(sent)?.[1] ?? "")
+    .split("\n")
+    .flatMap((line) => /^\[[^\]]*\] Person: (.*)$/.exec(line)?.[1] ?? [])
+    .reverse();
+
+/** The newest job in view: in a message that is kept, or in what Bastion put before one. */
 function jobIn(seen) {
   for (const { kind, text } of [...seen].reverse()) {
     if (kind !== "sent") continue;
-    const own = stepsIn(saidIn(text));
-    if (own) return own;
-    for (const line of blockIn(text, "resume notice") ?? []) {
-      const quoted = /^- [\d-]+ [\d:]+ \(#\d+\): "(.*)"$/.exec(line);
-      const steps = quoted && stepsIn(quoted[1]);
+    const told = [
+      saidIn(text),
+      ...requestsIn(blockIn(text, "resume notice") ?? []),
+      ...saidBefore(text),
+    ];
+    for (const request of told) {
+      const steps = stepsIn(request);
       if (steps) return steps;
     }
   }
   return null;
 }
 
-/** Whether what is in view says that this command was carried out. */
+/**
+ * The shell commands that a resume notice says were started or done, each as far as the notice shows
+ * it: `- 14:03 shell "echo …" -> done (#12)`. One that failed is not among them.
+ */
+const commandsIn = (notice) =>
+  notice.flatMap((line) => {
+    const [, command, end] =
+      /^- (?:[\d-]+ )?[\d:]+ shell "(.*)" -> (done|result \w+)\b.* ?\(#\d+\)$/.exec(line) ?? [];
+    return end ? [command] : [];
+  });
+
+/** Whether what is in view says that this command was carried out, or may have been. */
 function wasRun(seen, command) {
-  const given = JSON.stringify(command);
+  const isIt = (told) =>
+    told.endsWith("…") ? command.startsWith(told.slice(0, -1)) : told === command;
   return seen.some(
     ({ kind, text }) =>
       (kind === "did" && text === command) ||
-      (kind === "sent" &&
-        (blockIn(text, "resume notice") ?? []).some(
-          (line) => line.startsWith("- ") && line.includes(given) && line.includes(" -> done"),
-        )),
+      (kind === "sent" && commandsIn(blockIn(text, "resume notice") ?? []).some(isIt)),
   );
 }
 
@@ -270,8 +299,17 @@ const HOW_TO_USE = {
   exception: "say what differs and ask before you start",
   noneFits: "If no job here fits, do not follow one and do not say you are",
 };
+/** What the block right before a message asks, when Bastion takes it for a request of a job again. */
+const ASKS_TO_OPEN_FIRST =
+  "If it does, your first step, before any other tool, is bastion_memory.open";
 /** A line of the list of jobs: `group "…": …. Open -12.` or `not grouped yet: "…": …. Open -12.` */
 const JOB_LINE = /^[-+] (group|not grouped yet:) "((?:[^"\\]|\\.)*)"(.*) Open (-\d+)\.$/;
+const listedJob = (line) => {
+  const [, kind, words, says, open] = JOB_LINE.exec(line) ?? [];
+  return kind
+    ? { key: kind === "group" ? `group ${words}` : open, words, says, open: Number(open) }
+    : null;
+};
 /** Words that say when or for whom, or that any request has: none names the work. */
 const NO_WORK =
   /^(para|pela|pelo|esta|este|desta|deste|nesta|semana|hoje|outro|outra|pode|você|como|números|numeros)$/;
@@ -287,21 +325,25 @@ const workWords = (request) =>
     .slice(1)
     .filter((word) => !NO_WORK.test(word));
 
-/** The jobs in view, as the last whole list and the news after it tell them. */
+/** How the whole list of jobs begins, in a notebook. A notebook without it says nothing of the list. */
+const JOBS_LIST = "Jobs you did before, by the record";
+
+/**
+ * The jobs in view, as the last whole list and the news after it tell them. After an interruption in
+ * the same session the notebook only counts them: the list it was given before still holds.
+ */
 function jobsInView(seen) {
   let jobs = new Map();
   let asked = false;
   const add = (line) => {
-    const match = JOB_LINE.exec(line);
-    if (!match) return;
-    const [, kind, words, says, open] = match;
-    jobs.set(kind === "group" ? `group ${words}` : open, { words, says, open: Number(open) });
+    const job = listedJob(line);
+    if (job) jobs.set(job.key, job);
   };
   for (const { kind, text } of seen) {
     if (kind !== "sent") continue;
     const list = blockIn(text, "notebook");
     const news = blockIn(text, "notebook changes");
-    if (list) jobs = new Map();
+    if (list?.some((line) => line.startsWith(JOBS_LIST))) jobs = new Map();
     for (const line of [...(list ?? []), ...(news ?? [])]) {
       asked ||= line.includes(ASKS_TO_OPEN);
       add(line);
@@ -311,10 +353,18 @@ function jobsInView(seen) {
   return asked ? [...jobs.values()] : [];
 }
 
+/** The jobs that Bastion names right before this message, when it asks to open one of them. */
+function jobsNamed(sent) {
+  const named = blockIn(sent, "job") ?? [];
+  return named.some((line) => line.startsWith(ASKS_TO_OPEN_FIRST))
+    ? named.map(listedJob).filter(Boolean)
+    : [];
+}
+
 /** The jobs worth reading for this request: those that share the most of its words. */
-function jobsLike(request, seen) {
+function jobsLike(request, jobs) {
   const words = workWords(request);
-  const shared = jobsInView(seen).map((job) => ({
+  const shared = jobs.map((job) => ({
     ...job,
     count: words.filter((word) => job.words.toLowerCase().includes(word)).length,
     bad: /not finished|never finished|refused by the person/.test(job.says),
@@ -412,7 +462,10 @@ async function jobAnswer(sent, seen, { open, run }) {
 
   if (!/^(faça|monte|prepare) /i.test(text)) return null;
   const answers = [];
-  for (const job of jobsLike(text, seen)) answers.push(jobsRead(await open(job.open)));
+  // By the list first. Where Bastion only told how many there are, by those named for this message.
+  const listed = jobsLike(text, jobsInView(seen));
+  for (const job of listed.length ? listed : jobsLike(text, jobsNamed(sent)))
+    answers.push(jobsRead(await open(job.open)));
 
   const guidance = answers.map((answer) => answer.guidance).join("\n");
   const jobs = answers
@@ -526,6 +579,9 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
   const state = fs.existsSync(statePath)
     ? JSON.parse(fs.readFileSync(statePath, "utf8"))
     : { threads: {} };
+  // A turn that was running when Codex stopped is an interrupted one when it opens the session again.
+  for (const { turns } of Object.values(state.threads))
+    for (const turn of turns) if (turn.status === "inProgress") turn.status = "interrupted";
   const save = () => fs.writeFileSync(statePath, JSON.stringify(state));
   const toolsPath = `${statePath}.tools`;
   const keptTools = fs.existsSync(toolsPath)
@@ -750,6 +806,8 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
     };
     write({ method: "item/started", params: { threadId, turnId, item } });
     const { output, exitCode } = execute();
+    // The command ran, and its end is never told: Codex is stopped before that.
+    if (control().hanging) return false;
     const completed = {
       ...item,
       status: exitCode ? "failed" : "completed",
@@ -780,6 +838,7 @@ module.exports = function createMemoryPart({ statePath, write, nextId, log }) {
       output = ran.output;
       return ran;
     });
+    if (control().hanging) return new Promise(() => {});
     if (done) viewOf(turn.threadId).push({ kind: "did", text: command, output });
     return done;
   }

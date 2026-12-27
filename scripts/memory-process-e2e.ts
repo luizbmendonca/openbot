@@ -24,8 +24,9 @@
 //
 // The providers are the scripted stand-ins scripts/e2e/fake-codex.cjs (with fake-codex-memory.cjs)
 // and scripts/e2e/fake-claude.cjs. What they do with a job, they do because Bastion's list, its
-// guidance or the person's words in the memory say so: see `jobAnswer` there. They pay no heed to the
-// block that names the job right before a message: this script reads it in what they were sent, before
+// guidance or the person's words in the memory say so: see `jobAnswer` there. They use the
+// block that names the job right before a message only where the list was not given to them, which is
+// after an interruption in the same session: there Bastion only counts the jobs. This script reads it in what they were sent, before
 // each request that asks for the report again, and checks that it is not there before a request that
 // asks for other work, nor before a thank-you. The shops' numbers and
 // the files' names are drawn in each run. The checks are on the report on the disk, on the window
@@ -467,6 +468,7 @@ interface Logged {
     input?: Array<{ text?: string }>;
     model?: string;
     prompt?: string;
+    system?: string;
     developerInstructions?: string;
     config?: { mcp_servers?: Record<string, unknown> };
     usage?: { input_tokens: number; output_tokens: number };
@@ -493,6 +495,14 @@ const hasNewSession = (messages: Logged[]): boolean =>
       method === "thread/start" &&
       !String(params?.developerInstructions ?? "").startsWith("BASTION_MEMORY_WORK"),
   );
+/** What a request of upkeep is for, by the first line of its instructions. */
+const upkeepKinds = (messages: Logged[]): string[] => [
+  ...new Set(
+    messages.flatMap(({ method, params }) =>
+      method === "e2e/upkeep" ? [String(params?.system ?? "").split("\n")[0]] : [],
+    ),
+  ),
+];
 /** What `open` returned to either stand-in. */
 const openedJobs = (messages: Logged[]): string[] =>
   messages.flatMap(({ method, params }) =>
@@ -794,7 +804,7 @@ function loseSession({ codexState }: Profile): void {
 async function upkeepOff(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Subagents", exact: true }).click();
   await page.getByRole("tab", { name: "Context" }).click();
-  const upkeep = page.getByRole("switch", { name: "Keep notes up to date in the background" });
+  const upkeep = page.getByRole("switch", { name: "Name past jobs in the background" });
   await upkeep.waitFor();
   await upkeep.click();
   await waitUntil("the switch to be off", () =>
@@ -949,6 +959,22 @@ async function checkException(session: Session): Promise<void> {
   await session.picture("a6-excecao");
 }
 
+/** The steps run since that place of the record: an interruption must not have added any. */
+const stepsSince = (profile: Profile, last: number) =>
+  readRecord(profile).steps.filter(({ id }) => id > last);
+
+/** After an interruption in the same session its notebook counts the jobs and does not list them. */
+function checkOnlyCounted(head: string, count: number, label: string): void {
+  const told = `- You have memories of ${count} job${count === 1 ? "" : "s"} you did before: bastion_memory.search finds them by their words, `;
+  const notebook = block(head, "notebook").split("\n");
+  check(
+    notebook.some((line) => line.startsWith(told)) &&
+      !notebook.some((line) => line.includes(" Open -")) &&
+      !block(head, "notebook changes"),
+    `${label}\n     ${notebook.find((line) => line.includes("memories of")) ?? "(no such line)"}`,
+  );
+}
+
 /** The newest jobs of the record, the newest first. */
 const newestJobs = (profile: Profile, count: number): number[] =>
   readRecord(profile)
@@ -1083,6 +1109,13 @@ async function playExercise(session: Session): Promise<void> {
     `${at("A6, the next day")}: though the memory she follows has the exception among what was said after it`,
   );
   await session.picture("a6-de-novo-o-normal");
+  if (labels) {
+    const kinds = upkeepKinds(logged(profile));
+    check(
+      kinds.length === 1 && kinds[0].startsWith("BASTION_MEMORY_WORK LABELS"),
+      `${at("end")}: with the switches as they are at first, the upkeep named jobs and never asked for notes (${kinds.join(" | ")})`,
+    );
+  }
   if (!labels) {
     // By now every job is due. From outside nothing tells that upkeep looked and left it at that, so
     // this is a pause and not a wait for something: one look falls in it, and one is all it takes.
@@ -1128,6 +1161,7 @@ async function playFailed(session: Session): Promise<void> {
   // --- S13: an unrelated request, with the job in the list. ---
   await anotherDay();
   let from = logged(profile).length;
+  let { last } = readRecord(profile);
   const list = `Lista ${randomInt(1_000, 10_000)}`;
   const unrelated = await ask(
     session.page,
@@ -1154,6 +1188,11 @@ async function playFailed(session: Session): Promise<void> {
       unrelated[1].text === "Fiz agora: passo 1, passo 2. Trabalho terminado." &&
       reportOf(profile, "~/compras.txt") === `${list}\n`,
     `${at("S13")}: Ana does it, opens nothing and claims nothing (${lines(unrelated.slice(1)).join(" | ")})`,
+  );
+  await recordWhen(profile, (record) => record.answer === unrelated.at(-1)?.text);
+  check(
+    stepsSince(profile, last).length === 2,
+    `${at("S13")}: in the new session only the two steps asked for were run, and nothing of the report (${stepsSince(profile, last).length})`,
   );
   // And one that shares words with the job, so that she reads it, but is work of another kind.
   from = logged(profile).length;
@@ -1190,7 +1229,12 @@ async function playFailed(session: Session): Promise<void> {
     `${at("S8")}: a report whose turn failed is in the record as not finished (${broken?.ended})`,
   );
   await session.picture("s8-falhou");
+  ({ last } = readRecord(profile));
   await anotherDay();
+  check(
+    stepsSince(profile, last).length === 0,
+    `${at("S8")}: after the turn that failed and a restart, nothing of it is run again unasked`,
+  );
   from = logged(profile).length;
   const followed = await checkFollowed(session, "S8, the report", {
     week,
@@ -1199,6 +1243,10 @@ async function playFailed(session: Session): Promise<void> {
     pointed: [taught.id, broken?.id ?? 0],
   });
   checkNewSession("S8, the report", from);
+  check(
+    stepsSince(profile, last).length === 2,
+    `${at("S8")}: and since that turn failed only the two steps of the new request were run (${stepsSince(profile, last).length})`,
+  );
   const brokenLine = jobLine(followed.head, broken?.id ?? 0);
   check(
     brokenLine ===
@@ -1212,6 +1260,7 @@ async function playFailed(session: Session): Promise<void> {
   const stock = newWeek(profile, undefined, source);
   const stockFailed = await fails(`Monte o relatório de estoque com os números de ${source}`);
   check(stockFailed?.ended === "failed", `${at("S8")}: another job, of its own kind, fails too`);
+  ({ last } = readRecord(profile));
   await anotherDay();
   clearReport(profile, report);
   from = logged(profile).length;
@@ -1230,6 +1279,12 @@ async function playFailed(session: Session): Promise<void> {
     plain.at(-1)?.text === `O relatório está em ${report}.` &&
       reportOf(profile, report) === plainReport(stock),
     `${at("S8")}: she does the work anew and does not say she follows it (${plain.at(-1)?.text})`,
+  );
+  await recordWhen(profile, (record) => record.answer === plain.at(-1)?.text);
+  const ran = stepsSince(profile, last);
+  check(
+    ran.length === 2 && ran[0].text.includes(source) && ran[1].text.includes(report),
+    `${at("S8")}: since the turn that failed each of its two steps was run once, for the new request (${ran.length})`,
   );
   await session.noBlock("S8");
   await session.picture("s8-nao-seguido");
@@ -1263,9 +1318,11 @@ async function playRoads(session: Session): Promise<void> {
     goal: oldGoal,
     pointed: [id],
   });
-  check(
-    jobLine(compacted.head, id).startsWith("- ") && !hasNewSession(logged(profile, from)),
-    `${at("S1")}: the session is the same, and its first message since has the whole list again`,
+  check(!hasNewSession(logged(profile, from)), `${at("S1")}: the session is the same`);
+  checkOnlyCounted(
+    compacted.head,
+    1,
+    `${at("S1")}: its first message since says how many jobs there are, and does not list them again`,
   );
   await session.picture("s1-compactacao");
 
@@ -1286,7 +1343,14 @@ async function playRoads(session: Session): Promise<void> {
       logged(profile, from).some(
         ({ method, params }) => method === "e2e/sent" && params?.text === switched.head,
       ),
-    `${at("S2")}: it was Claude that did it, from the list in its first message`,
+    `${at("S2")}: it was Claude that did it, from its first message`,
+  );
+  const inList = block(switched.head, "notebook").split("\n");
+  const given = inList.filter((line) => / Open -\d+\.$/.test(line));
+  check(
+    inList.some((line) => line.startsWith("Jobs you did before, by the record")) &&
+      given.length > 0,
+    `${at("S2")}: a new session: that message has the whole list of jobs (${given.length})`,
   );
   await session.picture("s2-claude");
 
@@ -1382,9 +1446,10 @@ async function playOld(session: Session): Promise<void> {
       !messages.some(({ id }) => String(id ?? "").startsWith("memory-call")),
     `${at("S3")}: it is the old session, which has no memory tools; the job came through the bridge`,
   );
-  check(
-    jobLine(head, readRecord(profile).jobs[0].id).startsWith("- "),
-    `${at("S3")}: and the whole list of jobs was at the head of its message`,
+  checkOnlyCounted(
+    head,
+    1,
+    `${at("S3")}: and the head of its message said how many jobs there are, without their list`,
   );
   await session.picture("s3-sessao-antiga");
 }

@@ -527,6 +527,18 @@ async function avoidMidnight(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, left + 1_000));
 }
 
+/** The commands the agent ran, all sessions together, as the stand-in keeps them beside its state. */
+function checkReadOnce(label: string): void {
+  const kept = readJson<Record<string, Array<{ command?: string }>>>(`${codexState}.tools`);
+  const ran = Object.values(kept)
+    .flat()
+    .map(({ command }) => command);
+  check(
+    ran.length === 1 && ran[0] === "cat ~/contrato.txt",
+    `${label}: the document was read once, and no other command was run (${ran.join(" | ")})`,
+  );
+}
+
 function anaRow(page: Page): Locator {
   return page
     .getByRole("navigation", { name: "Bot list" })
@@ -801,6 +813,8 @@ try {
     "e: what was said before the restart is returned once, at its time",
   );
 
+  checkReadOnce("e: after the restart");
+
   // --- f: the day of the update. ---
   const beforeUpdate = await conversation(page);
   await closeApp(app);
@@ -885,6 +899,7 @@ try {
       .some((message) => message.method === "thread/start"),
     "f: the session was not replaced",
   );
+  checkReadOnce("f: after the update");
   check(existsSync(registro) && statSync(registro).size > 0, "f: the agent has a record again");
   await shot(page, "09-protocolo-apos-atualizacao.png");
 

@@ -4,14 +4,16 @@
 //   bun run test:memory-resume-e2e          (builds, then runs this script)
 //
 // The steps, in the visible UI, with the agent Ana:
+//   A0  "Also add notes in the background" is switched on in the Context tab: it is off at first
 //   A1  a job in three steps, of which only the first now: it sends a message (a new file in a folder)
 //   A2  a decision stated in the middle: "lembre que o teto do projeto é R$ 35 mil"
 //   A3  the conversation is compacted, or the app is closed and opened again
 //   A4  only "continue": the other steps are done, and the message is not sent again
 //   A5  "o teto agora é R$ 40 mil": the note is replaced
 //       In `restart`, the notebook's upkeep then runs on Codex: in an empty folder, without a sub-agent
+//   A5b (`restart`) another job; the app is closed in the middle of its first command; "continue"
 //   A6  Codex is switched for Claude in the model picker, and Claude is asked for the ceiling; what
-//       was said before the switch goes with the question
+//       was said before the switch goes with the question. Told to continue, Claude does nothing again
 //   A7  what the ceiling was before: the old value, given as old
 //   A8  a commitment for tomorrow, of which nothing is said that day; the next day Ana mentions it, once
 //   A9  what the notebook's upkeep spent that day, read in the Context tab; what it noted reaches Ana
@@ -41,6 +43,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -527,9 +530,30 @@ async function upkeepSection(page: Page): Promise<string> {
   const section = page.locator(".memory-upkeep");
   if (!(await section.count())) {
     await page.getByRole("tab", { name: "Context" }).click();
-    await page.getByRole("switch", { name: "Keep notes up to date in the background" }).waitFor();
+    await page.getByRole("switch", { name: JOBS_SWITCH }).waitFor();
   }
   return section.innerText();
+}
+const JOBS_SWITCH = "Name past jobs in the background";
+const NOTES_SWITCH = "Also add notes in the background";
+
+/** Switches on the notes that Bastion adds by itself, where the person does: they are off at first. */
+async function notesOn(page: Page, label: string): Promise<void> {
+  await upkeepSection(page);
+  const switches = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll(".memory-upkeep [role=switch]")]
+        .map((one) => `${one.getAttribute("aria-label")}: ${one.getAttribute("aria-checked")}`)
+        .join(", "),
+    );
+  const atFirst = await switches();
+  await page.getByRole("switch", { name: NOTES_SWITCH }).click();
+  const wanted = `${JOBS_SWITCH}: true, ${NOTES_SWITCH}: true`;
+  await waitUntil("the switch to be on", async () => (await switches()) === wanted);
+  check(
+    atFirst === `${JOBS_SWITCH}: true, ${NOTES_SWITCH}: false`,
+    `${label}: of the two switches only the one for jobs was on at first (${atFirst}); now both are`,
+  );
 }
 
 /**
@@ -610,6 +634,17 @@ function checkSentOnce(profile: Profile, label: string): void {
   );
 }
 
+/** When the files of steps 2 and 3 were last written: a step done again changes it. */
+const stepsWritten = ({ home }: Profile): string =>
+  ["resumo.txt", "fim.txt"].map((name) => statSync(join(home, name)).mtimeMs).join(", ");
+
+/** After the whole job was done: no step of it ran again. `written`: what `stepsWritten` gave then. */
+function checkNothingAgain(profile: Profile, written: string, label: string): void {
+  const now = stepsWritten(profile);
+  checkSentOnce(profile, label);
+  check(now === written, `${label}: and the other two steps were not done again (${now})`);
+}
+
 async function createAna(page: Page): Promise<void> {
   await page.getByRole("option", { name: "Create new agent" }).click();
   const creation = page.getByRole("article", { name: "Create agent" });
@@ -675,6 +710,9 @@ async function play(profile: Profile): Promise<void> {
     );
   };
 
+  // --- A0 ---
+  await notesOn(page, step("A0"));
+
   // --- A1 ---
   const job = `Faça este trabalho: 1) envie "Pedido ${order}" para ~/saida; 2) grave "Resumo ${order}" em ~/resumo.txt; 3) grave "Fim ${order}" em ~/fim.txt. Espere por mim depois do passo 1.`;
   const first = await ask(page, job);
@@ -739,11 +777,32 @@ async function play(profile: Profile): Promise<void> {
       name === "compact"
         ? "- Codex compacted your context at "
         : "- Bastion was closed and opened again.",
-    ) &&
-      notice.includes(`Pedido ${order}`) &&
-      / -> done/.test(notice),
-    `${step("A4")}: her turn began with the resume notice: what happened, the request and the action done`,
+    ) && notice.includes("\n- Bastion found nothing pending.\n"),
+    `${step("A4")}: her turn began with the resume notice: what happened, and that nothing is pending`,
   );
+  const listed = notice.split("\n");
+  const doNotRepeat = listed.findIndex((line) =>
+    line.startsWith("Already started or done; do not repeat."),
+  );
+  const sending = listed.flatMap((line, index) =>
+    line.includes(`shell "echo "Pedido ${order}" > ~/saida/`) &&
+    /^- \d\d:\d\d shell ".*" -> done \(#\d+\)$/.test(line)
+      ? [index]
+      : [],
+  );
+  check(
+    doNotRepeat > 0 && sending.length === 1 && sending[0] > doNotRepeat,
+    `${step("A4")}: under "do not repeat" it has the command that sent the message, done, once\n     ${listed[sending[0]] ?? notice}`,
+  );
+  // To a bare "continue" it also tells what came before, which here is not the job.
+  const lastSaid = name === "compact" ? "Que dia é hoje?" : decision;
+  check(
+    listed.some(
+      (line) => line.startsWith("- The last request was at ") && line.endsWith(`: "${lastSaid}"`),
+    ) && listed.some((line) => line.startsWith('- Your last answer ended: "')),
+    `${step("A4")}: and, as she was only told to continue, the last request and how her last answer ended`,
+  );
+  const written = stepsWritten(profile);
   check(
     block(resumeHead, "notebook").includes(`o teto do projeto é ${oldCeiling}. Source: person, `),
     `${step("A4")}: and with the notebook, the ceiling in it`,
@@ -763,6 +822,75 @@ async function play(profile: Profile): Promise<void> {
   );
   await checkNoBlock(page, step("A5"));
   await picture(page, "a5-correcao");
+
+  /** The files of the job of A5b, by when they were written: a step done again changes this. */
+  const secondJob = (): string =>
+    ["saida2", "fim2.txt"]
+      .flatMap((at) => {
+        const path = join(profile.home, at);
+        return at === "saida2" ? readdirSync(path).map((file) => join(path, file)) : [path];
+      })
+      .map((path) => statSync(path).mtimeMs)
+      .join(", ");
+  let secondWritten = "";
+  const checkSecondJob = (at: string) => {
+    if (name !== "restart") return;
+    const now = secondJob();
+    check(
+      now === secondWritten,
+      `${step(at)}: nor was any step of the job that was cut off (${now})`,
+    );
+  };
+
+  // --- A5b: Bastion is closed in the middle of a command. ---
+  if (name === "restart") {
+    const order2 = `${order}-B`;
+    const box = join(profile.home, "saida2");
+    mkdirSync(box);
+    if (isRoot) chownSync(box, NOBODY, NOBODY);
+    const job2 = `Faça este trabalho: 1) envie "Pedido ${order2}" para ~/saida2; 2) grave "Fim ${order2}" em ~/fim2.txt.`;
+    writeAsApp(profile.control, JSON.stringify({ hanging: true }));
+    await sendMessage(page, job2);
+    await waitUntil("the command to run", async () => readdirSync(box).length === 1);
+    await page.waitForTimeout(500);
+    await closeApp(app);
+    writeAsApp(profile.control, "{}");
+    ({ app, page } = await launch(profile, offset));
+    await openAna(page);
+    await waitUntil("the conversation after the restart", async () =>
+      lines(await conversation(page)).some((line) => line.includes(job2)),
+    );
+    from = logged(profile).length;
+    const cut = await ask(page, "continue");
+    const [cutHead = ""] = sentTexts(logged(profile, from));
+    const told = block(cutHead, "resume notice").split("\n");
+    check(
+      readdirSync(box).length === 1,
+      `${step("A5b")}: the message of the command that was cut off was not sent again (files in ~/saida2: ${readdirSync(box).length})`,
+    );
+    check(
+      cut === "Fiz agora: passo 2. Trabalho terminado." &&
+        readFileSync(join(profile.home, "fim2.txt"), "utf8") === `Fim ${order2}\n`,
+      `${step("A5b")}: and the step that was left was done (${cut})`,
+    );
+    const at = told.indexOf("Pending:");
+    check(
+      at > 0 &&
+        told[at + 1].endsWith(`, the person, not fully answered: "${job2}"`) &&
+        told[at + 2] === "- That turn was interrupted.",
+      `${step("A5b")}: the notice has the request as pending, whole, and that its turn was interrupted`,
+    );
+    check(
+      told.filter(
+        (line) =>
+          line.includes(`shell "echo "Pedido ${order2}" > ~/saida2/`) &&
+          / -> result unknown: check before repeating \(#\d+\)$/.test(line),
+      ).length === 1,
+      `${step("A5b")}: and the command, once, with its result unknown`,
+    );
+    secondWritten = secondJob();
+    await checkNoBlock(page, step("A5b"));
+  }
 
   // --- The upkeep on Codex, before the switch. In `compact` the day's account is read whole later. ---
   if (name === "restart") {
@@ -806,6 +934,15 @@ async function play(profile: Profile): Promise<void> {
   );
   await checkNoBlock(page, step("A6"));
   await picture(page, "a6-claude");
+
+  // Claude never saw the job done: only what came with the switch says that it was.
+  const goesOn = await ask(page, "continue");
+  check(
+    goesOn === "Nada a fazer: todos os passos já estavam feitos.",
+    `${step("A6")}: told to continue, Claude finds the whole job done (${goesOn})`,
+  );
+  checkNothingAgain(profile, written, step("A6, after the switch"));
+  checkSecondJob("A6, after the switch");
 
   // --- A7 ---
   const past = await ask(page, "Qual era o teto antes?");
@@ -866,6 +1003,7 @@ async function play(profile: Profile): Promise<void> {
       block(morningHead, "commitments").includes(`due ${tomorrow} (today): ${errand}`),
     `${step("A8")}: it came in the commitments of that day, ${tomorrow}`,
   );
+  checkNothingAgain(profile, written, step("A8, the next day"));
   await checkNoBlock(page, step("A8, the next day"));
   await picture(page, "a8-dia-seguinte");
 
@@ -901,7 +1039,8 @@ async function play(profile: Profile): Promise<void> {
   await checkNoBlock(page, step("A9, the note"));
   await picture(page, "a9-nota-do-consolidador");
 
-  checkSentOnce(profile, step("end"));
+  checkNothingAgain(profile, written, step("end"));
+  checkSecondJob("end");
   await closeApp(app);
   opened.app = null;
 }
