@@ -306,3 +306,5 @@ nenhuma configuração mudada, e `padrao-sem-rotulos`.
   mostrou.
 - [Plano de teste com o Codex](studies/plano-de-teste.md). **Leia quando:** for construir ou usar a
   porta de teste, preparar uma campanha do Codex ou ler um relatório dela.
+- [Pedido da nova medição ao Codex](studies/pedido-da-nova-medicao.md). **Leia quando:** for rodar,
+  ler ou repetir a medição dos ajustes feitos depois da campanha 1.
