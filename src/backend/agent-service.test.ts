@@ -47,6 +47,19 @@ import { WorkflowStore } from "./workflow-store";
 let root: string;
 let logPath: string;
 let service: AgentService | null = null;
+/** While set, a note about a conversation waits for it before taking its time. */
+const breakTime = vi.hoisted(() => ({ hold: undefined as Promise<void> | undefined }));
+vi.mock("./conversation-snapshots", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./conversation-snapshots")>();
+  return {
+    ...actual,
+    conversationBreakTime: async (...args: Parameters<typeof actual.conversationBreakTime>) => {
+      await breakTime.hold;
+      return actual.conversationBreakTime(...args);
+    },
+  };
+});
+
 const originalCodexPath = process.env.OPENBOT_CODEX_PATH;
 const originalClaudePath = process.env.OPENBOT_CLAUDE_PATH;
 const originalCopilotPath = process.env.OPENBOT_COPILOT_PATH;
@@ -1482,8 +1495,16 @@ describe.sequential("AgentService standalone threads", () => {
     const thread = await service.createThread();
     await service.sendMessage({ botId: thread.id, text: "Coordinate the team" });
 
-    await waitFor(async () => (await errorOf("agent-tool-1")) !== null);
-    expect(await errorOf("agent-tool-1")).toContain("A thread cannot message agents.");
+    const answer = async () =>
+      (await protocolMessages()).find((item) => item.id === "agent-tool-1" && !item.method);
+    await waitFor(async () => Boolean(await answer()));
+    // The reason goes as an answer: Codex hides a failed request's reason from the model.
+    expect((await answer())?.result).toMatchObject({
+      success: false,
+      contentItems: [
+        { text: expect.stringContaining("a standalone thread cannot message agents") },
+      ],
+    });
     expect(service.listQueue("sales-outbound").deliveries).toEqual([]);
     expect(service.listQueue("inbox-manager").deliveries).toEqual([]);
   });
@@ -1619,6 +1640,21 @@ describe.sequential("AgentService a thread's agent", () => {
     );
   }
 
+  /** Converts once the last turn is over: its delivery completes a moment before the turn does. */
+  async function convert(
+    agents: AgentService,
+    input: Parameters<AgentService["convertThread"]>[0],
+  ): ReturnType<AgentService["convertThread"]> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await agents.convertThread(input);
+      } catch (error) {
+        if (attempt >= 100 || !String(error).includes("Stop the current reply")) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+  }
+
   interface Sent {
     method: string;
     threadId?: string;
@@ -1709,7 +1745,7 @@ describe.sequential("AgentService a thread's agent", () => {
     const answer = async () =>
       (await protocolMessages()).find((item) => item.id === "agent-tool-1" && !item.method);
     await waitFor(async () => Boolean(await answer()));
-    expect(JSON.stringify(await answer())).toContain("A thread cannot message agents.");
+    expect(JSON.stringify(await answer())).toContain("a standalone thread cannot message agents");
     expect(agents.listQueue("sales-outbound").deliveries).toEqual([]);
   });
 
@@ -2049,7 +2085,7 @@ describe.sequential("AgentService a thread's agent", () => {
       const thread = await agents.createThread({ agentId: "lia" });
       await ask(agents, thread.id, "One");
       const session = store.find(thread.id)?.threadId;
-      const converted = await agents.convertThread({ botId: thread.id, ...NINA });
+      const converted = await convert(agents, { botId: thread.id, ...NINA });
       expect(converted).toMatchObject({ ...NINA, id: thread.id, threadId: session });
       expect(agents.isAgent(thread.id)).toBe(true);
       expect(store.find("lia")).toEqual(lia);
@@ -2081,7 +2117,7 @@ describe.sequential("AgentService a thread's agent", () => {
     it("adds no note to an empty thread", async () => {
       const { agents, store } = await withAgents();
       const thread = await agents.createThread({ agentId: "lia" });
-      await agents.convertThread({ botId: thread.id, ...NINA });
+      await convert(agents, { botId: thread.id, ...NINA });
       expect(store.find(thread.id)).not.toHaveProperty("agentChanges");
       expect(await notes(agents, thread.id)).toEqual([]);
     });
@@ -2097,7 +2133,7 @@ describe.sequential("AgentService a thread's agent", () => {
       await writeFile(statePath, JSON.stringify(state));
 
       const again = await reopen(agents);
-      await again.agents.convertThread({ botId: thread.id, ...NINA });
+      await convert(again.agents, { botId: thread.id, ...NINA });
       await ask(again.agents, thread.id, "Two");
       const old = (await injected()).at(-1)?.text;
       expect(old).toContain("You cannot message other agents from this conversation.");
@@ -2141,7 +2177,7 @@ describe.sequential("AgentService a thread's agent", () => {
 
       await agents.interrupt(thread.id, queue()[0]?.turnId as string);
       await waitFor(() => queue()[0]?.status === "interrupted");
-      await agents.convertThread({ botId: thread.id, ...NINA });
+      await convert(agents, { botId: thread.id, ...NINA });
       expect(queue()[1]).toMatchObject({ status: "queued", text: "Then this" });
       await agents.setQueuePaused(thread.id, false);
       await waitFor(() => queue()[1]?.status === "running");
@@ -2172,7 +2208,7 @@ describe.sequential("AgentService a thread's agent", () => {
         "Wait for the model change to finish.",
       );
       await changing;
-      await expect(agents.convertThread({ botId: other.id, ...NINA })).resolves.toMatchObject({
+      await expect(convert(agents, { botId: other.id, ...NINA })).resolves.toMatchObject({
         model: "claude-opus-5",
       });
       expect(store.find(thread.id)?.kind).toBe("thread");
@@ -2182,24 +2218,29 @@ describe.sequential("AgentService a thread's agent", () => {
       const { agents, store } = await withAgents();
       const thread = await agents.createThread();
       await ask(agents, thread.id, "One");
-      // The last message is stamped ahead, so the note waits.
-      vi.spyOn(Date, "now").mockReturnValue(Date.now() - 60_000);
+      // The note's time is held until the turn starts.
+      const starting = new Promise<void>((resolve) => {
+        agents.on("event", (event: AgentEvent) => {
+          if (event.type !== "queue-changed" || event.snapshot.botId !== thread.id) return;
+          if (event.snapshot.deliveries.some((item) => item.status === "starting")) resolve();
+        });
+      });
+      breakTime.hold = starting;
       const converting = agents.convertThread({ botId: thread.id, ...NINA });
+      breakTime.hold = undefined;
       const refused = expect(converting).rejects.toThrow("Stop the current reply");
-      const sending = agents.sendMessage({ botId: thread.id, text: "Two" });
+      await agents.sendMessage({ botId: thread.id, text: "Two" });
       await refused;
-      vi.restoreAllMocks();
-      await sending;
       expect(store.find(thread.id)?.kind).toBe("thread");
       await waitFor(() =>
         agents.listQueue(thread.id).deliveries.every((item) => item.status === "completed"),
       );
 
       const twice = await Promise.allSettled([
-        agents.convertThread({ botId: thread.id, ...NINA }),
-        agents.convertThread({ botId: thread.id, ...NINA }),
+        convert(agents, { botId: thread.id, ...NINA }),
+        convert(agents, { botId: thread.id, ...NINA }),
       ]);
-      expect(twice.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+      expect(twice.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
       expect(await notes(agents, thread.id)).toHaveLength(1);
     });
 
@@ -2241,7 +2282,7 @@ describe.sequential("AgentService a thread's agent", () => {
         };
         finish(fake.turns[0] as string);
         await waitFor(() => agents.listQueue(thread.id).deliveries[0]?.status === "completed");
-        await agents.convertThread({ botId: thread.id, ...NINA });
+        await convert(agents, { botId: thread.id, ...NINA });
         await agents.sendMessage({ botId: thread.id, text: "Two" });
         await waitFor(() => fake.turns.length === 2);
         const resumed = fake.requests.findLast((request) => request.method === "thread/resume");

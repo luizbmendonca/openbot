@@ -1,8 +1,8 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "in_development"
-updated_at: "2026-12-27T12:50:00Z"
+status: "ready_for_deploy"
+updated_at: "2026-12-27T14:10:00Z"
 ---
 
 # Product Progression — Threads soltas
@@ -10,8 +10,8 @@ updated_at: "2026-12-27T12:50:00Z"
 > **Próximo alvo:** [Rotinas e transformar em agente](progression/rotinas-e-transformar.md)
 >
 > As fases 01 (PR #73, 19/12/2026) e 02 (PR #83, 26/12/2026) estão na `main`. O owner pediu para
-> finalizar as threads em 27/12/2026, e a fase 03, a última deste mapa, começou nesse dia. As
-> outras evoluções têm lifecycle e alvo próprios.
+> finalizar as threads em 27/12/2026, e a fase 03, a última deste mapa, foi construída e validada
+> nesse dia. As outras evoluções têm lifecycle e alvo próprios.
 
 ## Base da mudança
 
@@ -25,7 +25,7 @@ técnica local está em [TECHNICAL-DIRECTION.md](TECHNICAL-DIRECTION.md) e é s�
 | --- | --- | --- | --- |
 | 01 | [Abrir uma thread solta](progression/abrir-thread-solta.md) | Threads fica abaixo de Agents. A pessoa abre uma thread sem criar agente, escolhe o modelo e conversa com tudo o que a conversa de um agente tem. Subagents mostra a pesquisa delegada da thread e Context guarda um prompt só dela. Renomear, apagar e reiniciar o app funcionam. Nenhum agente novo aparece. | delivered |
 | 02 | [Escolher um agente na thread](progression/agente-na-thread.md) | A pessoa escolhe, troca ou tira um agente da thread. A thread segue o prompt, o contexto e as conexões dele, com histórico próprio e nota a cada troca. A conversa principal do agente não muda. | delivered |
-| 03 | [Rotinas e transformar em agente](progression/rotinas-e-transformar.md) | A aba Routines da thread cria rotinas que entregam o pedido na thread. Uma thread que vale a pena vira agente, com o histórico. | in_development |
+| 03 | [Rotinas e transformar em agente](progression/rotinas-e-transformar.md) | A aba Routines da thread cria rotinas que entregam o pedido na thread. Uma thread que vale a pena vira agente, com o histórico. | delivered |
 
 ## Cobertura da mudança
 

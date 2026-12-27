@@ -3369,7 +3369,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     }
     if (recipientValues.includes(senderBotId)) throw new Error("An agent cannot message itself.");
     const sender = this.#store.list().find((bot) => bot.id === senderBotId);
-    if (sender && isThread(sender)) throw new Error("A thread cannot message agents.");
+    if (sender && isThread(sender)) {
+      // Answered, not thrown: Codex hides the reason of a failed request from the model.
+      const text =
+        "Not sent: a standalone thread cannot message agents. Do not retry. Tell the person that only an agent can, and that this thread can become one with Turn into agent.";
+      return { success: false, contentItems: [{ type: "inputText", text }] };
+    }
     // A standalone thread is never a recipient: its id reads as an unknown agent.
     const known = new Map(this.#store.listAgents().map((bot) => [bot.id, bot]));
     for (const recipient of recipientValues) {
