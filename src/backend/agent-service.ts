@@ -996,9 +996,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#store.listAgents();
   }
 
-  /** Whether this id is an agent: false for a standalone thread, which owns no routine or step. */
+  /** Whether this id is an agent: false for a standalone thread, which owns no workflow step. */
   isAgent(botId: string): boolean {
     return this.#store.listAgents().some((bot) => bot.id === botId);
+  }
+
+  /** Whether this id is an agent or a standalone thread: either can own routines. */
+  hasConversation(botId: string): boolean {
+    return this.#store.find(botId) !== undefined;
   }
 
   /** Gives a new agent or thread the preferred provider's default model. */
@@ -2156,18 +2161,24 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       draftIds: input.attachmentDraftIds ?? [],
       replyToMessageId: input.replyToMessageId ?? null,
     });
-    // A thread is named by its first request, once it is queued; a message with only attachments
-    // leaves it pending. Only the name changes: the queued delivery already drains as it is.
-    const title = bot.titlePending && isThread(bot) ? titleFromText(input.text) : "";
-    if (title) {
-      await this.#store.updateBot({ botId: bot.id, name: title });
-      this.#emit({ type: "bots-changed", bots: this.#store.list() });
-    }
+    await this.#titleFromFirstRequest(bot.id, input.text);
     // The person's new message supersedes what an earlier failure cut off. Nothing else does:
     // agent, routine and research messages, and messages queued before the failure, keep it.
     const hadFailure = this.#providerFailures.delete(bot.id);
     if (this.#resendOffers.delete(bot.id) || hadFailure) this.#emitQueue(bot.id);
     return receipt;
+  }
+
+  /**
+   * A thread is named by its first request, once it is queued; a message with only attachments
+   * leaves it pending. Only the name changes: the queued delivery already drains as it is.
+   */
+  async #titleFromFirstRequest(botId: string, text: string): Promise<void> {
+    const bot = this.#store.find(botId);
+    const title = bot?.titlePending && isThread(bot) ? titleFromText(text) : "";
+    if (!title) return;
+    await this.#store.updateBot({ botId, name: title });
+    this.#emit({ type: "bots-changed", bots: this.#store.list() });
   }
 
   async #enqueueUserMessage(
@@ -2288,7 +2299,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   /**
-   * Queues a routine's request for an existing agent, once per idempotency key. Never creates
+   * Queues a routine's request for an existing agent or thread, once per idempotency key. Never creates
    * the agent and never starts a provider: the queue drains when the agent's provider is ready.
    */
   async enqueueRoutineMessage(input: {
@@ -2297,7 +2308,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     idempotencyKey: string;
   }): Promise<{ messageId: string }> {
     const bot = this.#store.list().find((candidate) => candidate.id === input.botId);
-    if (!bot) throw new Error("The routine's agent no longer exists.");
+    if (!bot) throw new Error("The routine's agent or thread no longer exists.");
     requireSetUp(bot);
     const receipt = await this.#mailbox.enqueue({
       sender: { kind: "user" },
@@ -2319,6 +2330,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#scheduleDrain(bot.id);
     } catch (error) {
       console.error("Routine message queued, but its delivery was not scheduled:", error);
+    }
+    try {
+      await this.#titleFromFirstRequest(bot.id, input.text);
+    } catch (error) {
+      console.error("Routine message queued, but its thread was not named:", error);
     }
     return { messageId: receipt.messageId };
   }

@@ -1259,7 +1259,7 @@ describe.sequential("AgentService standalone threads", () => {
     expect(store.find(thread.id)).not.toHaveProperty("titlePending");
   });
 
-  it("counts only agents, never a thread, as owners of routines and workflow steps", async () => {
+  it("lets a thread own routines, but only an agent run a workflow step", async () => {
     const { store, mailbox } = stores();
     service = new AgentService(store, mailbox, fakeBrowser());
     await service.initialize();
@@ -1268,15 +1268,19 @@ describe.sequential("AgentService standalone threads", () => {
     expect(service.isAgent("chief")).toBe(true);
     expect(service.isAgent(thread.id)).toBe(false);
     expect(service.isAgent("nobody")).toBe(false);
+    expect(service.hasConversation("chief")).toBe(true);
+    expect(service.hasConversation(thread.id)).toBe(true);
+    expect(service.hasConversation("nobody")).toBe(false);
 
     const routineStore = new RoutineStore(join(root, "user-data"));
     await routineStore.load();
     const agent = service;
     const routines = new RoutineService(routineStore, {
-      botExists: (botId) => agent.isAgent(botId),
-      enqueue: async () => ({ messageId: "unused" }),
-      findDelivered: () => null,
+      botExists: (botId) => agent.hasConversation(botId),
+      enqueue: (input) => agent.enqueueRoutineMessage(input),
+      findDelivered: (key) => mailbox.findByIdempotencyKey(key),
     });
+    await routines.start();
     const draft = {
       name: "Supplier summary",
       text: "Summarize",
@@ -1284,12 +1288,74 @@ describe.sequential("AgentService standalone threads", () => {
       requiresApproval: false,
       emailResult: false,
     };
-    await expect(routines.save(null, 0, { ...draft, botId: thread.id })).rejects.toThrow(
-      "Unknown agent.",
+    await expect(routines.save(null, 0, { ...draft, botId: "nobody" })).rejects.toThrow(
+      "Unknown agent or thread.",
     );
-    await expect(routines.save(null, 0, { ...draft, botId: "chief" })).resolves.toMatchObject({
-      botId: "chief",
+    const routine = await routines.save(null, 0, { ...draft, botId: thread.id });
+    const occurrence = await routines.fire(routine.id, crypto.randomUUID());
+    expect(occurrence).toMatchObject({ state: "delivered", botId: thread.id });
+    expect(service.listQueue(thread.id).deliveries).toHaveLength(1);
+
+    // Deleting the thread stops its routine, which another agent can take over.
+    await service.deleteThread(thread.id);
+    await routines.handleBotsChanged(service.listBots());
+    expect(routines.board().routines[0]).toMatchObject({ ownerDeleted: true });
+    await expect(routines.fire(routine.id, crypto.randomUUID())).rejects.toThrow(
+      "agent or thread no longer exists",
+    );
+    const moved = await routines.save(routine.id, routine.version, { ...draft, botId: "chief" });
+    expect(moved).toMatchObject({ botId: "chief" });
+    expect(moved.ownerDeleted).toBeFalsy();
+    await routines.stop();
+  });
+
+  it("names a new thread from its first routine request, and keeps a title already given", async () => {
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser());
+    await service.initialize();
+    const thread = await service.createThread();
+    const events: AgentEvent[] = [];
+    service.on("event", (event) => events.push(event));
+    await service.enqueueRoutineMessage({
+      botId: thread.id,
+      text: "Resuma as notícias\nde IA",
+      idempotencyKey: "routine.r.title-1",
     });
+    expect(store.find(thread.id)?.name).toBe("Resuma as notícias");
+    expect(store.find(thread.id)).not.toHaveProperty("titlePending");
+    expect(events).toContainEqual({
+      type: "bots-changed",
+      bots: expect.arrayContaining([expect.objectContaining({ name: "Resuma as notícias" })]),
+    });
+    await service.enqueueRoutineMessage({
+      botId: thread.id,
+      text: "Outro pedido",
+      idempotencyKey: "routine.r.title-2",
+    });
+    expect(store.find(thread.id)?.name).toBe("Resuma as notícias");
+
+    const renamed = await service.createThread();
+    await service.updateBot({ botId: renamed.id, name: "Minha thread" });
+    await service.enqueueRoutineMessage({
+      botId: renamed.id,
+      text: "Resuma",
+      idempotencyKey: "routine.r.title-3",
+    });
+    expect(store.find(renamed.id)?.name).toBe("Minha thread");
+
+    // The request is queued: failing to name the thread does not report it as failed.
+    const unnamed = await service.createThread();
+    store.updateBot = async () => {
+      throw new Error("Disk full.");
+    };
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const receipt = await service.enqueueRoutineMessage({
+      botId: unnamed.id,
+      text: "Resuma",
+      idempotencyKey: "routine.r.title-4",
+    });
+    error.mockRestore();
+    expect(mailbox.findByIdempotencyKey("routine.r.title-4")).toBe(receipt.messageId);
   });
 
   it("titles a thread from the first line, at most 60 characters", () => {
@@ -3403,6 +3469,23 @@ describe.sequential("AgentService workflow steps (Codex)", () => {
     await workflows.start();
     return { agent, workflows, chats, store, mailbox, events };
   }
+
+  it("refuses to activate a workflow whose step names a thread", async () => {
+    const { agent, workflows } = await harness();
+    const thread = await agent.createThread();
+    const saved = await workflows.save({
+      name: "Forged step",
+      definition: {
+        inputs: [{ kind: "routine-result", routineId: "routine-1" }],
+        step: { kind: "ask-agent", botId: thread.id, request: "Summarize it." },
+        emailResult: false,
+      },
+    });
+    await expect(workflows.activate(saved.id, saved.revision)).rejects.toThrow(
+      "agent this workflow asks no longer exists",
+    );
+    expect(workflows.get(saved.id)?.active).toBeNull();
+  });
 
   it("runs the step in a session of its own: nothing in the agent's mailbox or conversation", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "AUTO-REPLY";

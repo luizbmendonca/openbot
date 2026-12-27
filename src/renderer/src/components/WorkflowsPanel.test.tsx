@@ -81,6 +81,8 @@ function renderPanel(
     routines?: Routine[];
     routineBoard?: RoutineBoard | null;
     bots?: typeof BOTS;
+    /** Agents and threads by id; the agents alone by default. */
+    owners?: Record<string, string>;
   } = {},
 ) {
   const onClose = vi.fn();
@@ -93,6 +95,11 @@ function renderPanel(
     return (
       <WorkflowsPanel
         bots={options.bots ?? BOTS}
+        ownerName={(botId) =>
+          options.owners?.[botId] ??
+          (options.bots ?? BOTS).find((bot) => bot.id === botId)?.name ??
+          null
+        }
         routines={options.routines ?? ROUTINES}
         routineBoard={options.routineBoard ?? null}
         board={value()}
@@ -1328,6 +1335,31 @@ describe("WorkflowsPanel runs", () => {
     expect(view).toHaveTextContent("Step · ask Deleted agent");
   });
 
+  it("names a thread that owns the routine, opens its reply, and never offers it for the step", async () => {
+    stored = [workflow()];
+    runs = [run({ inputs: [{ ...run().inputs[0], botId: "thread-1" }] })];
+    const { onOpenSourceReply } = renderPanel({ owners: { "thread-1": "Trip plan" } });
+    const view = await openRun();
+    expect(within(view).getByTestId("workflow-run-input")).toHaveTextContent("Trip plan");
+    await fireEvent.click(within(view).getByRole("button", { name: "Open source reply" }));
+    expect(onOpenSourceReply).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    renderPanel({ owners: { "thread-1": "Trip plan" } });
+    await fireEvent.click(await screen.findByRole("button", { name: "New workflow" }));
+    expect(screen.queryByRole("option", { name: "Trip plan" })).not.toBeInTheDocument();
+  });
+
+  it("says the input's owner is gone once it was deleted", async () => {
+    stored = [workflow()];
+    runs = [run({ inputs: [{ ...run().inputs[0], botId: "thread-1" }] })];
+    renderPanel();
+    const view = await openRun();
+    const source = within(view).getByRole("button", { name: "Open source reply" });
+    expect(source).toBeDisabled();
+    expect(source).toHaveAttribute("title", "The routine's agent or thread was deleted.");
+  });
+
   it("opens directly on a run linked from elsewhere", async () => {
     stored = [workflow()];
     runs = [run()];
@@ -1770,7 +1802,7 @@ describe("WorkflowsPanel rounds", () => {
     const view = await openRound();
     const source = within(view).getAllByTestId("workflow-run-input")[1];
     expect(within(source).getByTestId("workflow-run-input-state")).toHaveTextContent(
-      "Agent deleted",
+      "Agent or thread deleted",
     );
     expect(source).not.toHaveTextContent("Missed while Bastion was closed");
     expect(within(view).queryByRole("button", { name: /again for this round/ })).toBeNull();

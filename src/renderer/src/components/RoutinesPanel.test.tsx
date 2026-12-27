@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
-import { createSignal, type JSX } from "solid-js";
+import { type ComponentProps, createSignal, type JSX } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Occurrence, Routine, RoutineBoard } from "../../../shared/routines";
 import { RoutinesManager, RoutinesPanel } from "./RoutinesPanel";
@@ -123,7 +123,9 @@ describe("RoutinesPanel", () => {
     await fireEvent.input(within(form).getByLabelText("Name"), {
       target: { value: "Supplier summary" },
     });
-    await fireEvent.change(within(form).getByLabelText("Agent"), { target: { value: "sales" } });
+    await fireEvent.change(within(form).getByLabelText("Agent or thread"), {
+      target: { value: "sales" },
+    });
     await fireEvent.input(within(form).getByLabelText("Request"), {
       target: { value: "Summarize ROUTINE-SYNTH-27" },
     });
@@ -568,13 +570,74 @@ describe("RoutinesPanel", () => {
     });
     await fireEvent.click(await screen.findByRole("button", { name: "New routine" }));
     const form = screen.getByRole("form", { name: "New routine" });
-    const select = within(form).getByLabelText("Agent") as HTMLSelectElement;
+    const select = within(form).getByLabelText("Agent or thread") as HTMLSelectElement;
     expect(select.value).toBe("chief");
     expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
-      "Choose an agent",
+      "Choose an agent or thread",
       "Chief",
       "Sales",
     ]);
+  });
+
+  it("lists a thread's routines by its current name and offers threads in their own group", async () => {
+    current = board([{ ...ROUTINE, botId: "thread-1" }]);
+    const trip = { id: "thread-1", name: "Trip plan", kind: "thread" as const };
+    const [bots, setBots] = createSignal<ComponentProps<typeof RoutinesPanel>["bots"]>([
+      trip,
+      ...BOTS,
+    ]);
+    render(() => {
+      const [value, setValue] = createSignal<RoutineBoard | null>(null);
+      return (
+        <RoutinesPanel
+          bots={bots()}
+          board={value()}
+          onBoardChange={setValue}
+          onClose={() => undefined}
+        />
+      );
+    });
+    expect(await screen.findByText("Thread: Trip plan")).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: "New routine" }));
+    const select = screen.getByLabelText("Agent or thread") as HTMLSelectElement;
+    const names = (group: string) =>
+      Array.from(select.querySelectorAll(`optgroup[label="${group}"] option`)).map(
+        (option) => option.textContent,
+      );
+    expect(names("Agents")).toEqual(["Chief", "Sales"]);
+    expect(names("Threads")).toEqual(["Trip plan"]);
+    // An agent by default, although a thread comes first.
+    expect(select.value).toBe("chief");
+
+    await fireEvent.change(select, { target: { value: "thread-1" } });
+    setBots([...BOTS, { ...trip, name: "Lisbon" }]);
+    expect(names("Threads")).toEqual(["Lisbon"]);
+    expect(select.value).toBe("thread-1");
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("Thread: Lisbon")).toBeInTheDocument();
+
+    // With no agent, a new routine goes to the thread.
+    setBots([trip]);
+    await fireEvent.click(screen.getByRole("button", { name: "New routine" }));
+    expect((screen.getByLabelText("Agent or thread") as HTMLSelectElement).value).toBe("thread-1");
+  });
+
+  it("says when a routine's agent or thread was deleted, and offers another", async () => {
+    current = board([{ ...ROUTINE, botId: "thread-1", ownerDeleted: true }]);
+    renderPanel();
+    expect(await screen.findByText("Deleted agent or thread")).toBeInTheDocument();
+    expect(screen.getByText(/Its agent or thread was deleted/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "Edit Supplier summary" }));
+    await fireEvent.change(screen.getByLabelText("Agent or thread"), {
+      target: { value: "sales" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Save routine" }));
+    await waitFor(() =>
+      expect(window.openbot.routines.save).toHaveBeenCalledWith(
+        expect.objectContaining({ draft: expect.objectContaining({ botId: "sales" }) }),
+      ),
+    );
   });
 });
 
@@ -689,6 +752,22 @@ describe("RoutinesManager for one agent", () => {
         },
       }),
     );
+  });
+
+  it("speaks of the thread in a thread's tab, with the thread locked", async () => {
+    render(() => (
+      <RoutinesManager
+        botId="thread-1"
+        bots={[{ id: "thread-1", name: "Trip plan", kind: "thread" }]}
+        board={current}
+        onBoardChange={() => undefined}
+      />
+    ));
+    expect(screen.getByText("This thread has no routines yet.")).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("button", { name: "New routine" }));
+    expect(screen.getByLabelText("Thread")).toHaveValue("Trip plan");
+    expect(screen.getByLabelText("Thread")).toHaveAttribute("readonly");
+    expect(screen.getByText(/Routines here belong to this thread/)).toBeInTheDocument();
   });
 
   it("does not offer New routine while this agent is being created", async () => {
@@ -824,7 +903,7 @@ describe("Routine form across live updates", () => {
     const { setBots } = renderLive(undefined, current);
     await fireEvent.click(await screen.findByRole("button", { name: "Edit Sales digest" }));
     const form = screen.getByRole("form", { name: "Edit routine" });
-    const select = within(form).getByLabelText("Agent") as HTMLSelectElement;
+    const select = within(form).getByLabelText("Agent or thread") as HTMLSelectElement;
     expect(select.value).toBe("sales");
     setBots([
       { id: "other", name: "Other" },
@@ -891,7 +970,7 @@ describe("Routine form across live updates", () => {
     setBoard({ ...board([{ ...SALES_ROUTINE, botId: "chief", version: 2 }]), revision: 1 });
     expect(screen.queryByRole("form")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Sales digest was moved to another agent, so the form closed.",
+      "Sales digest was moved to another agent or thread, so the form closed.",
     );
   });
 

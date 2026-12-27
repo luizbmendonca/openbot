@@ -227,6 +227,8 @@ export function App() {
       .filter((bot) => bot.kind === "thread")
       .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "")),
   );
+  /** The name of an agent or thread; null once it was deleted. */
+  const botName = (botId: string) => botList().find((bot) => bot.id === botId)?.name ?? null;
   const activeBot = createMemo(
     () => botList().find((bot) => bot.id === activeBotId()) ?? agents()[0],
   );
@@ -1318,6 +1320,11 @@ export function App() {
               createError={sidebarMode() === "threads" ? threadCreateError() : null}
               onEditBot={editBot}
               onDeleteBot={deleteBot}
+              routineCount={(botId) =>
+                routineBoard()?.routines.filter(
+                  (routine) => routine.botId === botId && !routine.ownerDeleted,
+                ).length ?? 0
+              }
               onRefreshUsage={refreshAccountUsage}
               onUpdateAction={runUpdateAction}
               onOpenExternal={(destination) => window.openbot.openExternal(destination)}
@@ -1473,9 +1480,10 @@ export function App() {
           </Show>
           <Show when={routinesOpen()}>
             <RoutinesPanel
-              bots={agents().map((bot) => ({
+              bots={[...agents(), ...threads()].map((bot) => ({
                 id: bot.id,
                 name: bot.name,
+                kind: bot.kind,
                 ...(bot.setup ? { settingUp: true } : {}),
               }))}
               board={routineBoard()}
@@ -1496,6 +1504,7 @@ export function App() {
                 name: bot.name,
                 ...(bot.setup ? { settingUp: true } : {}),
               }))}
+              ownerName={botName}
               routines={routineBoard()?.routines ?? null}
               routineBoard={routineBoard()}
               board={workflowBoard()}
@@ -1514,7 +1523,7 @@ export function App() {
               board={workflowBoard()}
               onBoardChange={setWorkflowBoard}
               emailSends={workflowEmailSends()}
-              agentName={(botId) => botList().find((bot) => bot.id === botId)?.name ?? null}
+              agentName={botName}
               onOpenSourceReply={openWorkflowSourceReply}
               onOpenStepSession={openWorkflowStepSession}
               onOpenRun={(run) => openSection("workflows", { runId: run.id })}

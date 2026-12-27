@@ -25,7 +25,8 @@ export interface RoutineEmailPorts {
 }
 
 const ROUTINE_DELETED = "The routine was deleted before the agent replied; nothing was sent.";
-const AGENT_DELETED = "The routine's agent was deleted before it replied; nothing was sent.";
+const AGENT_DELETED =
+  "The routine's agent or thread was deleted before it replied; nothing was sent.";
 const NO_REPLY = "The agent finished without a reply to send; nothing was sent.";
 const ENDED: Record<Exclude<TurnResult["terminal"], "completed">, string> = {
   failed: "The agent's turn failed; nothing was sent.",

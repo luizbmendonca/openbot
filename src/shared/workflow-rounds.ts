@@ -922,9 +922,9 @@ export function roundSourceView(
   if (routine.ownerDeleted) {
     return {
       kind: "unavailable",
-      label: "Agent deleted",
+      label: "Agent or thread deleted",
       detail:
-        "The routine's agent was deleted, so the routine does not run. Choose another agent in Routines.",
+        "The routine's agent or thread was deleted, so the routine does not run. Choose another in Routines.",
     };
   }
   if (routineHasEnded(routine, now)) {
@@ -1021,7 +1021,9 @@ export function rerunSourceBlock(
   if (!board) return "Bastion cannot read the routines right now. Try again.";
   const routine = board.routines.find((candidate) => candidate.id === routineId);
   if (!routine) return "The routine no longer exists.";
-  if (routine.ownerDeleted) return "The routine's agent was deleted. Choose another in Routines.";
+  if (routine.ownerDeleted) {
+    return "The routine's agent or thread was deleted. Choose another in Routines.";
+  }
   if (routineHasEnded(routine, now)) return "The routine's schedule has ended.";
   if (input.state !== "expected") return null;
   // An occurrence this source already took (and Run again replaced) no longer counts.

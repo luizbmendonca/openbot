@@ -46,6 +46,8 @@ interface SidebarProps {
   createError?: string | null;
   onEditBot: (botId: string) => void;
   onDeleteBot: (botId: string) => Promise<void>;
+  /** How many routines a thread owns: deleting it stops them. */
+  routineCount?: (botId: string) => number;
   onRefreshUsage: () => Promise<AccountUsage>;
   onUpdateAction: () => Promise<void>;
   onOpenExternal: (destination: ExternalDestination) => Promise<void>;
@@ -1058,6 +1060,13 @@ export function Sidebar(props: SidebarProps) {
                   <p id="bot-delete-description">
                     This stops the thread's work and removes its conversation, its research and its
                     workspace folder.
+                    <Show when={props.routineCount?.(bot().id)}>
+                      {(count) =>
+                        count() === 1
+                          ? " Its routine stops; you can point it to another agent or thread in Routines."
+                          : ` Its ${count()} routines stop; you can point them to another agent or thread in Routines.`
+                      }
+                    </Show>
                   </p>
                 </Show>
                 <Show when={deleteError()}>

@@ -9,6 +9,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
+import type { BotSummary } from "../../../shared/ipc";
 import type {
   MissedRunPolicy,
   Occurrence,
@@ -22,6 +23,8 @@ import type {
 interface RoutineAgent {
   id: string;
   name: string;
+  /** "thread" for a standalone thread; an agent otherwise. */
+  kind?: BotSummary["kind"];
   /** Still being created: it cannot receive messages yet, so it is not offered as a target. */
   settingUp?: boolean;
 }
@@ -79,6 +82,8 @@ const TRIGGER_LABELS: Record<Occurrence["trigger"], string> = {
   schedule: "Schedule",
   webhook: "Webhook",
 };
+
+const DELETED_OWNER = "Deleted agent or thread";
 
 /** Occurrences shown at first, and added by each Show more. */
 const OCCURRENCES_PAGE = 10;
@@ -289,8 +294,9 @@ export function RoutinesPanel(props: RoutinesPanelProps) {
           <p class="initial-setup-eyebrow">Bastion</p>
           <h1 id="routines-title">Routines</h1>
           <p class="initial-setup-intro">
-            A fixed request for one agent. Each run delivers it once to the agent's conversation, by
-            hand, on a schedule, or from a signed webhook. Routines run only while Bastion is open.
+            A fixed request for one agent or thread. Each run delivers it once to that conversation,
+            by hand, on a schedule, or from a signed webhook. Routines run only while Bastion is
+            open.
           </p>
         </header>
         <RoutinesManager
@@ -312,8 +318,8 @@ interface RoutinesManagerProps {
   onBoardChange: (board: RoutineBoard) => void;
   renderEmailStatus?: (occurrence: Occurrence) => JSX.Element;
   /**
-   * Shows and manages only this agent's routines, missed runs and occurrences: new routines go to
-   * it and the agent cannot be changed here. Without it, every routine of every agent.
+   * Shows and manages only this agent's or thread's routines, missed runs and occurrences: new routines go to
+   * it and its owner cannot be changed here. Without it, every routine.
    */
   botId?: string;
   /** Adds "Use in workflow" to each routine: a new workflow that continues from its result. */
@@ -324,7 +330,7 @@ interface RoutinesManagerProps {
 
 /**
  * The routine list, form, missed-run prompts and occurrences: the whole of the Routines panel, or
- * one agent's part of it in that agent's Routines tab.
+ * one agent's or thread's part of it in its Routines tab.
  */
 export function RoutinesManager(props: RoutinesManagerProps) {
   const [form, setForm] = createSignal<Form | null>(null);
@@ -357,8 +363,20 @@ export function RoutinesManager(props: RoutinesManagerProps) {
   /** The agents a routine can target: not the ones still being created; in a tab, only its own. */
   const targets = () =>
     props.bots.filter((bot) => !bot.settingUp && (!scoped() || bot.id === props.botId));
+  /** A new routine goes to an agent; to a thread only when there is no agent. */
+  const defaultTarget = () =>
+    (targets().find((bot) => bot.kind !== "thread") ?? targets()[0])?.id ?? "";
+  const isThread = (botId: string | undefined) =>
+    props.bots.find((bot) => bot.id === botId)?.kind === "thread";
   const agentName = (botId: string) =>
-    props.bots.find((bot) => bot.id === botId)?.name ?? "Deleted agent";
+    props.bots.find((bot) => bot.id === botId)?.name ?? DELETED_OWNER;
+  /** "Agent: Chief", "Thread: Trip plan". */
+  const ownerLine = (botId: string) =>
+    props.bots.some((bot) => bot.id === botId)
+      ? `${isThread(botId) ? "Thread" : "Agent"}: ${agentName(botId)}`
+      : DELETED_OWNER;
+  /** What this tab belongs to, in words. */
+  const scopeNoun = () => (isThread(props.botId) ? "thread" : "agent");
   const routineName = (routineId: string) =>
     allRoutines().find((routine) => routine.id === routineId)?.name ?? "Deleted routine";
   const editing = createMemo(() => {
@@ -366,16 +384,28 @@ export function RoutinesManager(props: RoutinesManagerProps) {
     return id ? (allRoutines().find((routine) => routine.id === id) ?? null) : null;
   });
   /**
-   * The agents offered in the Agent select, by id. Keyed by id (strings), so a rebuilt agent list
+   * The agents, or the threads, offered in the owner select, by id. Keyed by id (strings), so a rebuilt agent list
    * (new objects, another order, after any message) keeps the same option elements: recreating
    * the selected option made the browser fall back to the first agent while the form still held
    * the chosen one.
    */
-  const agentOptions = createMemo(
-    () =>
-      props.bots.filter((bot) => !bot.settingUp || bot.id === form()?.botId).map((bot) => bot.id),
-    undefined,
-    { equals: (a, b) => a.length === b.length && a.every((id, index) => id === b[index]) },
+  const optionIds = (threads: boolean) =>
+    createMemo(
+      () =>
+        props.bots
+          .filter((bot) => (bot.kind === "thread") === threads)
+          .filter((bot) => !bot.settingUp || bot.id === form()?.botId)
+          .map((bot) => bot.id),
+      undefined,
+      { equals: (a, b) => a.length === b.length && a.every((id, index) => id === b[index]) },
+    );
+  const agentOptions = optionIds(false);
+  const threadOptions = optionIds(true);
+
+  const ownerOption = (botId: string) => (
+    <option value={botId} selected={botId === form()?.botId}>
+      {agentName(botId)}
+    </option>
   );
 
   let agentSelect: HTMLSelectElement | undefined;
@@ -383,6 +413,7 @@ export function RoutinesManager(props: RoutinesManagerProps) {
   createEffect(() => {
     const botId = form()?.botId;
     agentOptions();
+    threadOptions();
     if (botId !== undefined && agentSelect?.isConnected && agentSelect.value !== botId) {
       agentSelect.value = botId;
     }
@@ -420,7 +451,7 @@ export function RoutinesManager(props: RoutinesManagerProps) {
       setNotice(`${name} was deleted elsewhere, so the form closed.`);
     } else if (scoped() && (routine.botId !== props.botId || routine.ownerDeleted)) {
       openForm(null);
-      setNotice(`${name} was moved to another agent, so the form closed.`);
+      setNotice(`${name} was moved to another agent or thread, so the form closed.`);
     }
   });
 
@@ -563,7 +594,7 @@ export function RoutinesManager(props: RoutinesManagerProps) {
             type="button"
             class="initial-setup-save"
             disabled={busy() || targets().length === 0}
-            onClick={() => openForm(emptyForm(targets()[0]?.id ?? ""))}
+            onClick={() => openForm(emptyForm(defaultTarget()))}
           >
             New routine
           </button>
@@ -578,7 +609,7 @@ export function RoutinesManager(props: RoutinesManagerProps) {
               when={routines().length}
               fallback={
                 <p class="connections-empty">
-                  {scoped() ? "This agent has no routines yet." : "No routines yet."}
+                  {scoped() ? `This ${scopeNoun()} has no routines yet.` : "No routines yet."}
                 </p>
               }
             >
@@ -590,8 +621,7 @@ export function RoutinesManager(props: RoutinesManagerProps) {
                         <strong>{routine.name}</strong>
                         <Show when={!scoped()}>
                           <small>
-                            Agent:{" "}
-                            {routine.ownerDeleted ? "Deleted agent" : agentName(routine.botId)}
+                            {routine.ownerDeleted ? DELETED_OWNER : ownerLine(routine.botId)}
                           </small>
                         </Show>
                         <small>
@@ -605,8 +635,8 @@ export function RoutinesManager(props: RoutinesManagerProps) {
                         </Show>
                         <Show when={routine.ownerDeleted}>
                           <small class="connection-reason">
-                            Its agent was deleted, so it no longer runs. Edit it to choose another
-                            agent.
+                            Its agent or thread was deleted, so it no longer runs. Edit it to choose
+                            another.
                           </small>
                         </Show>
                       </span>
@@ -713,7 +743,7 @@ export function RoutinesManager(props: RoutinesManagerProps) {
                 // The agent is fixed here: read-only text, never a select whose shown option
                 // could drift from the routine's agent.
                 <label>
-                  <span>Agent</span>
+                  <span>{isThread(props.botId) ? "Thread" : "Agent"}</span>
                   <input
                     value={agentName(current().botId)}
                     readOnly
@@ -723,29 +753,32 @@ export function RoutinesManager(props: RoutinesManagerProps) {
               }
             >
               <label>
-                <span>Agent</span>
+                <span>Agent or thread</span>
                 <select
                   ref={agentSelect}
                   value={current().botId}
                   onChange={(event) => update({ botId: event.currentTarget.value })}
                 >
                   <option value="" disabled>
-                    Choose an agent
+                    Choose an agent or thread
                   </option>
-                  <For each={agentOptions()}>
-                    {(botId) => (
-                      <option value={botId} selected={botId === current().botId}>
-                        {agentName(botId)}
-                      </option>
-                    )}
-                  </For>
+                  <Show when={agentOptions().length}>
+                    <optgroup label="Agents">
+                      <For each={agentOptions()}>{ownerOption}</For>
+                    </optgroup>
+                  </Show>
+                  <Show when={threadOptions().length}>
+                    <optgroup label="Threads">
+                      <For each={threadOptions()}>{ownerOption}</For>
+                    </optgroup>
+                  </Show>
                 </select>
               </label>
             </Show>
             <Show when={scoped()}>
               <p class="connections-note" id="routine-agent-locked">
-                Routines here belong to this agent. To move one to another agent, use Routines in
-                the side menu.
+                Routines here belong to this {scopeNoun()}. To move one to another agent or thread,
+                use Routines in the side menu.
               </p>
             </Show>
             <label>
@@ -1089,7 +1122,7 @@ export function RoutinesManager(props: RoutinesManagerProps) {
                       {new Date(occurrence.createdAt).toLocaleString()}
                     </small>
                     <Show when={occurrence.state === "awaiting-approval"}>
-                      <small>Agent: {agentName(occurrence.botId)}</small>
+                      <small>{ownerLine(occurrence.botId)}</small>
                       <small class="routine-request">Request: {occurrence.text}</small>
                       <Show when={occurrence.emailResult}>
                         <small>The result will be sent by e-mail.</small>

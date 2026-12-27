@@ -575,7 +575,7 @@ export function Conversation(props: ConversationProps) {
     const id = currentDraft().replyToMessageId;
     return id ? props.messages.find((message) => message.id === id) : undefined;
   });
-  /** A standalone thread (Threads): no avatar, settings or routines; renamed in place. */
+  /** A standalone thread (Threads): no avatar or settings; renamed in place. */
   const isThreadBot = () => props.bot?.kind === "thread";
   /** Agents only: what pickers offer. `props.bots` keeps threads too, for name lookups. */
   const agentBots = createMemo(() => props.bots.filter((bot) => bot.kind !== "thread"));
@@ -2100,16 +2100,20 @@ export function Conversation(props: ConversationProps) {
                 content: () => (
                   <div class="agent-panel-scroll agent-routines">
                     <p class="context-tab-hint agent-routines-intro">
-                      Fixed requests this agent receives by hand, on a schedule, or from a signed
-                      webhook. Routines run only while Bastion is open.
+                      Fixed requests this {bot().kind === "thread" ? "thread" : "agent"} receives by
+                      hand, on a schedule, or from a signed webhook. Routines run only while Bastion
+                      is open.
                     </p>
                     <RoutinesManager
                       botId={bot().id}
-                      bots={agentBots().map((agent) => ({
-                        id: agent.id,
-                        name: agent.name,
-                        ...(agent.setup ? { settingUp: true } : {}),
-                      }))}
+                      bots={[
+                        {
+                          id: bot().id,
+                          name: bot().name,
+                          kind: bot().kind,
+                          ...(bot().setup ? { settingUp: true } : {}),
+                        },
+                      ]}
                       board={props.routineBoard ?? null}
                       onBoardChange={(board) => props.onRoutineBoardChange?.(board)}
                       renderEmailStatus={props.renderRoutineEmailStatus}
@@ -2117,8 +2121,7 @@ export function Conversation(props: ConversationProps) {
                   </div>
                 ),
               },
-              // A thread has no routines (phase 03 brings them): Subagents and Context only.
-            ].filter((tab) => !(bot().kind === "thread" && tab.id === "routines"))}
+            ]}
           />
         )}
       </Show>

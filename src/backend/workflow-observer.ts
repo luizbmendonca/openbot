@@ -26,7 +26,7 @@ export interface WorkflowObserverPorts {
 
 export const TRIGGER_AGAIN = "You: trigger the routine again. Its next reply starts a new run.";
 export const INPUT_NO_REPLY = "The routine's agent finished without a reply.";
-export const INPUT_AGENT_DELETED = "The routine's agent was deleted before it replied.";
+export const INPUT_AGENT_DELETED = "The routine's agent or thread was deleted before it replied.";
 export const INPUT_ENDED: Record<Exclude<TurnResult["terminal"], "completed">, string> = {
   failed: "The routine's turn failed.",
   interrupted: "The routine's turn was interrupted.",
@@ -38,7 +38,8 @@ export const INPUT_RESEARCH =
   "The routine's agent delegated a research in this turn, so its reply is not the result yet.";
 export const INPUT_RESEARCH_WHO =
   "You: read the research result in the agent's conversation. This run does not continue.";
-const AGENT_DELETED_WHO = "You: choose another agent for the routine and trigger it again.";
+const AGENT_DELETED_WHO =
+  "You: choose another agent or thread for the routine and trigger it again.";
 
 /**
  * Watches routines for the workflows: an occurrence delivered to its agent opens one run per
