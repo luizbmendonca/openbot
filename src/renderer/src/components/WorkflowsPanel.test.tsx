@@ -1112,6 +1112,22 @@ describe("WorkflowsPanel runs", () => {
       id: "run-1-step-1-answer",
       kind: "answer" as const,
     };
+    // The answer works: the session before it is the same attempt, not an earlier one.
+    setBoard({
+      workflows: structuredClone(stored),
+      runs: [
+        run({
+          step: { ...step, state: "running", sessionId: answer.id },
+          sessions: [asking, answer],
+          result: null,
+        }),
+      ],
+    });
+    await screen.findByRole("button", { name: "Open first session" });
+    const earlier = screen.getByRole("list", { name: "Earlier attempts" });
+    expect(earlier).toHaveTextContent("Asked for the research ·");
+    expect(earlier).not.toHaveTextContent("Attempt 1");
+
     setBoard({
       workflows: structuredClone(stored),
       runs: [

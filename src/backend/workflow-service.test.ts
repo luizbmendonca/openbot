@@ -1043,6 +1043,38 @@ describe("WorkflowService steps that delegate a research", () => {
     },
   );
 
+  it.each(["stopped", "failed", "stopped while waiting"] as const)(
+    "frees the agent at once when the step is %s and the cancel is never answered",
+    async (how) => {
+      const steps = fakeSteps();
+      const research = fakeResearch();
+      const asked: string[] = [];
+      research.port.cancel = (id) => {
+        asked.push(id);
+        return new Promise(() => undefined);
+      };
+      const { service } = await setupRuns(steps, research);
+      await activated(service);
+      const run = await replied(service);
+      const sessionId = run.step.sessionId as string;
+      research.ask("r-1", sessionId);
+      research.ask("r-2", sessionId);
+      if (how === "stopped while waiting") {
+        steps.end(sessionId, { status: "completed", text: NOTE });
+        await service.idle();
+        expect(service.getRun(run.id)?.step.state).toBe("waiting-research");
+      }
+      const next = await replied(service);
+      if (how === "failed") steps.end(sessionId, { status: "failed", reason: "It broke." });
+      else expect((await service.stopStep(run.id)).step.state).toBe("interrupted");
+      await vi.waitFor(() => {
+        expect(service.getRun(next.id)?.step.state).toBe("running");
+        expect(asked).toEqual(["r-1", "r-2"]);
+      });
+      expect(service.getRun(run.id)?.step.state).toBe(how === "failed" ? "failed" : "interrupted");
+    },
+  );
+
   it("fails a waiting step whose agent was deleted and cancels its research", async () => {
     const { research, service, current } = await waitingStep();
     bots.delete("writer");

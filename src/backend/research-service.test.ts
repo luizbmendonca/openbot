@@ -773,6 +773,18 @@ describe("single delivery", () => {
     expect(ports.deliveries).toEqual([]);
   });
 
+  it("tells a step without a free slot to finish without the research, not to wait", async () => {
+    await service.request(request([A]));
+    await service.request(request([B]));
+    const refused = service.request(request([C], { originStepSessionId: "run-1-step-1" }));
+    await expect(refused).rejects.toThrow(
+      /already has 2 research runs.*Finish the request without/,
+    );
+    await expect(refused).rejects.not.toThrow("Wait or cancel");
+    await expect(service.request(request([C]))).rejects.toThrow("Wait or cancel one.");
+    expect(service.board().runs).toHaveLength(2);
+  });
+
   it("never delivers the result of a research a workflow step asked for, now or on start", async () => {
     const { runId } = await service.request(request([A], { originStepSessionId: "run-1-step-1" }));
     const done = await service.submitResult(runId, {

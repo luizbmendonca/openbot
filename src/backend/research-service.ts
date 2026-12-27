@@ -257,7 +257,12 @@ export class ResearchService {
     const stamp = new Date(this.#clock()).toISOString();
     const run = await this.#store.update((state) => {
       const executorBotId = input.executorBotId ?? input.botId;
-      this.#requireRunningSlot(state, input.botId, executorBotId);
+      this.#requireRunningSlot(
+        state,
+        input.botId,
+        executorBotId,
+        input.originStepSessionId !== undefined,
+      );
       const pages: ResearchPage[] = urls.map((url) => ({
         url,
         state: isRevoked(state, input.botId, url) ? "revoked" : "available",
@@ -684,14 +689,24 @@ export class ResearchService {
   }
 
   /** At most MAX_RUNNING_PER_BOT running runs per agent, as the asking agent or the executor. */
-  #requireRunningSlot(state: ResearchState, botId: string, executorBotId: string): void {
+  #requireRunningSlot(
+    state: ResearchState,
+    botId: string,
+    executorBotId: string,
+    fromStep: boolean,
+  ): void {
     for (const id of new Set([botId, executorBotId])) {
       const running = state.runs.filter(
         (run) => run.status === "running" && (run.botId === id || run.executorBotId === id),
       );
       if (running.length >= MAX_RUNNING_PER_BOT) {
         throw new ResearchError(
-          `${id === botId ? "This agent" : `Agent ${id}`} already has ${MAX_RUNNING_PER_BOT} research runs in progress. Wait or cancel one.`,
+          `${id === botId ? "This agent" : `Agent ${id}`} already has ${MAX_RUNNING_PER_BOT} research runs in progress. ${
+            // A step session has one turn: it can neither wait for a slot nor free one.
+            fromStep
+              ? "This one was not started. Finish the request without it, and say in your final message what could not be researched."
+              : "Wait or cancel one."
+          }`,
         );
       }
     }

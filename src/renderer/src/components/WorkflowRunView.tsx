@@ -29,6 +29,7 @@ import {
   type WorkflowRound,
   type WorkflowRun,
   type WorkflowRunInput,
+  type WorkflowStepSession,
 } from "../../../shared/workflows";
 import { EmailSendStatus } from "./EmailSendStatus";
 
@@ -124,6 +125,11 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
   const agent = (botId: string) => props.agentName(botId) ?? "Deleted agent";
   const position = () => stepQueuePosition(props.runs, run());
   const stepSession = () => run().step.sessionId;
+  /** The current attempt's session that delegated: not an earlier attempt, but its first half. */
+  const askedForResearch = (session: WorkflowStepSession) =>
+    session.attempt === run().step.attempt &&
+    session.kind !== "answer" &&
+    Boolean(session.research?.length);
   /** Why the routine's reply cannot be opened; null when it can. */
   const sourceReplyBlock = (input: WorkflowRunInput) => {
     if (!input.replyMessageId) {
@@ -528,9 +534,10 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                 {(session) => (
                   <li>
                     <span>
-                      Attempt {session.attempt}
-                      {session.kind === "answer" ? ", answer with the research" : ""} ·{" "}
-                      {session.status} · {formatRunTime(session.createdAt)}
+                      {askedForResearch(session)
+                        ? "Asked for the research"
+                        : `Attempt ${session.attempt}${session.kind === "answer" ? ", answer with the research" : ""} · ${session.status}`}{" "}
+                      · {formatRunTime(session.createdAt)}
                     </span>
                     <button
                       type="button"
@@ -538,8 +545,9 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                       disabled={!props.onOpenStepSession}
                       onClick={() => props.onOpenStepSession?.(run(), session.id)}
                     >
-                      Open attempt {session.attempt}
-                      {session.kind === "answer" ? " answer" : ""}
+                      {askedForResearch(session)
+                        ? "Open first session"
+                        : `Open attempt ${session.attempt}${session.kind === "answer" ? " answer" : ""}`}
                     </button>
                   </li>
                 )}

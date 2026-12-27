@@ -975,7 +975,7 @@ export class WorkflowService {
     });
     this.#changed();
     const links = new Set(stepResearch(stopped).map((link) => link.runId));
-    await this.#cancelResearch((run) => links.has(run.id));
+    this.#cancelResearch((run) => links.has(run.id));
     return this.getRun(runId) ?? stopped;
   }
 
@@ -1035,17 +1035,20 @@ export class WorkflowService {
     );
     if (!changed) return;
     this.#changed();
-    await this.#cancelResearch((run) => orphaned.includes(run.id));
     this.#pump();
+    this.#cancelResearch((run) => orphaned.includes(run.id));
   }
 
-  /** Cancels the researches still running among these; one that ended meanwhile is left as is. */
-  async #cancelResearch(matches: (run: ResearchRun) => boolean): Promise<void> {
+  /**
+   * Cancels the researches still running among these; one that ended meanwhile is left as is. In
+   * the background: a provider that never answers holds neither the step nor its agent's queue.
+   */
+  #cancelResearch(matches: (run: ResearchRun) => boolean): void {
     const research = this.#ports.research;
     if (!research) return;
     const running = () =>
       research.board().runs.filter((run) => run.status === "running" && matches(run));
-    for (const { id } of running()) {
+    const cancel = async (id: string) => {
       try {
         await research.cancel(id);
       } catch (error) {
@@ -1053,7 +1056,8 @@ export class WorkflowService {
           console.error("Workflow step research could not be cancelled:", error);
         }
       }
-    }
+    };
+    for (const { id } of running()) this.#track(cancel(id));
   }
 
   /**
@@ -1261,7 +1265,7 @@ export class WorkflowService {
       // A research may have ended before the session did.
       await this.#reconcileStepResearch();
     } else if (!ended.result) {
-      await this.#cancelResearch((run) => run.originStepSessionId === sessionId);
+      this.#cancelResearch((run) => run.originStepSessionId === sessionId);
     }
     if (ended.result) {
       for (const listener of this.#completedListeners) {
