@@ -6438,8 +6438,13 @@ describe.sequential("AgentService fallback model", () => {
       service.on("event", (event) => events.push(event));
       await service.switchToFallback("chief");
       release();
-      await waitFor(() => events.some((event) => event.type === "turn-completed"));
-      const last = events.findLast((event) => event.type === "conversation");
+      // Chief's events alone: Scout is at work on the message Chief sent, in a session of its own.
+      await waitFor(() =>
+        events.some((event) => event.type === "turn-completed" && event.botId === "chief"),
+      );
+      const last = events.findLast(
+        (event) => event.type === "conversation" && event.snapshot.botId === "chief",
+      );
       expect(last?.type === "conversation" && last.snapshot.threadId).toBeNull();
     } finally {
       release();
