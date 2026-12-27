@@ -12,6 +12,7 @@ import {
 } from "../../../shared/workflow-rounds";
 import {
   activationBlock,
+  continuePartialBlock,
   draftProblem,
   lastRun,
   retryStepBlock,
@@ -45,7 +46,10 @@ interface WorkflowAgent {
 }
 
 interface WorkflowsPanelProps {
+  /** Agents only: what a step can ask. */
   bots: WorkflowAgent[];
+  /** The name of an agent or thread, which can own a routine; null when it was deleted. */
+  ownerName: (botId: string) => string | null;
   /** Every routine; null while they load. */
   routines: Routine[] | null;
   /**
@@ -67,6 +71,8 @@ interface WorkflowsPanelProps {
   onOpenSourceReply?: (run: WorkflowRun, input: WorkflowRunInput) => void;
   /** Opens a step session beside its agent. */
   onOpenStepSession?: (run: WorkflowRun, sessionId: string) => void;
+  /** Opens a delegated research beside the agent that asked for it. */
+  onOpenResearch?: (botId: string, runId: string) => void;
   onClose: () => void;
 }
 
@@ -455,6 +461,14 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
     );
   }
 
+  /** Goes on with what a partial research left, for one input or for the step. */
+  async function continuePartial(target: WorkflowRun, routineId?: string): Promise<void> {
+    await act(
+      () => window.openbot.workflows.continuePartial(target.id, routineId),
+      "Bastion could not continue with the partial result.",
+    );
+  }
+
   /** Ends an incomplete round without its step: no step, no e-mail. */
   async function closeRound(target: WorkflowRun): Promise<void> {
     await act(
@@ -610,7 +624,7 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                   <WorkflowRunView
                     run={run()}
                     runs={allRuns()}
-                    agentName={agentName}
+                    agentName={props.ownerName}
                     busy={busy()}
                     emailSend={
                       (run().emailKey ? props.emailSends?.[run().emailKey as string] : null) ?? null
@@ -624,6 +638,13 @@ export function WorkflowsPanel(props: WorkflowsPanelProps) {
                     routineBoard={props.routineBoard ?? null}
                     onCloseRound={(target) => void closeRound(target)}
                     onRerunSource={(target, input) => void rerunSource(target, input)}
+                    onOpenResearch={props.onOpenResearch}
+                    onContinuePartial={(target, routineId) =>
+                      void continuePartial(target, routineId)
+                    }
+                    continueBlocked={(routineId) =>
+                      continuePartialBlock(run(), routineId, workflows())
+                    }
                   />
                 )}
               </Show>

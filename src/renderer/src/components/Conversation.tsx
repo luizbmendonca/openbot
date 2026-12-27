@@ -36,9 +36,7 @@ import type { ResearchBoard } from "../../../shared/research";
 import type { Occurrence, RoutineBoard } from "../../../shared/routines";
 import { stepSessionsOf, type WorkflowBoard } from "../../../shared/workflows";
 import { type AgentContextChange, createAgentContext } from "../agent-context";
-import { AVATAR_SHAPE_NAMES } from "../avatar-art";
 import type { BotMessage, BotProfile } from "../data";
-import { AVATAR_COLORS, AVATAR_SHAPES } from "../data";
 import {
   createResearchConversationStore,
   type ResearchConversationStore,
@@ -47,6 +45,7 @@ import type { WorkflowSessionStore } from "../workflow-sessions";
 import { AgentAvatar } from "./AgentAvatar";
 import { AgentPanel } from "./AgentPanel";
 import { AgentSetupFlow, type AgentWritingMode } from "./AgentSetupFlow";
+import { AvatarEditor } from "./AvatarEditor";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
 import { ContextDropZone, ContextItems } from "./ContextItems";
 import { ContextSuggestions } from "./ContextSuggestionCard";
@@ -59,7 +58,7 @@ export { canSendByEmail } from "./MessageList";
 
 import { PanelResizer, readPanelWidth, savePanelWidth } from "./PanelResizer";
 import { effectiveModel, ProviderModelPicker } from "./ProviderModelPicker";
-import { SidebarToggleIcon, ThreadMark } from "./Sidebar";
+import { SidebarToggleIcon, ThreadMark, TurnIntoAgentIcon } from "./Sidebar";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { ThreadAgentPicker, type TurnAgent, threadAgentOf } from "./ThreadAgentPicker";
 import { ThreadTitle } from "./ThreadTitle";
@@ -72,6 +71,8 @@ interface ConversationProps {
   hidden?: boolean;
   /** "Add to group…" from this agent's conversation; absent for a thread. */
   onAddToGroup?: () => void;
+  /** "Turn into agent…" from a thread. */
+  onTurnIntoAgent?: () => void;
   agentStatus: AgentStatus;
   bot: BotProfile | undefined;
   bots: BotProfile[];
@@ -114,6 +115,8 @@ interface ConversationProps {
   workflowSessions?: WorkflowSessionStore;
   /** "Open step session" from a run: opens the Subagents tab on that session. */
   stepSessionRequest?: { botId: string; sessionId: string; nonce: number } | null;
+  /** "Open research" from a run: opens the Subagents tab on that research. */
+  researchRequest?: { botId: string; runId: string; nonce: number } | null;
   /** Live routine board; the agent panel's Routines tab shows this agent's part of it. */
   routineBoard?: RoutineBoard | null;
   onRoutineBoardChange?: (board: RoutineBoard) => void;
@@ -196,21 +199,6 @@ const BROWSER_ACTION_LABELS: Record<BrowserControlAction, string> = {
   reload: "Reloading…",
   screenshot: "Taking a screenshot…",
   "close-tab": "Closing a tab…",
-};
-
-const AVATAR_COLOR_LABELS: Record<BotAvatarColor, string> = {
-  auto: "Automatic",
-  black: "Black",
-  brown: "Brown",
-  red: "Red",
-  orange: "Orange",
-  yellow: "Yellow",
-  green: "Green",
-  cyan: "Cyan",
-  blue: "Blue",
-  violet: "Violet",
-  magenta: "Magenta",
-  gray: "Gray",
 };
 
 function CloseIcon() {
@@ -527,6 +515,7 @@ export function Conversation(props: ConversationProps) {
     Record<string, string | null>
   >({});
   let lastHandledStepSessionNonce = 0;
+  let lastHandledResearchNonce = 0;
   const [settingsName, setSettingsName] = createSignal("");
   const [settingsTitle, setSettingsTitle] = createSignal("");
   const [settingsNotifications, setSettingsNotifications] = createSignal(true);
@@ -581,7 +570,7 @@ export function Conversation(props: ConversationProps) {
     const id = currentDraft().replyToMessageId;
     return id ? props.messages.find((message) => message.id === id) : undefined;
   });
-  /** A standalone thread (Threads): no avatar, settings or routines; renamed in place. */
+  /** A standalone thread (Threads): no avatar or settings; renamed in place. */
   const isThreadBot = () => props.bot?.kind === "thread";
   /** Agents only: what pickers offer. `props.bots` keeps threads too, for name lookups. */
   const agentBots = createMemo(() => props.bots.filter((bot) => bot.kind !== "thread"));
@@ -961,6 +950,15 @@ export function Conversation(props: ConversationProps) {
     selectStepSession(request.sessionId);
     setAgentPanelTab("subagents");
     setActiveRightPanel("subagents");
+  });
+
+  createEffect(() => {
+    const request = props.researchRequest;
+    if (!request || props.bot?.id !== request.botId || request.nonce === lastHandledResearchNonce) {
+      return;
+    }
+    lastHandledResearchNonce = request.nonce;
+    openResearchRun(request.runId);
   });
 
   createEffect(() => {
@@ -1415,6 +1413,17 @@ export function Conversation(props: ConversationProps) {
                     onClick={() => props.onAddToGroup?.()}
                   >
                     <AddToGroupIcon />
+                  </button>
+                </Show>
+                <Show when={isThreadBot() && props.onTurnIntoAgent}>
+                  <button
+                    type="button"
+                    class="header-panel-toggle turn-into-agent-button"
+                    aria-label="Turn into agent…"
+                    title="Turn into agent…"
+                    onClick={() => props.onTurnIntoAgent?.()}
+                  >
+                    <TurnIntoAgentIcon class="size-[14px]" />
                   </button>
                 </Show>
                 <Show when={props.bot}>
@@ -2144,16 +2153,20 @@ export function Conversation(props: ConversationProps) {
                 content: () => (
                   <div class="agent-panel-scroll agent-routines">
                     <p class="context-tab-hint agent-routines-intro">
-                      Fixed requests this agent receives by hand, on a schedule, or from a signed
-                      webhook. Routines run only while Bastion is open.
+                      Fixed requests this {bot().kind === "thread" ? "thread" : "agent"} receives by
+                      hand, on a schedule, or from a signed webhook. Routines run only while Bastion
+                      is open.
                     </p>
                     <RoutinesManager
                       botId={bot().id}
-                      bots={agentBots().map((agent) => ({
-                        id: agent.id,
-                        name: agent.name,
-                        ...(agent.setup ? { settingUp: true } : {}),
-                      }))}
+                      bots={[
+                        {
+                          id: bot().id,
+                          name: bot().name,
+                          kind: bot().kind,
+                          ...(bot().setup ? { settingUp: true } : {}),
+                        },
+                      ]}
                       board={props.routineBoard ?? null}
                       onBoardChange={(board) => props.onRoutineBoardChange?.(board)}
                       renderEmailStatus={props.renderRoutineEmailStatus}
@@ -2161,8 +2174,7 @@ export function Conversation(props: ConversationProps) {
                   </div>
                 ),
               },
-              // A thread has no routines (phase 03 brings them): Subagents and Context only.
-            ].filter((tab) => !(bot().kind === "thread" && tab.id === "routines"))}
+            ]}
           />
         )}
       </Show>
@@ -2219,48 +2231,19 @@ export function Conversation(props: ConversationProps) {
               <AgentAvatar shape={avatarShape()} color={avatarColor()} bot={props.bot} />
             </button>
             <Show when={avatarPickerOpen()}>
-              <section class="avatar-editor" aria-label="Avatar editor">
-                <fieldset class="avatar-shape-grid" aria-label="Character shape">
-                  <For each={AVATAR_SHAPES}>
-                    {(shape) => (
-                      <button
-                        type="button"
-                        class="avatar-shape-choice"
-                        classList={{ "avatar-choice-selected": avatarShape() === shape }}
-                        aria-label={`${AVATAR_SHAPE_NAMES[shape]} character shape`}
-                        title={AVATAR_SHAPE_NAMES[shape]}
-                        aria-pressed={avatarShape() === shape}
-                        onClick={() => {
-                          setAvatarShape(shape);
-                          saveBotPatch({ avatarShape: shape });
-                        }}
-                      >
-                        <AgentAvatar shape={shape} color={avatarColor()} bot={props.bot} />
-                      </button>
-                    )}
-                  </For>
-                </fieldset>
-                <div class="avatar-editor-divider" />
-                <fieldset class="avatar-color-grid" aria-label="Character color">
-                  <For each={AVATAR_COLORS}>
-                    {(color) => (
-                      <button
-                        type="button"
-                        class="avatar-color-choice"
-                        classList={{ "avatar-choice-selected": avatarColor() === color }}
-                        aria-label={`${AVATAR_COLOR_LABELS[color]} character color`}
-                        aria-pressed={avatarColor() === color}
-                        onClick={() => {
-                          setAvatarColor(color);
-                          saveBotPatch({ avatarColor: color });
-                        }}
-                      >
-                        <span class={`avatar-color-swatch avatar-color-swatch-${color}`} />
-                      </button>
-                    )}
-                  </For>
-                </fieldset>
-              </section>
+              <AvatarEditor
+                bot={props.bot}
+                shape={avatarShape()}
+                color={avatarColor()}
+                onShape={(shape) => {
+                  setAvatarShape(shape);
+                  saveBotPatch({ avatarShape: shape });
+                }}
+                onColor={(color) => {
+                  setAvatarColor(color);
+                  saveBotPatch({ avatarColor: color });
+                }}
+              />
             </Show>
             <label class="agent-settings-field">
               <span>Name</span>

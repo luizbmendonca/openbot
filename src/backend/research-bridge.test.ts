@@ -514,6 +514,53 @@ describe("ResearchBridge and the guided creation", () => {
   });
 });
 
+describe("ResearchBridge and workflow steps", () => {
+  const call = (args: Record<string, unknown> = {}) =>
+    ({
+      threadId: "step-1",
+      turnId: "turn-1",
+      callId: "call",
+      namespace: "openbot",
+      tool: "research",
+      arguments: { question: "Price?", urls: [PAGE], route: "ephemeral", reason: "r", ...args },
+    }) as DynamicToolCallParams;
+
+  it("starts a research that belongs to the step session and is never delivered", async () => {
+    const { client } = fakeClient();
+    const bridge = await setup(client);
+    const { outcome, runId } = await bridge.handleStepTool("chief", "run-1-step-1", call());
+    expect(outcome).toMatchObject({ success: true });
+    expect(JSON.stringify(outcome)).toContain("End your turn now");
+    const [run] = service.board().runs;
+    expect(run).toMatchObject({
+      id: runId,
+      botId: "chief",
+      executorBotId: "chief",
+      route: "ephemeral",
+      status: "running",
+      originStepSessionId: "run-1-step-1",
+    });
+    expect(run.originTurnId).toBeUndefined();
+    await service.childTurnEnded(run.id);
+    await service.stop();
+    expect(service.get(run.id)).toMatchObject({ status: "partial", deliveredMessageId: null });
+  });
+
+  it("refuses every route but the temporary helper", async () => {
+    const { client, requests } = fakeClient();
+    const lia = { ...EXECUTOR, id: "lia", name: "Lia", acceptsResearch: true } as BotSummary;
+    const bridge = await setup(client, [EXECUTOR, lia]);
+    for (const args of [{ route: "agent", agentId: "lia" }, { route: "direct" }, { route: null }]) {
+      const { outcome, runId } = await bridge.handleStepTool("chief", "run-1-step-1", call(args));
+      expect(outcome).toMatchObject({ success: false });
+      expect(JSON.stringify(outcome)).toContain("temporary helper");
+      expect(runId).toBeNull();
+    }
+    expect(service.board().runs).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+});
+
 describe("ResearchBridge and standalone threads", () => {
   const THREAD = {
     ...EXECUTOR,

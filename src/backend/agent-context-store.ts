@@ -45,6 +45,8 @@ const MAX_FILE_NAME = 180;
 /** What file systems accept in one name. */
 const MAX_NAME_BYTES = 255;
 const MAX_EXTENSION = 20;
+/** A reading that quitting cut short is done again at the next start, up to this many in all. */
+const MAX_TEXT_TRIES = 3;
 /** Per owner: how many removed items the agent is told by name. */
 const MAX_REMOVED = 20;
 
@@ -65,6 +67,12 @@ export type StoredContextFile = Omit<ContextFile, "missing"> &
   ContextCopy & {
     /** The text read from a PDF when it was added, for agents that cannot open one. */
     text?: ContextCopy;
+    /**
+     * While a PDF has no text: how often reading it began, counted before each time, so that one
+     * that takes Bastion down with it is not read at every start. MAX_TEXT_TRIES once it is known
+     * to give none.
+     */
+    textTries?: number;
   };
 
 /** An item the person removed: its file name or note title ("" for none), never what it said. */
@@ -111,7 +119,7 @@ function emptyState(): AgentContextState {
 export class AgentContextStore {
   readonly #statePath: string;
   readonly #filesRoot: string;
-  readonly #readPdf: PdfTextReader;
+  readonly #readPdf: PdfTextReader | undefined;
   /** The hash of each copy as last read, for as long as its size and date stay the same. */
   readonly #hashes = new Map<string, { size: number; mtimeMs: number; sha256: string }>();
   /** Deleted agents and threads: a change that ends after its owner went never brings it back. */
@@ -120,7 +128,7 @@ export class AgentContextStore {
   #queue: Promise<unknown> = Promise.resolve();
   #blocked: Error | null = null;
 
-  constructor(userDataPath: string, readPdf: PdfTextReader = async () => null) {
+  constructor(userDataPath: string, readPdf?: PdfTextReader) {
     this.#readPdf = readPdf;
     this.#statePath = join(userDataPath, AGENT_CONTEXT_FILE);
     this.#filesRoot = join(userDataPath, AGENT_CONTEXT_FOLDER);
@@ -309,27 +317,58 @@ export class AgentContextStore {
   /** Copies a file of the person's into an owner's context, with its text if it is a PDF. */
   async addFile(ownerId: string, sourcePath: string): Promise<StoredContextFile> {
     const file = await this.#addCopy(ownerId, sourcePath);
-    if (file.mimeType !== "application/pdf") return file;
+    return file.textTries === undefined ? file : this.#readText(ownerId, file);
+  }
+
+  /**
+   * Reads the PDFs whose text was never read to the end: Bastion was closed meanwhile, or did not
+   * read them yet when they were added. One at a time; tells whose got one. Never rejects.
+   */
+  async readMissingTexts(found: (ownerId: string) => void): Promise<void> {
+    if (!this.#readPdf || this.#blocked) return;
+    const missing = Object.entries(this.#state.owners).flatMap(([ownerId, { files }]) =>
+      files
+        .filter((file) => isPdf(file) && !file.text && (file.textTries ?? 0) < MAX_TEXT_TRIES)
+        .map((file) => ({ ownerId, file })),
+    );
+    for (const { ownerId, file } of missing) {
+      try {
+        if (!(await this.isIntact(ownerId, file))) continue;
+        const trying = await this.#update((state) => {
+          const current = this.#fileOf(state, ownerId, file.id);
+          current.textTries = (current.textTries ?? 0) + 1;
+          return current;
+        });
+        if ((await this.#readText(ownerId, trying)).text) found(ownerId);
+      } catch (error) {
+        console.error("Unable to read the text of a PDF again:", error);
+      }
+    }
+  }
+
+  async #readText(ownerId: string, file: StoredContextFile): Promise<StoredContextFile> {
     // Outside the queue: a slow PDF holds up no other change.
-    const text = await this.#readPdf(this.filePath(ownerId, file)).catch(() => null);
-    if (!text) return file;
+    const text = (await this.#readPdf?.(this.filePath(ownerId, file)).catch(() => null)) || null;
     try {
-      return await this.#addText(ownerId, file, text);
+      return await this.#keepText(ownerId, file, text);
     } catch (error) {
       console.error("Unable to keep the text of a PDF:", error);
       return file;
     }
   }
 
-  /** Keeps a PDF's text, unless the PDF was removed while it was read. */
-  async #addText(
+  /** Keeps a PDF's text, or that it has none, unless the PDF was removed while it was read. */
+  async #keepText(
     ownerId: string,
     { id }: StoredContextFile,
-    text: string,
+    text: string | null,
   ): Promise<StoredContextFile> {
     return this.#update(async (state) => {
-      const file = this.#ownerOf(state, ownerId).files.find((candidate) => candidate.id === id);
-      if (!file) throw new AgentContextError("This file was already removed.");
+      const file = this.#fileOf(state, ownerId, id);
+      if (text === null) {
+        file.textTries = MAX_TEXT_TRIES;
+        return file;
+      }
       const path = this.textPath(ownerId, file);
       const partial = join(dirname(path), PARTIAL_FILE);
       try {
@@ -338,6 +377,7 @@ export class AgentContextStore {
         const sha256 = await fileSha256(partial);
         await rename(partial, path);
         file.text = { size, sha256 };
+        delete file.textTries;
       } catch (error) {
         await rm(partial, { force: true }).catch(() => undefined);
         throw error;
@@ -384,6 +424,8 @@ export class AgentContextStore {
           updatedAt: at,
           sha256,
         };
+        // Recorded with the file: a reading cut short is known at the next start.
+        if (this.#readPdf && isPdf(file)) file.textTries = 1;
         files.push(file);
         isBack(owner, { kind: "file", name });
         return file;
@@ -402,8 +444,7 @@ export class AgentContextStore {
       );
     }
     await this.#update((state) => {
-      const file = this.#ownerOf(state, ownerId).files.find((candidate) => candidate.id === fileId);
-      if (!file) throw new AgentContextError("This file was already removed.");
+      const file = this.#fileOf(state, ownerId, fileId);
       if (file.description === next) return;
       file.description = next;
       file.updatedAt = new Date().toISOString();
@@ -479,6 +520,12 @@ export class AgentContextStore {
     return ownerOf(state, ownerId);
   }
 
+  #fileOf(state: AgentContextState, ownerId: string, fileId: string): StoredContextFile {
+    const file = this.#ownerOf(state, ownerId).files.find((candidate) => candidate.id === fileId);
+    if (!file) throw new AgentContextError("This file was already removed.");
+    return file;
+  }
+
   /** Runs one change on a copy of the state, writes it, then makes it the state. */
   #update<T>(change: (state: AgentContextState) => T | Promise<T>): Promise<T> {
     const run = this.#queue.then(async () => {
@@ -508,6 +555,10 @@ export class AgentContextStore {
       throw error;
     }
   }
+}
+
+function isPdf(file: Pick<StoredContextFile, "mimeType">): boolean {
+  return file.mimeType === "application/pdf";
 }
 
 function newItemId(): string {
@@ -704,7 +755,8 @@ function isStoredFile(value: unknown): value is StoredContextFile {
     isStoredCopy(value) &&
     typeof value.mimeType === "string" &&
     typeof value.description === "string" &&
-    (value.text === undefined || (isRecord(value.text) && isStoredCopy(value.text)))
+    (value.text === undefined || (isRecord(value.text) && isStoredCopy(value.text))) &&
+    (value.textTries === undefined || Number.isInteger(value.textTries))
   );
 }
 

@@ -17,6 +17,7 @@ import type {
   ConnectionPreview,
   ConnectionSetupSnapshot,
   ConversationSnapshot,
+  ConvertThreadInput,
   DirectAddSnapshot,
   McpConnection,
   QueueSnapshot,
@@ -46,6 +47,7 @@ import { ResultsPanel } from "./components/ResultsPanel";
 import { RoutinesPanel } from "./components/RoutinesPanel";
 import { Sidebar, type SidebarAgentState, type SidebarMode } from "./components/Sidebar";
 import { type TurnAgent, threadAgentOf } from "./components/ThreadAgentPicker";
+import { TurnIntoAgentDialog } from "./components/TurnIntoAgentDialog";
 import { WorkflowSessionPane } from "./components/WorkflowSessionPane";
 import { WorkflowsPanel } from "./components/WorkflowsPanel";
 import {
@@ -136,6 +138,11 @@ export function App() {
   /** Why "New thread" failed while no thread was open to show it in. */
   const [threadCreateError, setThreadCreateError] = createSignal<string | null>(null);
   /** The list the left sidebar shows: agents, or standalone threads (Threads in the rail). */
+  /** "Turn into agent": the thread, and the agent it follows, as they were when it opened. */
+  const [turningThread, setTurningThread] = createSignal<{
+    thread: BotProfile;
+    agent?: BotProfile;
+  } | null>(null);
   const [sidebarMode, setSidebarMode] = createSignal<SidebarMode>("agents");
   const [settingsRequest, setSettingsRequest] = createSignal<{
     botId: string;
@@ -190,6 +197,12 @@ export function App() {
     sessionId: string;
     nonce: number;
   } | null>(null);
+  /** The research "Open research" was clicked on in a run: its agent's Subagents tab opens on it. */
+  const [researchRequest, setResearchRequest] = createSignal<{
+    botId: string;
+    runId: string;
+    nonce: number;
+  } | null>(null);
   /**
    * A step session opened after its agent was deleted: there is no agent to open it beside, so
    * it shows on its own, as saved. `fromResults` tells where Back returns to.
@@ -229,6 +242,8 @@ export function App() {
       .filter((bot) => bot.kind === "thread")
       .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "")),
   );
+  /** The name of an agent or thread; null once it was deleted. */
+  const botName = (botId: string) => botList().find((bot) => bot.id === botId)?.name ?? null;
   const activeBot = createMemo(
     () => botList().find((bot) => bot.id === activeBotId()) ?? agents()[0],
   );
@@ -725,6 +740,23 @@ export function App() {
     });
   }
 
+  function openTurnIntoAgent(threadId: string | undefined) {
+    const thread = botList().find((bot) => bot.id === threadId);
+    if (thread?.kind !== "thread") return;
+    const agent = threadAgentOf(thread, botList());
+    setTurningThread({ thread: { ...thread }, ...(agent ? { agent: { ...agent } } : {}) });
+  }
+
+  async function turnIntoAgent(input: ConvertThreadInput) {
+    const stored = await window.openbot.agent.convertThread(input);
+    batch(() => {
+      setTurningThread(null);
+      applyStoredBot(stored);
+      // Opens it in Agents.
+      selectBot(stored.id);
+    });
+  }
+
   function selectGroup(groupId: string) {
     batch(() => {
       setAgentPickerOpen(false);
@@ -762,6 +794,14 @@ export function App() {
     closeWorkflows();
     selectBot(botId);
     setStepSessionRequest({ botId, sessionId, nonce: Date.now() });
+  }
+
+  /** A run's "Open research": the asking agent's Subagents tab, on that research. */
+  function openWorkflowResearch(botId: string, runId: string) {
+    if (!botList().some((bot) => bot.id === botId)) return;
+    closeWorkflows();
+    selectBot(botId);
+    setResearchRequest({ botId, runId, nonce: Date.now() });
   }
 
   function closeSavedStepSession() {
@@ -1308,6 +1348,7 @@ export function App() {
                   );
               }}
               onAddToGroup={(botId) => groups.setAddRequest({ botId, kind: "agent" })}
+              onTurnIntoAgent={openTurnIntoAgent}
               groupsNotice={groups.notice()}
               appInfo={appInfo()}
               agentStatus={agentStatus()}
@@ -1323,6 +1364,11 @@ export function App() {
               createError={sidebarMode() === "threads" ? threadCreateError() : null}
               onEditBot={editBot}
               onDeleteBot={deleteBot}
+              routineCount={(botId) =>
+                routineBoard()?.routines.filter(
+                  (routine) => routine.botId === botId && !routine.ownerDeleted,
+                ).length ?? 0
+              }
               onRefreshUsage={refreshAccountUsage}
               onUpdateAction={runUpdateAction}
               onOpenExternal={(destination) => window.openbot.openExternal(destination)}
@@ -1349,6 +1395,7 @@ export function App() {
           </Show>
           <Conversation
             hidden={Boolean(shownGroupId())}
+            onTurnIntoAgent={() => openTurnIntoAgent(activeBot()?.id)}
             onAddToGroup={() => {
               const botId = activeBot()?.id;
               if (botId) groups.setAddRequest({ botId, kind: "agent-conversation" });
@@ -1382,6 +1429,7 @@ export function App() {
             workflowBoard={workflowBoard()}
             workflowSessions={workflowSessions}
             stepSessionRequest={stepSessionRequest()}
+            researchRequest={researchRequest()}
             routineBoard={routineBoard()}
             onRoutineBoardChange={applyRoutineBoard}
             renderRoutineEmailStatus={(occurrence) => (
@@ -1451,6 +1499,16 @@ export function App() {
               />
             )}
           </Show>
+          <Show when={turningThread()} keyed>
+            {(turning) => (
+              <TurnIntoAgentDialog
+                thread={turning.thread}
+                agent={turning.agent}
+                onConfirm={turnIntoAgent}
+                onClose={() => setTurningThread(null)}
+              />
+            )}
+          </Show>
           <Show when={!routinesOpen()}>
             <MissedRunsNotice
               board={routineBoard()}
@@ -1479,9 +1537,10 @@ export function App() {
           </Show>
           <Show when={routinesOpen()}>
             <RoutinesPanel
-              bots={agents().map((bot) => ({
+              bots={[...agents(), ...threads()].map((bot) => ({
                 id: bot.id,
                 name: bot.name,
+                kind: bot.kind,
                 ...(bot.setup ? { settingUp: true } : {}),
               }))}
               board={routineBoard()}
@@ -1502,6 +1561,7 @@ export function App() {
                 name: bot.name,
                 ...(bot.setup ? { settingUp: true } : {}),
               }))}
+              ownerName={botName}
               routines={routineBoard()?.routines ?? null}
               routineBoard={routineBoard()}
               board={workflowBoard()}
@@ -1512,6 +1572,7 @@ export function App() {
               startFromRunId={workflowRunId()}
               onOpenSourceReply={openWorkflowSourceReply}
               onOpenStepSession={openWorkflowStepSession}
+              onOpenResearch={openWorkflowResearch}
               onClose={closeWorkflows}
             />
           </Show>
@@ -1520,7 +1581,7 @@ export function App() {
               board={workflowBoard()}
               onBoardChange={setWorkflowBoard}
               emailSends={workflowEmailSends()}
-              agentName={(botId) => botList().find((bot) => bot.id === botId)?.name ?? null}
+              agentName={botName}
               onOpenSourceReply={openWorkflowSourceReply}
               onOpenStepSession={openWorkflowStepSession}
               onOpenRun={(run) => openSection("workflows", { runId: run.id })}

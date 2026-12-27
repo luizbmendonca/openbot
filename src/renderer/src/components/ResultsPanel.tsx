@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import type { EmailSend } from "../../../shared/email";
 import { roundProgressLabel, roundState, roundTitle } from "../../../shared/workflow-rounds";
 import {
+  isPartialResult,
   retryStepBlock,
   runState,
   runStateLabel,
@@ -18,7 +19,7 @@ interface ResultsPanelProps {
   onBoardChange: (board: WorkflowBoard) => void;
   /** Email sends by key, to show each result's send and receipt. */
   emailSends?: Readonly<Record<string, EmailSend>>;
-  /** The agent's name, or null when it was deleted. */
+  /** The name of an agent or thread, or null when it was deleted. */
   agentName: (botId: string) => string | null;
   /** Opens the routine agent's conversation at the reply of one of a run's inputs. */
   onOpenSourceReply?: (run: WorkflowRun, input: WorkflowRunInput) => void;
@@ -150,6 +151,15 @@ export function ResultsPanel(props: ResultsPanelProps) {
                         {removed(run) ? " · workflow removed" : ""}
                       </small>
                     </div>
+                    <Show when={run.result && isPartialResult(run)}>
+                      <span
+                        class="connection-state workflow-run-state-needs-action"
+                        data-testid="result-partial"
+                        title="Part of the research this result depends on was still pending."
+                      >
+                        Partial result
+                      </span>
+                    </Show>
                     <span class={`connection-state workflow-run-state-${stateOf(run)}`}>
                       {runStateLabel(run, stateOf(run))}
                     </span>
@@ -190,9 +200,9 @@ export function ResultsPanel(props: ResultsPanelProps) {
                           }
                           title={
                             props.agentName(input.botId) === null
-                              ? "The routine's agent was deleted."
+                              ? "The routine's agent or thread was deleted."
                               : !input.replyMessageId
-                                ? "This run has no reply from the routine's agent."
+                                ? "This run has no reply from the routine's agent or thread."
                                 : undefined
                           }
                           onClick={() => props.onOpenSourceReply?.(run, input)}

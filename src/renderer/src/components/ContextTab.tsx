@@ -1,4 +1,4 @@
-import { createEffect, createSignal, type JSX, on, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, type JSX, on, Show } from "solid-js";
 import { AGENT_INSTRUCTIONS_MAX_LENGTH } from "../../../shared/ipc";
 import { errorMessage } from "../errors";
 
@@ -30,10 +30,12 @@ export function ContextTab(props: {
   let lastEdit = 0;
   let textarea: HTMLTextAreaElement | undefined;
 
-  // Another agent's prompt is never edited with this one's draft.
+  // Another agent's prompt is never edited with this one's draft, nor that of the agent a thread
+  // became, which keeps its id.
+  const owner = createMemo(() => `${props.thread ? "thread" : "agent"}:${props.botId}`);
   createEffect(
     on(
-      () => props.botId,
+      owner,
       () => {
         setEditingId(null);
         setSaving(false);

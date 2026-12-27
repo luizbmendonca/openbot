@@ -425,6 +425,46 @@ describe("AgentContextStore files", () => {
     vi.restoreAllMocks();
   });
 
+  it("reads at the next start what quitting cut short, and never again what gives no text", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const start = async (readPdf: PdfTextReader) => {
+      const store = new AgentContextStore(root, readPdf);
+      await store.load();
+      const found: string[] = [];
+      return { store, found, done: store.readMissingTexts((ownerId) => found.push(ownerId)) };
+    };
+    const quits = () => vi.fn<PdfTextReader>(() => new Promise(() => undefined));
+    // Added by a Bastion that read none, and by one closed while it read.
+    const older = await (await open()).addFile("rui", await original("old.pdf", "old"));
+    expect(older).not.toHaveProperty("textTries");
+    const first = await start(quits());
+    void first.store.addFile("lia", await original("a.pdf", "bytes"));
+    await vi.waitFor(() => expect(first.store.owner("lia")?.files).toHaveLength(1));
+
+    const second = await start(async (path) => (path.endsWith("old.pdf") ? null : "text"));
+    await second.done;
+    expect(second.found).toEqual(["lia"]);
+    const [file] = second.store.owner("lia")?.files ?? [];
+    expect(file && (await second.store.isTextIntact("lia", file))).toBe(true);
+    expect(file).not.toHaveProperty("textTries");
+    const read = vi.fn<PdfTextReader>(async () => "text");
+    await (await start(read)).done;
+    expect(read).not.toHaveBeenCalled();
+
+    // One that never lets a reading end is given up.
+    const last = await start(quits());
+    void last.store.addFile("lia", await original("b.pdf", "bytes"));
+    await vi.waitFor(() => expect(last.store.owner("lia")?.files).toHaveLength(2));
+    for (const times of [1, 1, 0]) {
+      const reader = quits();
+      const { done } = await start(reader);
+      if (times) await vi.waitFor(() => expect(reader).toHaveBeenCalledTimes(1));
+      else await done;
+      expect(reader).toHaveBeenCalledTimes(times);
+    }
+    vi.restoreAllMocks();
+  });
+
   it("names the text of a PDF within what a file system accepts", () => {
     expect(contextTextName("a.pdf")).toBe("a.pdf.txt");
     const long = contextTextName(`${"ç".repeat(125)}.pdf`);

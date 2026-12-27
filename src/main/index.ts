@@ -103,7 +103,7 @@ import {
 import { createResearchReader } from "./research-browser";
 import { registerResearchHandlers } from "./research-ipc";
 import { readSetupState, writeSetupState } from "./setup-store";
-import { parseCreateThread, parseSetThreadAgent } from "./thread-input";
+import { parseConvertThread, parseCreateThread, parseSetThreadAgent } from "./thread-input";
 import { handleTrusted } from "./trusted-ipc";
 import { isTrustedRendererUrl } from "./trusted-renderer";
 import { parseUpdateBot } from "./update-bot-input";
@@ -283,6 +283,9 @@ function registerIpcHandlers(
   );
   handleTrusted(IPC_CHANNELS.agentSetThreadAgent, (input: unknown) =>
     service.setThreadAgent(parseSetThreadAgent(input)),
+  );
+  handleTrusted(IPC_CHANNELS.agentConvertThread, (input: unknown) =>
+    service.convertThread(parseConvertThread(input)),
   );
   handleTrusted(IPC_CHANNELS.agentDeleteThread, (botId: unknown) =>
     service.deleteThread(requireString(botId, "botId")),
@@ -720,15 +723,16 @@ if (!hasSingleInstanceLock) {
         forwardAgentEvent({ type: "agent-context-changed", ownerId }),
       );
       service.attachContext(agentContext);
+      void agentContext.readMissingTexts();
       const routineStore = new RoutineStore(app.getPath("userData"));
       await routineStore.load();
-      // Only agents own routines and workflow steps: a standalone thread never does.
-      const botExists = (botId: string) => service.isAgent(botId);
+      // Agents and standalone threads own routines; only agents run workflow steps.
+      const hasConversation = (botId: string) => service.hasConversation(botId);
       // Created below, once the publication service exists; nothing is delivered before start().
       let routineEmail: RoutineEmailBridge | null = null;
       let workflowObserver: WorkflowObserver | null = null;
       routineService = new RoutineService(routineStore, {
-        botExists,
+        botExists: hasConversation,
         enqueue: (input) => service.enqueueRoutineMessage(input),
         findDelivered: (key) => mailbox.findByIdempotencyKey(key),
         // The routine's own e-mail and the workflows that observe it: neither waits for, nor
@@ -779,7 +783,10 @@ if (!hasSingleInstanceLock) {
         publication,
         routines,
         mailbox,
-        agents: { botExists, turnReply: (botId, turnId) => service.turnReply(botId, turnId) },
+        agents: {
+          botExists: hasConversation,
+          turnReply: (botId, turnId) => service.turnReply(botId, turnId),
+        },
       });
       routineEmail = bridge;
       routines.onChanged(() => bridge.ownersChanged());
@@ -806,8 +813,9 @@ if (!hasSingleInstanceLock) {
           board: () => routines.board(),
           fire: (routineId, requestId) => routines.fire(routineId, requestId),
         },
-        botExists,
+        botExists: (botId) => service.isAgent(botId),
         steps: service.attachWorkflowSteps(stepSessions),
+        research: { board: () => research.board(), cancel: (runId) => research.cancel(runId) },
         forgetSessions: (sessionIds) => stepSessions.forget(sessionIds),
       });
       const workflows = workflowService;
@@ -816,7 +824,10 @@ if (!hasSingleInstanceLock) {
         workflows,
         routines,
         mailbox,
-        agents: { botExists, turnReply: (botId, turnId) => service.turnReply(botId, turnId) },
+        agents: {
+          botExists: hasConversation,
+          turnReply: (botId, turnId) => service.turnReply(botId, turnId),
+        },
         research,
       });
       workflowObserver = observer;
@@ -838,6 +849,14 @@ if (!hasSingleInstanceLock) {
         ownersChanged: () => workflows.ownersChanged().then(() => observer.ownersChanged()),
       });
       const workflowOwnersChanged = () => workflowStart.ownersChanged();
+      // Before that the sweep on start covers what the research did.
+      research.onChanged((board) => {
+        if (!workflowStart.started) return;
+        void observer.researchChanged(board);
+        void workflows
+          .researchChanged()
+          .catch((error) => console.error("Workflow step research update failed:", error));
+      });
       // Group chat: its own store and owner, never a bot. Inviting and previewing only read.
       const groupStore = new GroupStore(app.getPath("userData"));
       await groupStore

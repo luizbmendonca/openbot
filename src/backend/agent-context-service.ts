@@ -174,6 +174,13 @@ export class AgentContextService {
     return { added, refused };
   }
 
+  /** Finishes, in the background, the PDFs whose text a former run did not read to the end. */
+  async readMissingTexts(): Promise<void> {
+    const syncs: Promise<void>[] = [];
+    await this.#store.readMissingTexts((ownerId) => syncs.push(this.#syncAll(ownerId)));
+    await Promise.all(syncs);
+  }
+
   async describeFile(ownerId: string, fileId: string, description: string): Promise<void> {
     this.#requireAgent(ownerId);
     await this.#store.describeFile(ownerId, fileId, description);
@@ -301,7 +308,12 @@ function declinedKey(ownerId: string, text: string): string {
     .digest("hex");
 }
 
-function publicFile({ sha256: _, text: __, ...file }: StoredContextFile): ContextFile {
+function publicFile({
+  sha256: _,
+  text: __,
+  textTries: ___,
+  ...file
+}: StoredContextFile): ContextFile {
   return file;
 }
 

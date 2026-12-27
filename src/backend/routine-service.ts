@@ -59,7 +59,7 @@ export function webhookRequestText(routineText: string, eventText: string | null
   return eventText ? `${routineText}${EVENT_CONTENT_HEADER}${eventText}` : routineText;
 }
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const OWNER_DELETED_DETAIL = "The routine's agent was deleted.";
+const OWNER_DELETED_DETAIL = "The routine's agent or thread was deleted.";
 const VERSION_CHANGED_DETAIL = "Routine changed; approve the new version.";
 const ROUTINE_DELETED_DETAIL = "The routine was deleted.";
 const STARTING_MESSAGE = "Routines are starting. Try again in a moment.";
@@ -591,7 +591,7 @@ export class RoutineService {
       );
       if (messageId) {
         occurrence.messageId = messageId;
-        setState(occurrence, "delivered", "Found in the agent's conversation.", this.#clock());
+        setState(occurrence, "delivered", "Found in the conversation.", this.#clock());
         return { occurrence: structuredClone(occurrence), deliver: false };
       }
       setState(occurrence, "delivering", null, this.#clock());
@@ -865,7 +865,7 @@ export class RoutineService {
 
   #requireOwner(routine: Routine): void {
     if (routine.ownerDeleted || !this.#port.botExists(routine.botId)) {
-      throw new Error("The routine's agent no longer exists. Choose another agent.");
+      throw new Error("The routine's agent or thread no longer exists. Choose another.");
     }
   }
 
@@ -873,9 +873,9 @@ export class RoutineService {
     if (!input || typeof input !== "object") throw new Error("Invalid routine.");
     const name = requiredText(input.name, 120, "routine name");
     if (typeof input.botId !== "string" || !input.botId.trim()) {
-      throw new Error("Choose the agent that receives the request.");
+      throw new Error("Choose the agent or thread that receives the request.");
     }
-    if (!this.#port.botExists(input.botId)) throw new Error("Unknown agent.");
+    if (!this.#port.botExists(input.botId)) throw new Error("Unknown agent or thread.");
     const text = requiredText(input.text, MAX_TEXT, "request text");
     const endsAt = input.endsAt ?? null;
     if (endsAt !== null && (!Number.isSafeInteger(endsAt) || endsAt <= 0)) {

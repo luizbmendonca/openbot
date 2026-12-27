@@ -81,11 +81,14 @@ function renderPanel(
     routines?: Routine[];
     routineBoard?: RoutineBoard | null;
     bots?: typeof BOTS;
+    /** Agents and threads by id; the agents alone by default. */
+    owners?: Record<string, string>;
   } = {},
 ) {
   const onClose = vi.fn();
   const onOpenSourceReply = vi.fn();
   const onOpenStepSession = vi.fn();
+  const onOpenResearch = vi.fn();
   let setBoard: (board: WorkflowBoard) => void = () => undefined;
   render(() => {
     const [value, setValue] = createSignal<WorkflowBoard | null>(options.initial ?? null);
@@ -93,6 +96,11 @@ function renderPanel(
     return (
       <WorkflowsPanel
         bots={options.bots ?? BOTS}
+        ownerName={(botId) =>
+          options.owners?.[botId] ??
+          (options.bots ?? BOTS).find((bot) => bot.id === botId)?.name ??
+          null
+        }
         routines={options.routines ?? ROUTINES}
         routineBoard={options.routineBoard ?? null}
         board={value()}
@@ -103,6 +111,7 @@ function renderPanel(
         emailSends={options.emailSends}
         onOpenSourceReply={onOpenSourceReply}
         onOpenStepSession={onOpenStepSession}
+        onOpenResearch={onOpenResearch}
         onClose={onClose}
       />
     );
@@ -111,6 +120,7 @@ function renderPanel(
     onClose,
     onOpenSourceReply,
     onOpenStepSession,
+    onOpenResearch,
     setBoard: (next: WorkflowBoard) => setBoard(next),
   };
 }
@@ -174,6 +184,7 @@ beforeEach(() => {
         stopStep: vi.fn(),
         closeRound: vi.fn(async () => ({})),
         rerunSource: vi.fn(async () => ({})),
+        continuePartial: vi.fn(async () => ({})),
         session: vi.fn(),
       },
     },
@@ -864,7 +875,7 @@ describe("WorkflowsPanel runs", () => {
         ?.querySelector("dd")?.textContent;
     const at = (iso: string) => new Date(iso).toLocaleString();
     expect(fact("Triggered")).toBe(at("2026-12-14T11:59:58.000Z"));
-    expect(fact("Queued for the agent")).toBe(at("2026-12-14T11:59:59.000Z"));
+    expect(fact("Queued")).toBe(at("2026-12-14T11:59:59.000Z"));
     expect(fact("Run opened")).toBe(at("2026-12-14T12:00:00.000Z"));
     expect(fact("Reply received")).toBe(at("2026-12-14T12:01:00.000Z"));
     expect(fact("Started")).toBeUndefined();
@@ -992,6 +1003,150 @@ describe("WorkflowsPanel runs", () => {
       "delegated a research in this turn",
     );
     expect(screen.getByTestId("workflow-run-step")).toHaveTextContent("Not started");
+  });
+
+  /** A run whose routine's agent delegated a research. */
+  const researched = (patch: Partial<WorkflowRun["inputs"][number]>) =>
+    run({
+      inputs: [
+        {
+          ...run().inputs[0],
+          research: [{ runId: "research-1", question: "Which suppliers?", status: "running" }],
+          ...patch,
+        },
+      ],
+      step: { botId: "writer", state: "pending", attempt: 0, sessionId: null, threadId: null },
+    });
+
+  it("shows that an input waits for its research, and opens it", async () => {
+    stored = [workflow()];
+    runs = [researched({ state: "waiting", replyMessageId: undefined })];
+    const { onOpenResearch } = renderPanel();
+    const view = await openRun();
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent(
+      "Waiting for research",
+    );
+    expect(within(view).getByTestId("workflow-run-input-state")).toHaveTextContent(
+      "Waiting for research",
+    );
+    expect(within(view).getByTestId("workflow-run-research")).toHaveTextContent("running");
+    expect(within(view).queryByRole("button", { name: /Continue with partial/ })).toBeNull();
+    await fireEvent.click(within(view).getByRole("button", { name: /^Open research/ }));
+    expect(onOpenResearch).toHaveBeenCalledWith("chief", "research-1");
+  });
+
+  it("cannot open the research of a deleted agent", async () => {
+    stored = [workflow()];
+    runs = [researched({ state: "failed", reason: "Deleted." })];
+    renderPanel({ bots: [BOTS[1]] });
+    const view = await openRun();
+    expect(within(view).getByRole("button", { name: /^Open research/ })).toBeDisabled();
+    // The run stopped following a research left running.
+    expect(within(view).getByTestId("workflow-run-research")).not.toHaveTextContent("running");
+  });
+
+  it("offers to continue with a partial result, or says why it no longer can", async () => {
+    stored = [workflow()];
+    runs = [
+      researched({
+        state: "needs-review",
+        partial: "offered",
+        reason: "The delegated research ended partial.",
+        whoActs: "You: continue with the partial result, or run the routine again.",
+      }),
+    ];
+    const { setBoard } = renderPanel();
+    const view = await openRun();
+    expect(view).toHaveTextContent("Who needs to act: You: continue with the partial result");
+    const button = within(view).getByRole("button", { name: "Continue with partial result" });
+    await fireEvent.click(button);
+    await waitFor(() =>
+      expect(window.openbot.workflows.continuePartial).toHaveBeenCalledWith("run-1", "routine-1"),
+    );
+    setBoard({
+      workflows: [workflow({ review: { reason: "agent-deleted", at: STAMP } })],
+      runs: structuredClone(runs),
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Continue with partial result" })).toBeNull(),
+    );
+    const again = screen.getByRole("region", { name: "Run of After the survey" });
+    expect(again).toHaveTextContent("this run cannot continue yet");
+    expect(again).not.toHaveTextContent("Who needs to act");
+  });
+
+  it("offers no continue when the research was cancelled", async () => {
+    stored = [workflow()];
+    runs = [
+      researched({ state: "failed", reason: "A research this result depends on was cancelled." }),
+    ];
+    renderPanel();
+    const view = await openRun();
+    expect(view).toHaveTextContent("was cancelled");
+    expect(within(view).queryByRole("button", { name: /Continue with partial/ })).toBeNull();
+  });
+
+  it("shows a step that waits for its research, stops it, and tells its two sessions apart", async () => {
+    stored = [workflow()];
+    const asking = {
+      ...stepSession(1, "completed"),
+      research: [{ runId: "research-2", question: "Which prices?", status: "running" as const }],
+    };
+    const step = {
+      botId: "writer",
+      state: "waiting-research" as const,
+      attempt: 1,
+      sessionId: asking.id,
+      threadId: null,
+    };
+    runs = [run({ step, sessions: [asking], result: null })];
+    const { setBoard, onOpenResearch } = renderPanel();
+    const view = await openRun();
+    expect(within(view).getByTestId("workflow-run-state")).toHaveTextContent(
+      "Waiting for research",
+    );
+    const line = within(view).getByTestId("workflow-run-step");
+    expect(line).toHaveTextContent("Waiting for research");
+    await fireEvent.click(within(line).getByRole("button", { name: /^Open research/ }));
+    expect(onOpenResearch).toHaveBeenCalledWith("writer", "research-2");
+    const stop = within(line).getByRole("button", { name: "Stop step" });
+    expect(stop).toHaveAttribute("title", expect.stringContaining("Cancels the research"));
+    await fireEvent.click(stop);
+    await waitFor(() => expect(window.openbot.workflows.stopStep).toHaveBeenCalledWith("run-1"));
+
+    const answer = {
+      ...stepSession(1, "running"),
+      id: "run-1-step-1-answer",
+      kind: "answer" as const,
+    };
+    // The answer works: the session before it is the same attempt, not an earlier one.
+    setBoard({
+      workflows: structuredClone(stored),
+      runs: [
+        run({
+          step: { ...step, state: "running", sessionId: answer.id },
+          sessions: [asking, answer],
+          result: null,
+        }),
+      ],
+    });
+    await screen.findByRole("button", { name: "Open first session" });
+    const earlier = screen.getByRole("list", { name: "Earlier attempts" });
+    expect(earlier).toHaveTextContent("Asked for the research ·");
+    expect(earlier).not.toHaveTextContent("Attempt 1");
+
+    setBoard({
+      workflows: structuredClone(stored),
+      runs: [
+        run({
+          step: { ...step, state: "failed", attempt: 2, sessionId: "run-1-step-2" },
+          sessions: [asking, { ...answer, status: "failed" }, stepSession(2, "failed")],
+          result: null,
+        }),
+      ],
+    });
+    await screen.findByRole("button", { name: "Open attempt 1 answer" });
+    expect(screen.getByRole("button", { name: "Open attempt 1" })).toBeInTheDocument();
   });
 
   it("opens the step session and retries only a failed or interrupted step", async () => {
@@ -1289,7 +1444,10 @@ describe("WorkflowsPanel runs", () => {
     const view = await openRun();
     const source = within(view).getByRole("button", { name: "Open source reply" });
     expect(source).toBeDisabled();
-    expect(source).toHaveAttribute("title", "This run has no reply from the routine's agent.");
+    expect(source).toHaveAttribute(
+      "title",
+      "This run has no reply from the routine's agent or thread.",
+    );
     await fireEvent.click(source);
     expect(onOpenSourceReply).not.toHaveBeenCalled();
     const input = within(view).getByTestId("workflow-run-input");
@@ -1326,6 +1484,31 @@ describe("WorkflowsPanel runs", () => {
       "run-1-step-1",
     );
     expect(view).toHaveTextContent("Step · ask Deleted agent");
+  });
+
+  it("names a thread that owns the routine, opens its reply, and never offers it for the step", async () => {
+    stored = [workflow()];
+    runs = [run({ inputs: [{ ...run().inputs[0], botId: "thread-1" }] })];
+    const { onOpenSourceReply } = renderPanel({ owners: { "thread-1": "Trip plan" } });
+    const view = await openRun();
+    expect(within(view).getByTestId("workflow-run-input")).toHaveTextContent("Trip plan");
+    await fireEvent.click(within(view).getByRole("button", { name: "Open source reply" }));
+    expect(onOpenSourceReply).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    renderPanel({ owners: { "thread-1": "Trip plan" } });
+    await fireEvent.click(await screen.findByRole("button", { name: "New workflow" }));
+    expect(screen.queryByRole("option", { name: "Trip plan" })).not.toBeInTheDocument();
+  });
+
+  it("says the input's owner is gone once it was deleted", async () => {
+    stored = [workflow()];
+    runs = [run({ inputs: [{ ...run().inputs[0], botId: "thread-1" }] })];
+    renderPanel();
+    const view = await openRun();
+    const source = within(view).getByRole("button", { name: "Open source reply" });
+    expect(source).toBeDisabled();
+    expect(source).toHaveAttribute("title", "The routine's agent or thread was deleted.");
   });
 
   it("opens directly on a run linked from elsewhere", async () => {
@@ -1770,7 +1953,7 @@ describe("WorkflowsPanel rounds", () => {
     const view = await openRound();
     const source = within(view).getAllByTestId("workflow-run-input")[1];
     expect(within(source).getByTestId("workflow-run-input-state")).toHaveTextContent(
-      "Agent deleted",
+      "Agent or thread deleted",
     );
     expect(source).not.toHaveTextContent("Missed while Bastion was closed");
     expect(within(view).queryByRole("button", { name: /again for this round/ })).toBeNull();

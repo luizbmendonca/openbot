@@ -1,4 +1,4 @@
-import type { WorkflowRun } from "../shared/workflows";
+import { isPartialResult, PARTIAL_RESULT_EMAIL_LINE, type WorkflowRun } from "../shared/workflows";
 import type { PublicationService } from "./publication-service";
 import type { WorkflowService } from "./workflow-service";
 
@@ -132,7 +132,9 @@ export class WorkflowEmailBridge {
         workflowName: run.workflowName,
         runId: run.id,
         botId: run.step.botId,
-        text: run.result.text,
+        text: isPartialResult(run)
+          ? `${PARTIAL_RESULT_EMAIL_LINE}\n\n${run.result.text}`
+          : run.result.text,
       });
     }
     // Only now may the run leave the history: its e-mail no longer depends on it.

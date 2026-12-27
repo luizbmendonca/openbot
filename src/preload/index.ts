@@ -81,6 +81,7 @@ const openbotApi: OpenBotDesktopApi = {
     deleteBot: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentDeleteBot, botId),
     createThread: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentCreateThread, input),
     setThreadAgent: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentSetThreadAgent, input),
+    convertThread: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentConvertThread, input),
     deleteThread: (botId) => ipcRenderer.invoke(IPC_CHANNELS.agentDeleteThread, botId),
     saveSetupStep: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentSaveSetupStep, input),
     confirmSetup: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentConfirmSetup, input),
@@ -237,6 +238,8 @@ const openbotApi: OpenBotDesktopApi = {
     closeRound: (runId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsCloseRound, runId),
     rerunSource: (runId, routineId) =>
       ipcRenderer.invoke(IPC_CHANNELS.workflowsRerunSource, runId, routineId),
+    continuePartial: (runId, routineId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.workflowsContinuePartial, runId, routineId),
     session: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.workflowsSession, sessionId),
   },
   email: {

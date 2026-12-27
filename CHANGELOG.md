@@ -22,11 +22,28 @@ All notable changes to Bastion will be documented here. The project follows
   message. The agent can also suggest a note: a card shows the text, and nothing is saved until you
   choose **Add to context**. Workflow steps use the agent's context; groups and delegated research do
   not.
+- A workflow waits when the routine's agent delegates a research: the run shows "Waiting for
+  research" and links to it, and the step starts once, after the agent answered with the result. The
+  step receives the findings, their sources and what is still pending. A research that was cancelled
+  or interrupted stops the run and says why. After a partial one, choose **Continue with partial
+  result** or run the routine again; Results and the result's e-mail then say it is partial.
+- A workflow step can delegate a research. The step shows "Waiting for research" without holding its
+  agent's other steps, then answers in a second session with the findings and their sources: one
+  result and one e-mail, after the research. The research never enters the agent's conversation.
+  Stopping the step cancels it; closing Bastion while it runs stops the step with the reason.
+- A thread can have routines, in its **Routines** tab or in Routines, by hand, on a schedule or from a
+  webhook, and a workflow can continue from their result. Deleting the thread stops them; they can be
+  pointed to another agent or thread.
+- **Turn into agent…** makes an agent out of a thread, with a name, avatar, title and prompt of its
+  own. It keeps its history, folder, model, queue and routines, and an agent it followed does not
+  change. On Codex, an agent made from a thread started by an earlier version cannot message other
+  agents in that conversation, and says so.
 
 ### Changed
 
-- `workflows.json` is now version 2 (a workflow may have several inputs). It is read from version 1
-  and written as version 2 at the first change; an older Bastion refuses to open it.
+- `workflows.json` is now version 3 (a workflow may have several inputs, and a run may wait for
+  delegated research). It is read from versions 1 and 2 and written as version 3 at the first
+  change; an older Bastion refuses to open it.
 
 ### Fixed
 

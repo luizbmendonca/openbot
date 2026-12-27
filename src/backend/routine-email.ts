@@ -25,12 +25,13 @@ export interface RoutineEmailPorts {
 }
 
 const ROUTINE_DELETED = "The routine was deleted before the agent replied; nothing was sent.";
-const AGENT_DELETED = "The routine's agent was deleted before it replied; nothing was sent.";
+const AGENT_DELETED =
+  "The routine's agent or thread was deleted before it replied; nothing was sent.";
 const NO_REPLY = "The agent finished without a reply to send; nothing was sent.";
 const ENDED: Record<Exclude<TurnResult["terminal"], "completed">, string> = {
   failed: "The agent's turn failed; nothing was sent.",
   interrupted: "The agent's turn was interrupted; nothing was sent.",
-  cancelled: "The request was cancelled before the agent answered; nothing was sent.",
+  cancelled: "The request was cancelled before it was answered; nothing was sent.",
 };
 
 /**
@@ -162,7 +163,9 @@ export class RoutineEmailBridge {
     const { publication, agents } = this.#ports;
     if (!isWaitingForReply(send)) return;
     if (terminal !== "completed") {
-      await publication.cancel(send.key, ENDED[terminal], "reply");
+      // Deleting an agent or thread first ends its requests: the deletion is the reason.
+      const reason = agents.botExists(send.botId) ? ENDED[terminal] : AGENT_DELETED;
+      await publication.cancel(send.key, reason, "reply");
       return;
     }
     let reply: { messageId: string; text: string } | null = null;
