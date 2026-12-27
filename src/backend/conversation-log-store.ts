@@ -68,6 +68,9 @@ interface StoredState {
 export class ConversationLogStore {
   readonly #statePath: string;
   #state: StoredState = { version: CONVERSATION_LOG_STATE_VERSION, bots: {} };
+  /** Until the file is read, nothing is written: it would replace everything it holds. */
+  #loaded = false;
+  readonly #excludedBeforeLoad: Array<{ botId: string; id: string }> = [];
   #writeQueue: Promise<void> = Promise.resolve();
 
   constructor(userDataPath: string) {
@@ -77,6 +80,8 @@ export class ConversationLogStore {
   async initialize(): Promise<void> {
     await mkdir(dirname(this.#statePath), { recursive: true, mode: 0o700 });
     this.#state = await this.#readState();
+    this.#loaded = true;
+    for (const { botId, id } of this.#excludedBeforeLoad.splice(0)) this.exclude(botId, id);
   }
 
   /** The agent's logged messages, in the order they were logged. Read-only: never change them. */
@@ -89,10 +94,11 @@ export class ConversationLogStore {
    * message keeps its provider and logged time, and only a message from the same provider may
    * change its text: another provider's message under the same id is a different one. A message
    * the caps dropped is not added again. Returns whether anything changed; only a change is saved,
-   * in the background (see flush).
+   * in the background (see flush). Before the log is read nothing is added: the conversation
+   * brings its messages again once it is.
    */
   upsert(botId: string, inputs: ConversationLogInput[], loggedAt: string): boolean {
-    if (!inputs.length) return false;
+    if (!this.#loaded || !inputs.length) return false;
     const log = this.#state.bots[botId] ?? { entries: [], excludedIds: [] };
     const excluded = new Set(log.excludedIds);
     const trimmedUntil = log.trimmedUntil ? Date.parse(log.trimmedUntil) : Number.NaN;
@@ -132,6 +138,10 @@ export class ConversationLogStore {
 
   /** Removes a message from the log and keeps it from being logged again. */
   exclude(botId: string, id: string): void {
+    if (!this.#loaded) {
+      this.#excludedBeforeLoad.push({ botId, id });
+      return;
+    }
     const log = this.#state.bots[botId] ?? { entries: [], excludedIds: [] };
     log.entries = log.entries.filter((entry) => entry.id !== id);
     if (!log.excludedIds.includes(id)) {
