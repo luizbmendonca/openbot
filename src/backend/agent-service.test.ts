@@ -1698,7 +1698,10 @@ describe.sequential("AgentService a thread's agent", () => {
     );
   }
 
-  /** Converts once the last turn is over: its delivery completes a moment before the turn does. */
+  /**
+   * Converts once Bastion is done with the last turn: the fake's can end, and its delivery
+   * complete, while Bastion still records its start, and until then the conversion is refused.
+   */
   async function convert(
     agents: AgentService,
     input: Parameters<AgentService["convertThread"]>[0],
@@ -2290,7 +2293,7 @@ describe.sequential("AgentService a thread's agent", () => {
       expect(instructions?.text).toContain("openbot.send_message works from now on");
       expect(instructions?.text).toContain("Use openbot.send_message");
       expect(await startsWithTools()).toEqual([true]);
-      await expect(agents.convertThread({ botId: thread.id, ...NINA })).rejects.toThrow(
+      await expect(convert(agents, { botId: thread.id, ...NINA })).rejects.toThrow(
         "already an agent",
       );
 

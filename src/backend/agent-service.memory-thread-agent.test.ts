@@ -116,7 +116,10 @@ async function restarted(bastion: Bastion): Promise<Bastion> {
   return start(bastion.provider);
 }
 
-/** Converts once the last turn is over: its delivery completes a moment before the turn does. */
+/**
+ * Converts once Bastion is done with the last turn: the fake's can end, and its delivery
+ * complete, while Bastion still records its start, and until then the conversion is refused.
+ */
 async function convert(bastion: Bastion, botId: string): Promise<BotSummary> {
   const input: ConvertThreadInput = { botId, ...NINA };
   let agent: BotSummary | undefined;
