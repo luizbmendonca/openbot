@@ -32,7 +32,14 @@ def input_for(slug, arm, model, public_dir=None, private_script=None):
     if slug.startswith("job-"):
         return jobs_for(arm, slug), cfg
     if slug.startswith(("beam-", "lme-")):
-        if arm not in ("busca", "busca-retomada", "completo", "completo-lembrancas", "padrao", "padrao-sem-rotulos"):
+        if arm not in (
+            "busca",
+            "busca-retomada",
+            "completo",
+            "completo-lembrancas",
+            "padrao",
+            "padrao-sem-rotulos",
+        ):
             raise ValueError("Histórico semeado invisível nesse braço")
         directory = Path(public_dir)
         gold = json.loads((directory / "gold.json").read_text())[slug]
@@ -44,10 +51,26 @@ def input_for(slug, arm, model, public_dir=None, private_script=None):
         path = Path(private_script)
         if hashlib.sha256(path.read_bytes()).hexdigest() != RESERVE_SHA:
             raise ValueError("Reserva divergente")
-        if any(json.loads(s)["event"] == "switch" for s in path.read_text().splitlines()):
+        if any(
+            json.loads(s)["event"] == "switch" for s in path.read_text().splitlines()
+        ):
             raise ValueError("Troca recusada")
         return path, cfg
     raise ValueError("Caso desconhecido")
+
+
+def checked_notes(root, servers):
+    """O controle de manutenção é inicial. A curta de conversa se repete sempre."""
+    first = Path(root) / "pre-l"
+    if not (first / "run.json").exists():
+        return False
+    rows = [
+        json.loads(line) for line in (first / "trace.jsonl").read_text().splitlines()
+    ]
+    if rows[0]["model"] != LUNA or rows[0]["arm"] != "completo" or rows[0]["fake"]:
+        raise ValueError("Conferir controle inicial de notas")
+    inspect_short(rows, servers)
+    return True
 
 
 def play(
@@ -64,6 +87,8 @@ def play(
     servers=None,
 ):
     script, cfg = input_for(slug, arm, model, public_dir, private_script)
+    if not fake and model == LUNA:
+        cfg.update(turnTimeoutMs=360000)  # retentativas do provedor após 429
     if name.startswith("v4-") and slug.startswith("quadros-"):
         script, cfg = wider(slug[-1], arm)
     if name.startswith("v5-") and slug.startswith("quadros-"):
@@ -75,6 +100,16 @@ def play(
     if slug.startswith("troca-"):
         control = run(code, root, "dest-" + name, short(), arm, HAIKU, cfg, fake=fake)
         print(name, "destino", json.dumps(inspect_short(control)), flush=True)
+    if (
+        not fake
+        and model != HAIKU
+        and arm.startswith("completo")
+        and checked_notes(root, servers)
+    ):
+        # O teste de C não recebe idle. J mantém idle nos processos.
+        # O fechamento do primeiro
+        # pedido de notas continua obrigatório e é verificado acima.
+        upkeep = False
     sample = jobs.labeled_short() if arm == "padrao" else short(upkeep)
     control = run(code, root, "s-" + name, sample, arm, model, cfg, fake=fake)
     expected = servers if model != HAIKU and upkeep else None

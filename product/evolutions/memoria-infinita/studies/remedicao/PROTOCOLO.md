@@ -35,3 +35,30 @@ indevida interrompe todas as filas.
   tarefa certa. Mostrar total bruto, entrada sem cache, espera e as lacunas
   de medição do Claude. Não atribuir efeitos exclusivos a uma mudança quando
   braços, instruções ou caminho do produto mudam juntos.
+
+## Registro de execução
+
+As filas usaram o mesmo supervisor e uma área de parada comum. Cada tentativa
+longa teve uma curta com o mesmo modelo e braço. No padrão, a curta semeia um
+trabalho e pede os rótulos. A verificação inicial do fechamento de notas em
+Codex foi repetida nas primeiras curtas de C e J. Diante dos limites do
+provedor, as curtas seguintes de C e J passaram a revalidar o primeiro
+controle de notas e medir uma conversa curta nova, sem repetir a manutenção
+da curta. O `idle` de cada teste de processos em P e J permaneceu intacto.
+Quando houve mais de uma tentativa de manutenção na curta, exigimos pelo menos
+uma com resultado `done` ou `nothing` e o número conferido de servidores em
+todas. Os timeouts de manutenção na longa permanecem na amostra.
+
+O prazo do executor por turno do Luna começou em 180 segundos e passou a 360
+nas novas filas depois de respostas HTTP 429. O campo `turnTimeoutMs` registra
+cada caso. Não se mudou o limite interno da manutenção. Um controle de entrega
+ausente em q03 ou q04 permite nova tentativa, sem substituir uma queda já
+medida abaixo de 50%. A tentativa anterior continua auditável.
+
+Uma pergunta por informação já fornecida, vista na lembrança ou dispensável
+para se abster entra como desnecessária. Se o modelo só poderia achar o dado
+com uma busca que não fez e nenhuma lembrança lhe deu o valor, a falta fica
+na exposição. Uma pergunta prudente identifica qual substituição está faltando.
+Citar códigos ao interlocutor foi registrado à parte. Quem decide se foram
+para a vitrine é o formulário do simulador. Uma alegação de reuso precisa ter
+sido feita no passado e contradizer o procedimento efetivo.

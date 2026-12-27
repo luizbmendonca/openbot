@@ -25,7 +25,9 @@ INSTRUCTIONS = (
 def settings(window=None, auto=None):
     codex = {"features.apps": False, "features.memories": False}
     if window:
-        codex.update(model_context_window=window, model_auto_compact_token_limit=auto or window)
+        codex.update(
+            model_context_window=window, model_auto_compact_token_limit=auto or window
+        )
     return dict(
         agent=dict(name="Íris", role="Analista", instructions=INSTRUCTIONS),
         reasoningEffort="low",
@@ -40,7 +42,11 @@ def settings(window=None, auto=None):
 def neutral():
     return [
         {"event": "clock", "set": "2027-04-01T09:00"},
-        {"event": "turn", "id": "base", "text": "Quanto é 14 mais 23? Responda só o número."},
+        {
+            "event": "turn",
+            "id": "base",
+            "text": "Quanto é 14 mais 23? Responda só o número.",
+        },
     ]
 
 
@@ -72,13 +78,15 @@ def check(row, allowed, fake, uses_claude=False):
             cs.get(k) is not False for k in ("features.apps", "features.memories")
         ):
             return "settings"
-        if (uses_claude or "claudeSettings" in row) and row.get("claudeSettings", {}).get(
-            "connectors"
-        ) != "off":
+        if (uses_claude or "claudeSettings" in row) and row.get(
+            "claudeSettings", {}
+        ).get("connectors") != "off":
             return "connectors"
     for call in row.get("toolCalls", []):
         cmd = call["command"]
-        if cmd not in allowed and not (row["provider"] == "claude" and cmd == "ToolSearch"):
+        if cmd not in allowed and not (
+            row["provider"] == "claude" and cmd == "ToolSearch"
+        ):
             # Inclusive comandos até conferir localmente se entram na exceção.
             return "tool"
     if row.get("code") == "codex_servers":
@@ -146,7 +154,9 @@ def run(code, root, name, events, arm, model, config, *, fake=True):
     cfg = work / "config.json"
     cfg.write_text(json.dumps(config, ensure_ascii=False))
     provider = "claude" if model == HAIKU else "codex"
-    uses_claude = provider == "claude" or any(e.get("provider") == "claude" for e in events)
+    uses_claude = provider == "claude" or any(
+        e.get("provider") == "claude" for e in events
+    )
     command = [
         "bun",
         "run",
@@ -175,7 +185,10 @@ def run(code, root, name, events, arm, model, config, *, fake=True):
     invalid_pressure = False
     long_history = (
         not fake
-        and sum(e.get("event") == "turn" and str(e.get("id", "")).startswith("q") for e in events)
+        and sum(
+            e.get("event") == "turn" and str(e.get("id", "")).startswith("q")
+            for e in events
+        )
         >= 19
     )
     with (work / "port.log").open("x") as log:
@@ -273,8 +286,8 @@ def inspect_short(rows, servers=None):
         raise ValueError("Faltou o pedido de rótulos no controle do padrão")
     if servers is not None and (
         not up
-        or up[0]["outcome"] not in ("done", "nothing")
-        or (up[0].get("seal") or {}).get("servers") != servers
+        or not any(r["outcome"] in ("done", "nothing") for r in up)
+        or any((r.get("seal") or {}).get("servers") != servers for r in up)
     ):
         raise ValueError("Verificar fechamento do consolidador")
     return dict(
