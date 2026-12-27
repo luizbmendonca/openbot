@@ -8,6 +8,7 @@ import {
 } from "../shared/groups";
 import type { AgentModelId, BotSummary } from "../shared/ipc";
 import type { ResearchFinding, ResearchRun, ResearchStatus } from "../shared/research";
+import { unverifiedFindingNote } from "../shared/research";
 import type { WorkflowRun, WorkflowStepSession } from "../shared/workflows";
 import { type BuiltExcerpt, researchOrigin, stepOrigin } from "./group-origins";
 
@@ -176,6 +177,20 @@ describe("a research as an origin", () => {
     expect(origin.fingerprint("run-1")).toBe(finished);
     state.run = run({ pending: ["Another gap"] });
     expect(origin.fingerprint("run-1")).not.toBe(finished);
+  });
+
+  it("tells an unsupported finding once, marked, and keeps the other gaps", async () => {
+    const { read } = researchSetup(
+      run({
+        pending: ["No price for C", unverifiedFindingNote({ claim: "B costs 12", url: B })],
+      }),
+    );
+    const { entries, text } = await read();
+    expect(entries.filter((entry) => entry.author === "gap").map((entry) => entry.text)).toEqual([
+      "No price for C",
+    ]);
+    expect(text).toContain("Finding: B costs 12 (not supported)");
+    expect(text).not.toContain("without a verified quote");
   });
 
   it("keeps each field on one line, so a claim can't pass for another finding", async () => {

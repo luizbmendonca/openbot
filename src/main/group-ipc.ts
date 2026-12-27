@@ -69,11 +69,11 @@ export function registerGroupHandlers(deps: GroupIpcDependencies): void {
       requireId(participationId, "participationId"),
     ),
   );
-  handle(IPC_CHANNELS.groupsAcceptOrigin, (groupId, participationId, fingerprint) =>
+  handle(IPC_CHANNELS.groupsAcceptOrigin, (groupId, participationId, digest) =>
     service.acceptOrigin(
       requireId(groupId, "groupId"),
       requireId(participationId, "participationId"),
-      requireId(fingerprint, "fingerprint"),
+      requireId(digest, "digest"),
     ),
   );
   handle(IPC_CHANNELS.groupsSetParticipantModel, (groupId, participationId, model) =>

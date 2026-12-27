@@ -467,7 +467,7 @@ describe("GroupPane", () => {
     }));
     const reviewed = (fingerprint: string, text: string) => ({
       status: "ready" as const,
-      fingerprint,
+      digest: `seen-${fingerprint}`,
       excerpt: { ...shared("new", "p-1", text), fingerprint },
     });
     const current = group({
@@ -502,7 +502,7 @@ describe("GroupPane", () => {
     expect(screen.queryByRole("list", { name: "New results" })).toBeNull();
 
     await fireEvent.click(within(offer).getByRole("button", { name: "Use this result" }));
-    expect(acceptOrigin).toHaveBeenLastCalledWith("g-1", "p-1", "t2");
+    expect(acceptOrigin).toHaveBeenLastCalledWith("g-1", "p-1", "seen-t2");
     expect(await screen.findByText("Seven weeks.")).toBeInTheDocument();
     expect(screen.getByText(/It changed while you were reviewing/)).toBeInTheDocument();
     expect(onGroupChanged).not.toHaveBeenCalled();
@@ -510,9 +510,31 @@ describe("GroupPane", () => {
       expect(screen.getByRole("button", { name: "Use this result" })).toBeEnabled(),
     );
     await fireEvent.click(screen.getByRole("button", { name: "Use this result" }));
-    expect(acceptOrigin).toHaveBeenLastCalledWith("g-1", "p-1", "t3");
+    expect(acceptOrigin).toHaveBeenLastCalledWith("g-1", "p-1", "seen-t3");
     await waitFor(() => expect(onGroupChanged).toHaveBeenCalledWith(current));
     expect(screen.queryByRole("region", { name: "New result" })).toBeNull();
+  });
+
+  it("shows the new result again when the exchanges shared change under review", async () => {
+    const { current, reviewed } = newsFixture();
+    const reviewOrigin = vi
+      .fn()
+      .mockResolvedValueOnce(reviewed("t2", "Six weeks."))
+      .mockResolvedValueOnce(reviewed("t2-wider", "Five weeks, then six."));
+    const acceptOrigin = vi.fn(async () => ({ status: "accepted", group: current }));
+    const setExcerpt = vi.fn(async () => current);
+    Object.assign(window.openbot.groups, { reviewOrigin, acceptOrigin, setExcerpt });
+    renderPane(current);
+    const notice = await screen.findByRole("list", { name: "New results" });
+    await fireEvent.click(within(notice).getByRole("button"));
+    await screen.findByText("Six weeks.");
+    await fireEvent.click(screen.getByRole("checkbox", { name: "Include the question" }));
+    expect(await screen.findByText("Five weeks, then six.")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Use this result" })).toBeEnabled(),
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "Use this result" }));
+    expect(acceptOrigin).toHaveBeenCalledWith("g-1", "p-1", "seen-t2-wider");
   });
 
   it("keeps the notice after Not now, and says when there was nothing to use", async () => {

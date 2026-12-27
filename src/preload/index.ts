@@ -240,8 +240,8 @@ const openbotApi: OpenBotDesktopApi = {
       ipcRenderer.invoke(IPC_CHANNELS.groupsSetExcerpt, groupId, participationId, selection),
     reviewOrigin: (groupId, participationId) =>
       ipcRenderer.invoke(IPC_CHANNELS.groupsReviewOrigin, groupId, participationId),
-    acceptOrigin: (groupId, participationId, fingerprint) =>
-      ipcRenderer.invoke(IPC_CHANNELS.groupsAcceptOrigin, groupId, participationId, fingerprint),
+    acceptOrigin: (groupId, participationId, digest) =>
+      ipcRenderer.invoke(IPC_CHANNELS.groupsAcceptOrigin, groupId, participationId, digest),
     setParticipantModel: (groupId, participationId, model) =>
       ipcRenderer.invoke(IPC_CHANNELS.groupsSetParticipantModel, groupId, participationId, model),
     removeParticipant: (groupId, participationId) =>

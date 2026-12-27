@@ -64,7 +64,7 @@ describe("group IPC", () => {
     expect(service.setParticipantModel).toHaveBeenCalledWith("g1", "p1", null);
   });
 
-  it("reviews and accepts an origin by ids and the reviewed fingerprint only", async () => {
+  it("reviews and accepts an origin by ids and the reviewed digest only", async () => {
     const { service, call } = setup();
     await call(IPC_CHANNELS.groupsReviewOrigin, "g1", "p1", { text: "dropped" });
     expect(service.reviewOrigin).toHaveBeenCalledWith("g1", "p1");
@@ -72,7 +72,7 @@ describe("group IPC", () => {
     expect(service.acceptOrigin).toHaveBeenCalledWith("g1", "p1", "t2");
     for (const fingerprint of [undefined, null, "", {}, "x".repeat(300)]) {
       expect(() => call(IPC_CHANNELS.groupsAcceptOrigin, "g1", "p1", fingerprint)).toThrow(
-        "fingerprint",
+        "digest",
       );
     }
     expect(() => call(IPC_CHANNELS.groupsReviewOrigin, "g1", 7)).toThrow("participationId");

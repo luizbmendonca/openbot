@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   type AcceptResult,
   AGENTS_LOADING_NOTICE,
+  baseLabel,
   DEFAULT_GROUP_TITLE,
   type DecideActionInput,
-  distinctLabel,
   EXCERPT_MAX_EXCHANGES,
   type Excerpt,
   type ExcerptSelection,
@@ -23,7 +23,6 @@ import {
   type GroupsStatus,
   type InviteInput,
   type InviteResult,
-  isLabelOf,
   isVoiceProviderAvailable,
   memberLabel,
   type OriginKind,
@@ -39,6 +38,8 @@ import {
   type StartRoundInput,
   summarizeGroup,
   type Utterance,
+  withDistinctLabel,
+  withLabel,
 } from "../shared/groups";
 import type { AgentModelId, BotSummary } from "../shared/ipc";
 import { providerOfModel } from "../shared/providers";
@@ -136,6 +137,8 @@ export class GroupService {
   readonly #silenced = new Set<string>();
   /** Per group: the round loop, chained so two never run at once. */
   readonly #loops = new Map<string, Promise<void>>();
+  /** The latest save of labels a rename gave. */
+  #labelsKept: Promise<void> = Promise.resolve();
   /** Per group: a call the person asked to run next (Retry). */
   readonly #forced = new Map<string, string>();
   #stopping = false;
@@ -178,6 +181,7 @@ export class GroupService {
     };
     for (const group of this.#store.state.groups) {
       const identities = this.#identities(group, describe);
+      this.#keepLabels(group, identities);
       const now = group.participations
         .filter((item) => item.removedAt === null)
         .map((item) => {
@@ -210,6 +214,30 @@ export class GroupService {
         console.error("A group origins listener failed:", error);
       }
     }
+  }
+
+  /**
+   * Saves the labels a rename gave, without counting as a change of the group: were they only
+   * shown, a later rename of another participant could move them.
+   */
+  #keepLabels(group: Group, identities: Map<string, ParticipantIdentity>): void {
+    const moved = new Map(
+      group.participations.flatMap(({ id, identity: from }) => {
+        const identity = identities.get(id);
+        const same = identity?.label === from.label && baseLabel(identity) === baseLabel(from);
+        return identity && !same ? [[id, { from: from.label, identity }] as const] : [];
+      }),
+    );
+    if (moved.size === 0) return;
+    this.#labelsKept = this.#store
+      .update((state) => {
+        const saved = state.groups.find((candidate) => candidate.id === group.id);
+        for (const item of saved?.participations ?? []) {
+          const kept = moved.get(item.id);
+          if (kept && item.identity.label === kept.from) item.identity = kept.identity;
+        }
+      })
+      .catch((error) => console.error("Unable to keep the group's labels:", error));
   }
 
   /** What the Threads list tells the person about the groups file. */
@@ -293,7 +321,7 @@ export class GroupService {
     const read = this.#ports.origins[origin.kind].read;
     const built = read ? await read(origin.id, { selection: DEFAULT_EXCERPT_SELECTION }) : null;
     // Described after the read, which may take a while: the origin may be gone by now.
-    const { identity, voiceBotId } = this.#requireOrigin(origin);
+    const { identity: described, voiceBotId } = this.#requireOrigin(origin);
     const fresh = existingGroupId
       ? null
       : this.#newGroup("newGroupTitle" in target ? target.newGroupTitle : undefined);
@@ -311,8 +339,8 @@ export class GroupService {
       // Another invite of the same origin won the race: this one opens its review.
       if (current && current.removedAt === null)
         return { participationId: current.id, review: true };
-      identity.label = distinctLabel(
-        identity.label,
+      const identity = withDistinctLabel(
+        described,
         [...this.#identities(group)]
           .filter(([id]) => id !== current?.id)
           .map(([, item]) => item.label),
@@ -400,24 +428,24 @@ export class GroupService {
   }
 
   /**
-   * Takes the reviewed result as the participant's next version: only what was reviewed, so an
-   * origin that moved on answers with a new review instead. Accepting the same one twice makes one
+   * Takes the reviewed result as the participant's next version: only what was reviewed, so when
+   * the origin moved on or another selection is in use it answers with a new review instead. Accepting the same one twice makes one
    * version. A voice answering now stops: its late reply, from the older version, is discarded.
    */
   async acceptOrigin(
     groupId: string,
     participationId: string,
-    fingerprint: string,
+    digest: string,
   ): Promise<AcceptResult> {
     const taken = currentExcerpt(
       this.#require(groupId),
       this.#requireParticipation(groupId, participationId),
     );
-    if (taken?.fingerprint === fingerprint) {
+    if (taken && excerptDigest(taken) === digest) {
       return { status: "accepted", group: this.get(groupId) };
     }
     const { review, built, previousId } = await this.#readOrigin(groupId, participationId);
-    if (built.fingerprint !== fingerprint) return { status: "changed", review };
+    if (excerptDigest(built) !== digest) return { status: "changed", review };
     const added = await this.#replaceExcerpt(groupId, participationId, previousId, built, true);
     return { status: "accepted", group: added ? this.#changed(groupId) : this.get(groupId) };
   }
@@ -444,7 +472,7 @@ export class GroupService {
     const review: OriginReview =
       same || built.fingerprint === null
         ? { status: "nothing-new" }
-        : { status: "ready", fingerprint: built.fingerprint, excerpt: built };
+        : { status: "ready", digest: excerptDigest(built), excerpt: built };
     return { review, built, previousId: excerptId };
   }
 
@@ -479,8 +507,8 @@ export class GroupService {
       if (!group) throw new Error("That group no longer exists.");
       const current = activeParticipation(group, participationId);
       if (current.excerptId !== previousId) {
-        const taken = currentExcerpt(group, current)?.fingerprint;
-        if (accepting && taken === built.fingerprint) return false;
+        const taken = currentExcerpt(group, current);
+        if (accepting && taken && excerptDigest(taken) === excerptDigest(built)) return false;
         throw new Error(EXCERPT_CHANGED_ERROR);
       }
       this.#addExcerptVersion(group, current, built, this.#stamp());
@@ -994,8 +1022,9 @@ export class GroupService {
       .catch((error) => console.error("Unable to record a group action:", error));
   }
 
-  /** Waits for every round loop in flight (tests and shutdown). */
+  /** Waits for every round loop in flight and the labels being saved (tests and shutdown). */
   async settle(): Promise<void> {
+    await this.#labelsKept;
     while (this.#loops.size > 0) await Promise.allSettled([...this.#loops.values()]);
   }
 
@@ -1581,23 +1610,23 @@ export class GroupService {
     const now = group.participations.map((item) => {
       const facts = ready && item.removedAt === null ? describe(item.origin) : null;
       const identity = facts && bots.has(facts.voiceBotId) ? facts.identity : item.identity;
-      return { id: item.id, stored: item.identity.label, identity };
+      return { id: item.id, stored: item.identity, identity };
     });
     const taken: string[] = [];
     const identities = new Map<string, ParticipantIdentity>();
-    const settle = (id: string, identity: ParticipantIdentity, label: string) => {
-      taken.push(label);
-      identities.set(id, { ...identity, label });
+    const settle = (id: string, identity: ParticipantIdentity) => {
+      taken.push(identity.label);
+      identities.set(id, identity);
     };
     const renamed: typeof now = [];
     for (const item of now) {
       const { id, stored, identity } = item;
-      if (isLabelOf(stored, identity.label) && !taken.includes(stored)) {
-        settle(id, identity, stored);
+      if (baseLabel(stored) === baseLabel(identity) && !taken.includes(stored.label)) {
+        settle(id, withLabel(identity, stored.label));
       } else renamed.push(item);
     }
     for (const { id, identity } of renamed) {
-      settle(id, identity, distinctLabel(identity.label, taken));
+      settle(id, withDistinctLabel(identity, taken));
     }
     return identities;
   }
@@ -1780,6 +1809,15 @@ function voiceGone(participation: Participation): string {
   return participation.identity.mark === "thread"
     ? "This thread was deleted."
     : "This agent was deleted.";
+}
+
+/** Tells an excerpt by all the person sees of it: another turn, question or mark changes it. */
+function excerptDigest(excerpt: BuiltExcerpt): string {
+  const { fingerprint, entries, leftOut = 0, text } = excerpt;
+  return createHash("sha256")
+    .update(JSON.stringify([fingerprint, leftOut, text, entries]))
+    .digest("hex")
+    .slice(0, 32);
 }
 
 function newsKey(participationId: string, fingerprint: string): string {

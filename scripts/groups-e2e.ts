@@ -1579,7 +1579,8 @@ async function subthreadsAndNews(): Promise<void> {
     .waitFor();
   const offered = await offer.innerText();
   check(
-    /A equipe dobra em março.*not supported/s.test(offered) &&
+    offered.split("A equipe dobra em março").length === 2 &&
+      offered.includes("A equipe dobra em março (not supported)") &&
       offered.includes("Quantos clientes cabem em um feriado") &&
       (await review.innerText()).includes("Unfinished"),
     "the review shows the new result beside the old, with what is not supported and the gap",

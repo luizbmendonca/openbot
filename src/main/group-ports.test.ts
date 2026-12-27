@@ -278,7 +278,7 @@ describe("a standalone thread in a group, on a real AgentService", () => {
     const review = await groups.reviewOrigin(group.id, participationId);
     if (review.status !== "ready") throw new Error("expected a new result");
     expect(review.excerpt.entries[0]?.text).toBe("And on Monday?");
-    await groups.acceptOrigin(group.id, participationId, review.fingerprint);
+    await groups.acceptOrigin(group.id, participationId, review.digest);
     expect(groups.preview(group.id).participants[0]).toMatchObject({
       hasNews: false,
       excerpt: { version: 2 },

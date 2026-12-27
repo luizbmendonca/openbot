@@ -7,6 +7,7 @@ import {
   type ResearchRoute,
   type ResearchRun,
   researchResultText,
+  unverifiedFindingNote,
 } from "../shared/research";
 import type { ResearchState, ResearchStore } from "./research-store";
 
@@ -539,7 +540,7 @@ export class ResearchService {
     const sides = [...run.findings, ...run.contradictions.flatMap((item) => item.sides)];
     for (const finding of run.findings) {
       if (!finding.verified) {
-        run.pending.push(`Finding without a verified quote: ${finding.claim} (${finding.url})`);
+        run.pending.push(unverifiedFindingNote(finding));
       }
     }
     for (const contradiction of run.contradictions) {

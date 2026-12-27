@@ -3,7 +3,6 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promise
 import { dirname, join } from "node:path";
 import {
   conversationLabel,
-  distinctLabel,
   type Excerpt,
   type ExcerptEntry,
   GROUP_ACTION_KINDS,
@@ -16,6 +15,7 @@ import {
   type Participation,
   type PendingAction,
   participantLabel,
+  withDistinctLabel,
 } from "../shared/groups";
 import { isNewerStateVersion } from "../shared/state-version";
 import { isRecord } from "./protocol";
@@ -473,7 +473,7 @@ function sharedFromV1(
   const participations = group.participations.map((stored) => {
     const item = participationFromV1(group.id, stored);
     // Version 1 let two agents with the same name look the same.
-    item.identity.label = distinctLabel(item.identity.label, labels);
+    item.identity = withDistinctLabel(item.identity, labels);
     labels.push(item.identity.label);
     if (item.excerptId && !kept.has(item.excerptId)) item.excerptId = null;
     return item;

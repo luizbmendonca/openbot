@@ -78,6 +78,8 @@ export interface ParticipantIdentity {
   name: string;
   /** What the group calls it: distinct in the group, one line, no [ ] so mentions parse. */
   label: string;
+  /** The label before " (2)", " (3)"… told it apart; absent when it needed none. */
+  labelBase?: string;
   /** The agent a thread follows, or who asked for a research and who ran it; null for the others. */
   byline: string | null;
   /** Whether its voice is an agent or a standalone thread. */
@@ -482,12 +484,12 @@ export type ReviewedExcerpt = Omit<
 >;
 
 export type OriginReview =
-  /** Accepting sends the fingerprint back: only what was reviewed can be taken. */
-  { status: "ready"; fingerprint: string; excerpt: ReviewedExcerpt } | { status: "nothing-new" };
+  /** Accepting sends the digest of this very excerpt back: only what was reviewed can be taken. */
+  { status: "ready"; digest: string; excerpt: ReviewedExcerpt } | { status: "nothing-new" };
 
 export type AcceptResult =
   | { status: "accepted"; group: Group }
-  /** The origin moved on since the review: nothing was taken, and this is what it has now. */
+  /** It would not bring what was reviewed: the origin or the selection changed. Nothing was taken, and this is what it has now. */
   | { status: "changed"; review: OriginReview };
 
 export interface GroupPreview {
@@ -534,12 +536,8 @@ export interface GroupsDesktopApi {
   setExcerpt(groupId: string, participationId: string, selection: ExcerptSelection): Promise<Group>;
   /** Reads what an origin has now, to show beside what the group has; nothing changes. */
   reviewOrigin(groupId: string, participationId: string): Promise<OriginReview>;
-  /** Takes the reviewed result as a new version, only if it is still what the origin has. */
-  acceptOrigin(
-    groupId: string,
-    participationId: string,
-    fingerprint: string,
-  ): Promise<AcceptResult>;
+  /** Takes the reviewed result as a new version, only if it is still exactly what would come. */
+  acceptOrigin(groupId: string, participationId: string, digest: string): Promise<AcceptResult>;
   /** null goes back to the voice's own model. */
   setParticipantModel(
     groupId: string,
@@ -619,13 +617,23 @@ export function distinctLabel(label: string, taken: Iterable<string>): string {
   return candidate;
 }
 
-/** Whether a stored label is this one, with or without its " (2)": then the group keeps it. */
-export function isLabelOf(stored: string, label: string): boolean {
-  if (stored === label) return true;
-  const suffix = / \(\d+\)$/.exec(stored)?.[0];
-  if (!suffix) return false;
-  const head = [...label].slice(0, PARTICIPANT_LABEL_MAX - suffix.length).join("");
-  return stored === `${head}${suffix}`;
+/** Gives an identity a label distinct from `taken`, remembering the one it asked for. */
+export function withDistinctLabel(
+  identity: ParticipantIdentity,
+  taken: Iterable<string>,
+): ParticipantIdentity {
+  return withLabel(identity, distinctLabel(baseLabel(identity), taken));
+}
+
+/** The identity called `label`, whose own label it is or was before " (2)" told it apart. */
+export function withLabel(identity: ParticipantIdentity, label: string): ParticipantIdentity {
+  const { labelBase: _, ...rest } = identity;
+  const base = baseLabel(identity);
+  return { ...rest, label, ...(base === label ? {} : { labelBase: base }) };
+}
+
+export function baseLabel(identity: Pick<ParticipantIdentity, "label" | "labelBase">): string {
+  return identity.labelBase ?? identity.label;
 }
 
 /**

@@ -189,3 +189,8 @@ export function researchResultText(run: ResearchRun, revoked: readonly string[])
   const body = lines.slice(1).map(frameSafe);
   return [lines[0], ...body, "</research_result>"].join("\n");
 }
+
+/** What a research leaves pending for a finding whose quote is not on its page. */
+export function unverifiedFindingNote(finding: Pick<ResearchFinding, "claim" | "url">): string {
+  return `Finding without a verified quote: ${finding.claim} (${finding.url})`;
+}

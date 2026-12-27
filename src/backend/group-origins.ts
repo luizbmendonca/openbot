@@ -28,6 +28,7 @@ import {
   resultSections,
   type SupportedFinding,
   UNSUPPORTED_LABEL,
+  unverifiedFindingNote,
 } from "../shared/research";
 import type { WorkflowRun, WorkflowStepSession } from "../shared/workflows";
 import { DEFAULT_AGENT_MODEL } from "./bot-store";
@@ -272,6 +273,8 @@ function progressEntries(run: Readonly<ResearchRun>, revoked: string[]): Excerpt
 
 function resultEntries(run: Readonly<ResearchRun>, revoked: string[]): ExcerptEntry[] {
   const sections = resultSections(run, revoked);
+  // Its finding already comes marked as not supported.
+  const told = new Set(run.findings.map(unverifiedFindingNote));
   return [
     ...sections.findings.map((finding, index) => ({
       ...entryBase(run, `finding-${index + 1}`),
@@ -285,11 +288,13 @@ function resultEntries(run: Readonly<ResearchRun>, revoked: string[]): ExcerptEn
       text: [oneLine(item.topic), ...item.sides.map((side) => `- ${findingText(side)}`)].join("\n"),
       sourceUrls: [...new Set(item.sides.map((side) => side.url))],
     })),
-    ...sections.pending.map((text, index) => ({
-      ...entryBase(run, `gap-${index + 1}`),
-      author: "gap" as const,
-      text: oneLine(text),
-    })),
+    ...sections.pending
+      .filter((text) => !told.has(text))
+      .map((text, index) => ({
+        ...entryBase(run, `gap-${index + 1}`),
+        author: "gap" as const,
+        text: oneLine(text),
+      })),
   ];
 }
 

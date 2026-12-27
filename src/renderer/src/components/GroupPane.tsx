@@ -615,10 +615,10 @@ export function GroupPane(props: GroupPaneProps) {
     });
   }
 
-  function acceptNews(participationId: string, fingerprint: string) {
+  function acceptNews(participationId: string, digest: string) {
     const { groupId } = props;
     void run(async () => {
-      const result = await api().acceptOrigin(groupId, participationId, fingerprint);
+      const result = await api().acceptOrigin(groupId, participationId, digest);
       if (result.status === "accepted") {
         props.onGroupChanged(result.group);
         if (props.groupId === groupId) closeReview();
@@ -655,13 +655,16 @@ export function GroupPane(props: GroupPaneProps) {
     exchanges: number,
     includeQuestion: boolean,
   ) {
+    const { groupId } = props;
     void run(async () => {
-      props.onGroupChanged(
-        await window.openbot.groups.setExcerpt(props.groupId, participation.id, {
-          exchanges,
-          includeQuestion,
-        }),
-      );
+      const selection = { exchanges, includeQuestion };
+      props.onGroupChanged(await api().setExcerpt(groupId, participation.id, selection));
+      // The new result under review follows the same selection: shown again as it would come.
+      if (props.groupId !== groupId || !offerOf(participation.id)) return;
+      const review = await api().reviewOrigin(groupId, participation.id);
+      if (props.groupId === groupId && offerOf(participation.id)) {
+        setOffer({ participationId: participation.id, review, changed: false });
+      }
     });
   }
 
@@ -1066,7 +1069,7 @@ export function GroupPane(props: GroupPaneProps) {
                                 type="button"
                                 class="group-start"
                                 disabled={busy()}
-                                onClick={() => acceptNews(participation().id, review().fingerprint)}
+                                onClick={() => acceptNews(participation().id, review().digest)}
                               >
                                 Use this result
                               </button>
