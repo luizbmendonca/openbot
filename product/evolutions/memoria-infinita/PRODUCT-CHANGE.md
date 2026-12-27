@@ -394,7 +394,8 @@ pode mudar cada uma. O relato está em
   com o mesmo tamanho e a mesma marca, e conta as outras. Em geral não entra uma que a mensagem nova
   repete com as mesmas palavras. Uma mensagem recusada depois de um turno que terminou não aparece
   como pendente. Depois de uma interrupção na mesma sessão, o caderno diz quais notas acabaram, traz
-  de novo as que valem e só conta os trabalhos, sem a lista. O owner pode reverter cada um.
+  de novo as que valem e só conta os trabalhos, sem a lista. Um recibo não traz o começo do que a
+  ferramenta devolveu. O owner pode reverter cada um.
 - `[OPEN]` (fase 02) Se o aviso de retomada pode citar uma frase antiga da pessoa. A regra 4 diz que
   o que foi substituído é filtrado antes de chegar ao modelo. O caderno filtra. O aviso citava os
   três últimos pedidos dela ao pé da letra. Agora cita um pedido, cortado quando longo, só em três

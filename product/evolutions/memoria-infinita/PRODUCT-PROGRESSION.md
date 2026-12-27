@@ -1,8 +1,8 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "in_development"
-updated_at: "2026-12-26T19:35:00Z"
+status: "ready_for_deploy"
+updated_at: "2026-12-27T03:04:00Z"
 ---
 
 # Product Progression — Memória infinita
@@ -28,7 +28,11 @@ updated_at: "2026-12-26T19:35:00Z"
 > campanha, o que o owner decidiu sobre ele e o que a junção mudou estão em
 > [A junção da `main` e o fim da campanha 1](#a-junção-da-main-e-o-fim-da-campanha-1-26122026). No
 > mesmo dia o owner escolheu fazer os ajustes que a campanha apontou e medir de novo: a linha voltou
-> a `in_development` para essa fatia de ajustes das fases 01 a 03, que ainda não tem resultado aqui.
+> a `in_development` para essa fatia de ajustes das fases 01 a 03. A fatia está construída, testada
+> e validada por agentes independentes no mesmo ramo (código no commit `a50e41e89`), e com isso a
+> linha voltou a `ready_for_deploy`: ver
+> [Os ajustes depois da campanha 1](#os-ajustes-depois-da-campanha-1-26122026). Nenhum modelo real
+> rodou nela, e o Codex mede de novo só o que mudou.
 > O merge segue sem autorização do owner. A fase seguinte no mapa é
 > [A pessoa vê, corrige e apaga](progression/a-pessoa-ve-corrige-e-apaga.md): segue `planned`, como
 > a 05 e a 06, e nenhuma começa sem o owner pedir. Os resultados das três fases e dos reparos, com o que
@@ -966,9 +970,9 @@ seção. O merge da PR #75 segue sem autorização do owner.
       que a #86 mudou.
   - A bateria inteira no `c450e8605`, em Node 22: 5.338 testes passam, com 4 pulados e 1 falha
     conhecida, a mesma do contêiner como root. Lint e tipos conferem.
-  - A CI ficou verde no `2411618e9` e no `c450e8605`, nos três trabalhos (Linux, macOS e Windows).
-    Desde a terceira junção ela roda sozinha de novo; no `7610ab526`, depois das duas primeiras,
-    foi disparada à mão.
+  - A CI ficou verde no `2411618e9` e no `c450e8605`, nos três trabalhos (macOS 15, macOS 26 e
+    Windows). Desde a terceira junção ela roda sozinha de novo; no `7610ab526`, depois das duas
+    primeiras, foi disparada à mão.
   - Os roteiros no app compilado, sem conta, no contêiner, no `2411618e9`: threads (43
     conferências), grupos (44), workflows (48) e contexto (7 cenários). Os três da memória pararam
     na escolha do modelo, porque desde a #80 a tela mostra o nome que o Codex dá, e passaram depois
@@ -1111,8 +1115,9 @@ seção. O merge da PR #75 segue sem autorização do owner.
   a ele eram fazê-los mantendo o consolidador ligado, seguir a regra estrita do plano, com registro
   e busca apenas, e seguir para a fase 04 como está. Com a escolha, a linha volta a
   `in_development` para uma fatia de ajustes das fases 01 a 03, que seguem `delivered`, e depois
-  dela o Codex mede só o que mudou. Quando isto foi escrito a fatia ainda não tinha produzido nada,
-  e o resultado dela não está neste registro.
+  dela o Codex mede só o que mudou. Quando isto foi escrito a fatia ainda não tinha produzido nada;
+  o resultado dela está em
+  [Os ajustes depois da campanha 1](#os-ajustes-depois-da-campanha-1-26122026).
 - Segue com o owner:
   - O que ficou no computador dele: 24 sessões de teste do Claude e possíveis trechos dos roteiros
     nos bancos do Codex. Apagar ou deixar.
@@ -1121,23 +1126,275 @@ seção. O merge da PR #75 segue sem autorização do owner.
     de 10% a 23% mais caro, sem ganho medido nesta amostra.
 - As fases 04 a 06 seguem `planned`, e o merge da PR #75 segue sem autorização do owner.
 
+## Os ajustes depois da campanha 1 (26/12/2026)
+
+A fatia de ajustes que o owner escolheu em 26/12/2026 está construída, testada e validada por
+agentes independentes no mesmo ramo: o código no commit `a50e41e89`, os roteiros de ponta a ponta no
+`7d07115b7` e os documentos no `05a90bd2d`. Com isso a linha volta a `ready_for_deploy`, e as fases
+01 a 03 seguem `delivered`. Nenhum modelo real rodou nesta fatia: o que ela muda no comportamento de
+um agente é esperado, não medido, até o Codex medir de novo. Essa medição não é fase nem portão
+deste mapa. O merge da PR #75 segue sem autorização do owner, e as fases 04 a 06 seguem `planned`.
+
+O que o owner escolheu está em "O que o desenvolvimento recomendou ao owner", na seção anterior:
+quatro ajustes, um para a busca, dois para a fase 02 e um para as lembranças de trabalhos, e depois
+uma medição só do que mudou.
+
+### O que foi construído
+
+- **Busca (fase 01).** A resposta de uma busca termina dizendo o que fazer em seguida.
+  - Sem resultado, pede uma outra forma de escrever antes de o agente dizer que aquilo não está na
+    memória. Se um período ou tipos deixaram entradas de fora, diz quantas batem fora deles e manda
+    buscar sem eles. Se uma frase entre aspas não foi achada como escrita, manda buscar as palavras
+    separadas.
+  - Quando nenhuma entrada tem todas as palavras, mas algumas têm parte delas, manda buscar com
+    menos palavras de cada vez.
+  - Com resultado, três linhas pedem uma conferência antes de somar, contar ou dizer que é tudo:
+    quando há mais entradas fora do período ou dos tipos, quando outras entradas têm só parte das
+    palavras, e quando nem todos os resultados couberam na resposta.
+  - A mensagem que o agente está respondendo e o que ele mesmo escreveu depois dela no mesmo turno
+    seguem listados, mas não entram nessas contas. Quando só eles batem, a resposta diz isso, pede
+    que o agente leia primeiro o que ele mesmo escreveu, se escreveu, e que tente uma outra forma de
+    escrever. Sem isso, a própria pergunta da pessoa contava como resultado achado, e o conselho de
+    tentar outra forma não aparecia.
+- **Aviso de retomada (fase 02), o texto.** Traz o que houve, o que está pendente e os recibos das
+  ações que podem ter mudado alguma coisa desde o último aviso recebido.
+  - Tem no máximo 1.600 caracteres, até 800 deles para as ações. Sem nada a contar, os validadores
+    mediram de 295 a 297 caracteres no Codex, no Claude e no Copilot.
+  - Leituras ficam de fora. Mensagens enviadas e arquivos mudados são recibos certos. Uma ferramenta
+    que o Bastion não sabe classificar entra num grupo, como algo que pode ter mudado alguma coisa,
+    cada chamada com o número e o começo dos argumentos. Nenhum recibo traz mais o começo do que a
+    ferramenta devolveu.
+  - Uma ação que um aviso recebido já contou não é listada de novo, a não ser depois de uma sessão
+    perdida ou de uma troca de provedor. Uma de resultado desconhecido volta sempre, até o oitavo
+    dos últimos pedidos ou até o pedido do turno cortado, se for mais antigo, e entre as ações é a
+    última a sair quando falta espaço.
+  - Depois de um turno cortado, a pendência é o pedido daquele turno, achado pela chave da mensagem
+    que o começou, e não a última coisa dita. Se mensagens posteriores da pessoa não tiveram turno,
+    o aviso cita a mais nova como não respondida e conta as outras; em geral não cita uma que a
+    mensagem nova repete com as mesmas palavras. Quando o começo do turno não pôde ser lido, o aviso
+    diz que pode faltar alguma coisa.
+  - O último pedido e o fim da última resposta só entram depois de uma sessão perdida ou de uma
+    troca de provedor, ou quando a mensagem nova só diz "sim" ou manda seguir.
+- **Aviso de retomada (fase 02), a entrega.**
+  - Um aviso dado no meio de um turno conta como recebido quando o agente segue depois dele. No
+    Codex, só depois que o próprio Codex mostra o texto como parte da conversa, e não quando o
+    aceita: um validador mostrou a diferença num Codex real, versão 0.144.1, com um modelo de
+    mentira.
+  - Depois de uma interrupção na mesma sessão, o caderno diz quais notas acabaram, traz de novo as
+    que valem e só conta os trabalhos, sem a lista e, fora do Gemini e do Grok, sem repetir as
+    instruções. Uma sessão ACP trocada recebe o caderno inteiro.
+  - No Claude, quando o texto não cabe no gancho depois da compactação, os últimos blocos ficam de
+    fora inteiros, o aviso vai sempre, e o turno seguinte recebe tudo de novo.
+- **Consolidador (fase 02).** O trabalho em segundo plano tem agora duas chaves: nomear os trabalhos
+  passados, ligada de início, e acrescentar notas, desligada de início e só possível com a primeira
+  ligada. As notas automáticas ficam no código para serem medidas sozinhas. Os rótulos dos trabalhos
+  não dependem mais delas e podem usar até 40% do limite do dia, como antes. As notas que a pessoa
+  pede, a nota substituída por outra e o índice de trabalhos funcionam como antes.
+- **Lembranças de trabalhos (fase 03).** Uma lembrança abre com a correção mais nova e com a recusa
+  mais nova, a mais recente primeiro, nas palavras da pessoa e com o aviso de que um modelo pequeno
+  as rotulou, e em seguida com até seis coisas que ela disse depois do trabalho. Sem rótulo, vão só
+  essas falas, e o texto diz que o Bastion não sabe qual delas é uma correção. O Bastion não diz até
+  onde vale uma correção: diz ao agente como pesar. Comparar primeiro o pedido de agora com os
+  trabalhos; o que o pedido diz ou proíbe vem antes de qualquer trabalho e de qualquer correção; se
+  ele proíbe algo que o trabalho usou e não diz o que usar no lugar, não fazer aquele passo e
+  perguntar; se difere em outro ponto que muda como fazer ou o que pode ser mostrado, e não diz
+  como, dizer o que difere e perguntar antes de começar; uma correção, ou o que uma recusa disse
+  estar errado, vale também para o pedido de agora, a não ser que as palavras dela a limitem àquela
+  vez ou que o pedido diga outra coisa; sobre o alcance, perguntar só quando as palavras podem ser
+  lidas dos dois jeitos e a resposta mudaria o que ele faz; e só dizer que fez como antes se fez.
+- **Porta de teste.** Dois braços novos: `padrao`, o que o app faz sem mudar nada, e
+  `padrao-sem-rotulos`, sem nada em segundo plano. `start.gives` separa notas de rótulos,
+  `start.upkeepSettings` diz as chaves em uso, o caderno depois de uma interrupção aparece como
+  `lean`, e um `idle` que não envia nada porque as notas estão desligadas diz isso com o código
+  `notes_off`.
+- **Roteiros de ponta a ponta.** Os três leem o aviso novo, o caderno depois de uma interrupção e as
+  duas chaves. O da retomada fecha o Bastion no meio de um comando e confere que o comando é contado
+  uma vez, com resultado desconhecido, e que nenhum passo daquele trabalho é refeito depois da troca
+  de provedor nem no fim.
+- **Documentos.** O pacote da evolução, o `PRIVACY.md`, o `README.md`, o manual do perfil e o manual
+  da porta descrevem os ajustes como construídos. O plano de teste ganhou os dois braços; o pedido
+  já enviado ao Codex não mudou.
+
+### Como foi feito e conferido
+
+- **O método.** Um analista de produto e um de sistema leram, cada um por si, o que o owner pediu e
+  o código. Um desenhista fez o mapa da fatia. Cada parte teve um construtor e um validador
+  diferentes, em cópias separadas do ramo, e o que um validador achou voltou para o construtor. Oito
+  vezes o construtor, ao aplicar um conserto ditado pelo validador, achou um caso que o conserto
+  deixava passar ou um defeito que ele criava. Os três últimos consertos ditados, um na busca, um no
+  aviso e o do gancho do Claude, não têm relatório de um segundo validador: quem leu a mudança
+  depois foi o analista de produto, na conferência final, sem achar defeito.
+- **As validações.** A busca teve três olhares de validador, o texto do aviso quatro, a entrega do
+  aviso e o caderno três, as lembranças três, os roteiros dois, o consolidador um e a porta um. Os
+  documentos tiveram duas leituras independentes, a segunda contra o código final, e cada troca
+  ditada foi aplicada palavra por palavra.
+- **Os testes.** A bateria inteira rodou no contêiner de desenvolvimento, numa árvore anterior aos
+  últimos consertos da busca e do aviso: 5.582 testes passaram, 4 foram pulados e 1 falhou, a falha
+  conhecida desse contêiner, que roda como root e não é da memória. Depois dela rodaram os arquivos
+  de teste tocados pelos consertos. No commit `05a90bd2d`, quatro arquivos do aviso, da busca e do
+  registro, com 668 testes, passam também no Node 24, com a data de hoje e com ela adiantada em
+  vinte anos, e a CI ficou verde: a bateria inteira passou no macOS 15 e no macOS 26, com 5.601
+  testes aprovados e 3 pulados em cada um; o trabalho do Windows roda só o lint, os tipos, um
+  arquivo de testes e a montagem; o quarto só exige que os outros três passem.
+- **As sondagens dos validadores.** Na busca, as contas de 1.868 respostas, sobre 150 registros
+  sorteados, bateram com uma contagem à parte, com períodos, tipos, prefixos e mensagens em
+  andamento. No aviso, 600 avisos montados para quebrá-lo nunca passaram de 1.600 caracteres, as
+  ações nunca passaram de 800, e nada citado fechou o aviso. As duas rodaram antes do último
+  conserto pequeno de cada parte.
+- **Os roteiros de ponta a ponta**, no app montado e com um agente de mentira que só sabe do que
+  houve pelo que recebeu do Bastion e pelo que a sessão do provedor guarda, passam no código final
+  com 57, 100 e 138 conferências e nenhuma ação repetida. Três versões sabotadas desse agente, que
+  refazem um passo do trabalho cortado, foram pegas pelas conferências novas. Nenhum roteiro passa
+  pela mensagem que ficou sem turno, pelas linhas da busca sobre o que os filtros deixam de fora,
+  nem pelo gancho do Claude: esses têm só testes de unidade e de serviço.
+- **A conferência final do analista de produto**, contra as palavras do owner: ele leu o commit
+  `05a90bd2d` e não achou resultado descoberto. De 16 resultados, 12 estão cobertos e quatro em
+  parte: a conferência antes de somar, que fica calada em alguns casos; o caderno, cujas notas ainda
+  vão inteiras a cada compactação; o alcance de uma correção, que o Bastion não diz; e a pergunta
+  num conflito, que tem uma condição. Coberto quer dizer que o Bastion faz, ou que o texto certo
+  chega ao agente; se um modelo o segue, só a nova medição diz.
+
+### Leituras feitas onde as palavras do owner deixavam espaço
+
+Cada uma é do desenvolvimento, e o owner pode reverter. Da mais pesada para a mais leve:
+
+1. **Nomear os trabalhos passados segue ligado, e segue mandando trechos de conversas ao provedor em
+   segundo plano.** Só as notas automáticas saíram do padrão. A primeira chave desliga as duas
+   coisas.
+2. **Uma correção passa a valer para os pedidos seguintes.** O owner pediu que a lembrança abrisse
+   também com o alcance da correção. O Bastion não o diz: mostra as palavras, a data e o trabalho. A
+   não ser que as palavras da pessoa a limitem àquela vez, ou que o pedido novo diga outra coisa, o
+   agente a aplica sem perguntar. O desenho pedia que ele perguntasse quando as palavras não
+   dissessem o alcance; a validação, lendo os textos e sem rodar um modelo, apontou que assim ele
+   perguntaria em quase todo trabalho repetido. O risco é um desejo de uma vez virar hábito.
+3. **Num conflito, o agente só pergunta quando o pedido não diz o que fazer no lugar.** Se diz, ele
+   segue o pedido. As palavras do owner eram que a restrição do pedido vence e o agente pergunta.
+4. **Uma ação que um aviso recebido já contou não volta no aviso seguinte**, a não ser que o
+   resultado dela seja desconhecido, ou depois de uma sessão perdida ou de uma troca de provedor.
+   Onde o provedor resume a conversa, o aviso antigo pode ter sumido, e o agente precisa então
+   buscar no registro. É o preço do aviso menor, e o lugar onde vigiar ações repetidas.
+5. **Um recibo diz que a ação foi feita, ou que falhou, e não o que ela devolveu.** O aviso antigo
+   trazia o começo do que cada ferramenta devolveu, até 110 caracteres. O novo traz a chamada e o
+   número da entrada. Depois de uma sessão perdida, esse começo também não está na transcrição que a
+   sessão nova recebe, e o agente precisa abrir a entrada para saber o que voltou. Depois de uma
+   compactação, depende do que o resumo do provedor guardou. O validador da porta achou isso ao ler
+   o pedido da nova medição, que já levava de novo a história reservada e passou a dizer ao Codex
+   que olhe esse ponto.
+6. **Todos perdem as notas automáticas com a atualização, também quem tinha escolhido ligado.** O
+   arquivo guardado não distingue essa escolha do padrão antigo. Quem tinha desligado tudo segue com
+   tudo desligado.
+7. **A segunda busca é outra, nem sempre mais curta, e a conferência antes de somar só aparece em
+   três situações.** O owner pediu uma segunda consulta mais curta. O texto pede menos palavras
+   quando parte delas foi achada; quando nenhuma foi, pede outra forma de escrever, porque as mesmas
+   palavras em menor número também não achariam nada. Os dois conselhos vêm na resposta da busca, e
+   não como uma regra fixa em todo turno.
+8. **O aviso ainda cita um pedido da pessoa em poucos casos**: quando ele não foi respondido por
+   inteiro, depois de uma sessão perdida ou de uma troca de provedor, quando a mensagem nova só
+   manda seguir ou diz "sim", e, depois de um turno cortado, a mais nova das mensagens dela que não
+   tiveram turno. Depois de uma sessão perdida, de uma troca, de um "sim" ou de um pedido para
+   seguir, vai também o fim da última resposta. Isso vai um pouco além de só recibos e pendências.
+9. **Uma ferramenta que o Bastion não sabe classificar aparece como algo que pode ter mudado alguma
+   coisa.** Assim, "só ações com efeito" erra para o lado de listar mais.
+10. **Depois de uma interrupção na mesma sessão, o agente recebe a contagem dos trabalhos, não a
+    lista.** O bloco que vem antes de um pedido parecido ainda aponta o trabalho.
+11. **O que conta como achado numa busca.** A mensagem em andamento e o que o agente escreveu depois
+    dela não contam nas linhas de conselho; perguntas e anúncios de turnos anteriores contam.
+12. **O desenvolvimento acrescentou medições ao que o Codex mede.** A principal é a da busca, porque
+    o ajuste da busca a muda e a lista do owner não a nomeava. O pedido diz quais medições são dele
+    e quais são acréscimos.
+
+### O que o owner precisa saber, e que não é leitura das palavras dele
+
+- **Todas as notas em vigor seguem indo inteiras depois de cada compactação**, porque a regra 6 do
+  owner diz isso. No Codex isso se acumula na conversa. Só ele pode afrouxar a regra.
+- **O que a abertura de uma lembrança chama de correção ou de recusa foi escolhido por um modelo
+  pequeno.** As palavras são da pessoa e o texto diz quem as rotulou. O rótulo pode estar errado.
+- **A pergunta do owner sobre a marca num valor antigo citado segue sem medição**, e há menos o que
+  medir, porque o aviso cita menos.
+- **Os rótulos podem usar até 40% do limite do dia, e a tela não diz quando eles param.** O teto é
+  de antes; a novidade é que, com as notas desligadas, eles são o único gasto em segundo plano.
+- **No Gemini e no Grok as instruções do caderno seguem repetidas**, porque essas sessões não as
+  guardam.
+
+### Limites conhecidos
+
+- Nenhum modelo real rodou. Busca melhor, menos exceções quebradas e menos perguntas desnecessárias
+  são o que se espera, não o que se viu.
+- As nove posições podem ficar de fora de novo. Pela conta do desenvolvimento sobre os dados da
+  campanha, o `completo` do Astra não passa a regra dos 50% naquela janela nem com o aviso vazio, e
+  o `completo-lembrancas` do Luna fica sem folga: cerca de 832 a 849 caracteres por compactação
+  contra um teto estimado de uns 840 bytes. O `completo` e o `busca-retomada` do Luna têm folga. São
+  estimativas.
+- Na busca: quando todos os resultados couberam e o que falta foi escrito com outras palavras, nada
+  avisa que a soma pode estar incompleta; quando só um trabalho bate, sem nenhuma entrada, não vem
+  conselho; uma pergunta feita duas vezes acha a primeira vez em que foi feita; um resultado que o
+  agente escreveu no mesmo turno é listado como algo que ele mesmo disse, e sob um filtro de tipos
+  não é mencionado; com mais de 32 palavras ou 2.000 caracteres, a busca pode dizer que nenhuma
+  entrada tem palavras que ela não procurou; em registros muito grandes, uma busca com muitas
+  palavras comuns ou com uma frase longa leva segundos.
+- No aviso: um pedido recusado depois de um turno que terminou não aparece, e o aviso pode dizer que
+  não há nada pendente; "não respondida" pode, raramente, nomear uma mensagem que a própria pessoa
+  parou; "nada pendente" pode ser dito com um passo de plano mais antigo que oito pedidos em aberto;
+  três chamadas que começam igual ficam iguais num grupo; se uma parte do registro nunca puder ser
+  lida, o aviso, e com uma sessão trocada o caderno inteiro, vai em todo turno.
+- Nas lembranças: um trabalho guarda só as seis primeiras mensagens depois dele, e uma correção dita
+  mais tarde não está na abertura; uma última linha da pessoa que comece como a linha de arquivos do
+  Bastion é tomada por ela; a instrução de perguntar o que usar pode causar uma pergunta
+  desnecessária quando nada precisa entrar no lugar do passo proibido.
+- No consolidador: com as notas ligadas, um pedido caro de notas pode parar os rótulos pelo resto do
+  dia.
+- A tela foi exercitada pelos roteiros de ponta a ponta; nenhuma pessoa a olhou nesta fatia. O
+  Gemini, o Grok e o Copilot rodaram só com agentes de mentira.
+- Suspeita não confirmada: no Claude, um sub-agente em segundo plano pode atrapalhar a conta do
+  aviso recebido.
+
+### O que a nova medição precisa responder
+
+O pedido ao Codex está em [studies/pedido-da-nova-medicao.md](studies/pedido-da-nova-medicao.md),
+escrito depois deste registro, e não muda o pedido já enviado em
+[studies/plano-de-teste.md](studies/plano-de-teste.md). O que ele cobre:
+
+- o que o owner listou: as nove posições que ficaram de fora, com o contexto antes e depois de cada
+  compactação, para que uma nova falha ainda dê um número; os pares de exceção, contando à parte as
+  exceções quebradas e as perguntas desnecessárias; e as lembranças de trabalhos sem o consolidador,
+  nos braços `padrao` e `padrao-sem-rotulos`;
+- acréscimos declarados como tais: o braço `padrao` sob pressão, na série de 20 quadros, se as
+  conversas do `completo-lembrancas` não responderem por ele; a reserva lacrada em `busca`,
+  `busca-retomada` e `padrao`; a busca de novo, com as consultas por pergunta e as abstenções; ações
+  repetidas em qualquer posição, que contam como falha; uma correção limitada a uma vez contra uma
+  sem limite;
+- os scripts do próprio Codex precisam mudar antes, porque rejeitam ou leem errado os braços novos;
+- as rodadas com a conta real esperam a resposta do owner sobre manter os plugins dele habilitados
+  nesta medição, porque a autorização anterior valeu para a campanha 1.
+
+### Segue com o owner
+
+- Reverter ou manter cada leitura acima.
+- Se a regra 6 pode ser afrouxada para o caderno não ir inteiro a cada compactação, e se um modelo
+  pequeno pode um dia julgar o alcance de uma correção.
+- Com números: se a marca basta ou se a frase antiga deve sair do aviso, e se as notas automáticas
+  voltam ao padrão.
+- O que ficou no computador dele depois da campanha 1, como registrado na seção anterior.
+- Se os plugins dele ficam habilitados nas rodadas da nova medição.
+- O merge da PR #75 e as fases 04 a 06, que seguem sem autorização.
+
 ## Cobertura da mudança
 
 | Resultado da mudança | Status | Fase(s) |
 | --- | --- | --- |
 | Registro local sem teto, com chamadas e resultados de ferramenta, levando o histórico atual | DECIDED | [01](progression/nada-se-perde-e-o-agente-procura.md); os resultados anteriores à atualização, até onde cada provedor entrega e o Bastion lê sem abrir uma conversa, nos [reparos](#reparos-das-fases-01-e-02-25122026) (mantido pelo owner em 26/12/2026) |
-| Busca pelo agente: buscar, abrir um trecho e ver a linha do tempo, nos quatro provedores | DECIDED | [01](progression/nada-se-perde-e-o-agente-procura.md) |
+| Busca pelo agente: buscar, abrir um trecho e ver a linha do tempo, nos quatro provedores | DECIDED | [01](progression/nada-se-perde-e-o-agente-procura.md); desde os [ajustes](#os-ajustes-depois-da-campanha-1-26122026) a resposta da busca diz o que fazer em seguida |
 | Relógio: data e hora locais em cada turno | DECIDED | [01](progression/nada-se-perde-e-o-agente-procura.md) |
 | Compromissos com data: o agente fica sabendo do que vence | DECIDED | [02](progression/o-agente-retoma-sozinho.md) |
-| Aviso de retomada com o estado do trabalho e as ações executadas | DECIDED | [02](progression/o-agente-retoma-sozinho.md) |
+| Aviso de retomada com o estado do trabalho e as ações executadas | DECIDED | [02](progression/o-agente-retoma-sozinho.md); reduzido a recibos e pendências nos [ajustes](#os-ajustes-depois-da-campanha-1-26122026), por decisão do owner em 26/12/2026 |
 | Perceber a compactação em Claude e Copilot | DECIDED | [02](progression/o-agente-retoma-sozinho.md) |
 | Inferir a compactação nos agentes ACP pela queda de tokens | ASSUMED | [02](progression/o-agente-retoma-sozinho.md) |
 | Caderno sempre presente, com fonte literal e vigência | DECIDED | [02](progression/o-agente-retoma-sozinho.md) |
 | Valor substituído, retirado ou vencido filtrado antes de chegar ao modelo | DECIDED | [02](progression/o-agente-retoma-sozinho.md), [04](progression/a-pessoa-ve-corrige-e-apaga.md); o aviso de retomada marca a frase antiga e não a filtra ([reparos](#reparos-das-fases-01-e-02-25122026)) |
 | Só a fala da pessoa cria decisão | DECIDED | [02](progression/o-agente-retoma-sozinho.md) |
-| Consolidador fora do turno, com orçamento diário e custo à vista | DECIDED | [02](progression/o-agente-retoma-sozinho.md) |
+| Consolidador fora do turno, com orçamento diário e custo à vista | DECIDED | [02](progression/o-agente-retoma-sozinho.md); as notas automáticas saíram do padrão nos [ajustes](#os-ajustes-depois-da-campanha-1-26122026), por decisão do owner em 26/12/2026, e os rótulos dos trabalhos seguem ligados |
 | Troca de provedor levando caderno, aviso de retomada e busca | DECIDED | [02](progression/o-agente-retoma-sozinho.md) |
-| Lembranças de processos montadas por programa, com rótulo pelo consolidador | DECIDED | [03](progression/o-agente-lembra-como-fez.md) |
+| Lembranças de processos montadas por programa, com rótulo pelo consolidador | DECIDED | [03](progression/o-agente-lembra-como-fez.md); a abertura com a última correção e a última recusa veio nos [ajustes](#os-ajustes-depois-da-campanha-1-26122026) |
 | Índice de processos no caderno | DECIDED | [03](progression/o-agente-lembra-como-fez.md) |
 | Tamanhos: caderno e lembrança perto de 1,5 mil tokens, até três lembranças por família | ASSUMED | [02](progression/o-agente-retoma-sozinho.md), [03](progression/o-agente-lembra-como-fez.md) |
 | Ganho das lembranças em trabalho de escritório em português | OPEN | [03](progression/o-agente-lembra-como-fez.md); a campanha 1 mediu com tarefas de cenário, não com trabalho real ([O fim da campanha 1](#o-fim-da-campanha-1)); segue em aberto, e o que fica é decisão do owner |
@@ -1147,7 +1404,7 @@ seção. O merge da PR #75 segue sem autorização do owner.
 | Episódios e perguntas sobre períodos | DECIDED | [05](progression/um-ano-ao-custo-de-uma-semana.md) |
 | Investigador auxiliar para perguntas históricas difíceis | OPEN | [05](progression/um-ano-ao-custo-de-uma-semana.md); só se o teste pedir |
 | Escopo pessoal com promoção explícita | DECIDED | [06](progression/o-que-vale-para-todos-os-agentes.md) |
-| Porta de teste e braços de comparação por configuração | DECIDED | acompanha a [01](progression/nada-se-perde-e-o-agente-procura.md) como trabalho de desenvolvimento; não é recurso do produto |
+| Porta de teste e braços de comparação por configuração | DECIDED | acompanha a [01](progression/nada-se-perde-e-o-agente-procura.md) como trabalho de desenvolvimento; não é recurso do produto; ganhou os braços `padrao` e `padrao-sem-rotulos` nos [ajustes](#os-ajustes-depois-da-campanha-1-26122026) |
 | Autorização com prazo e uso único | EXCLUDED | fora — é controle de ação, não memória |
 | Skill destilada, aprovada e versionada | EXCLUDED | fora — evolução `aprendizado-de-skills` |
 | Embeddings e modelo local embutido | EXCLUDED | fora — só voltam se a busca de texto falhar em paráfrase |
@@ -1166,8 +1423,9 @@ seção. O merge da PR #75 segue sem autorização do owner.
   só, com uma PR em rascunho, em vez de uma PR por fase.
 - A avaliação é do Codex e não é fase nem portão deste mapa. A campanha 1 roda com as fases 01 a 03
   implementadas e a campanha 2 com as fases 04 e 05. O owner decide com os relatórios o que fica, o
-  que encolhe e o que sai. O desenho está em
-  [studies/plano-de-teste.md](studies/plano-de-teste.md).
+  que encolhe e o que sai. O desenho está em [studies/plano-de-teste.md](studies/plano-de-teste.md).
+  Depois da campanha 1 o owner escolheu ajustar as fases 01 a 03 e medir de novo só o que mudou,
+  antes de qualquer fase seguinte.
 - A fase 04 vem antes da 05 porque a pessoa precisa poder corrigir e apagar antes de o histórico
   crescer por meses.
 - A fase 06 é a mais revisável. Ela só faz sentido depois que a memória de um agente provar valor.
