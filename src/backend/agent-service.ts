@@ -5029,15 +5029,19 @@ const OPENBOT_DYNAMIC_TOOLS = {
   ],
 } as const;
 
+/**
+ * A Codex session keeps these descriptions for good, also once its thread is an agent: they must
+ * stay true for both.
+ */
 const OPENBOT_THREAD_DYNAMIC_TOOLS = {
   type: "namespace",
   name: "openbot",
-  description: `Find ${APP_NAME} agents that accept research.`,
+  description: `Find and work with ${APP_NAME} agents, as your current instructions say.`,
   tools: [
     OPENBOT_DYNAMIC_TOOLS.tools[0],
     {
       ...OPENBOT_DYNAMIC_TOOLS.tools[1],
-      description: "Only for agents: refused in a thread. Do not call it in a thread.",
+      description: `${OPENBOT_DYNAMIC_TOOLS.tools[1].description} Call it only if your current instructions tell you to use openbot.send_message.`,
     },
   ],
 } as const;
@@ -5111,6 +5115,11 @@ function developerInstructions(bot: BotSummary, sharedRoot: string, agent?: BotS
           "You cannot message other agents from this conversation. Say so if asked, and never claim you did.",
         ]
       : [
+          ...(bot.agentChanges?.some((change) => change.became)
+            ? [
+                "This conversation used to be a standalone thread and is now an agent: openbot.send_message works from now on, even if it was refused or unavailable earlier.",
+              ]
+            : []),
           "Use openbot.send_message to send asynchronous messages or local files to one or more teammates. Always set replyToMessageId when answering a teammate. Replies are never forwarded automatically.",
           "When a teammate asks you to do work, complete it and explicitly send the result back. When you receive a reply, summarize it for the user without creating an acknowledgement loop.",
         ]),

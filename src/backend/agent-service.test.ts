@@ -2058,6 +2058,8 @@ describe.sequential("AgentService a thread's agent", () => {
       expect(instructions?.threadId).toBe(session);
       expect(instructions?.text).toContain("Nina answers in tables.");
       expect(instructions?.text).toContain("These instructions replace any earlier profile");
+      // A real model kept refusing the tool until its instructions said the thread is over.
+      expect(instructions?.text).toContain("openbot.send_message works from now on");
       expect(instructions?.text).toContain("Use openbot.send_message");
       expect(await startsWithTools()).toEqual([true]);
       await expect(agents.convertThread({ botId: thread.id, ...NINA })).rejects.toThrow(
