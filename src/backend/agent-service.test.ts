@@ -2,7 +2,17 @@
 
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Query, query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -16,6 +26,8 @@ import type {
   ConversationSnapshot,
 } from "../shared/ipc";
 import { providerOfModel } from "../shared/providers";
+import { AgentContextService } from "./agent-context-service";
+import { AgentContextStore } from "./agent-context-store";
 import {
   type AgentProviderRuntime,
   AgentService,
@@ -107,6 +119,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_LOST_ROLLOUTS;
   delete process.env.OPENBOT_FAKE_COMPACTION_ERROR;
   delete process.env.OPENBOT_FAKE_ARCHIVED_THREAD;
+  delete process.env.OPENBOT_FAKE_REFUSED_CONFIG;
   delete process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY;
   delete process.env.OPENBOT_FAKE_WARNING;
   delete process.env.OPENBOT_FAKE_MCP_SERVERS;
@@ -1790,6 +1803,375 @@ describe.sequential("AgentService a thread's agent", () => {
     expect(again.store.find(thread.id)?.threadId).toBe(session);
   });
 
+  it("puts each change of the notes into the session once, in the agent and its threads", async () => {
+    const { agents, store } = await withAgents();
+    const context = await withNotes(agents);
+    const thread = await agents.createThread({ agentId: "lia" });
+    for (const id of ["lia", thread.id]) await ask(agents, id, "Hi");
+    const starts = (await protocolMessages()).filter((item) => item.method === "thread/start");
+    // Nothing was ever added: the instructions only gain when to suggest a note.
+    for (const start of starts) {
+      expect(JSON.stringify(start.params)).not.toContain("Context tab");
+      expect(JSON.stringify(start.params)).toContain(
+        "If bastion_context.suggest_note is available",
+      );
+    }
+
+    await context.addNote("lia", { title: "Clientes", text: "O cliente é a Acme." });
+    const noteId = (await context.get("lia")).notes[0]?.id ?? "";
+    const changes: Array<[() => Promise<void>, string, string | null]> = [
+      [async () => undefined, '<context_note title="Clientes">O cliente é a Acme.<', null],
+      [
+        () => context.updateNote("lia", noteId, { title: "Clientes", text: "É a Beta." }),
+        "É a Beta.",
+        "Acme",
+      ],
+      [() => context.remove("lia", noteId), "There are no notes or files now.", "Beta"],
+    ];
+    for (const [index, [change, expected, gone]] of changes.entries()) {
+      await change();
+      for (const id of ["lia", thread.id]) {
+        await ask(agents, id, `After ${index}`);
+        await ask(agents, id, `Again ${index}`);
+        const last = (await injected()).at(-1);
+        expect(last?.threadId).toBe(store.find(id)?.threadId);
+        expect(last?.text).toContain(expected);
+        if (gone) expect(last?.text).not.toContain(gone);
+      }
+      expect(await injected()).toHaveLength((index + 1) * 2);
+    }
+
+    await context.addNote("lia", { title: "", text: "Kept after the restart" });
+    const again = await reopen(agents);
+    await withNotes(again.agents);
+    await ask(again.agents, "lia", "Back");
+    expect((await injected()).at(-1)?.text).toContain("Kept after the restart");
+  });
+
+  it("takes the notes to another provider, and gives Claude their changes with the message", async () => {
+    const claude = fakeClaudeRuntime();
+    const { store, mailbox } = stores();
+    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "codex", {
+      providers: { claude: claude.runtime },
+    });
+    service = agents;
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
+    const context = await withNotes(agents);
+    await agents.initialize();
+    await store.getOrCreate("lia", "Lia");
+    await context.addNote("lia", { title: "", text: "NOTE-ONE" });
+    await writeFile(join(root, "a.txt"), "FILE");
+    await context.addFiles("lia", [{ name: "a.txt", path: join(root, "a.txt") }]);
+    await ask(agents, "lia", "On Codex");
+    const start = (await protocolMessages()).find((item) => item.method === "thread/start");
+    expect(JSON.stringify(start?.params)).toContain("NOTE-ONE");
+
+    await agents.updateBot({ botId: "lia", model: "claude-opus-5" });
+    const answer = async (text: string) => {
+      const count = claude.turns.length;
+      await agents.sendMessage({ botId: "lia", text });
+      await waitFor(() => claude.turns.length === count + 1);
+      const { threadId } = claude;
+      const turn = { id: claude.turns.at(-1), status: "completed" };
+      claude.client?.emit("notification", { method: "turn/started", params: { threadId, turn } });
+      claude.client?.emit("notification", { method: "turn/completed", params: { threadId, turn } });
+      await waitFor(() => agents.listQueue("lia").deliveries.at(-1)?.status === "completed");
+    };
+    await answer("On Claude");
+    const opened = claude.requests.find((request) => request.method === "thread/start");
+    expect(JSON.stringify(opened?.params)).toContain("NOTE-ONE");
+    expect(opened?.params).toMatchObject({
+      dynamicTools: expect.arrayContaining([expect.objectContaining({ name: "bastion_context" })]),
+    });
+    const { developerInstructions } = { ...(opened?.params as Record<string, unknown>) };
+    // Told as a path of its own folder, where Claude reads it.
+    const path = /- "a\.txt": (.*)$/m.exec(String(developerInstructions))?.[1] ?? "";
+    expect(path.startsWith(store.find("lia")?.workspacePath ?? "none")).toBe(true);
+    expect(await readFile(path, "utf8")).toBe("FILE");
+    await context.remove("lia", (await context.get("lia")).files[0]?.id ?? "");
+    await expect(access(path)).rejects.toThrow();
+    const noteId = (await context.get("lia")).notes[0]?.id ?? "";
+    await context.updateNote("lia", noteId, { title: "", text: "NOTE-TWO" });
+    await answer("Edited");
+    await context.remove("lia", noteId);
+    await answer("Removed");
+    await answer("Same");
+    const prompts = claudePrompts(claude).slice(1);
+    expect(prompts[0]?.[0]).toContain("NOTE-TWO");
+    expect(prompts[1]?.[0]).toContain("There are no notes or files now.");
+    expect(prompts[1]?.join()).not.toContain("NOTE-");
+    expect(prompts[2]).toEqual(["Same"]);
+  });
+
+  it("gives the agent and its threads a copy of each file, in good order before every message", async () => {
+    const { agents, store } = await withAgents();
+    const context = await withNotes(agents);
+    const thread = await agents.createThread({ agentId: "lia" });
+    const source = join(root, "politica.pdf");
+    await writeFile(source, "PDF");
+    await context.addFiles("lia", [{ name: "politica.pdf", path: source }]);
+    await rm(source);
+    const id = (await context.get("lia")).files[0]?.id ?? "";
+    const copyOf = (botId: string) =>
+      join(store.find(botId)?.workspacePath ?? "", "bastion-context", id, "politica.pdf");
+    for (const botId of ["lia", thread.id]) {
+      await rm(copyOf(botId));
+      await ask(agents, botId, "Hi");
+      expect(await readFile(copyOf(botId), "utf8")).toBe("PDF");
+      const start = (await protocolMessages())
+        .filter((item) => item.method === "thread/start")
+        .at(-1)?.params as { developerInstructions: string };
+      expect(start.developerInstructions).toContain(`- "politica.pdf": ${copyOf(botId)}`);
+    }
+
+    await context.remove("lia", id);
+    const removed = 'Removed by the person: the file "politica.pdf". You no longer have these.';
+    for (const botId of ["lia", thread.id]) {
+      await expect(access(copyOf(botId))).rejects.toThrow();
+      await ask(agents, botId, "And now?");
+      expect((await injected()).at(-1)?.text).toContain("There are no notes or files now.");
+      expect((await injected()).at(-1)?.text).toContain(removed);
+    }
+  });
+
+  it("opens no session for a conversation deleted while its files are copied", async () => {
+    const { agents } = await withAgents();
+    const context = await withNotes(agents);
+    const thread = await agents.createThread();
+    let copied: (() => void) | undefined;
+    const sync = vi
+      .spyOn(context, "sync")
+      .mockImplementation(() => new Promise((resolve) => (copied = resolve)));
+    await agents.sendMessage({ botId: thread.id, text: "Hi" });
+    await waitFor(() => Boolean(copied));
+    await agents.deleteThread(thread.id);
+    copied?.();
+    sync.mockRestore();
+    await ask(agents, "lia", "Still here?");
+    const starts = (await protocolMessages()).filter((item) => item.method === "thread/start");
+    expect(starts).toHaveLength(1);
+    expect(agents.listBots().map((bot) => bot.id)).not.toContain(thread.id);
+  });
+
+  const NEW_RULE = { title: "Resumos", text: "Resumos em tópicos." };
+
+  /** Codex calls the tool in its first turn. */
+  function suggestFromCodex(input: unknown) {
+    process.env.OPENBOT_FAKE_DYNAMIC_CALL = JSON.stringify({
+      namespace: "bastion_context",
+      tool: "suggest_note",
+      arguments: input,
+    });
+  }
+
+  async function toolAnswer() {
+    const answered = async () =>
+      (await protocolMessages()).find((item) => item.id === "agent-dynamic-1" && !item.method);
+    await waitFor(async () => Boolean(await answered()));
+    return JSON.stringify((await answered())?.result);
+  }
+
+  it("shows what a thread's session suggests, and gives the agent the note once accepted", async () => {
+    suggestFromCodex(NEW_RULE);
+    const { agents } = await withAgents();
+    const context = await withNotes(agents);
+    const thread = await agents.createThread({ agentId: "lia" });
+    await ask(agents, thread.id, "De agora em diante, resumos em tópicos.");
+    expect(await toolAnswer()).toContain("Shown to the person as a suggestion.");
+    const { suggestions, notes } = await context.get(thread.id);
+    expect(notes).toEqual([]);
+    expect(suggestions).toMatchObject([{ ...NEW_RULE, ownerId: "lia", ownerName: "Lia" }]);
+    expect((await context.get("lia")).suggestions).toEqual([]);
+
+    await ask(agents, thread.id, "Not saved yet");
+    expect(await injected()).toEqual([]);
+    await context.acceptSuggestion(suggestions[0]?.id ?? "", { title: "", text: "Só tópicos." });
+    await ask(agents, "lia", "Hi");
+    const start = (await protocolMessages()).findLast((item) => item.method === "thread/start");
+    expect(JSON.stringify(start?.params)).toContain("Só tópicos.");
+  });
+
+  it("suggests nothing for an agent that is still being created", async () => {
+    suggestFromCodex(NEW_RULE);
+    const { agents, store } = await withAgents();
+    const context = await withNotes(agents);
+    const find = store.find.bind(store);
+    vi.spyOn(store, "find").mockImplementation((id) => {
+      const bot = find(id);
+      // From its first session on: the message itself had to be sent.
+      return bot?.threadId ? ({ ...bot, setup: { stage: "questions" } } as typeof bot) : bot;
+    });
+    await agents.sendMessage({ botId: "lia", text: "Hi" });
+    expect(await toolAnswer()).toContain("this session cannot suggest notes");
+    expect((await context.get("lia")).suggestions).toEqual([]);
+  });
+
+  interface Resume {
+    threadId: string;
+    config?: { mcp_servers: Record<string, { url: string; http_headers: Record<string, string> }> };
+  }
+
+  async function resumes(): Promise<Resume[]> {
+    return (await protocolMessages())
+      .filter((item) => item.method === "thread/resume")
+      .map((item) => item.params as Resume);
+  }
+
+  it("gives a Codex session from before the tool a local server for it, on every resume", async () => {
+    const { agents } = await withAgents();
+    // Started before Context had the tool.
+    await ask(agents, "lia", "Hi");
+    const again = await reopen(agents);
+    const context = await withNotes(again.agents);
+    await ask(again.agents, "lia", "Back");
+    const server = (await resumes()).at(-1)?.config?.mcp_servers.bastion_context;
+    if (!server) throw new Error("The resume has no server for the tool.");
+    const call = (name: string, headers = server.http_headers) =>
+      fetch(server.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: NEW_RULE },
+        }),
+      });
+    expect((await call("suggest_note", {})).status).toBe(401);
+    expect(await (await call("suggest_note")).text()).toContain("Shown to the person");
+    expect((await context.get("lia")).suggestions).toMatchObject([NEW_RULE]);
+
+    // Resumed again for its changed instructions: the same route, still open.
+    await context.addNote("lia", { title: "", text: "Changed" });
+    await ask(again.agents, "lia", "Again");
+    const all = await resumes();
+    expect(all).toHaveLength(2);
+    expect(all[1]?.config?.mcp_servers.bastion_context).toEqual(server);
+    await again.agents.deleteBot("lia");
+    expect((await call("suggest_note")).status).toBe(401);
+  });
+
+  it("resumes without the server a Codex that refuses it", async () => {
+    process.env.OPENBOT_FAKE_REFUSED_CONFIG = "1";
+    const { agents, store } = await withAgents();
+    await ask(agents, "lia", "Hi");
+    const session = store.find("lia")?.threadId;
+    const again = await reopen(agents);
+    await withNotes(again.agents);
+    await ask(again.agents, "lia", "Back");
+    expect((await resumes()).map((resume) => Boolean(resume.config))).toEqual([true, false]);
+    expect(again.store.find("lia")?.threadId).toBe(session);
+  });
+
+  it("resumes an archived session from before the tool with its server", async () => {
+    const { agents } = await withAgents();
+    await ask(agents, "lia", "Hi");
+    process.env.OPENBOT_FAKE_ARCHIVED_THREAD = "1";
+    const again = await reopen(agents);
+    await withNotes(again.agents);
+    await ask(again.agents, "lia", "Back");
+    expect((await resumes()).map((resume) => Boolean(resume.config))).toEqual([true, true]);
+  });
+
+  it("keeps the tool in a thread without an agent, which may get one, but refuses it there", async () => {
+    suggestFromCodex(NEW_RULE);
+    const { agents } = await withAgents();
+    const context = await withNotes(agents);
+    const thread = await agents.createThread();
+    await ask(agents, thread.id, "Hi");
+    expect(await toolAnswer()).toContain("Not suggested: only agents keep notes");
+    expect((await context.get(thread.id)).suggestions).toEqual([]);
+    const start = (await protocolMessages()).findLast((item) => item.method === "thread/start")
+      ?.params as { developerInstructions: string; dynamicTools: Array<{ name: string }> };
+    expect(start.dynamicTools.map((tool) => tool.name)).toContain("bastion_context");
+    expect(start.developerInstructions).not.toContain("suggest_note");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await ask(agents, thread.id, "With Lia");
+    expect((await injected()).at(-1)?.text).toContain("If bastion_context.suggest_note");
+  });
+
+  it("adds no server to a session that started with the tool, also after a restart", async () => {
+    const { agents } = await withAgents();
+    await withNotes(agents);
+    await ask(agents, "lia", "Hi");
+    const again = await reopen(agents);
+    await withNotes(again.agents);
+    await ask(again.agents, "lia", "Back");
+    expect((await resumes()).map((resume) => resume.config)).toEqual([undefined]);
+    const state = async () =>
+      JSON.parse(await readFile(join(root, "user-data", "agent-context.json"), "utf8"));
+    expect((await state()).toolSessions).toHaveLength(1);
+    await again.agents.deleteBot("lia");
+    expect((await state()).toolSessions).toEqual([]);
+  });
+
+  it("tells a thread that its former agent's notes and files no longer apply, removed or deleted", async () => {
+    const { agents, store } = await withAgents();
+    const context = await withNotes(agents);
+    const thread = await agents.createThread({ agentId: "lia" });
+    await context.addNote("lia", { title: "", text: "NOTE-LIA" });
+    await writeFile(join(root, "a.txt"), "FILE");
+    await context.addFiles("lia", [{ name: "a.txt", path: join(root, "a.txt") }]);
+    const copies = join(store.find(thread.id)?.workspacePath ?? "", "bastion-context");
+    const without = async (text: string) => {
+      await ask(agents, thread.id, text);
+      const last = (await injected()).at(-1)?.text;
+      expect(last).toContain("Notes and files from agents this conversation no longer follows");
+      expect(last).not.toContain("NOTE-LIA");
+      expect(last).not.toContain("suggest_note");
+      await expect(access(copies)).rejects.toThrow();
+    };
+    await ask(agents, thread.id, "Hi");
+    await access(copies);
+    await agents.setThreadAgent({ botId: thread.id, agentId: null });
+    // Gone without a message: nothing else would take them away if the agent is deleted next.
+    await waitFor(
+      async () =>
+        !(await access(copies).then(
+          () => true,
+          () => false,
+        )),
+    );
+    await without("On your own");
+    await agents.setThreadAgent({ botId: thread.id, agentId: "lia" });
+    await waitFor(async () =>
+      access(copies).then(
+        () => true,
+        () => false,
+      ),
+    );
+    await ask(agents, thread.id, "With Lia again");
+    expect((await injected()).at(-1)?.text).toContain("NOTE-LIA");
+    await access(copies);
+    await agents.deleteBot("lia");
+    await without("Still there?");
+    await agents.deleteThread(thread.id);
+    const saved = await readFile(join(root, "user-data", "agent-context.json"), "utf8");
+    expect(JSON.parse(saved)).toMatchObject({ owners: {} });
+    expect(saved).not.toContain("NOTE-");
+  });
+
+  it("leaves a turn at work the files it was given, until it ends", async () => {
+    const { agents, store } = await open();
+    await store.getOrCreate("lia", "Lia");
+    const context = await withNotes(agents);
+    const thread = await agents.createThread({ agentId: "lia" });
+    await writeFile(join(root, "a.txt"), "FILE");
+    await context.addFiles("lia", [{ name: "a.txt", path: join(root, "a.txt") }]);
+    const copies = join(store.find(thread.id)?.workspacePath ?? "", "bastion-context");
+    await agents.sendMessage({ botId: thread.id, text: "Read it" });
+    await waitFor(() => agents.listQueue(thread.id).deliveries[0]?.status === "running");
+    const sync = vi.spyOn(context, "sync");
+    await agents.setThreadAgent({ botId: thread.id, agentId: null });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sync).not.toHaveBeenCalled();
+    await access(copies);
+    const turnId = agents.listQueue(thread.id).deliveries[0]?.turnId ?? "";
+    await agents.interrupt(thread.id, turnId);
+    await waitFor(() => sync.mock.calls.length > 0);
+    await waitFor(async () => !(await readdir(join(copies, ".."))).includes("bastion-context"));
+  });
+
   it("reaches every thread that follows an edited agent, and the agent itself", async () => {
     const { agents, store } = await withAgents();
     const threads = [
@@ -2078,6 +2460,42 @@ describe.sequential("AgentService a thread's agent", () => {
             '"send_message"',
           ),
         );
+
+    it("owns notes and files at once, and leaves those of the agent it followed", async () => {
+      const { agents, store } = await withAgents();
+      const context = await withNotes(agents);
+      await writeFile(join(root, "a.txt"), "FILE");
+      await context.addNote("lia", { title: "", text: "LIA-NOTE" });
+      await context.addFiles("lia", [{ name: "a.txt", path: join(root, "a.txt") }]);
+      const thread = await agents.createThread({ agentId: "lia" });
+      await ask(agents, thread.id, "One");
+      const workspace = store.find(thread.id)?.workspacePath ?? "";
+      expect(await readdir(workspace)).toContain("bastion-context");
+      await expect(context.addNote(thread.id, { title: "", text: "x" })).rejects.toThrow(
+        "Only agents",
+      );
+
+      const nina = await convert(agents, { botId: thread.id, ...NINA });
+      // Without waiting for its next message.
+      await waitFor(async () => !(await readdir(workspace)).includes("bastion-context"));
+      expect(await context.get(nina.id)).toMatchObject({ ownerId: nina.id, notes: [], files: [] });
+      await context.addNote(nina.id, { title: "", text: "NINA-NOTE" });
+      await context.addFiles(nina.id, [{ name: "a.txt", path: join(root, "a.txt") }]);
+      await context.suggestNote(nina, { text: "Suggested" });
+      const { suggestions } = await context.get(nina.id);
+      expect(suggestions).toMatchObject([{ ownerId: nina.id, ownerName: "Nina" }]);
+      await context.acceptSuggestion(suggestions[0]?.id ?? "", { title: "", text: "Suggested" });
+
+      await ask(agents, nina.id, "Two");
+      const text = (await injected()).at(-1)?.text;
+      for (const part of ["NINA-NOTE", "Suggested", join(workspace, "bastion-context")]) {
+        expect(text).toContain(part);
+      }
+      expect(text).toContain("agents this conversation no longer follows do not apply");
+      expect(text).toContain("If bastion_context.suggest_note is available");
+      expect(text).not.toContain("LIA-NOTE");
+      expect((await context.get("lia")).notes).toHaveLength(1);
+    });
 
     it("keeps the conversation and session, and goes on with the new profile", async () => {
       const { agents, store } = await withAgents();
@@ -3273,6 +3691,27 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     )?.params as Record<string, unknown> | undefined;
   }
 
+  it("gives a delegated research none of the agent's notes and files", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "AUTO-REPLY";
+    researchCall({ question: "Preço?", urls: [PAGE_A], route: "ephemeral", reason: "teste" });
+    const { agent, store } = await harness();
+    const context = await withNotes(agent);
+    await store.getOrCreate("chief");
+    await context.addNote("chief", { title: "", text: "NOTE-MARK" });
+    await agent.sendMessage({ botId: "chief", text: "Compare" });
+    const starts = async () =>
+      (await protocolMessages())
+        .filter((item) => item.method === "thread/start")
+        .map((item) => JSON.stringify(item.params));
+    await waitFor(async () => (await starts()).length === 2);
+    const [parent, child] = await starts();
+    expect(parent).toContain("NOTE-MARK");
+    expect(child).toContain("openbot_research");
+    for (const mark of ["NOTE-MARK", "Context tab", "suggest_note"]) {
+      expect(child).not.toContain(mark);
+    }
+  });
+
   it("runs the child on its own thread with the executor's tools and delivers one result", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "Ok.";
     researchCall({
@@ -3709,6 +4148,21 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     expect(child?.cwd).toBe(thread.workspacePath);
   });
 
+  it("gives a temporary helper none of the agent's notes", async () => {
+    researchCall({ question: "Preço?", urls: [PAGE_A], route: "ephemeral", reason: "uma página" });
+    process.env.OPENBOT_FAKE_RESEARCH = "hold";
+    const { agent, store } = await harness();
+    const context = await withNotes(agent);
+    await store.getOrCreate("chief");
+    await context.addNote("chief", { title: "", text: "NOTE-MARK" });
+    await agent.sendMessage({ botId: "chief", text: `Compare ${PAGE_A}` });
+    await waitFor(async () => Boolean(await childStart()));
+    const parent = (await protocolMessages()).find((item) => item.method === "thread/start");
+    expect(JSON.stringify(parent?.params)).toContain("NOTE-MARK");
+    expect((await childStart())?.developerInstructions).not.toContain("Context tab");
+    expect(JSON.stringify(await childStart())).not.toContain("suggest_note");
+  });
+
   it("lets a thread delegate research to an agent that accepts it", async () => {
     researchCall({
       question: "Preço?",
@@ -3981,6 +4435,65 @@ describe.sequential("AgentService workflow steps (Codex)", () => {
     expect(chat.messages[1].text).toBe("AUTO-REPLY");
   });
 
+  it("gives a step the agent's notes, and a group voice none", async () => {
+    process.env.OPENBOT_FAKE_AUTO_COMPLETE = "AUTO-REPLY";
+    const { agent, workflows, store } = await harness();
+    const context = await withNotes(agent);
+    const chief = await store.getOrCreate("chief");
+    await context.addNote("chief", { title: "", text: "NOTE-MARK" });
+    await writeFile(join(root, "a.txt"), "FILE");
+    await context.addFiles("chief", [{ name: "a.txt", path: join(root, "a.txt") }]);
+    await rm(join(chief.workspacePath, "bastion-context"), { recursive: true });
+    const saved = await workflows.save({
+      name: "After the survey",
+      definition: {
+        inputs: [{ kind: "routine-result", routineId: "routine-1" }],
+        step: { kind: "ask-agent", botId: "chief", request: "Summarize." },
+        emailResult: false,
+      },
+    });
+    await workflows.activate(saved.id, saved.revision);
+    const [opened] = await workflows.openRuns({
+      routineId: "routine-1",
+      routineName: "Supplier survey",
+      occurrenceId: "occurrence-1",
+      trigger: "manual",
+      botId: "someone-else",
+      createdAt: new Date(Date.now() + 1_000).toISOString(),
+    });
+    await workflows.settleInput(opened.sourceKey, {
+      state: "completed",
+      text: "Reply",
+      replyMessageId: "reply-1",
+      turnId: "turn-x",
+    });
+    await waitFor(() => workflows.getRun(opened.id)?.step.state === "completed");
+    const starts = async () =>
+      (await protocolMessages())
+        .filter((item) => item.method === "thread/start")
+        .map((item) => String((item.params as Record<string, unknown>).developerInstructions));
+    const [step] = await starts();
+    expect(step).toContain("NOTE-MARK");
+    expect(step).toContain("Workflow step session");
+    expect(step).not.toContain("suggest_note");
+    const path = /- "a\.txt": (.*)$/m.exec(step ?? "")?.[1] ?? "";
+    expect(path.startsWith(chief.workspacePath)).toBe(true);
+    expect(await readFile(path, "utf8")).toBe("FILE");
+
+    await agent.attachGroupVoices().speak({
+      callId: "call-1",
+      groupId: "group-1",
+      agent: chief,
+      model: chief.model,
+      rules: "GROUP-RULES",
+      prompt: "Your turn",
+    });
+    const voice = (await starts()).at(-1);
+    expect(voice).toContain("GROUP-RULES");
+    expect(voice).not.toContain("Context tab");
+    expect(voice).not.toContain("suggest_note");
+  });
+
   it("fails the step, without a result, when its turn fails", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "PARTIAL";
     process.env.OPENBOT_FAKE_TURN_STATUS = "failed";
@@ -4110,6 +4623,36 @@ describe.sequential("AgentService with GitHub Copilot", () => {
       "Always cite the fine clause.",
     );
     expect(sdk.sessions.at(-1)?.sent[0]?.prompt).toContain("Second task");
+  });
+
+  it("gives a Copilot agent its notes on the next message, and their removal", async () => {
+    const copilot = fakeCopilot();
+    const { store, mailbox } = stores();
+    service = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "copilot", {
+      ...copilot.options,
+    });
+    const context = await withNotes(service);
+    await service.initialize();
+    await store.getOrCreate("chief");
+    await service.updateBot({ botId: "chief", model: "copilot:auto" });
+    const send = async (text: string) => {
+      await service?.sendMessage({ botId: "chief", text });
+      await waitFor(() =>
+        Boolean(copilot.sdks[0]?.sessions.at(-1)?.sent.some((sent) => sent.prompt?.includes(text))),
+      );
+      copilot.sdks[0]?.sessions.at(-1)?.emit(copilotEvent("session.idle", {}));
+      await waitFor(() => service?.listQueue("chief").deliveries.at(-1)?.status === "completed");
+    };
+    const told = () => copilot.sdks[0]?.resumed.at(-1)?.config.systemMessage?.content;
+    await send("First task");
+    expect(JSON.stringify(copilot.sdks[0]?.created.at(-1)?.tools)).toContain("suggest_note");
+    await context.addNote("chief", { title: "", text: "NOTE-MARK" });
+    await send("Second task");
+    expect(told()).toContain("NOTE-MARK");
+    await context.remove("chief", (await context.get("chief")).notes[0]?.id ?? "");
+    await send("Third task");
+    expect(told()).toContain("There are no notes or files now.");
+    expect(told()).not.toContain("NOTE-MARK");
   });
 
   it("delegates research from a Copilot agent to a Copilot research child", async () => {
@@ -6825,6 +7368,8 @@ describe.sequential("AgentService history across providers", () => {
       name: "Bash",
       input: { command: "cat TOOL OUTPUT NEVER SENT" },
     });
+    // Written once the queue has the turn's start on disk, which may be after its end is told.
+    await waitFor(() => chiefOf(agents)?.providerSeenUntil?.claude !== undefined);
     expect(chiefOf(agents)?.providerSeenUntil?.claude).toEqual(expect.any(String));
 
     // The next message on Claude goes alone.
@@ -7843,6 +8388,17 @@ function stores(): { store: BotStore; mailbox: MailboxStore } {
   return { store, mailbox: new MailboxStore(join(root, "user-data"), store.sharedRoot) };
 }
 
+/** Notes and files, attached as the app does. */
+async function withNotes(agents: AgentService): Promise<AgentContextService> {
+  const contextStore = new AgentContextStore(join(root, "user-data"));
+  await contextStore.load();
+  const context = new AgentContextService(contextStore, {
+    conversations: () => agents.listBots(),
+  });
+  agents.attachContext(context);
+  return context;
+}
+
 function fakeBrowser(): BrowserHost {
   return {
     onChanged: () => () => undefined,
@@ -8011,6 +8567,7 @@ process.stdin.on("data", (chunk) => {
         const hasRollout = [...turns.values()].some((turn) => turn.threadId === message.params.threadId);
         if (process.env.OPENBOT_FAKE_LOST_ROLLOUTS && !hasRollout) write({ id: message.id, error: { code: -32600, message: "no rollout found for thread id " + message.params.threadId } });
         else if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
+        else if (process.env.OPENBOT_FAKE_REFUSED_CONFIG && message.params.config) write({ id: message.id, error: { code: -32600, message: "unknown configuration field" } });
         else write({ id: message.id, result: { thread: { id: message.params.threadId, turns: [] } } });
       }
       if (message.method === "thread/inject_items") {

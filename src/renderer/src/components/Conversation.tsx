@@ -4,6 +4,7 @@ import {
   createSignal,
   For,
   type JSX,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -34,6 +35,7 @@ import { providerLabel, providerOfModel, unqualifyModel } from "../../../shared/
 import type { ResearchBoard } from "../../../shared/research";
 import type { Occurrence, RoutineBoard } from "../../../shared/routines";
 import { stepSessionsOf, type WorkflowBoard } from "../../../shared/workflows";
+import { type AgentContextChange, createAgentContext } from "../agent-context";
 import type { BotMessage, BotProfile } from "../data";
 import {
   createResearchConversationStore,
@@ -45,6 +47,8 @@ import { AgentPanel } from "./AgentPanel";
 import { AgentSetupFlow, type AgentWritingMode } from "./AgentSetupFlow";
 import { AvatarEditor } from "./AvatarEditor";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
+import { ContextDropZone, ContextItems } from "./ContextItems";
+import { ContextSuggestions } from "./ContextSuggestionCard";
 import { ContextTab } from "./ContextTab";
 import { PromptCard } from "./ConversationPrompts";
 import { fileBadge, formatFileSize, MessageList, PlusIcon } from "./MessageList";
@@ -103,6 +107,8 @@ interface ConversationProps {
   /** Live child chats of the research runs (the app keeps them current from agent events). */
   researchConversations?: ResearchConversationStore;
   onResearchBoardChange?: (board: ResearchBoard) => void;
+  /** The latest change of a context's notes or files, by any conversation. */
+  contextChange?: AgentContextChange | null;
   /** Live workflows board: the agent's step sessions are listed with its subagents. */
   workflowBoard?: WorkflowBoard | null;
   /** Live chats of the workflow step sessions. */
@@ -570,6 +576,13 @@ export function Conversation(props: ConversationProps) {
   const agentBots = createMemo(() => props.bots.filter((bot) => bot.kind !== "thread"));
   /** The agent the open thread follows. */
   const threadAgent = createMemo(() => threadAgentOf(props.bot, props.bots));
+  /** Whose notes and files this conversation uses: a thread without an agent has none. */
+  const contextOwner = () => (isThreadBot() ? threadAgent() : props.bot);
+  const agentContext = createAgentContext({
+    conversationId: () => props.bot?.id,
+    ownerId: () => contextOwner()?.id,
+    change: () => props.contextChange,
+  });
   /** The thread the sidebar's "Rename thread" asked to rename, until its title field opens. */
   const [pendingRename, setPendingRename] = createSignal<string | null>(null);
   const filteredPickerBots = createMemo(() => {
@@ -859,6 +872,21 @@ export function Conversation(props: ConversationProps) {
       updateScrollFade(scrollElement);
     });
   });
+
+  createEffect(
+    on(
+      () => agentContext.board()?.suggestions.length ?? 0,
+      (count, previous = 0) => {
+        // Decided now: the card is tall enough for the next scroll event to read as scrolled away.
+        const follow = stickToLatest && count > previous;
+        requestAnimationFrame(() => {
+          if (!scrollElement) return;
+          if (follow) scrollElement.scrollTop = scrollElement.scrollHeight;
+          updateScrollFade(scrollElement);
+        });
+      },
+    ),
+  );
 
   createEffect(() => {
     const bot = props.bot;
@@ -1626,6 +1654,7 @@ export function Conversation(props: ConversationProps) {
               <PromptCard questions={prompt().questions} onSubmit={props.onAnswerPrompt} />
             )}
           </Show>
+          <ContextSuggestions board={agentContext.board()} />
         </Show>
       </div>
 
@@ -2081,7 +2110,12 @@ export function Conversation(props: ConversationProps) {
                 id: "context",
                 label: "Context",
                 content: () => (
-                  <div class="agent-panel-scroll">
+                  <ContextDropZone
+                    context={agentContext}
+                    disabled={!contextOwner()}
+                    settingUp={Boolean(bot().setup)}
+                    onEnter={() => setDropActive(false)}
+                  >
                     <ContextTab
                       botId={(threadAgent() ?? bot()).id}
                       prompt={(threadAgent() ?? bot()).description}
@@ -2092,8 +2126,18 @@ export function Conversation(props: ConversationProps) {
                       onSave={(botId, description) =>
                         props.onUpdateBot(botId, { description }, bot().id)
                       }
-                    />
-                  </div>
+                    >
+                      <Show when={contextOwner()?.id} keyed>
+                        {(ownerId) => (
+                          <ContextItems
+                            ownerId={ownerId}
+                            context={agentContext}
+                            settingUp={Boolean(bot().setup)}
+                          />
+                        )}
+                      </Show>
+                    </ContextTab>
+                  </ContextDropZone>
                 ),
               },
               {

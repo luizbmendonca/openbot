@@ -4,6 +4,8 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { AgentContextMirror } from "../backend/agent-context-mirror";
+import { AgentContextStore } from "../backend/agent-context-store";
 import { BOT_STATE_VERSION } from "../backend/bot-store";
 import { CONVERSATION_LOG_STATE_VERSION } from "../backend/conversation-log-store";
 import { PUBLICATION_STATE_VERSION } from "../backend/publication-store";
@@ -333,6 +335,48 @@ describe("profile restore", () => {
     expect(await readFile(join(paths.workspace, "Bots", "chief", "notes.md"), "utf8")).toContain(
       "original",
     );
+  });
+
+  it("round-trips an agent's notes and files", async () => {
+    const paths = await layout();
+    await seedProfile(paths);
+    const context = async () => {
+      const store = new AgentContextStore(paths.userData, async () => "PDF TEXT");
+      await store.load();
+      return store;
+    };
+    const original = join(paths.root, "politica.pdf");
+    await writeFile(original, "PDF");
+    const before = await context();
+    await before.addNote("chief", { title: "", text: "Kept note" });
+    const file = await before.addFile("chief", original);
+    const workspace = join(paths.workspace, "Bots", "chief");
+    await new AgentContextMirror(before).sync("chief", workspace);
+    await writeFile(join(workspace, "bastion-context", "own.md"), "OWN");
+    const zipPath = await backup(paths);
+    await before.forget("chief");
+
+    await writeRestorePending(paths.userData, await stage(paths, zipPath), LATER);
+    const outcome = await applyPendingRestore({
+      userDataDir: paths.userData,
+      workspaceRoot: paths.workspace,
+      appVersion: "0.1.12",
+      now: LATER,
+    });
+    expect(outcome.kind).toBe("restored");
+    const after = await context();
+    expect(after.owner("chief")).toMatchObject({ notes: [{ text: "Kept note" }], files: [file] });
+    expect(await after.isIntact("chief", file)).toBe(true);
+    expect(await after.isTextIntact("chief", file)).toBe(true);
+    // The workspace's copy is not in the backup: it is made again. The agent's own file is.
+    expect(await names(join(workspace, "bastion-context"))).toEqual(["own.md"]);
+    expect(await new AgentContextMirror(after).sync("chief", workspace)).toEqual(new Set());
+    expect(
+      await readFile(join(workspace, "bastion-context", file.id, "politica.pdf"), "utf8"),
+    ).toBe("PDF");
+    expect(
+      await readFile(join(workspace, "bastion-context", file.id, "politica.pdf.txt"), "utf8"),
+    ).toBe("PDF TEXT");
   });
 
   it("round-trips: restores the backup and keeps the replaced data aside", async () => {

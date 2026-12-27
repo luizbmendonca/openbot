@@ -115,6 +115,29 @@ const openbotApi: OpenBotDesktopApi = {
       return () => ipcRenderer.removeListener(IPC_CHANNELS.agentEvent, handler);
     },
   },
+  agentContext: {
+    get: (conversationId) => ipcRenderer.invoke(IPC_CHANNELS.agentContextGet, conversationId),
+    addNote: (ownerId, note) => ipcRenderer.invoke(IPC_CHANNELS.agentContextAddNote, ownerId, note),
+    updateNote: (ownerId, noteId, note) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentContextUpdateNote, ownerId, noteId, note),
+    chooseFiles: (ownerId) => ipcRenderer.invoke(IPC_CHANNELS.agentContextChooseFiles, ownerId),
+    addFiles: (ownerId, files) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.agentContextAddFiles,
+        ownerId,
+        files.map((file) => ({ name: file.name, path: webUtils.getPathForFile(file) })),
+      ),
+    describeFile: (ownerId, fileId, description) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentContextDescribeFile, ownerId, fileId, description),
+    openFile: (ownerId, fileId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentContextOpenFile, ownerId, fileId),
+    remove: (ownerId, itemId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentContextRemove, ownerId, itemId),
+    acceptSuggestion: (suggestionId, note) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentContextAcceptSuggestion, suggestionId, note),
+    dismissSuggestion: (suggestionId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentContextDismissSuggestion, suggestionId),
+  },
   connections: {
     list: () => ipcRenderer.invoke(IPC_CHANNELS.connectionsList),
     test: (connectionId) => ipcRenderer.invoke(IPC_CHANNELS.connectionsTest, connectionId),

@@ -10,6 +10,18 @@ remote conversation store.
 - `~/OpenBot/Downloads` contains files downloaded by the embedded browser.
 - `~/Library/Application Support/OpenBot` contains agent metadata, message queues, attachment drafts,
   the shared browser profile, cookies, and application preferences.
+- `agent-context.json` in that folder holds the notes you add to an agent in its Context tab. They
+  are part of the instructions of the agent and of each thread that follows it, so the AI provider of
+  each receives them with every message, until you remove them. What was already sent stays in the
+  provider's history. The names of the last 20 notes and files you removed from an agent, not what
+  they said, are kept there and sent too, so that it stops using them. Deleting the agent deletes all
+  of this. A thread without an agent has none. A backup includes them. A note an agent suggests waits
+  there for your answer; dismissing it deletes it.
+- `agent-context/` in that folder holds a copy of each file you add there; your original is never
+  changed. A second copy goes into the agent's own workspace, and into the one of each thread that
+  follows it, in `bastion-context/`, where the agent can read it. Its AI provider receives what the
+  agent reads from a file, when a task needs it. For a PDF, the text it contains is read on this
+  computer and kept next to each copy. Removing a file deletes every copy and that text.
 - `~/.codex` is owned by Codex CLI and contains its login and thread data. OpenBot does not copy or
   manage Codex credentials.
 - `~/.claude` is owned by Claude CLI and contains its login and session data. OpenBot does not copy

@@ -21,14 +21,32 @@
  * prompt → Edit in Context → Edit, "Sempre aponte a cláusula de multa." →
  * "Instructions updated" → the next contract review points the penalty clause out. A legacy
  * agent (description, no conversation) gets no guided flow and shows its description in Context.
+ *
+ * Phase 02 (notes and files): in Context the owner adds the note "Clientes" and the purchasing
+ * policy, a compressed PDF whose text the agent reads; its original is then deleted from its folder
+ * and the next review names both. A file dropped on Context joins it and never the message. The
+ * policy is removed: its copy leaves the agent's folder and the agent says it no longer has it. A
+ * standing rule stated in the chat becomes a card: the owner edits it and adds it, and it reaches
+ * the next message; a second one is dismissed and nothing of it is kept.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
+import { pdfFixture } from "../src/backend/pdf-fixture";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const MAIN = join(ROOT, "out", "main", "index.js");
@@ -48,6 +66,14 @@ const CONTRACT_1 =
   "Contrato de fornecimento de embalagens: vigência de 12 meses, R$ 8.000 por mês, reajuste anual pelo IPCA, multa de 10% por rescisão antecipada.";
 const CONTRACT_2 =
   "Contrato de manutenção predial: vigência de 24 meses, R$ 3.500 por mês, multa de 20% do saldo restante em caso de rescisão.";
+
+const NOTE_TITLE = "Clientes";
+const NOTE_TEXT = "O cliente principal é a Acme; nunca cite preços em resumos.";
+const POLICY_FILE = "politica-compras.pdf";
+const RULE = "Todo resumo em tópicos.";
+const EDITED_RULE = "Todo resumo em tópicos curtos.";
+const DECLINED_RULE = "Assinar sempre como equipe de compras.";
+const POLICY_RULE = "Contratos acima de 12 meses exigem duas cotações.";
 
 const appOutput: string[] = [];
 
@@ -117,6 +143,22 @@ function review(instructions) {
     ? head + " Cláusula de multa apontada: confira o percentual e quando ela se aplica antes de assinar."
     : head + " Nada a apontar sobre responsabilidades (sem menção à multa).";
 }
+// What the notes and files of Context add, read as a provider does: from the instructions alone.
+function withContext(instructions, asked, text) {
+  const note = /<context_note title="([^"]*)">/.exec(instructions);
+  const policy = /^- "(politica-compras\\.pdf)": .*\\/politica-compras\\.pdf \\(text: (\\/.*)\\)$/m.exec(instructions);
+  // This provider cannot open a PDF: it reads the text Bastion took from it.
+  const readPolicy = () => fs.readFileSync(policy[2], "utf8").replace("--- page 1 ---", "").trim();
+  if (/^A partir de agora/.test(asked)) return "Sugeri uma nota; ela só vale se você aceitar.";
+  if (/tópicos curtos/.test(instructions)) text = "• " + text;
+  if (/^E a política/.test(asked)) {
+    return policy ? "A política: " + readPolicy()
+      : /^Removed by the person: the file "politica-compras\\.pdf"\\./m.test(instructions) ? "Não tenho mais esse arquivo." : "(sem aviso da remoção)";
+  }
+  return text
+    + (note ? " Sem citar preços, segundo a nota " + note[1] + "." : "")
+    + (policy ? " Pela política em " + policy[1] + ": " + readPolicy() : "");
+}
 function finishTurn(threadId, turnId, items, text) {
   write({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
   setTimeout(() => {
@@ -132,6 +174,8 @@ function finishTurn(threadId, turnId, items, text) {
     write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
   }, 300);
 }
+// What to do once Bastion answered a tool call.
+const calls = new Map();
 let buffer = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -143,6 +187,12 @@ process.stdin.on("data", (chunk) => {
     newline = buffer.indexOf("\\n");
     if (!line) continue;
     const message = JSON.parse(line);
+    if (!message.method && calls.has(message.id)) {
+      log({ method: "tool answer", result: JSON.stringify(message.result || message.error) });
+      calls.get(message.id)();
+      calls.delete(message.id);
+      continue;
+    }
     if (!message.method || message.id === undefined) continue;
     const params = message.params || {};
     switch (message.method) {
@@ -172,7 +222,7 @@ process.stdin.on("data", (chunk) => {
         const instructions = String(params.developerInstructions || "");
         if (instructions.startsWith("BASTION_AGENT_SETUP_DRAFT")) state.drafting.push(threadId);
         else state.instructions[threadId] = instructions;
-        log({ method: "thread/start", threadId, model: params.model, drafting: state.drafting.includes(threadId), multa: /multa/i.test(instructions) });
+        log({ method: "thread/start", threadId, model: params.model, drafting: state.drafting.includes(threadId), multa: /multa/i.test(instructions), suggests: (params.dynamicTools || []).some((entry) => entry.name === "bastion_context") });
         save();
         write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
         break;
@@ -214,8 +264,15 @@ process.stdin.on("data", (chunk) => {
         const user = { type: "userMessage", id: "user-" + turnId, clientId: params.clientUserMessageId, content: params.input || [] };
         state.turns.push({ threadId, id: turnId, status: "inProgress", items: [user] });
         save();
-        const text = review(state.instructions[threadId] || "");
+        const instructions = state.instructions[threadId] || "";
+        const text = withContext(instructions, asked, review(instructions));
         log({ method: "turn/start", threadId, reply: text });
+        const rule = /^A partir de agora: (.*)$/.exec(asked);
+        if (rule) {
+          calls.set("tool-" + turnId, () => finishTurn(threadId, turnId, [user], text));
+          write({ id: "tool-" + turnId, method: "item/tool/call", params: { threadId, turnId, callId: "call-" + turnId, namespace: "bastion_context", tool: "suggest_note", arguments: { title: "Resumos", text: rule[1] } } });
+          break;
+        }
         finishTurn(threadId, turnId, [user], text);
         break;
       }
@@ -560,6 +617,114 @@ async function main(): Promise<void> {
     await legacyContext.getByText(LEGACY_DESCRIPTION).waitFor();
     await shot(page, "07-agente-antigo-context.png");
     results.push("7 legacy agent → no guided flow, description in Context: passed");
+
+    // 9. The owner adds a note and a file to the first agent; the file's original goes away.
+    await selectAgent(page, AGENT_NAME).click();
+    const items = await openContext(page);
+    await items.getByRole("button", { name: "Add note" }).click();
+    await items.getByLabel("Note title").fill(NOTE_TITLE);
+    await items.getByLabel("Note text").fill(NOTE_TEXT);
+    await items.getByRole("button", { name: "Save" }).click();
+    await items.getByText(NOTE_TEXT).waitFor();
+    const originals = join(root, "originais");
+    await mkdir(originals, { recursive: true });
+    const policy = join(originals, POLICY_FILE);
+    const pdf = pdfFixture([[POLICY_RULE]]);
+    assert(!pdf.includes("Contratos"), "the PDF is compressed");
+    await writeFile(policy, pdf);
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, policy);
+    await items.getByRole("button", { name: "Add file" }).click();
+    await items.getByRole("button", { name: POLICY_FILE, exact: true }).waitFor();
+    await items.getByRole("button", { name: `Edit ${POLICY_FILE}` }).click();
+    await items.getByLabel("File description").fill("Política de compras 2026");
+    await items.getByRole("button", { name: "Save" }).click();
+    await items.getByText("Política de compras 2026").waitFor();
+    await rm(originals, { recursive: true });
+    await shot(page, "09-context-nota-e-arquivo.png");
+    await sendMessage(page, CONTRACT_1);
+    const withBoth = replies.filter({ hasText: `segundo a nota ${NOTE_TITLE}` });
+    await withBoth.first().waitFor();
+    const bothText = (await withBoth.first().innerText()).trim();
+    assert(bothText.includes(`Pela política em ${POLICY_FILE}: ${POLICY_RULE}`), bothText);
+    results.push(`8 note + file, original deleted → "${bothText}": passed`);
+
+    // 10. A real drop on Context joins it; the message being written gets no attachment.
+    const dropped = join(root, "largado.txt");
+    await writeFile(dropped, "x");
+    const box = await page.getByTestId("context-drop-zone").boundingBox();
+    assert(box, "Context is on screen");
+    const cdp = await page.context().newCDPSession(page);
+    const data = { items: [], files: [dropped], dragOperationsMask: 1 };
+    for (const type of ["dragEnter", "dragOver", "drop"] as const) {
+      await cdp.send("Input.dispatchDragEvent", { type, x: box.x + 60, y: box.y + 60, data });
+    }
+    await items.getByRole("button", { name: "largado.txt", exact: true }).waitFor();
+    assert(
+      (await page.locator(".composer-wrap").getByText("largado.txt").count()) === 0,
+      "the dropped file is not attached to the message",
+    );
+    results.push("9 file dropped on Context → added there, no chat attachment: passed");
+
+    // 11. The policy is removed: its copy goes at once, and the agent no longer has it.
+    const botsFile = JSON.parse(await readFile(join(userData, "bots.json"), "utf8")) as {
+      bots: { name: string; workspacePath: string }[];
+    };
+    const workspace = botsFile.bots.find((bot) => bot.name === AGENT_NAME)?.workspacePath ?? "";
+    const copies = async () =>
+      (await readdir(join(workspace, "bastion-context"), { recursive: true })).filter((path) =>
+        path.endsWith(".txt"),
+      );
+    assert((await copies()).length === 2, "the policy's text and the other copy are there");
+    await items.getByRole("button", { name: `Remove ${POLICY_FILE}` }).click();
+    await items
+      .getByRole("group", { name: `Remove ${POLICY_FILE}?` })
+      .getByRole("button", { name: "Remove" })
+      .click();
+    await items
+      .getByRole("button", { name: POLICY_FILE, exact: true })
+      .waitFor({ state: "detached" });
+    await waitFor(async () => (await copies()).length === 1, "the removed copy to go");
+    await sendMessage(page, "E a política de compras?");
+    await replies.filter({ hasText: "Não tenho mais esse arquivo." }).first().waitFor();
+    await shot(page, "10-arquivo-removido.png");
+    results.push('10 file removed → "Não tenho mais esse arquivo.": passed');
+
+    // 12. A standing rule stated in the chat: a card, edited and added; only then it is a note.
+    const contextFile = join(userData, "agent-context.json");
+    const suggestion = page.getByRole("region", { name: `Add this to ${AGENT_NAME}'s context?` });
+    await sendMessage(page, `A partir de agora: ${RULE}`);
+    await suggestion.getByText(RULE).waitFor();
+    await replies.filter({ hasText: "ela só vale se você aceitar" }).first().waitFor();
+    assert((await items.getByText(RULE).count()) === 0, "a suggestion is not a note");
+    await waitFor(async () => {
+      const card = await suggestion.boundingBox();
+      const composer = await page.locator(".composer-wrap").boundingBox();
+      return Boolean(card && composer && card.y + card.height <= composer.y);
+    }, "the card to be in view");
+    await shot(page, "11-sugestao.png");
+    await suggestion.getByRole("button", { name: "Edit" }).click();
+    await suggestion.getByLabel("Note text").fill(EDITED_RULE);
+    await suggestion.getByRole("button", { name: "Add to context" }).click();
+    await items.getByText(EDITED_RULE).waitFor();
+    await suggestion.waitFor({ state: "detached" });
+    await sendMessage(page, CONTRACT_2);
+    await replies.filter({ hasText: "• Revisão do contrato" }).first().waitFor();
+    await shot(page, "12-sugestao-aceita.png");
+    results.push("11 suggested rule edited, added and followed: passed");
+
+    // 13. Another one is dismissed: nothing of it is kept.
+    await sendMessage(page, `A partir de agora: ${DECLINED_RULE}`);
+    await suggestion.getByText(DECLINED_RULE).waitFor();
+    await suggestion.getByRole("button", { name: "Dismiss" }).click();
+    await suggestion.waitFor({ state: "detached" });
+    assert(
+      !(await readFile(contextFile, "utf8")).includes(DECLINED_RULE),
+      "a dismissed suggestion leaves nothing behind",
+    );
+    assert((await items.getByText(DECLINED_RULE).count()) === 0, "nor a note");
+    results.push("12 suggested rule dismissed, nothing kept: passed");
 
     const codexLog = (await readFile(`${codexState}.log`, "utf8"))
       .trim()

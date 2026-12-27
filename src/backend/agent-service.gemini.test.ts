@@ -1,12 +1,14 @@
 // @vitest-environment node
 
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RequestError } from "@agentclientprotocol/sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentEvent } from "../shared/ipc";
 import { AcpAgentClient, type AcpAgentProfile } from "./acp-client";
+import { AgentContextService } from "./agent-context-service";
+import { AgentContextStore } from "./agent-context-store";
 import { AgentService, type AgentServiceOptions } from "./agent-service";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
@@ -228,6 +230,58 @@ describe.sequential("AgentService with Gemini", () => {
     await expect(service.getUsage()).resolves.toEqual({
       limits: [expect.objectContaining({ provider: "gemini", state: "unavailable" })],
     });
+  });
+
+  it("gives a Gemini agent its notes and files on the next message, and lets it suggest one", async () => {
+    const gemini = fakeGemini();
+    const { store, mailbox } = stores();
+    const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "gemini", {
+      ...gemini.options,
+    });
+    service = agents;
+    const contextStore = new AgentContextStore(join(root, "user-data"));
+    await contextStore.load();
+    const context = new AgentContextService(contextStore, {
+      conversations: () => agents.listBots(),
+    });
+    agents.attachContext(context);
+    const told: string[] = [];
+    let answer: unknown;
+    gemini.agent.onPrompt = async ({ text, update, callTool }) => {
+      told.push(text);
+      answer ??= await callTool("bastion_context__suggest_note", { text: "Em tópicos." });
+      await update(textChunk("Done"));
+      return "end_turn";
+    };
+    await agents.initialize();
+    await store.getOrCreate("chief");
+    await agents.updateBot({ botId: "chief", model: "gemini:auto" });
+    const ask = async (text: string) => {
+      await agents.sendMessage({ botId: "chief", text });
+      await waitFor(() => agents.listQueue("chief").deliveries.at(-1)?.status === "completed");
+      return told.at(-1);
+    };
+    expect(await ask("One")).not.toContain("Context tab");
+    expect(JSON.stringify(answer)).toContain("Shown to the person as a suggestion.");
+    expect(await context.get("chief")).toMatchObject({
+      notes: [],
+      suggestions: [{ title: "", text: "Em tópicos.", ownerId: "chief" }],
+    });
+    await context.addNote("chief", { title: "", text: "NOTE-MARK" });
+    await writeFile(join(root, "a.txt"), "FILE");
+    await context.addFiles("chief", [{ name: "a.txt", path: join(root, "a.txt") }]);
+    const second = (await ask("Two")) ?? "";
+    expect(second).toContain("NOTE-MARK");
+    const path = /- "a\.txt": (.*)$/m.exec(second)?.[1] ?? "";
+    expect(path.startsWith(store.find("chief")?.workspacePath ?? "none")).toBe(true);
+    expect(await readFile(path, "utf8")).toBe("FILE");
+    const board = await context.get("chief");
+    await context.remove("chief", board.notes[0]?.id ?? "");
+    await context.remove("chief", board.files[0]?.id ?? "");
+    await expect(access(path)).rejects.toThrow();
+    const last = await ask("Three");
+    expect(last).toContain("There are no notes or files now.");
+    expect(last).not.toContain("NOTE-MARK");
   });
 
   it("shows Gemini's refusal of a signed-in account instead of ready, and checks it again", async () => {

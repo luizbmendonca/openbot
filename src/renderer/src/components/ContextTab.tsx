@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, on, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, type JSX, on, Show } from "solid-js";
 import { AGENT_INSTRUCTIONS_MAX_LENGTH } from "../../../shared/ipc";
 import { errorMessage } from "../errors";
 
@@ -17,6 +17,8 @@ export function ContextTab(props: {
   /** Set in a thread that follows an agent: the prompt shown is that agent's. */
   followedAgent?: { name: string; threadHasPrompt: boolean };
   onSave: (botId: string, prompt: string) => Promise<void>;
+  /** What follows the prompt: an agent's notes and files. */
+  children?: JSX.Element;
 }) {
   /** Whose prompt is being edited: a draft is only ever shown for, and saved to, that one. */
   const [editingId, setEditingId] = createSignal<string | null>(null);
@@ -108,6 +110,7 @@ export function ContextTab(props: {
           <div class="context-tab-warning" role="note">
             <p>
               This thread follows {agent().name}. Editing here changes {agent().name} everywhere.
+              The same goes for its notes and files below.
             </p>
             <Show when={agent().threadHasPrompt}>
               <p>This thread's own prompt is kept and returns when you remove the agent.</p>
@@ -191,11 +194,13 @@ export function ContextTab(props: {
         )}
       </Show>
       <p class="context-tab-hint">{hint()}</p>
+      {props.children}
     </section>
   );
 }
 
-function formatChange(value: string): string {
+/** When something changed, for the Context tab. */
+export function formatChange(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "recently";
   return new Intl.DateTimeFormat("en-US", {

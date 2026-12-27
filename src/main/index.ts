@@ -18,6 +18,9 @@ import {
   systemPreferences,
 } from "electron";
 import electronUpdater from "electron-updater";
+import { pdfTextReader } from "../backend/agent-context-pdf";
+import { AgentContextService } from "../backend/agent-context-service";
+import { AgentContextStore } from "../backend/agent-context-store";
 import { AgentService } from "../backend/agent-service";
 import { BotStore, workspaceRootFor } from "../backend/bot-store";
 import { BrowserHost } from "../backend/browser-host";
@@ -74,6 +77,7 @@ import {
 } from "../shared/ipc";
 import { isAgentProviderId, isLazyProvider, providerLabel } from "../shared/providers";
 import type { RoutineDraft } from "../shared/routines";
+import { registerAgentContextHandlers } from "./agent-context-ipc";
 import { AgentInitializationGate } from "./agent-initialization";
 import { notificationForAgentEvent } from "./agent-notifications";
 import { parseConfirmSetup, parseDraftSetup, parseSaveSetupStep } from "./agent-setup-input";
@@ -297,11 +301,8 @@ function registerIpcHandlers(
     return service.setMessageReaction(parsed);
   });
   handleTrusted(IPC_CHANNELS.agentChooseAttachments, async () => {
-    const options: OpenDialogOptions = { properties: ["openFile", "multiSelections"] };
-    const result = mainWindow
-      ? await dialog.showOpenDialog(mainWindow, options)
-      : await dialog.showOpenDialog(options);
-    return result.canceled ? [] : service.prepareAttachments(result.filePaths);
+    const paths = await chooseFiles();
+    return paths.length > 0 ? service.prepareAttachments(paths) : [];
   });
   handleTrusted(IPC_CHANNELS.agentImportAttachments, (input: unknown) => {
     const parsed = parseImportAttachments(input);
@@ -586,6 +587,15 @@ async function checkForUpdatesFromMenu(updater: UpdateService): Promise<void> {
   }
 }
 
+/** The person picks files; none when they cancel. */
+async function chooseFiles(): Promise<string[]> {
+  const options: OpenDialogOptions = { properties: ["openFile", "multiSelections"] };
+  const result = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, options)
+    : await dialog.showOpenDialog(options);
+  return result.canceled ? [] : result.filePaths;
+}
+
 function forwardAgentEvent(event: AgentEvent): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.webContents.send(IPC_CHANNELS.agentEvent, event);
@@ -697,6 +707,23 @@ if (!hasSingleInstanceLock) {
       );
       const service = agentService;
       const mailbox = mailboxStore;
+      // Notes and files of each agent: attached before initialize() so threads receive them.
+      const contextStore = new AgentContextStore(
+        app.getPath("userData"),
+        // Next to this file in the build: see electron.vite.config.ts.
+        pdfTextReader(new URL("./agent-context-pdf-worker.js", import.meta.url)),
+      );
+      await contextStore
+        .load()
+        .catch((error) => console.error("Unable to read agent notes and files:", error));
+      const agentContext = new AgentContextService(contextStore, {
+        conversations: () => service.listBots(),
+      });
+      agentContext.onChanged((ownerId) =>
+        forwardAgentEvent({ type: "agent-context-changed", ownerId }),
+      );
+      service.attachContext(agentContext);
+      void agentContext.readMissingTexts();
       const routineStore = new RoutineStore(app.getPath("userData"));
       await routineStore.load();
       // Agents and standalone threads own routines; only agents run workflow steps.
@@ -937,6 +964,12 @@ if (!hasSingleInstanceLock) {
         session: (sessionId) => stepSessions.read(sessionId),
       });
       registerEmailHandlers(publication);
+      registerAgentContextHandlers({
+        handle: handleTrusted,
+        service: agentContext,
+        chooseFiles,
+        openPath: (path) => shell.openPath(path),
+      });
       registerGroupHandlers({ handle: handleTrusted, service: groups });
       configureApplicationMenu(service, updateService);
       // Every store opened: record which build last wrote this profile.

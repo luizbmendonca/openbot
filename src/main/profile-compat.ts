@@ -1,5 +1,10 @@
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  AGENT_CONTEXT_FILE,
+  AGENT_CONTEXT_FOLDER,
+  AGENT_CONTEXT_STATE_VERSION,
+} from "../backend/agent-context-store";
 import { BOT_STATE_VERSION } from "../backend/bot-store";
 import { BROWSER_STATE_VERSION } from "../backend/browser-state";
 import { CONNECTION_STATE_VERSION } from "../backend/connections/connection-store";
@@ -21,7 +26,12 @@ export const BROWSER_STATE_FILE = "openbot-browser-state-v1.json";
 export const PROFILE_MANIFEST_FILE = "profile.json";
 export const BACKUPS_FOLDER = "backups";
 /** userData folders that belong to the profile (besides the PROFILE_STORES files). */
-export const PROFILE_FOLDERS = ["research", "workflows", "attachment-drafts"] as const;
+export const PROFILE_FOLDERS = [
+  "research",
+  "workflows",
+  "attachment-drafts",
+  AGENT_CONTEXT_FOLDER,
+] as const;
 /** Snapshots taken before a new version first opens the profile; older ones are removed. */
 export const SNAPSHOTS_TO_KEEP = 3;
 /** The research folder joins a snapshot only while it stays below this size. */
@@ -55,6 +65,11 @@ export const PROFILE_STORES: readonly ProfileStore[] = [
     file: "publication.json",
     label: "Email sending",
     supportedVersion: PUBLICATION_STATE_VERSION,
+  },
+  {
+    file: AGENT_CONTEXT_FILE,
+    label: "Agent context",
+    supportedVersion: AGENT_CONTEXT_STATE_VERSION,
   },
   { file: GROUPS_FILE, label: "Groups", supportedVersion: GROUP_STATE_VERSION },
   { file: SETUP_FILE, label: "Setup", supportedVersion: SETUP_STATE_VERSION },

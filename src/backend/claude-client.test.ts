@@ -14,6 +14,7 @@ import type {
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BASTION_CONTEXT_DYNAMIC_TOOLS } from "./agent-context-tool";
 import {
   ClaudeAgentClient,
   GROUP_VOICE_DISALLOWED_TOOLS,
@@ -845,6 +846,54 @@ describe("ClaudeAgentClient tool profiles", () => {
     ]);
     await plainMcp.close();
     await researchMcp.close();
+    await client.stop();
+  });
+
+  it("makes a server from each namespace it does not know, for an agent only", async () => {
+    const harness = await createProfileHarness();
+    const { client, options, requests } = harness;
+    const base = { cwd: harness.root, model: "claude-sonnet-5", developerInstructions: "" };
+    const own = { type: "namespace", name: "openbot", tools: [{ name: "list_agents" }] };
+    const started = { ...base, dynamicTools: [own, BASTION_CONTEXT_DYNAMIC_TOOLS] };
+    const { thread } = await client.request<{ thread: { id: string } }>("thread/start", started);
+    expect(Object.keys(options[0].mcpServers as object)).toEqual([
+      "openbot_browser",
+      "openbot",
+      "bastion_connections",
+      "bastion_context",
+    ]);
+    const mcp = await connect(options[0], "bastion_context");
+    const [listed] = (await mcp.listTools()).tools;
+    expect(listed).toMatchObject({
+      name: "suggest_note",
+      description: BASTION_CONTEXT_DYNAMIC_TOOLS.tools[0].description,
+      inputSchema: { required: ["text"] },
+    });
+    await mcp.callTool({ name: "suggest_note", arguments: { text: "Em tópicos." } });
+    expect(requests).toMatchObject([
+      {
+        method: "item/tool/call",
+        params: {
+          threadId: thread.id,
+          namespace: "bastion_context",
+          tool: "suggest_note",
+          arguments: { text: "Em tópicos." },
+        },
+      },
+    ]);
+    await mcp.close();
+
+    // The same tools keep the running query; other ones need a new one.
+    await client.request("thread/resume", { ...started, threadId: thread.id });
+    expect(options).toHaveLength(1);
+    await client.request("thread/resume", { ...base, threadId: thread.id, dynamicTools: [own] });
+    expect(options).toHaveLength(2);
+    expect(options[1].mcpServers).not.toHaveProperty("bastion_context");
+
+    for (const toolProfile of ["research-child", "workflow-step", "group-voice"]) {
+      await client.request("thread/start", { ...started, toolProfile });
+      expect(options.at(-1)?.mcpServers).not.toHaveProperty("bastion_context");
+    }
     await client.stop();
   });
 

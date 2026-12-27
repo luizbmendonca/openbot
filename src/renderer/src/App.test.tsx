@@ -5760,6 +5760,155 @@ describe("OpenBot connected desktop shell", () => {
       expect(within(context).queryByRole("note")).not.toBeInTheDocument();
     });
 
+    it("shows and changes the followed agent's notes in Context", async () => {
+      useThreadAgentBackend(following("chief"));
+      const note = {
+        id: "n1",
+        title: "Clientes",
+        text: "O cliente é a Acme.",
+        createdAt: "2026-12-27T10:00:00.000Z",
+        updatedAt: "2026-12-27T10:00:00.000Z",
+      };
+      let notes = [note];
+      const agentContext = {
+        get: vi.fn(async (conversationId: string) => {
+          const ownerId = conversationId === "thread-recent" ? "chief" : conversationId;
+          return {
+            conversationId,
+            ownerId,
+            notes: ownerId === "chief" ? notes : [],
+            files: [],
+            suggestions: [],
+          };
+        }),
+        addNote: vi.fn(async () => {
+          notes = [note, { ...note, id: "n2", title: "", text: "Em tópicos" }];
+          emitAgentEvent?.({ type: "agent-context-changed", ownerId: "chief" });
+        }),
+      };
+      Object.assign(window.openbot, { agentContext });
+      await openThreads();
+      const context = await openContext();
+      expect(await within(context).findByText("O cliente é a Acme.")).toBeInTheDocument();
+      expect(within(context).getByRole("note")).toHaveTextContent("same goes for its notes");
+      await fireEvent.click(within(context).getByRole("button", { name: "Add note" }));
+      await fireEvent.input(within(context).getByLabelText("Note text"), {
+        target: { value: "Em tópicos" },
+      });
+      await fireEvent.click(within(context).getByRole("button", { name: "Save" }));
+      expect(agentContext.addNote).toHaveBeenCalledWith("chief", {
+        title: "",
+        text: "Em tópicos",
+      });
+      expect(await within(context).findByText("Em tópicos")).toBeInTheDocument();
+    });
+
+    it("shows notes and files of its own as soon as a thread becomes an agent", async () => {
+      vi.mocked(window.openbot.agent.listBots).mockResolvedValue([...BOTS, ...THREADS]);
+      let converted = false;
+      const agentContext = {
+        get: vi.fn(async (conversationId: string) => ({
+          conversationId,
+          ownerId: conversationId === "thread-recent" && !converted ? null : conversationId,
+          notes: [],
+          files: [],
+          suggestions: [],
+        })),
+        addNote: vi.fn(async () => undefined),
+      };
+      Object.assign(window.openbot, { agentContext });
+      await openThreads();
+      expect(
+        within(await openContext()).queryByRole("button", { name: "Add note" }),
+      ).not.toBeInTheDocument();
+      converted = true;
+      await fireEvent.click(screen.getByRole("button", { name: "Turn into agent…" }));
+      const dialog = screen.getByRole("dialog", { name: "Turn into agent" });
+      await fireEvent.click(within(dialog).getByRole("button", { name: "Turn into agent" }));
+      await screen.findByRole("button", { name: "View agent settings" });
+      const context = await screen.findByRole("region", { name: "Context" });
+      await fireEvent.click(await within(context).findByRole("button", { name: "Add note" }));
+      expect(within(context).getByRole("button", { name: "Add file" })).toBeInTheDocument();
+      await fireEvent.input(within(context).getByLabelText("Note text"), {
+        target: { value: "Em tópicos" },
+      });
+      await fireEvent.click(within(context).getByRole("button", { name: "Save" }));
+      expect(agentContext.addNote).toHaveBeenCalledWith("thread-recent", {
+        title: "",
+        text: "Em tópicos",
+      });
+    });
+
+    it("adds a file dropped on Context to the agent, not to the message", async () => {
+      useThreadAgentBackend(following("chief"));
+      const agentContext = {
+        get: vi.fn(async (conversationId: string) => ({
+          conversationId,
+          ownerId: "chief",
+          notes: [],
+          files: [],
+          suggestions: [],
+        })),
+        addFiles: vi.fn(async () => ({ added: [], refused: [] })),
+      };
+      Object.assign(window.openbot, { agentContext });
+      // The preload imports what reaches the window as chat attachments.
+      const reached = vi.fn();
+      window.addEventListener("drop", reached);
+      try {
+        await openThreads();
+        const context = await openContext();
+        const file = new File(["x"], "politica.pdf");
+        const dataTransfer = { types: ["Files"], files: [file] };
+        await fireEvent.dragEnter(screen.getByRole("main", { name: "Conversation" }), {
+          dataTransfer,
+        });
+        expect(screen.getByText("Drop files to attach")).toBeInTheDocument();
+        await fireEvent.dragEnter(context, { dataTransfer });
+        expect(screen.queryByText("Drop files to attach")).not.toBeInTheDocument();
+        await fireEvent.drop(context, { dataTransfer });
+        expect(agentContext.addFiles).toHaveBeenCalledWith("chief", [file]);
+        expect(reached).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener("drop", reached);
+      }
+    });
+
+    it("has only the prompt in a thread without an agent, where a drop attaches to the message", async () => {
+      useThreadAgentBackend(following("chief"));
+      const agentContext = {
+        get: vi.fn(async (conversationId: string) => ({
+          conversationId,
+          ownerId: null,
+          notes: [],
+          files: [],
+          suggestions: [],
+        })),
+        addFiles: vi.fn(),
+      };
+      Object.assign(window.openbot, { agentContext });
+      const reached = vi.fn();
+      window.addEventListener("drop", reached);
+      try {
+        await openThreads();
+        const context = await openContext();
+        expect(within(context).getByRole("region", { name: "Notes" })).toBeInTheDocument();
+        await choose("No agent");
+        await within(context).findByText("Thread prompt");
+        for (const name of ["Notes", "Files"]) {
+          expect(within(context).queryByRole("region", { name })).not.toBeInTheDocument();
+        }
+        const dataTransfer = { types: ["Files"], files: [new File(["x"], "politica.pdf")] };
+        await fireEvent.dragEnter(context, { dataTransfer });
+        expect(screen.getByText("Drop files to attach")).toBeInTheDocument();
+        await fireEvent.drop(context, { dataTransfer });
+        expect(reached).toHaveBeenCalledTimes(1);
+        expect(agentContext.addFiles).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener("drop", reached);
+      }
+    });
+
     it("drops a Context draft when the agent changes, and a save in progress stays its own", async () => {
       useThreadAgentBackend(following("chief"));
       await openThreads();

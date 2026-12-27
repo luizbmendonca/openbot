@@ -50,7 +50,7 @@ export interface WorkflowStepBridgeOptions {
   clientFor: (provider: AgentProvider) => Promise<AgentClient>;
   bots: () => BotSummary[];
   /** The step agent's own thread parameters: the step works with its instructions and tools. */
-  childThreadParams: (agent: BotSummary) => ChildThreadBase;
+  childThreadParams: (agent: BotSummary) => ChildThreadBase | Promise<ChildThreadBase>;
   /** The app's browser: a step sees only the tabs it opened. */
   browser: {
     handleDynamicTool: (
@@ -182,9 +182,10 @@ export class WorkflowStepBridge implements WorkflowStepRunner {
       if (!agent) throw new Error("The agent this step asks no longer exists.");
       const provider = providerOfModel(agent.model);
       const client = await this.#options.clientFor(provider);
-      // Stopped before this start ran, or while its client was made ready: no thread is opened.
+      const base = await this.#options.childThreadParams(agent);
+      // Stopped before this start ran, or while its client and files were made ready: no thread
+      // is opened.
       if (this.#stoppedEarly.has(session.id)) throw new Error(STEP_STOPPED);
-      const base = this.#options.childThreadParams(agent);
       // The session that answers with a finished research does not start another.
       const mayResearch = this.#options.research !== undefined && session.kind !== "answer";
       let response: ThreadResponse;

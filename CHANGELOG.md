@@ -16,6 +16,12 @@ All notable changes to Bastion will be documented here. The project follows
   agent…**. From the next message the thread answers with that agent's name, role and prompt, keeps
   its own history, folder and model, and marks each change with a note. The agent's own conversation
   does not change. Deleting the agent leaves the thread without one.
+- An agent's **Context** tab takes notes and files. A thread that follows the agent uses them too; a
+  thread without an agent has only its prompt. Notes go with every message; files are kept as copies
+  the agent opens when a task needs them, on any provider. Removing an item applies from the next
+  message. The agent can also suggest a note: a card shows the text, and nothing is saved until you
+  choose **Add to context**. Workflow steps use the agent's context; groups and delegated research do
+  not.
 - A workflow waits when the routine's agent delegates a research: the run shows "Waiting for
   research" and links to it, and the step starts once, after the agent answered with the result. The
   step receives the findings, their sources and what is still pending. A research that was cancelled

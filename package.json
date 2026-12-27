@@ -83,6 +83,7 @@
     "marked": "18.0.2",
     "nodemailer": "10.6.7",
     "solid-js": "1.9.14",
+    "unpdf": "3.1.0",
     "zod": "4.4.3"
   },
   "devDependencies": {

@@ -93,7 +93,7 @@ export function TurnIntoAgentDialog(props: TurnIntoAgentDialogProps) {
                 <>
                   {" "}
                   The agent starts from {followed().name}'s title and prompt; {followed().name}{" "}
-                  itself does not change.
+                  itself does not change. Its notes and files are not copied.
                 </>
               )}
             </Show>

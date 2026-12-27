@@ -2935,6 +2935,127 @@ textarea {
   margin: 10px 2px 0;
 }
 
+.context-items {
+  margin-top: 22px;
+}
+
+.context-items .context-tab-meta {
+  margin-bottom: 8px;
+}
+
+.context-item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.context-item,
+.context-item-form {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  padding: 10px 11px;
+}
+
+.context-item-form {
+  margin-bottom: 8px;
+}
+
+.context-item > .context-item-form {
+  margin: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+
+.context-item-title {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--openbot-white);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.context-item-open {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+}
+
+.context-item-open:hover {
+  text-decoration: underline;
+}
+
+.context-item-missing {
+  margin: 0;
+}
+
+.context-drop-active {
+  outline: 1px dashed rgba(255, 255, 255, 0.5);
+  outline-offset: -6px;
+}
+
+.context-item-body {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 13px;
+  line-height: 19px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.context-items .context-item-dates {
+  margin: 6px 0;
+}
+
+.context-item-input {
+  display: block;
+  width: 100%;
+  margin-bottom: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  outline: 0;
+  background: rgba(0, 0, 0, 0.22);
+  padding: 6px 11px;
+  color: var(--openbot-white);
+  caret-color: var(--openbot-white);
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.context-item-input:focus {
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.context-item-text {
+  min-height: 88px;
+}
+
+.context-suggestion .context-item-title,
+.context-suggestion-error {
+  margin: 0;
+}
+
+.context-item-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 12px;
+}
+
 .conversation-notice {
   margin: 6px auto 14px;
   color: rgba(255, 255, 255, 0.42);

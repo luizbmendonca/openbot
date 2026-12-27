@@ -899,7 +899,7 @@ function uniqueName(name: string, used: Set<string>): string {
   return result;
 }
 
-function attachmentMetadata(
+export function attachmentMetadata(
   name: string,
   explicitMimeType?: string,
 ): { kind: AttachmentKind; mimeType: string; previewKind: AttachmentPreviewKind } {
