@@ -61,6 +61,8 @@ export const IPC_CHANNELS = {
   agentContextDescribeFile: "agent-context:describe-file",
   agentContextOpenFile: "agent-context:open-file",
   agentContextRemove: "agent-context:remove",
+  agentContextAcceptSuggestion: "agent-context:accept-suggestion",
+  agentContextDismissSuggestion: "agent-context:dismiss-suggestion",
   connectionsList: "connections:list",
   connectionsTest: "connections:test",
   connectionsStartSetup: "connections:start-setup",

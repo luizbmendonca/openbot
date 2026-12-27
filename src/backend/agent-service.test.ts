@@ -92,6 +92,7 @@ afterEach(async () => {
   delete process.env.OPENBOT_FAKE_LOST_ROLLOUTS;
   delete process.env.OPENBOT_FAKE_COMPACTION_ERROR;
   delete process.env.OPENBOT_FAKE_ARCHIVED_THREAD;
+  delete process.env.OPENBOT_FAKE_REFUSED_CONFIG;
   delete process.env.OPENBOT_FAKE_TURN_START_RESPONSE_DELAY;
   delete process.env.OPENBOT_FAKE_WARNING;
   delete process.env.OPENBOT_FAKE_MCP_SERVERS;
@@ -1587,9 +1588,12 @@ describe.sequential("AgentService a thread's agent", () => {
     const thread = await agents.createThread({ agentId: "lia" });
     for (const id of ["lia", thread.id]) await ask(agents, id, "Hi");
     const starts = (await protocolMessages()).filter((item) => item.method === "thread/start");
-    // Nothing was ever added: the instructions are the ones from before notes existed.
+    // Nothing was ever added: the instructions only gain when to suggest a note.
     for (const start of starts) {
       expect(JSON.stringify(start.params)).not.toContain("Context tab");
+      expect(JSON.stringify(start.params)).toContain(
+        "If bastion_context.suggest_note is available",
+      );
     }
 
     await context.addNote("lia", { title: "Clientes", text: "O cliente é a Acme." });
@@ -1635,6 +1639,8 @@ describe.sequential("AgentService a thread's agent", () => {
     await agents.initialize();
     await store.getOrCreate("lia", "Lia");
     await context.addNote("lia", { title: "", text: "NOTE-ONE" });
+    await writeFile(join(root, "a.txt"), "FILE");
+    await context.addFiles("lia", [{ name: "a.txt", path: join(root, "a.txt") }]);
     await ask(agents, "lia", "On Codex");
     const start = (await protocolMessages()).find((item) => item.method === "thread/start");
     expect(JSON.stringify(start?.params)).toContain("NOTE-ONE");
@@ -1653,6 +1659,16 @@ describe.sequential("AgentService a thread's agent", () => {
     await answer("On Claude");
     const opened = claude.requests.find((request) => request.method === "thread/start");
     expect(JSON.stringify(opened?.params)).toContain("NOTE-ONE");
+    expect(opened?.params).toMatchObject({
+      dynamicTools: expect.arrayContaining([expect.objectContaining({ name: "bastion_context" })]),
+    });
+    const { developerInstructions } = { ...(opened?.params as Record<string, unknown>) };
+    // Told as a path of its own folder, where Claude reads it.
+    const path = /- "a\.txt": (.*)$/m.exec(String(developerInstructions))?.[1] ?? "";
+    expect(path.startsWith(store.find("lia")?.workspacePath ?? "none")).toBe(true);
+    expect(await readFile(path, "utf8")).toBe("FILE");
+    await context.remove("lia", (await context.get("lia")).files[0]?.id ?? "");
+    await expect(access(path)).rejects.toThrow();
     const noteId = (await context.get("lia")).notes[0]?.id ?? "";
     await context.updateNote("lia", noteId, { title: "", text: "NOTE-TWO" });
     await answer("Edited");
@@ -1712,6 +1728,141 @@ describe.sequential("AgentService a thread's agent", () => {
     const starts = (await protocolMessages()).filter((item) => item.method === "thread/start");
     expect(starts).toHaveLength(1);
     expect(agents.listBots().map((bot) => bot.id)).not.toContain(thread.id);
+  });
+
+  const NEW_RULE = { title: "Resumos", text: "Resumos em tópicos." };
+
+  /** Codex calls the tool in its first turn. */
+  function suggestFromCodex(input: unknown) {
+    process.env.OPENBOT_FAKE_DYNAMIC_CALL = JSON.stringify({
+      namespace: "bastion_context",
+      tool: "suggest_note",
+      arguments: input,
+    });
+  }
+
+  async function toolAnswer() {
+    const answered = async () =>
+      (await protocolMessages()).find((item) => item.id === "agent-dynamic-1" && !item.method);
+    await waitFor(async () => Boolean(await answered()));
+    return JSON.stringify((await answered())?.result);
+  }
+
+  it("shows what a thread's session suggests, and gives the agent the note once accepted", async () => {
+    suggestFromCodex(NEW_RULE);
+    const { agents } = await withAgents();
+    const context = await withNotes(agents);
+    const thread = await agents.createThread({ agentId: "lia" });
+    await ask(agents, thread.id, "De agora em diante, resumos em tópicos.");
+    expect(await toolAnswer()).toContain("Shown to the person as a suggestion.");
+    const { suggestions, notes } = await context.get(thread.id);
+    expect(notes).toEqual([]);
+    expect(suggestions).toMatchObject([{ ...NEW_RULE, ownerId: "lia", ownerName: "Lia" }]);
+    expect((await context.get("lia")).suggestions).toEqual([]);
+
+    await ask(agents, thread.id, "Not saved yet");
+    expect(await injected()).toEqual([]);
+    await context.acceptSuggestion(suggestions[0]?.id ?? "", { title: "", text: "Só tópicos." });
+    await ask(agents, "lia", "Hi");
+    const start = (await protocolMessages()).findLast((item) => item.method === "thread/start");
+    expect(JSON.stringify(start?.params)).toContain("Só tópicos.");
+  });
+
+  it("suggests nothing for an agent that is still being created", async () => {
+    suggestFromCodex(NEW_RULE);
+    const { agents, store } = await withAgents();
+    const context = await withNotes(agents);
+    const find = store.find.bind(store);
+    vi.spyOn(store, "find").mockImplementation((id) => {
+      const bot = find(id);
+      // From its first session on: the message itself had to be sent.
+      return bot?.threadId ? ({ ...bot, setup: { stage: "questions" } } as typeof bot) : bot;
+    });
+    await agents.sendMessage({ botId: "lia", text: "Hi" });
+    expect(await toolAnswer()).toContain("this session cannot suggest notes");
+    expect((await context.get("lia")).suggestions).toEqual([]);
+  });
+
+  interface Resume {
+    threadId: string;
+    config?: { mcp_servers: Record<string, { url: string; http_headers: Record<string, string> }> };
+  }
+
+  async function resumes(): Promise<Resume[]> {
+    return (await protocolMessages())
+      .filter((item) => item.method === "thread/resume")
+      .map((item) => item.params as Resume);
+  }
+
+  it("gives a Codex session from before the tool a local server for it, on every resume", async () => {
+    const { agents } = await withAgents();
+    // Started before Context had the tool.
+    await ask(agents, "lia", "Hi");
+    const again = await reopen(agents);
+    const context = await withNotes(again.agents);
+    await ask(again.agents, "lia", "Back");
+    const server = (await resumes()).at(-1)?.config?.mcp_servers.bastion_context;
+    if (!server) throw new Error("The resume has no server for the tool.");
+    const call = (name: string, headers = server.http_headers) =>
+      fetch(server.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: NEW_RULE },
+        }),
+      });
+    expect((await call("suggest_note", {})).status).toBe(401);
+    expect(await (await call("suggest_note")).text()).toContain("Shown to the person");
+    expect((await context.get("lia")).suggestions).toMatchObject([NEW_RULE]);
+
+    // Resumed again for its changed instructions: the same route, still open.
+    await context.addNote("lia", { title: "", text: "Changed" });
+    await ask(again.agents, "lia", "Again");
+    const all = await resumes();
+    expect(all).toHaveLength(2);
+    expect(all[1]?.config?.mcp_servers.bastion_context).toEqual(server);
+    await again.agents.deleteBot("lia");
+    expect((await call("suggest_note")).status).toBe(401);
+  });
+
+  it("resumes without the server a Codex that refuses it", async () => {
+    process.env.OPENBOT_FAKE_REFUSED_CONFIG = "1";
+    const { agents, store } = await withAgents();
+    await ask(agents, "lia", "Hi");
+    const session = store.find("lia")?.threadId;
+    const again = await reopen(agents);
+    await withNotes(again.agents);
+    await ask(again.agents, "lia", "Back");
+    expect((await resumes()).map((resume) => Boolean(resume.config))).toEqual([true, false]);
+    expect(again.store.find("lia")?.threadId).toBe(session);
+  });
+
+  it("resumes an archived session from before the tool with its server", async () => {
+    const { agents } = await withAgents();
+    await ask(agents, "lia", "Hi");
+    process.env.OPENBOT_FAKE_ARCHIVED_THREAD = "1";
+    const again = await reopen(agents);
+    await withNotes(again.agents);
+    await ask(again.agents, "lia", "Back");
+    expect((await resumes()).map((resume) => Boolean(resume.config))).toEqual([true, true]);
+  });
+
+  it("adds no server to a session that started with the tool, also after a restart", async () => {
+    const { agents } = await withAgents();
+    await withNotes(agents);
+    await ask(agents, "lia", "Hi");
+    const again = await reopen(agents);
+    await withNotes(again.agents);
+    await ask(again.agents, "lia", "Back");
+    expect((await resumes()).map((resume) => resume.config)).toEqual([undefined]);
+    const state = async () =>
+      JSON.parse(await readFile(join(root, "user-data", "agent-context.json"), "utf8"));
+    expect((await state()).toolSessions).toHaveLength(1);
+    await again.agents.deleteBot("lia");
+    expect((await state()).toolSessions).toEqual([]);
   });
 
   it("deletes an agent's notes with it, and leaves its threads on their own", async () => {
@@ -3420,6 +3571,7 @@ describe.sequential("AgentService delegated research (Codex)", () => {
     const parent = (await protocolMessages()).find((item) => item.method === "thread/start");
     expect(JSON.stringify(parent?.params)).toContain("NOTE-MARK");
     expect((await childStart())?.developerInstructions).not.toContain("Context tab");
+    expect(JSON.stringify(await childStart())).not.toContain("suggest_note");
   });
 
   it("lets a thread delegate research to an agent that accepts it", async () => {
@@ -3717,6 +3869,7 @@ describe.sequential("AgentService workflow steps (Codex)", () => {
     const [step] = await starts();
     expect(step).toContain("NOTE-MARK");
     expect(step).toContain("Workflow step session");
+    expect(step).not.toContain("suggest_note");
     const path = /- "a\.txt": (.*)$/m.exec(step ?? "")?.[1] ?? "";
     expect(path.startsWith(chief.workspacePath)).toBe(true);
     expect(await readFile(path, "utf8")).toBe("FILE");
@@ -3732,6 +3885,7 @@ describe.sequential("AgentService workflow steps (Codex)", () => {
     const voice = (await starts()).at(-1);
     expect(voice).toContain("GROUP-RULES");
     expect(voice).not.toContain("Context tab");
+    expect(voice).not.toContain("suggest_note");
   });
 
   it("fails the step, without a result, when its turn fails", async () => {
@@ -3885,6 +4039,7 @@ describe.sequential("AgentService with GitHub Copilot", () => {
     };
     const told = () => copilot.sdks[0]?.resumed.at(-1)?.config.systemMessage?.content;
     await send("First task");
+    expect(JSON.stringify(copilot.sdks[0]?.created.at(-1)?.tools)).toContain("suggest_note");
     await context.addNote("chief", { title: "", text: "NOTE-MARK" });
     await send("Second task");
     expect(told()).toContain("NOTE-MARK");
@@ -7744,6 +7899,7 @@ process.stdin.on("data", (chunk) => {
         const hasRollout = [...turns.values()].some((turn) => turn.threadId === message.params.threadId);
         if (process.env.OPENBOT_FAKE_LOST_ROLLOUTS && !hasRollout) write({ id: message.id, error: { code: -32600, message: "no rollout found for thread id " + message.params.threadId } });
         else if (archivedThread) write({ id: message.id, error: { code: -32600, message: "session " + message.params.threadId + " is archived. Run codex unarchive " + message.params.threadId + " to unarchive it first." } });
+        else if (process.env.OPENBOT_FAKE_REFUSED_CONFIG && message.params.config) write({ id: message.id, error: { code: -32600, message: "unknown configuration field" } });
         else write({ id: message.id, result: { thread: { id: message.params.threadId, turns: [] } } });
       }
       if (message.method === "thread/inject_items") {

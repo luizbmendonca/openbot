@@ -110,11 +110,26 @@ export function isResearchChildRefusedTool(toolName: string): boolean {
   );
 }
 
+/** The namespaces this adapter has servers of its own for. */
+const OWN_SERVER_NAMESPACES: ReadonlySet<string> = new Set([
+  "openbot_browser",
+  "openbot",
+  "bastion_connections",
+]);
+
+/** A namespace of the thread's dynamicTools, as the service declared it. */
+interface DynamicNamespace {
+  name: string;
+  tools: Array<{ name: string; description: string; inputSchema: unknown }>;
+}
+
 interface ThreadConfig {
   cwd: string;
   toolProfile: ClaudeToolProfile;
   /** The parent's `openbot.research` tool is attached (it is in the thread's dynamicTools). */
   research: boolean;
+  /** The tools this adapter has no server of its own for. */
+  dynamicNamespaces: DynamicNamespace[];
   model?: string;
   effort?: string;
   developerInstructions: string;
@@ -411,7 +426,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           ...(step ? {} : this.#createResearchChildServers(threadId)),
           ...(voice ? this.#createGroupVoiceServers(threadId) : {}),
         }
-      : this.#createOpenBotServers(threadId, config.research);
+      : {
+          ...this.#createOpenBotServers(threadId, config.research),
+          ...this.#createDynamicServers(threadId, config.dynamicNamespaces),
+        };
     const claudeQuery = this.#createQuery({
       prompt: input,
       options: {
@@ -809,6 +827,26 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     };
   }
 
+  /** One server for each namespace the service declared and this adapter does not know. */
+  #createDynamicServers(threadId: string, namespaces: DynamicNamespace[]) {
+    return Object.fromEntries(
+      namespaces.map(({ name, tools }) => [
+        name,
+        createSdkMcpServer({
+          name,
+          version: "0.1.0",
+          // The instructions name these tools: they are offered at once, not only after a search.
+          alwaysLoad: true,
+          tools: tools.map((spec) =>
+            tool(spec.name, spec.description, zodShape(spec.inputSchema), (args) =>
+              this.#callDynamicTool(threadId, name, spec.name, args),
+            ),
+          ),
+        }),
+      ]),
+    );
+  }
+
   /** The agent's servers; `withOpenBot` false leaves out the `openbot` one (research child). */
   #createOpenBotServers(threadId: string, research: boolean, withOpenBot = true) {
     const call = (namespace: string, name: string, args: unknown) =>
@@ -1111,6 +1149,7 @@ function readThreadConfig(
     cwd,
     toolProfile,
     research: toolProfile === "agent" && hasParentResearchTool(params),
+    dynamicNamespaces: toolProfile === "agent" ? readDynamicNamespaces(params) : [],
     model: getString(params, "model") ?? undefined,
     effort: getString(params, "effort") ?? undefined,
     developerInstructions: getString(params, "developerInstructions") ?? "",
@@ -1122,6 +1161,7 @@ function standingConfigChanged(current: ThreadConfig, next: ThreadConfig): boole
   return (
     current.developerInstructions !== next.developerInstructions ||
     current.research !== next.research ||
+    JSON.stringify(current.dynamicNamespaces) !== JSON.stringify(next.dynamicNamespaces) ||
     current.cwd !== next.cwd ||
     current.additionalDirectories.join("\n") !== next.additionalDirectories.join("\n")
   );
@@ -1137,6 +1177,29 @@ function hasParentResearchTool(params: unknown): boolean {
       Array.isArray(entry.tools) &&
       entry.tools.some((spec) => isRecord(spec) && spec.name === OPENBOT_RESEARCH_TOOL.name),
   );
+}
+
+/** The namespaces of the thread's dynamicTools that need a server made from their declaration. */
+function readDynamicNamespaces(params: unknown): DynamicNamespace[] {
+  if (!isRecord(params) || !Array.isArray(params.dynamicTools)) return [];
+  const namespaces = new Map<string, DynamicNamespace>();
+  for (const entry of params.dynamicTools) {
+    if (!isRecord(entry) || entry.type !== "namespace") continue;
+    if (typeof entry.name !== "string" || !entry.name) continue;
+    if (OWN_SERVER_NAMESPACES.has(entry.name)) continue;
+    const namespace = namespaces.get(entry.name) ?? { name: entry.name, tools: [] };
+    namespaces.set(entry.name, namespace);
+    for (const spec of Array.isArray(entry.tools) ? entry.tools : []) {
+      if (!isRecord(spec) || typeof spec.name !== "string" || !spec.name) continue;
+      if (namespace.tools.some((known) => known.name === spec.name)) continue;
+      namespace.tools.push({
+        name: spec.name,
+        description: getString(spec, "description") ?? "",
+        inputSchema: spec.inputSchema ?? { type: "object", properties: {} },
+      });
+    }
+  }
+  return [...namespaces.values()];
 }
 
 /** The SDK's `tool()` takes a Zod shape; the research schemas are shared JSON Schema. */

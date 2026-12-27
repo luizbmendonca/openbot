@@ -3038,6 +3038,11 @@ textarea {
   min-height: 88px;
 }
 
+.context-suggestion .context-item-title,
+.context-suggestion-error {
+  margin: 0;
+}
+
 .context-item-confirm {
   display: flex;
   align-items: center;

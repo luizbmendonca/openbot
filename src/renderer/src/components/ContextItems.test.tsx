@@ -20,7 +20,7 @@ function note(id: string, title: string, text: string, updatedAt = AT): ContextN
 let boards: Record<string, AgentContextBoard>;
 
 function board(ownerId: string, notes: ContextNote[] = []): AgentContextBoard {
-  return { conversationId: ownerId, ownerId, notes, files: [] };
+  return { conversationId: ownerId, ownerId, notes, files: [], suggestions: [] };
 }
 
 beforeEach(() => {

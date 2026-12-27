@@ -10,7 +10,15 @@ export interface AgentContextIpcDependencies {
   handle: (channel: string, handler: Handler) => void;
   service: Pick<
     AgentContextService,
-    "get" | "addNote" | "updateNote" | "remove" | "addFiles" | "describeFile" | "filePath"
+    | "get"
+    | "addNote"
+    | "updateNote"
+    | "remove"
+    | "addFiles"
+    | "describeFile"
+    | "filePath"
+    | "acceptSuggestion"
+    | "dismissSuggestion"
   >;
   /** Lets the person pick files; none when they cancel. */
   chooseFiles: () => Promise<string[]>;
@@ -65,6 +73,12 @@ export function registerAgentContextHandlers(deps: AgentContextIpcDependencies):
   });
   handle(IPC_CHANNELS.agentContextRemove, (ownerId, itemId) =>
     service.remove(requireId(ownerId, "ownerId"), requireId(itemId, "itemId")),
+  );
+  handle(IPC_CHANNELS.agentContextAcceptSuggestion, (suggestionId, note) =>
+    service.acceptSuggestion(requireId(suggestionId, "suggestionId"), requireNote(note)),
+  );
+  handle(IPC_CHANNELS.agentContextDismissSuggestion, (suggestionId) =>
+    service.dismissSuggestion(requireId(suggestionId, "suggestionId")),
   );
 }
 

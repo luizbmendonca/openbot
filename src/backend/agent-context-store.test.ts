@@ -122,6 +122,26 @@ describe("AgentContextStore notes", () => {
     expect((await open()).owner("lia")?.notes.map((note) => note.text)).toEqual(["kept", "next"]);
   });
 
+  it("reads a file saved before suggestions, and refuses broken ones", async () => {
+    await writeFile(statePath, JSON.stringify({ version: 1, owners: {} }));
+    const store = await open();
+    expect(store.suggestions).toEqual([]);
+    await store.addToolSession("s1");
+    await store.addToolSession("s1");
+    const again = await open();
+    expect(again.hasToolSession("s1")).toBe(true);
+    await again.forgetToolSession("s1");
+    expect((await open()).hasToolSession("s1")).toBe(false);
+    for (const broken of [
+      { suggestions: [{ id: "x" }] },
+      { suggestions: {} },
+      { toolSessions: [1] },
+    ]) {
+      await writeFile(statePath, JSON.stringify({ version: 1, owners: {}, ...broken }));
+      await expect(new AgentContextStore(root).load()).rejects.toThrow("unreadable");
+    }
+  });
+
   it("neither reads nor overwrites a corrupt file or a newer version's", async () => {
     for (const [content, message] of [
       ["{ not json", "unreadable"],

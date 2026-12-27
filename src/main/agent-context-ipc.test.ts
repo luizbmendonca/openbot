@@ -16,6 +16,8 @@ function setup() {
     remove: vi.fn(async () => undefined),
     addFiles: vi.fn(async () => ({ added: [], refused: [] })),
     describeFile: vi.fn(async () => undefined),
+    acceptSuggestion: vi.fn(async () => undefined),
+    dismissSuggestion: vi.fn(async () => undefined),
     filePath: vi.fn(async () => "/user-data/agent-context/lia/ctx-1/a.pdf"),
   };
   const chooseFiles = vi.fn(async () => ["/home/a.pdf", "/home/b.txt"]);
@@ -45,6 +47,17 @@ describe("agent context IPC", () => {
     expect(service.updateNote).toHaveBeenCalledWith("lia", "ctx-1", { title: "t", text: "x" });
     await call(IPC_CHANNELS.agentContextRemove, "lia", "ctx-1");
     expect(service.remove).toHaveBeenCalledWith("lia", "ctx-1");
+  });
+
+  it("takes the person's answer to a suggestion", async () => {
+    const { service, call } = setup();
+    const note = { title: "", text: "x" };
+    await call(IPC_CHANNELS.agentContextAcceptSuggestion, "ctx-1", { ...note, ownerId: "rui" });
+    expect(service.acceptSuggestion).toHaveBeenCalledWith("ctx-1", note);
+    await call(IPC_CHANNELS.agentContextDismissSuggestion, "ctx-2");
+    expect(service.dismissSuggestion).toHaveBeenCalledWith("ctx-2");
+    expect(() => call(IPC_CHANNELS.agentContextAcceptSuggestion, "ctx-1")).toThrow("Invalid note");
+    expect(() => call(IPC_CHANNELS.agentContextDismissSuggestion, {})).toThrow("suggestionId");
   });
 
   it("adds picked and dropped files by path, and opens Bastion's copy only", async () => {

@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 function conversation(id: string, extra: Partial<BotSummary> = {}): BotSummary {
-  return { id, workspacePath: join(root, "home", id), ...extra } as BotSummary;
+  return { id, name: id, workspacePath: join(root, "home", id), ...extra } as BotSummary;
 }
 
 function bot(id: string): BotSummary {
@@ -150,5 +150,153 @@ describe("AgentContextService", () => {
     bots = bots.filter((candidate) => candidate.id !== "lia");
     await service.sync(bot("thread-1"));
     expect(await readdir(bot("thread-1").workspacePath)).toEqual(["bastion-context"]);
+  });
+});
+
+describe("AgentContextService suggestions", () => {
+  const SHOWN = "Shown to the person as a suggestion. It is not saved unless they accept it.";
+  const suggestion = async (service: AgentContextService, id: string, index = 0) =>
+    (await service.get(id)).suggestions[index]?.id ?? "";
+
+  it("saves nothing until accepted, then the edited text, once", async () => {
+    const { service, store, changes } = await open();
+    const input = { title: " Resumos ", text: " Em tópicos. " };
+    expect(await service.suggestNote(bot("thread-1"), input)).toBe(SHOWN);
+    expect(changes).toEqual(["thread-1"]);
+    expect(store.owner("lia")).toBeUndefined();
+    expect(service.instructions(bot("lia"))).toBe("");
+    // The card is where it was suggested, also after a restart.
+    const again = await open();
+    expect((await again.service.get("lia")).suggestions).toEqual([]);
+    expect((await again.service.get("thread-1")).suggestions).toMatchObject([
+      { title: "Resumos", text: "Em tópicos.", ownerId: "lia", ownerName: "lia" },
+    ]);
+
+    const id = await suggestion(again.service, "thread-1");
+    const note = { title: "Resumos", text: "Em tópicos curtos." };
+    const answers = await Promise.allSettled([
+      again.service.acceptSuggestion(id, note),
+      again.service.acceptSuggestion(id, note),
+    ]);
+    expect(answers.map((answer) => answer.status)).toEqual(["fulfilled", "rejected"]);
+    expect(String((answers[1] as PromiseRejectedResult).reason)).toContain(
+      "This suggestion was already handled.",
+    );
+    expect(again.changes).toEqual(["lia", "thread-1"]);
+    expect(await again.service.get("thread-1")).toMatchObject({ notes: [note], suggestions: [] });
+    expect((await again.service.get("lia")).notes).toHaveLength(1);
+  });
+
+  it("keeps a dismissed note out, and does not show it again during this run", async () => {
+    const { service } = await open();
+    await service.suggestNote(bot("lia"), { text: "Em tópicos." });
+    await service.dismissSuggestion(await suggestion(service, "lia"));
+    await expect(service.dismissSuggestion("ctx-gone")).rejects.toThrow("already handled");
+    expect(await service.get("lia")).toMatchObject({ notes: [], suggestions: [] });
+    // Its threads suggest for the same context.
+    expect(await service.suggestNote(bot("thread-1"), { text: "em  tópicos." })).toContain(
+      "The person declined this note.",
+    );
+    expect(await service.suggestNote(bot("thread-2"), { text: "Em tópicos." })).toBe(SHOWN);
+    const saved = await readFile(join(root, "user-data", "agent-context.json"), "utf8");
+    expect(JSON.parse(saved)).toMatchObject({ owners: {}, suggestions: [{ ownerId: "thread-2" }] });
+    const again = await open();
+    expect(await again.service.suggestNote(bot("lia"), { text: "Em tópicos." })).toBe(SHOWN);
+  });
+
+  it("answers why a note is not suggested, and shows nothing", async () => {
+    const { service, changes } = await open();
+    await service.addNote("lia", { title: "", text: "Já é nota." });
+    await service.suggestNote(bot("lia"), { text: "Já sugerida." });
+    changes.length = 0;
+    for (const [input, reason] of [
+      [undefined, "Give the note's text"],
+      [{ text: 1 }, "Give the note's text"],
+      [{ title: 1, text: "x" }, "Give the note's text"],
+      [{ text: "  " }, "Write the note first."],
+      [{ text: "x".repeat(2_001) }, "2,001 characters"],
+      [{ title: "x".repeat(81), text: "x" }, "The title has 81 characters"],
+      [{ title: "Outro", text: "já é  nota." }, "already one of the notes"],
+      [{ text: "Já sugerida." }, "already waiting"],
+    ] as const) {
+      const answer = await service.suggestNote(bot("thread-1"), input);
+      expect(answer).toContain("Not suggested: ");
+      expect(answer).toContain(reason);
+    }
+    expect(changes).toEqual([]);
+
+    const answers = await Promise.all(
+      Array.from({ length: 6 }, (_, index) =>
+        service.suggestNote(bot("thread-1"), { title: null, text: `Regra ${index}` }),
+      ),
+    );
+    expect(answers.filter((answer) => answer === SHOWN)).toHaveLength(5);
+    expect(answers[5]).toContain("5 suggestions already wait");
+    // Another conversation has its own five.
+    expect(await service.suggestNote(bot("lia"), { text: "Regra nova" })).toBe(SHOWN);
+  });
+
+  it("keeps a suggestion that does not fit, and can add it once there is room", async () => {
+    const { service } = await open();
+    await service.suggestNote(bot("lia"), { text: "Mais uma." });
+    for (let index = 0; index < 20; index += 1) {
+      await service.addNote("lia", { title: "", text: `Nota ${index}` });
+    }
+    const id = await suggestion(service, "lia");
+    const note = { title: "", text: "Mais uma." };
+    await expect(service.acceptSuggestion(id, note)).rejects.toThrow("already 20 notes");
+    expect(await suggestion(service, "lia")).toBe(id);
+    await service.remove("lia", (await service.get("lia")).notes[0]?.id ?? "");
+    await expect(service.acceptSuggestion(id, { title: "", text: " " })).rejects.toThrow("Write");
+    await service.acceptSuggestion(id, note);
+    expect((await service.get("lia")).notes.at(-1)).toMatchObject(note);
+  });
+
+  it("saves in the context it was made for, though the thread follows another agent now", async () => {
+    const { service } = await open();
+    bots.push(conversation("rui"));
+    await service.suggestNote(bot("thread-1"), { text: "Para a Lia." });
+    bots = bots.map((entry) => (entry.id === "thread-1" ? { ...entry, agentId: "rui" } : entry));
+    expect(await service.get("thread-1")).toMatchObject({
+      ownerId: "rui",
+      suggestions: [{ ownerId: "lia", ownerName: "lia" }],
+    });
+    const id = await suggestion(service, "thread-1");
+    await service.acceptSuggestion(id, { title: "", text: "Para a Lia." });
+    expect((await service.get("lia")).notes).toHaveLength(1);
+    expect((await service.get("rui")).notes).toEqual([]);
+  });
+
+  it("drops the suggestions of a deleted agent, and those made in a deleted thread", async () => {
+    const { service, store } = await open();
+    await service.suggestNote(bot("thread-1"), { text: "Da thread para a Lia." });
+    await service.suggestNote(bot("lia"), { text: "Da Lia." });
+    await service.suggestNote(bot("thread-2"), { text: "Fica." });
+    await service.forgetOwner("thread-1");
+    expect(store.suggestions.map(({ text }) => text)).toEqual(["Da Lia.", "Fica."]);
+    await service.suggestNote(bot("thread-1"), { text: "Outra para a Lia." });
+    await service.forgetOwner("lia");
+    expect(store.suggestions.map(({ text }) => text)).toEqual(["Fica."]);
+  });
+
+  it("answers, and never fails the turn, when it cannot keep a suggestion", async () => {
+    const { service, store } = await open();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const statePath = join(root, "user-data", "agent-context.json");
+    await mkdir(statePath);
+    expect(await service.suggestNote(bot("lia"), { text: "x" })).toBe(
+      "Not suggested: it could not be kept.",
+    );
+    expect(store.suggestions).toEqual([]);
+    errors.mockRestore();
+  });
+
+  it("says when to suggest only where the tool may be", async () => {
+    const { service } = await open();
+    const suggest = "If bastion_context.suggest_note is available";
+    expect(service.instructions(bot("lia"), true).startsWith(suggest)).toBe(true);
+    await service.addNote("lia", { title: "", text: "Of Lia" });
+    expect(service.instructions(bot("lia"))).not.toContain(suggest);
+    expect(service.instructions(bot("lia"), true)).toMatch(/Of Lia[\s\S]*\nIf bastion_context/);
   });
 });

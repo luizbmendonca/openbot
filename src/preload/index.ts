@@ -132,6 +132,10 @@ const openbotApi: OpenBotDesktopApi = {
       ipcRenderer.invoke(IPC_CHANNELS.agentContextOpenFile, ownerId, fileId),
     remove: (ownerId, itemId) =>
       ipcRenderer.invoke(IPC_CHANNELS.agentContextRemove, ownerId, itemId),
+    acceptSuggestion: (suggestionId, note) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentContextAcceptSuggestion, suggestionId, note),
+    dismissSuggestion: (suggestionId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.agentContextDismissSuggestion, suggestionId),
   },
   connections: {
     list: () => ipcRenderer.invoke(IPC_CHANNELS.connectionsList),

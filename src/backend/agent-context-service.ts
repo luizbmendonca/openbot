@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import type {
   AddContextFilesResult,
@@ -6,13 +7,16 @@ import type {
   ContextNoteInput,
 } from "../shared/agent-context";
 import type { BotSummary } from "../shared/ipc";
-import { contextInstructions } from "./agent-context-instructions";
+import { contextInstructions, SUGGEST_NOTE_INSTRUCTIONS } from "./agent-context-instructions";
 import { AgentContextMirror } from "./agent-context-mirror";
 import {
   AgentContextError,
   type AgentContextStore,
+  comparableText,
   type StoredContextFile,
+  type StoredContextSuggestion,
 } from "./agent-context-store";
+import { NOTE_SUGGESTED, readSuggestedNote } from "./agent-context-tool";
 import { isRecord } from "./protocol";
 
 export interface AgentContextPorts {
@@ -30,7 +34,7 @@ type Conversation = Pick<BotSummary, "id" | "kind" | "agentId" | "workspacePath"
 
 /**
  * The notes and files the person adds to an agent or a standalone thread. Only the person's own
- * actions change them. A thread that follows an agent uses the agent's, and keeps its own for when
+ * actions change them: what an agent suggests waits for the person's answer. A thread that follows an agent uses the agent's, and keeps its own for when
  * it stops following it.
  */
 export class AgentContextService {
@@ -39,6 +43,8 @@ export class AgentContextService {
   readonly #mirror: AgentContextMirror;
   /** Per workspace: the files the latest sync could not give it, and whose files they are. */
   readonly #unavailable = new Map<string, { ownerId: string; files: Set<string> }>();
+  /** Digests of the texts declined during this run, by owner. Nothing about them is stored. */
+  readonly #declined = new Set<string>();
   readonly #listeners = new Set<(ownerId: string) => void>();
 
   constructor(store: AgentContextStore, ports: AgentContextPorts) {
@@ -47,7 +53,7 @@ export class AgentContextService {
     this.#ports = ports;
   }
 
-  /** Tells whose context changed. */
+  /** Tells whose context changed, or which conversation's suggestions did. */
   onChanged(listener: (ownerId: string) => void): void {
     this.#listeners.add(listener);
   }
@@ -56,6 +62,7 @@ export class AgentContextService {
     if (this.#store.blocked) throw this.#store.blocked;
     const ownerId = this.#ownerOf(this.#conversation(conversationId));
     const owner = this.#store.owner(ownerId);
+    const names = new Map(this.#ports.conversations().map((bot) => [bot.id, bot.name]));
     return {
       conversationId,
       ownerId,
@@ -66,7 +73,48 @@ export class AgentContextService {
           ...((await this.#store.isIntact(ownerId, file)) ? {} : { missing: true as const }),
         })),
       ),
+      suggestions: this.#store.suggestions
+        .filter((suggestion) => suggestion.conversationId === conversationId)
+        .map((suggestion) => ({ ...suggestion, ownerName: names.get(suggestion.ownerId) ?? "" })),
     };
+  }
+
+  /**
+   * What an agent's `suggest_note` call does: shows the person a card, and returns at once what to
+   * tell the agent. A refusal is an answer too. Whose note it would be is fixed here.
+   */
+  async suggestNote(conversation: Conversation, input: unknown): Promise<string> {
+    const ownerId = this.#ownerOf(conversation);
+    try {
+      const note = readSuggestedNote(input);
+      if (this.#declined.has(declinedKey(ownerId, note.text))) {
+        throw new AgentContextError("The person declined this note. Do not suggest it again.");
+      }
+      await this.#store.suggest(conversation.id, ownerId, note);
+    } catch (error) {
+      if (error instanceof AgentContextError) return `Not suggested: ${error.message}`;
+      console.error("Unable to keep a suggested note:", error);
+      return "Not suggested: it could not be kept.";
+    }
+    this.#changed(conversation.id);
+    return NOTE_SUGGESTED;
+  }
+
+  /** Saves a suggestion, as the person left it, in the context it was made for. */
+  async acceptSuggestion(suggestionId: string, note: ContextNoteInput): Promise<void> {
+    this.#answered(await this.#store.acceptSuggestion(suggestionId, note));
+  }
+
+  async dismissSuggestion(suggestionId: string): Promise<void> {
+    const suggestion = await this.#store.dismissSuggestion(suggestionId);
+    this.#declined.add(declinedKey(suggestion.ownerId, suggestion.text));
+    this.#answered(suggestion);
+  }
+
+  /** The conversation may follow another agent by now: both hear of it. */
+  #answered({ ownerId, conversationId }: StoredContextSuggestion): void {
+    this.#changed(ownerId);
+    if (conversationId !== ownerId) this.#changed(conversationId);
   }
 
   async addNote(ownerId: string, note: ContextNoteInput): Promise<void> {
@@ -155,8 +203,25 @@ export class AgentContextService {
     );
   }
 
-  /** What a conversation's instructions say about its context; empty when it never had any. */
-  instructions(conversation: Conversation): string {
+  /** Codex sessions that started with the suggestion tool: they keep it on every resume. */
+  get toolSessions(): Pick<
+    AgentContextStore,
+    "hasToolSession" | "addToolSession" | "forgetToolSession"
+  > {
+    return this.#store;
+  }
+
+  /**
+   * What a conversation's instructions say about its context: nothing when it never had any, then
+   * with `suggest`, when to suggest a note.
+   */
+  instructions(conversation: Conversation, suggest = false): string {
+    const items = this.#items(conversation);
+    if (!suggest) return items;
+    return items ? `${items}\n${SUGGEST_NOTE_INSTRUCTIONS}` : SUGGEST_NOTE_INSTRUCTIONS;
+  }
+
+  #items(conversation: Conversation): string {
     const ownerId = this.#ownerOf(conversation);
     const owner = this.#store.owner(ownerId);
     if (!owner) return "";
@@ -206,6 +271,12 @@ export class AgentContextService {
   #changed(ownerId: string): void {
     for (const listener of this.#listeners) listener(ownerId);
   }
+}
+
+function declinedKey(ownerId: string, text: string): string {
+  return createHash("sha256")
+    .update(`${ownerId}\n${comparableText(text)}`)
+    .digest("hex");
 }
 
 function publicFile({ sha256: _, ...file }: StoredContextFile): ContextFile {

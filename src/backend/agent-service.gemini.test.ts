@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RequestError } from "@agentclientprotocol/sdk";
@@ -232,7 +232,7 @@ describe.sequential("AgentService with Gemini", () => {
     });
   });
 
-  it("gives a Gemini agent its notes on the next message, and their removal", async () => {
+  it("gives a Gemini agent its notes and files on the next message, and lets it suggest one", async () => {
     const gemini = fakeGemini();
     const { store, mailbox } = stores();
     const agents = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "gemini", {
@@ -246,8 +246,10 @@ describe.sequential("AgentService with Gemini", () => {
     });
     agents.attachContext(context);
     const told: string[] = [];
-    gemini.agent.onPrompt = async ({ text, update }) => {
+    let answer: unknown;
+    gemini.agent.onPrompt = async ({ text, update, callTool }) => {
       told.push(text);
+      answer ??= await callTool("bastion_context__suggest_note", { text: "Em tópicos." });
       await update(textChunk("Done"));
       return "end_turn";
     };
@@ -260,9 +262,23 @@ describe.sequential("AgentService with Gemini", () => {
       return told.at(-1);
     };
     expect(await ask("One")).not.toContain("Context tab");
+    expect(JSON.stringify(answer)).toContain("Shown to the person as a suggestion.");
+    expect(await context.get("chief")).toMatchObject({
+      notes: [],
+      suggestions: [{ title: "", text: "Em tópicos.", ownerId: "chief" }],
+    });
     await context.addNote("chief", { title: "", text: "NOTE-MARK" });
-    expect(await ask("Two")).toContain("NOTE-MARK");
-    await context.remove("chief", (await context.get("chief")).notes[0]?.id ?? "");
+    await writeFile(join(root, "a.txt"), "FILE");
+    await context.addFiles("chief", [{ name: "a.txt", path: join(root, "a.txt") }]);
+    const second = (await ask("Two")) ?? "";
+    expect(second).toContain("NOTE-MARK");
+    const path = /- "a\.txt": (.*)$/m.exec(second)?.[1] ?? "";
+    expect(path.startsWith(store.find("chief")?.workspacePath ?? "none")).toBe(true);
+    expect(await readFile(path, "utf8")).toBe("FILE");
+    const board = await context.get("chief");
+    await context.remove("chief", board.notes[0]?.id ?? "");
+    await context.remove("chief", board.files[0]?.id ?? "");
+    await expect(access(path)).rejects.toThrow();
     const last = await ask("Three");
     expect(last).toContain("There are no notes or files now.");
     expect(last).not.toContain("NOTE-MARK");

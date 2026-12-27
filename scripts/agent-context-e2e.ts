@@ -25,7 +25,9 @@
  * Phase 02 (notes and files): in Context the owner adds the note "Clientes" and the purchasing
  * policy, which is then deleted from its folder; the next review names both. A file dropped on
  * Context joins it and never the message. The policy is removed: its copy leaves the agent's
- * folder and the agent says it no longer has it.
+ * folder and the agent says it no longer has it. A standing rule stated in the chat becomes a card:
+ * the owner edits it and adds it, and it reaches the next message; a second one is dismissed and
+ * nothing of it is kept.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -67,6 +69,9 @@ const CONTRACT_2 =
 const NOTE_TITLE = "Clientes";
 const NOTE_TEXT = "O cliente principal é a Acme; nunca cite preços em resumos.";
 const POLICY_FILE = "politica-compras.txt";
+const RULE = "Todo resumo em tópicos.";
+const EDITED_RULE = "Todo resumo em tópicos curtos.";
+const DECLINED_RULE = "Assinar sempre como equipe de compras.";
 const POLICY_RULE = "Contratos acima de 12 meses exigem duas cotações.";
 
 const appOutput: string[] = [];
@@ -141,6 +146,8 @@ function review(instructions) {
 function withContext(instructions, asked, text) {
   const note = /<context_note title="([^"]*)">/.exec(instructions);
   const policy = /^- "(politica-compras\\.txt)": (?:.*?\\. )?(\\/.*)$/m.exec(instructions);
+  if (/^A partir de agora/.test(asked)) return "Sugeri uma nota; ela só vale se você aceitar.";
+  if (/tópicos curtos/.test(instructions)) text = "• " + text;
   if (/^E a política/.test(asked)) {
     return policy ? "A política: " + fs.readFileSync(policy[2], "utf8") : "Não tenho mais esse arquivo.";
   }
@@ -163,6 +170,8 @@ function finishTurn(threadId, turnId, items, text) {
     write({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
   }, 300);
 }
+// What to do once Bastion answered a tool call.
+const calls = new Map();
 let buffer = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -174,6 +183,12 @@ process.stdin.on("data", (chunk) => {
     newline = buffer.indexOf("\\n");
     if (!line) continue;
     const message = JSON.parse(line);
+    if (!message.method && calls.has(message.id)) {
+      log({ method: "tool answer", result: JSON.stringify(message.result || message.error) });
+      calls.get(message.id)();
+      calls.delete(message.id);
+      continue;
+    }
     if (!message.method || message.id === undefined) continue;
     const params = message.params || {};
     switch (message.method) {
@@ -203,7 +218,7 @@ process.stdin.on("data", (chunk) => {
         const instructions = String(params.developerInstructions || "");
         if (instructions.startsWith("BASTION_AGENT_SETUP_DRAFT")) state.drafting.push(threadId);
         else state.instructions[threadId] = instructions;
-        log({ method: "thread/start", threadId, model: params.model, drafting: state.drafting.includes(threadId), multa: /multa/i.test(instructions) });
+        log({ method: "thread/start", threadId, model: params.model, drafting: state.drafting.includes(threadId), multa: /multa/i.test(instructions), suggests: (params.dynamicTools || []).some((entry) => entry.name === "bastion_context") });
         save();
         write({ id: message.id, result: { thread: { id: threadId, turns: [] } } });
         break;
@@ -248,6 +263,12 @@ process.stdin.on("data", (chunk) => {
         const instructions = state.instructions[threadId] || "";
         const text = withContext(instructions, asked, review(instructions));
         log({ method: "turn/start", threadId, reply: text });
+        const rule = /^A partir de agora: (.*)$/.exec(asked);
+        if (rule) {
+          calls.set("tool-" + turnId, () => finishTurn(threadId, turnId, [user], text));
+          write({ id: "tool-" + turnId, method: "item/tool/call", params: { threadId, turnId, callId: "call-" + turnId, namespace: "bastion_context", tool: "suggest_note", arguments: { title: "Resumos", text: rule[1] } } });
+          break;
+        }
         finishTurn(threadId, turnId, [user], text);
         break;
       }
@@ -663,6 +684,41 @@ async function main(): Promise<void> {
     await replies.filter({ hasText: "Não tenho mais esse arquivo." }).first().waitFor();
     await shot(page, "10-arquivo-removido.png");
     results.push('10 file removed → "Não tenho mais esse arquivo.": passed');
+
+    // 12. A standing rule stated in the chat: a card, edited and added; only then it is a note.
+    const contextFile = join(userData, "agent-context.json");
+    const suggestion = page.getByRole("region", { name: `Add this to ${AGENT_NAME}'s context?` });
+    await sendMessage(page, `A partir de agora: ${RULE}`);
+    await suggestion.getByText(RULE).waitFor();
+    await replies.filter({ hasText: "ela só vale se você aceitar" }).first().waitFor();
+    assert((await items.getByText(RULE).count()) === 0, "a suggestion is not a note");
+    await waitFor(async () => {
+      const card = await suggestion.boundingBox();
+      const composer = await page.locator(".composer-wrap").boundingBox();
+      return Boolean(card && composer && card.y + card.height <= composer.y);
+    }, "the card to be in view");
+    await shot(page, "11-sugestao.png");
+    await suggestion.getByRole("button", { name: "Edit" }).click();
+    await suggestion.getByLabel("Note text").fill(EDITED_RULE);
+    await suggestion.getByRole("button", { name: "Add to context" }).click();
+    await items.getByText(EDITED_RULE).waitFor();
+    await suggestion.waitFor({ state: "detached" });
+    await sendMessage(page, CONTRACT_2);
+    await replies.filter({ hasText: "• Revisão do contrato" }).first().waitFor();
+    await shot(page, "12-sugestao-aceita.png");
+    results.push("11 suggested rule edited, added and followed: passed");
+
+    // 13. Another one is dismissed: nothing of it is kept.
+    await sendMessage(page, `A partir de agora: ${DECLINED_RULE}`);
+    await suggestion.getByText(DECLINED_RULE).waitFor();
+    await suggestion.getByRole("button", { name: "Dismiss" }).click();
+    await suggestion.waitFor({ state: "detached" });
+    assert(
+      !(await readFile(contextFile, "utf8")).includes(DECLINED_RULE),
+      "a dismissed suggestion leaves nothing behind",
+    );
+    assert((await items.getByText(DECLINED_RULE).count()) === 0, "nor a note");
+    results.push("12 suggested rule dismissed, nothing kept: passed");
 
     const codexLog = (await readFile(`${codexState}.log`, "utf8"))
       .trim()

@@ -67,7 +67,13 @@ import {
   removeAcpLedger,
 } from "./acp-client";
 import type { AgentClient, AgentProvider } from "./agent-client";
+import { AgentContextCodex } from "./agent-context-codex";
 import type { AgentContextService } from "./agent-context-service";
+import {
+  BASTION_CONTEXT_DYNAMIC_TOOLS,
+  BASTION_CONTEXT_NAMESPACE,
+  contextToolResult,
+} from "./agent-context-tool";
 import {
   CodexSetupDrafter,
   draftSetupPrompt,
@@ -661,6 +667,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #voices: GroupVoiceBridge | null = null;
   /** The notes and files the person adds in the Context tab. */
   #context: AgentContextService | null = null;
+  #contextCodex: AgentContextCodex | null = null;
   #turnResultListener: TurnResultListener | null = null;
   /** Per agent: what its provider's latest failure cut off. Never switches anything by itself. */
   readonly #providerFailures = new Map<string, ProviderFailure>();
@@ -1529,6 +1536,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#codexSessions.delete(threadId);
       this.#sentClaudeInstructions.delete(threadId);
       this.#restoredThreads.delete(threadId);
+      await this.#contextCodex?.forget(threadId);
       await this.#forgetProviderThread(threadId);
     }
     this.#providerFailures.delete(botId);
@@ -1734,6 +1742,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#clients.clear();
     await Promise.all(clients.map((client) => client.stop().catch(() => undefined)));
     await connectionsStopped;
+    await this.#contextCodex?.close();
     // Background turn bookkeeping writes bot and mailbox state. Let it settle, then wait for the
     // stores to finish writing, so stopping never leaves a state file half-replaced.
     await Promise.allSettled([
@@ -2374,12 +2383,27 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
    */
   attachContext(context: AgentContextService): void {
     this.#context = context;
+    this.#contextCodex = new AgentContextCodex({
+      sessions: context.toolSessions,
+      call: (threadId, tool, input) => this.#callContextTool(threadId, tool, input),
+    });
     this.#loadedThreads.clear();
   }
 
-  /** Instructions followed by the conversation's notes and files. */
-  #withContext(instructions: string, bot: BotSummary): string {
-    const context = this.#context?.instructions(bot);
+  /** The tool only suggests: the person saves the note, or not, on a card. */
+  async #callContextTool(threadId: string, tool: string, input: unknown): Promise<string> {
+    if (tool !== BASTION_CONTEXT_DYNAMIC_TOOLS.tools[0].name) return `Unknown tool: ${tool}.`;
+    const botId = this.#threadToBot.get(threadId);
+    const bot = botId ? this.#store.find(botId) : undefined;
+    if (!this.#context || !bot || bot.setup) {
+      return "Not suggested: this session cannot suggest notes.";
+    }
+    return this.#context.suggestNote(bot, input);
+  }
+
+  /** Instructions followed by the conversation's notes and files, and when to suggest a note. */
+  #withContext(instructions: string, bot: BotSummary, suggest: boolean): string {
+    const context = this.#context?.instructions(bot, suggest);
     return context ? `${instructions}\n${context}` : instructions;
   }
 
@@ -2404,6 +2428,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           developerInstructions: this.#withContext(
             developerInstructions(agent, this.#store.sharedRoot),
             agent,
+            false,
           ),
         };
       },
@@ -2489,6 +2514,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return { ...base, tools: [...base.tools, OPENBOT_RESEARCH_TOOL] };
   }
 
+  /** Every tool of a conversation's session. */
+  #dynamicTools(bot: BotSummary): unknown[] {
+    return [
+      ...BROWSER_DYNAMIC_TOOLS,
+      this.#openbotTools(bot),
+      BASTION_CONNECTIONS_DYNAMIC_TOOLS,
+      ...(this.#context ? [BASTION_CONTEXT_DYNAMIC_TOOLS] : []),
+    ];
+  }
+
   /**
    * The agent a thread follows. Used only for its instructions and its name in transcripts: the
    * session, queue, preview, folder, tools and sender are always the thread's own.
@@ -2506,6 +2541,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#withContext(
       this.#research ? `${base}\n${RESEARCH_ROUTE_INSTRUCTIONS}` : base,
       bot,
+      true,
     );
   }
 
@@ -3001,6 +3037,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           // with its first message.
           this.#restoredThreads.delete(bot.threadId);
           this.#threadToBot.delete(bot.threadId);
+          await this.#contextCodex?.forget(bot.threadId);
           // clearThreadId marks the provider's session fresh, also across a restart.
           const cleared = await this.#store.clearThreadId(bot.id);
           return this.#ensureThread(cleared, client);
@@ -3021,17 +3058,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ...params,
       ephemeral: false,
       serviceName: "openbot",
-      dynamicTools: [
-        ...BROWSER_DYNAMIC_TOOLS,
-        this.#openbotTools(bot),
-        BASTION_CONNECTIONS_DYNAMIC_TOOLS,
-      ],
+      dynamicTools: this.#dynamicTools(bot),
     });
     const threadId = response.thread.id;
     await this.#store.setThreadId(bot.id, threadId, true);
     const instructions = params.developerInstructions;
     if (client.provider === "codex") {
       this.#codexSessions.set(threadId, { client, opened: instructions, turn: instructions });
+      await this.#contextCodex?.started(threadId);
     }
     if (client.provider === "codex" || client.provider === "claude") {
       await this.#store.setSessionInstructions(bot.id, instructionsDigest(instructions));
@@ -3133,19 +3167,24 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     const params = {
       threadId: bot.threadId,
       ...this.#threadParams(bot),
-      dynamicTools: [
-        ...BROWSER_DYNAMIC_TOOLS,
-        this.#openbotTools(bot),
-        BASTION_CONNECTIONS_DYNAMIC_TOOLS,
-      ],
+      dynamicTools: this.#dynamicTools(bot),
     };
+    const contextCodex = client.provider === "codex" ? this.#contextCodex : null;
+    const resume = () =>
+      contextCodex
+        ? contextCodex.resume(
+            params.threadId,
+            (extra) => client.request("thread/resume", { ...params, ...extra }),
+            (error) => error instanceof AppServerError && !isArchivedThreadError(error),
+          )
+        : client.request("thread/resume", params);
 
     try {
-      await client.request("thread/resume", params);
+      await resume();
     } catch (error) {
       if (client.provider !== "codex" || !isArchivedThreadError(error)) throw error;
       await client.request("thread/unarchive", { threadId: bot.threadId });
-      await client.request("thread/resume", params);
+      await resume();
       this.#codexSessions.delete(bot.threadId);
     }
     if (client.provider === "codex" && this.#codexSessions.get(bot.threadId)?.client !== client) {
@@ -3231,6 +3270,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
             const result = await this.#connections.handleTool(request.params);
             if (journaled) journaled.state = "confirmed";
             client.respond(request.id, result);
+            return;
+          }
+          if (request.params.namespace === BASTION_CONTEXT_NAMESPACE) {
+            const { threadId, tool, arguments: input } = request.params;
+            const answer = await this.#callContextTool(threadId, tool, input);
+            client.respond(request.id, contextToolResult(answer));
             return;
           }
           throw new Error(`Unsupported dynamic tool namespace: ${request.params.namespace}`);

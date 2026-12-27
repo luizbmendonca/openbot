@@ -20,6 +20,7 @@ import {
   type ContextFile,
   type ContextNote,
   type ContextNoteInput,
+  type ContextSuggestion,
   formatCount,
   formatMegabytes,
   noteLength,
@@ -51,17 +52,24 @@ export interface StoredContextOwner {
   files: StoredContextFile[];
 }
 
+/** The owner's name is read when it is shown: it may have changed. */
+export type StoredContextSuggestion = Omit<ContextSuggestion, "ownerName">;
+
 export interface AgentContextState {
   version: typeof AGENT_CONTEXT_STATE_VERSION;
   /** By agent or standalone thread. An emptied owner stays: it once had items. */
   owners: Record<string, StoredContextOwner>;
+  /** In creation order. */
+  suggestions: StoredContextSuggestion[];
+  /** Codex sessions that started with the suggestion tool. */
+  toolSessions: string[];
 }
 
 /** A refusal whose message is written for the person. */
 export class AgentContextError extends Error {}
 
 function emptyState(): AgentContextState {
-  return { version: AGENT_CONTEXT_STATE_VERSION, owners: {} };
+  return { version: AGENT_CONTEXT_STATE_VERSION, owners: {}, suggestions: [], toolSessions: [] };
 }
 
 /**
@@ -127,6 +135,8 @@ export class AgentContextStore {
         "Notes and files were saved by a newer version of Bastion; refusing to read or overwrite them.",
       );
     }
+    // A file saved before suggestions existed has neither of these.
+    if (isRecord(parsed)) parsed = { suggestions: [], toolSessions: [], ...parsed };
     if (!isStoredState(parsed)) {
       throw new AgentContextError(
         `The saved notes and files are unreadable (${AGENT_CONTEXT_FILE}); refusing to overwrite them.`,
@@ -136,23 +146,7 @@ export class AgentContextStore {
   }
 
   async addNote(ownerId: string, input: ContextNoteInput): Promise<ContextNote> {
-    return this.#update((state) => {
-      const { notes } = ownerOf(state, ownerId);
-      if (notes.length >= CONTEXT_LIMITS.notes) {
-        throw new AgentContextError(
-          `There are already ${CONTEXT_LIMITS.notes} notes, the most allowed. Remove one first.`,
-        );
-      }
-      const at = new Date().toISOString();
-      const note = {
-        id: newItemId(),
-        ...checkedNote(input, notes),
-        createdAt: at,
-        updatedAt: at,
-      };
-      notes.push(note);
-      return note;
-    });
+    return this.#update((state) => insertNote(state, ownerId, input));
   }
 
   async updateNote(ownerId: string, noteId: string, input: ContextNoteInput): Promise<void> {
@@ -166,6 +160,78 @@ export class AgentContextStore {
       );
       if (next.title === note.title && next.text === note.text) return;
       Object.assign(note, next, { updatedAt: new Date().toISOString() });
+    });
+  }
+
+  /** The suggestions waiting for the person's answer. Not to be changed. */
+  get suggestions(): readonly Readonly<StoredContextSuggestion>[] {
+    return this.#state.suggestions;
+  }
+
+  /** Keeps a suggestion for the person to answer; nothing becomes a note here. */
+  async suggest(
+    conversationId: string,
+    ownerId: string,
+    input: ContextNoteInput,
+  ): Promise<StoredContextSuggestion> {
+    return this.#update((state) => {
+      // Alone: whether it still fits with the other notes is judged when it is accepted.
+      const note = checkedNote(input, []);
+      const same = sameText(note.text);
+      if (this.owner(ownerId)?.notes.some(same)) {
+        throw new AgentContextError("This is already one of the notes.");
+      }
+      if (state.suggestions.some((other) => other.ownerId === ownerId && same(other))) {
+        throw new AgentContextError("This is already waiting for the person's answer.");
+      }
+      const pending = state.suggestions.filter((other) => other.conversationId === conversationId);
+      if (pending.length >= CONTEXT_LIMITS.pendingSuggestions) {
+        throw new AgentContextError(
+          `${CONTEXT_LIMITS.pendingSuggestions} suggestions already wait for the person's answer. Do not suggest more until they answer.`,
+        );
+      }
+      const suggestion = {
+        id: newItemId(),
+        conversationId,
+        ownerId,
+        ...note,
+        createdAt: new Date().toISOString(),
+      };
+      state.suggestions.push(suggestion);
+      return suggestion;
+    });
+  }
+
+  /** One write adds the note and drops the suggestion: neither happens without the other. */
+  async acceptSuggestion(id: string, input: ContextNoteInput): Promise<StoredContextSuggestion> {
+    return this.#update((state) => {
+      const suggestion = takeSuggestion(state, id);
+      insertNote(state, suggestion.ownerId, input);
+      return suggestion;
+    });
+  }
+
+  async dismissSuggestion(id: string): Promise<StoredContextSuggestion> {
+    return this.#update((state) => takeSuggestion(state, id));
+  }
+
+  /** Whether a Codex session started with the suggestion tool. */
+  hasToolSession(threadId: string): boolean {
+    return this.#state.toolSessions.includes(threadId);
+  }
+
+  async addToolSession(threadId: string): Promise<void> {
+    await this.#update((state) => {
+      if (!state.toolSessions.includes(threadId)) state.toolSessions.push(threadId);
+    });
+  }
+
+  async forgetToolSession(threadId: string): Promise<void> {
+    // The one still being written may be this one.
+    await this.#queue;
+    if (!this.hasToolSession(threadId)) return;
+    await this.#update((state) => {
+      state.toolSessions = state.toolSessions.filter((other) => other !== threadId);
     });
   }
 
@@ -275,9 +341,12 @@ export class AgentContextStore {
   async forget(ownerId: string): Promise<void> {
     // A change still being written may be the one that creates its entry.
     await this.#queue;
-    if (!this.owner(ownerId)) return;
+    const gone = (suggestion: StoredContextSuggestion) =>
+      suggestion.ownerId === ownerId || suggestion.conversationId === ownerId;
+    if (!this.owner(ownerId) && !this.#state.suggestions.some(gone)) return;
     await this.#update((state) => {
       delete state.owners[ownerId];
+      state.suggestions = state.suggestions.filter((suggestion) => !gone(suggestion));
     });
     await removeFolder(join(this.#filesRoot, ownerId));
   }
@@ -333,6 +402,40 @@ function ownerOf(state: AgentContextState, ownerId: string): StoredContextOwner 
   if (!isFolderName(ownerId)) throw new AgentContextError("Unknown agent or thread.");
   if (!Object.hasOwn(state.owners, ownerId)) state.owners[ownerId] = { notes: [], files: [] };
   return state.owners[ownerId] as StoredContextOwner;
+}
+
+function insertNote(
+  state: AgentContextState,
+  ownerId: string,
+  input: ContextNoteInput,
+): ContextNote {
+  const { notes } = ownerOf(state, ownerId);
+  if (notes.length >= CONTEXT_LIMITS.notes) {
+    throw new AgentContextError(
+      `There are already ${CONTEXT_LIMITS.notes} notes, the most allowed. Remove one first.`,
+    );
+  }
+  const at = new Date().toISOString();
+  const note = { id: newItemId(), ...checkedNote(input, notes), createdAt: at, updatedAt: at };
+  notes.push(note);
+  return note;
+}
+
+/** Takes a suggestion out of a state being changed: it is answered only once. */
+function takeSuggestion(state: AgentContextState, id: string): StoredContextSuggestion {
+  const index = state.suggestions.findIndex((suggestion) => suggestion.id === id);
+  if (index < 0) throw new AgentContextError("This suggestion was already handled.");
+  return state.suggestions.splice(index, 1)[0] as StoredContextSuggestion;
+}
+
+/** Two texts that differ only in spacing or case say the same. */
+export function comparableText(text: string): string {
+  return text.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function sameText(text: string): (other: { text: string }) => boolean {
+  const comparable = comparableText(text);
+  return (other) => comparableText(other.text) === comparable;
 }
 
 /** Refuses a file that does not fit together with the owner's `others`. */
@@ -434,6 +537,20 @@ function isStoredFile(value: unknown): value is StoredContextFile {
   );
 }
 
+function isStoredSuggestion(value: unknown): value is StoredContextSuggestion {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    isContextItemId(value.id) &&
+    typeof value.conversationId === "string" &&
+    typeof value.ownerId === "string" &&
+    isFolderName(value.ownerId) &&
+    typeof value.title === "string" &&
+    typeof value.text === "string" &&
+    isTimestamp(value.createdAt)
+  );
+}
+
 function isStoredState(value: unknown): value is AgentContextState {
   return (
     isRecord(value) &&
@@ -447,6 +564,10 @@ function isStoredState(value: unknown): value is AgentContextState {
         owner.notes.every(isStoredNote) &&
         Array.isArray(owner.files) &&
         owner.files.every(isStoredFile),
-    )
+    ) &&
+    Array.isArray(value.suggestions) &&
+    value.suggestions.every(isStoredSuggestion) &&
+    Array.isArray(value.toolSessions) &&
+    value.toolSessions.every((threadId) => typeof threadId === "string")
   );
 }

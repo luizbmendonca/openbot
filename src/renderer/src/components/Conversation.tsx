@@ -4,6 +4,7 @@ import {
   createSignal,
   For,
   type JSX,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -48,6 +49,7 @@ import { AgentPanel } from "./AgentPanel";
 import { AgentSetupFlow, type AgentWritingMode } from "./AgentSetupFlow";
 import { ComposerEditor, expandComposerMentions } from "./ComposerEditor";
 import { ContextDropZone, ContextItems } from "./ContextItems";
+import { ContextSuggestions } from "./ContextSuggestionCard";
 import { ContextTab } from "./ContextTab";
 import { PromptCard } from "./ConversationPrompts";
 import { fileBadge, formatFileSize, MessageList, PlusIcon } from "./MessageList";
@@ -881,6 +883,21 @@ export function Conversation(props: ConversationProps) {
     });
   });
 
+  createEffect(
+    on(
+      () => agentContext.board()?.suggestions.length ?? 0,
+      (count, previous = 0) => {
+        // Decided now: the card is tall enough for the next scroll event to read as scrolled away.
+        const follow = stickToLatest && count > previous;
+        requestAnimationFrame(() => {
+          if (!scrollElement) return;
+          if (follow) scrollElement.scrollTop = scrollElement.scrollHeight;
+          updateScrollFade(scrollElement);
+        });
+      },
+    ),
+  );
+
   createEffect(() => {
     const bot = props.bot;
     if (!bot) return;
@@ -1627,6 +1644,7 @@ export function Conversation(props: ConversationProps) {
               <PromptCard questions={prompt().questions} onSubmit={props.onAnswerPrompt} />
             )}
           </Show>
+          <ContextSuggestions board={agentContext.board()} isThread={isThreadBot()} />
         </Show>
       </div>
 

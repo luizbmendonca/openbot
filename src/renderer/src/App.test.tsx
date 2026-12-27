@@ -5766,7 +5766,13 @@ describe("OpenBot connected desktop shell", () => {
       const agentContext = {
         get: vi.fn(async (conversationId: string) => {
           const ownerId = conversationId === "thread-recent" ? "chief" : conversationId;
-          return { conversationId, ownerId, notes: ownerId === "chief" ? notes : [], files: [] };
+          return {
+            conversationId,
+            ownerId,
+            notes: ownerId === "chief" ? notes : [],
+            files: [],
+            suggestions: [],
+          };
         }),
         addNote: vi.fn(async () => {
           notes = [note, { ...note, id: "n2", title: "", text: "Em tópicos" }];
@@ -5798,6 +5804,7 @@ describe("OpenBot connected desktop shell", () => {
           ownerId: "chief",
           notes: [],
           files: [],
+          suggestions: [],
         })),
         addFiles: vi.fn(async () => ({ added: [], refused: [] })),
       };

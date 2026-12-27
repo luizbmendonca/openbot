@@ -12,6 +12,8 @@ export const CONTEXT_LIMITS = {
   fileBytes: 25 * MEGABYTE,
   filesTotalBytes: 100 * MEGABYTE,
   fileDescription: 200,
+  /** Waiting for the person's answer, per conversation. */
+  pendingSuggestions: 5,
 } as const;
 
 export interface ContextNote {
@@ -41,6 +43,20 @@ export interface ContextNoteInput {
   text: string;
 }
 
+/** A note an agent suggested. It is not a note until the person accepts it. */
+export interface ContextSuggestion {
+  id: string;
+  /** Where it was suggested, and where its card is. */
+  conversationId: string;
+  /** Whose note it becomes; fixed when it was suggested. */
+  ownerId: string;
+  ownerName: string;
+  /** May be empty. */
+  title: string;
+  text: string;
+  createdAt: string;
+}
+
 /** Each file is judged on its own: the good ones enter. */
 export interface AddContextFilesResult {
   added: ContextFile[];
@@ -55,6 +71,8 @@ export interface AgentContextBoard {
   ownerId: string;
   notes: ContextNote[];
   files: ContextFile[];
+  /** The conversation's own, also when it follows an agent. */
+  suggestions: ContextSuggestion[];
 }
 
 export interface AgentContextDesktopApi {
@@ -70,6 +88,9 @@ export interface AgentContextDesktopApi {
   openFile: (ownerId: string, fileId: string) => Promise<void>;
   /** Removes a note or a file. */
   remove: (ownerId: string, itemId: string) => Promise<void>;
+  /** Saves a suggestion as a note, with the title and text the person left. */
+  acceptSuggestion: (suggestionId: string, note: ContextNoteInput) => Promise<void>;
+  dismissSuggestion: (suggestionId: string) => Promise<void>;
 }
 
 /** The characters a note counts towards the total. */
