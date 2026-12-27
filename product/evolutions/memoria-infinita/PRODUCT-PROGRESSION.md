@@ -1,8 +1,8 @@
 ---
 schema_version: "product-progression/1"
 product_id: "bastion"
-status: "ready_for_deploy"
-updated_at: "2026-12-27T14:09:00Z"
+status: "in_development"
+updated_at: "2026-12-27T17:14:00Z"
 ---
 
 # Product Progression — Memória infinita
@@ -32,10 +32,16 @@ updated_at: "2026-12-27T14:09:00Z"
 > e validada por agentes independentes no mesmo ramo (código no commit `a50e41e89`), e com isso a
 > linha voltou a `ready_for_deploy`: ver
 > [Os ajustes depois da campanha 1](#os-ajustes-depois-da-campanha-1-26122026). Nenhum modelo real
-> rodou nela, e o Codex mede de novo só o que mudou. Em 27/12/2026 o pedido dessa medição foi
-> entregue a ele, e o ramo recebeu a `main` de novo, com a PR #87 (código até o `4a1a1f56c`): ver
+> tinha rodado nela até ali, e o Codex ficou de medir de novo só o que mudou. Em 27/12/2026 o pedido
+> dessa medição foi entregue a ele, e o ramo recebeu a `main` de novo, com a PR #87 (código até o
+> `4a1a1f56c`): ver
 > [A quarta junção da `main` e o envio da nova
 > medição](#a-quarta-junção-da-main-e-o-envio-da-nova-medição-27122026).
+> A medição terminou em 27/12/2026, e o resultado dela ainda não está registrado aqui. No mesmo dia
+> o ramo recebeu a `main` mais duas vezes, com as PRs #89 e #91 (código até o `e4c8e57e3`), e a
+> linha voltou a `in_development` para o reparo do defeito que a medição expôs no aviso de retomada.
+> As três fases seguem `delivered`: ver
+> [A quinta e a sexta junções da `main`](#a-quinta-e-a-sexta-junções-da-main-27122026).
 > O merge segue sem autorização do owner. A fase seguinte no mapa é
 > [A pessoa vê, corrige e apaga](progression/a-pessoa-ve-corrige-e-apaga.md): segue `planned`, como
 > a 05 e a 06, e nenhuma começa sem o owner pedir. Os resultados das três fases e dos reparos, com o que
@@ -1517,6 +1523,191 @@ Nenhum impede a entrega.
 
 - O `/compact` recusado, para a frente que cuida da #87. A resposta parcial que pode aparecer duas
   vezes fica com este ramo, porque a proteção é dele.
+
+## A quinta e a sexta junções da `main` (27/12/2026)
+
+Não é uma fase nova. Em 27/12/2026 o ramo recebeu a `main` mais duas vezes: primeiro com a PR #89,
+depois com a PR #91. A validação das duas achou um defeito no aviso de retomada, que foi consertado
+no mesmo dia e está descrito abaixo.
+
+A nova medição, que estava rodando quando a seção anterior foi escrita, terminou em 27/12/2026. Ela
+rodou sobre o código `05a90bd2d`, de antes destas junções. O resultado ainda não está neste mapa e
+terá uma seção própria.
+
+O estado muda por causa da medição. Nela o agente pulou, em parte dos turnos, leituras que o pedido
+pedia, e o relatório dela deixou a causa em aberto. Uma análise dos registros da medição, feita
+depois pelo desenvolvimento e conferida por um leitor independente, aponta como causa outro defeito
+do aviso de retomada, na forma que ele tem desde os ajustes depois da campanha 1: sob "do not
+repeat", os recibos podem listar chamadas que o pedido seguinte pede de novo, e o agente deixaria de
+fazê-las. É uma conclusão tirada da comparação entre os turnos que começaram com o aviso e os que
+começaram sem ele. Nenhum experimento com um modelo real a confirmou. Em 27/12/2026 a linha voltou a
+`in_development` para o reparo desse defeito. Quando isto foi escrito, o reparo estava sendo
+construído e validado, e não está nos commits desta seção. As três fases seguem `delivered`. O merge
+da PR #75 segue sem autorização do owner.
+
+### O que entrou com a `main`
+
+- **A PR #89 (`a34975072`), a fase 03 das threads soltas.**
+  - Uma thread pode virar agente, por "Turn into agent…". Ela ganha nome, avatar, título e prompt
+    próprios, e segue com o mesmo identificador, a mesma sessão, a pasta, o histórico, a fila e as
+    rotinas. A conversa mostra uma nota da mudança. Enquanto a thread trabalha, a mudança é
+    recusada.
+  - Uma thread pode ter rotinas.
+  - A sessão de uma thread no Codex já começa com `openbot.send_message`, porque o Codex não aceita
+    ferramentas novas numa sessão aberta. Enquanto for thread, o envio é recusado, e a recusa chega
+    ao modelo como resposta, com o motivo.
+  - Uma conclusão atrasada do provedor que o agente acabou de deixar não liga mais a conversa nova à
+    sessão antiga.
+- **A PR #91 (`e93394506`), a fase 03 dos workflows.** Um workflow espera a pesquisa que o agente de
+  uma rotina delegou. Uma etapa também pode delegar uma pesquisa e esperar por ela: a resposta sai
+  numa segunda sessão da etapa, e a pesquisa não entra na conversa do agente. O arquivo
+  `workflows.json` passa à versão 3, que um Bastion mais antigo se recusa a abrir.
+- As junções são o `27393ba7b`, da #89, com cinco trechos em conflito em dois arquivos, e o
+  `86420eb40`, da #91, com oito trechos em cinco arquivos. O conserto que veio da validação é o
+  `e4c8e57e3`.
+
+### O que foi decidido onde os dois lados se encontravam
+
+São decisões do desenvolvimento, e o owner pode mudar qualquer uma.
+
+- **O começo de um turno.** A sequência deste ramo, que tenta de novo quando o agente muda enquanto
+  o provedor conecta, ficou como era. Dentro dela entraram duas mudanças da `main`: a hora do começo
+  é anotada também para um agente que já foi thread, para a nota da mudança ficar no lugar certo, e
+  um agente deixa de carregar o nome do agente que seguia quando era thread.
+- **A memória de uma thread que vira agente fica como está.** O registro, o caderno e as lembranças
+  de trabalhos seguem sob o mesmo identificador, sem cópia e sem perda. O agente acha pela busca o
+  que foi dito antes. As instruções da memória chegam uma vez no primeiro turno depois da mudança.
+  Depois de um reinício, o aviso é igual ao de um agente comum que viveu a mesma história. No Codex,
+  as ferramentas da memória funcionam mesmo numa sessão que começou sem elas.
+- **A mudança não acontece no meio de um turno que começa.** Ela é recusada desde antes de o
+  provedor conectar, e também durante uma compactação. Assim, um turno não recebe um texto lido para
+  uma thread e destinado a um agente.
+- **Uma rotina de uma thread** é guardada e contada pela memória como a de um agente.
+- **Apagar.** Apagar uma thread, ou um agente que era thread, leva a memória junto, também com uma
+  rotina em andamento e outra na fila. O registro não volta depois.
+- **Uma etapa de workflow segue sem memória, também quando pode pesquisar.** No Claude, a etapa que
+  pode pesquisar recebe um só servidor `openbot`, o da `main`, só com `research`. Nem a etapa nem a
+  sessão que faz a pesquisa têm as ferramentas da memória ou do caderno, e nada delas entra no
+  registro do agente.
+- **A pesquisa que um agente pede.** Se o provedor dá um turno que a fila não conhece, a `main` a
+  liga ao turno aberto na conversa. Isso vale só para a origem da pesquisa. O registro usa a chamada
+  original para o pedido e para a resposta, que seguem como um par.
+- Fora dos conflitos e dos testes novos, as junções só mudaram dois arquivos, os dois de teste. O
+  teste novo da `main` para a aba Context passou a informar o agente, que este ramo tornou
+  obrigatório. O `memory-bench.ts`, de apoio aos testes, passou a ligar a pesquisa aos workflows
+  como o app faz.
+
+### O defeito que a validação achou
+
+- **O que acontecia.** Uma thread tentava mandar uma mensagem a um agente, e o Bastion recusava. A
+  pessoa transformava a thread em agente, e o app reiniciava. O aviso de retomada listava então a
+  chamada recusada, como `failed`, sob "Already started or done; do not repeat.". Só que nada tinha
+  sido enviado, e o agente agora podia enviar. As instruções dizem que `openbot.send_message`
+  funciona dali em diante, mas também mandam não repetir uma ação que um aviso lista.
+- O validador reproduziu isso com os agentes de mentira dos quatro provedores. Nenhum modelo real
+  foi testado: que um deles deixaria de enviar a mensagem é uma conclusão tirada do texto.
+- **De onde veio.** O construtor da junção tinha visto a linha e a manteve, porque ela não dizia que
+  a mensagem foi enviada, e pediu confirmação. Um teste novo da própria junção afirmava esse
+  comportamento. O validador discordou, porque a decisão era que uma recusa não conta como ação
+  feita.
+- **O conserto (`e4c8e57e3`).** O aviso deixa de fora a chamada que o Bastion recusou a uma thread.
+  Ele a reconhece pelo começo da resposta, "Not sent: a standalone thread cannot message agents.",
+  que a recusa e o aviso agora tiram da mesma constante, `THREAD_SEND_REFUSED`. O texto que o modelo
+  lê na recusa não mudou.
+- Um envio que falhou por outro motivo segue na lista. Um envio cujo resultado não foi gravado segue
+  como de resultado desconhecido.
+- O mesmo commit traz os testes que faltavam: a ordem entre a nota da mudança e a resposta seguinte;
+  a primeira resposta que não leva o nome do agente seguido antes; a frase inteira da recusa; e, no
+  adaptador do Claude, a etapa que só recebe `research`. O código desses pontos já estava certo.
+
+### O que muda em relação ao código que foi medido
+
+A medição usou o `05a90bd2d`. O que segue foi visto por leitura do código, e soma-se ao que a seção
+anterior já diz sobre a PR #87.
+
+- No código próprio da memória (`src/backend/memory/`), a única mudança do produto é a regra da
+  mensagem recusada, em `resume-notice.ts`. No código medido uma thread não vira agente, e por isso
+  esse defeito não podia aparecer.
+- As instruções de um agente que nunca foi thread são as mesmas. Só um agente que já foi thread
+  recebe as frases novas da `main`.
+- A porta de teste (`scripts/memory-port/`) não mudou, e o construtor não achou no guia dela nenhuma
+  frase que tenha ficado falsa.
+
+### Limites conhecidos
+
+Nenhum destes impede a entrega. O defeito que a medição expôs é outro e está no começo desta seção.
+
+- **Uma recusa antiga segue na busca.** Um agente que já foi thread pode achar no registro "Not
+  sent: a standalone thread cannot message agents. Do not retry.", que já não vale para ele. As
+  instruções dele dizem que o envio funciona agora. Marcar essas entradas ou tirá-las da busca é uma
+  escolha de produto.
+- **Uma recusa com o texto antigo ainda entra no aviso.** Antes da #89 a recusa dizia "A thread
+  cannot message agents.", e o conserto só reconhece o texto novo. Isso só alcança um registro feito
+  por uma versão deste ramo de antes destas junções, que não chegou à `main`. Foi visto por leitura
+  do código.
+- **A memória não diz que a thread virou agente.** A nota aparece na conversa, mas não entra no
+  registro, e uma lembrança de antes da mudança é lida como qualquer outra. Também é uma escolha de
+  produto.
+- **Uma exclusão que falha pode ser contada como feita.** Se o registro da memória não puder ser
+  removido, a thread continua existindo, mas a fila dela já foi cancelada e pausada. Isso vem deste
+  ramo e é de antes destas junções. Com a #89, uma thread pode ter rotinas, e o e-mail ou o workflow
+  de uma delas pode dizer que a thread foi apagada. O validador confirmou numa sondagem que a rotina
+  é avisada do cancelamento e que a thread fica. O texto do e-mail e do workflow foi visto só por
+  leitura.
+- **No Codex, um agente feito de uma thread aberta numa versão anterior não pode mandar mensagens a
+  outros agentes naquela conversa**, e diz isso. É da `main`. As ferramentas da memória funcionam
+  nele.
+- Nenhum teste do repositório repete a ordem exata do defeito: recusa, mudança para agente e
+  reinício. O teste confere o aviso com a thread ainda como thread. A ordem exata está só na
+  sondagem do validador. A regra do conserto não olha se houve a mudança.
+
+### Como foi conferido
+
+- **A construção.** Um construtor resolveu cada junção sobre um mapa de decisões. A da #89 trouxe um
+  arquivo novo, `agent-service.memory-thread-agent.test.ts`, com 23 testes. A da #91 trouxe um teste
+  que roda nos quatro provedores. Os sete mutantes que os construtores fizeram nas duas junções
+  foram pegos pelos testes novos.
+- **A validação.** Um validador independente leu as duas junções juntas e não achou nada perdido.
+  Dos 67 arquivos que a #89 e a #91 mudaram, 47 estão iguais aos da `main`, 14 mantêm as mesmas
+  linhas próprias deste ramo, e 6 diferem só no que os mapas decidiram. Ele segurou o começo de um
+  turno em quatro pontos: a mudança para agente foi sempre recusada, e apagar não deixou registro. O
+  veredito foi que as junções estão corretas com as mudanças que ele listou: o defeito acima e as
+  faltas nos testes.
+- **O conserto.** O validador ditou o texto, e outro agente, o construtor, o leu trecho a trecho e o
+  aplicou. O construtor apontou que dois dos testes novos provavam menos do que o nome dizia e que
+  nenhum fixava a frase inteira da recusa. O validador aceitou os três pontos e ditou a versão
+  final. Sem a regra nova, os testes dela falham.
+- **No `86420eb40`, antes do conserto:**
+  - Lint, tipos e montagem terminaram sem erro.
+  - Na bateria inteira passaram 5.766 testes, com 4 pulados e 1 falha. É a já conhecida, de
+    `mailbox-store.test.ts` ("rolls back a failed enqueue without losing its attachment draft"), que
+    só falha porque este contêiner roda como root.
+  - Passaram os cinco roteiros de ponta a ponta, no app montado e com agentes de mentira:
+    `memory-e2e` com 57 conferências, `memory-resume-e2e` com 100, `memory-process-e2e` com 138,
+    `threads-e2e` com 64 e `workflows-e2e` com 59.
+- **No código do `e4c8e57e3`, com o conserto e os testes novos:**
+  - Na bateria inteira passaram 5.773 testes, com 4 pulados e a mesma falha conhecida. Tipos e lint
+    terminaram sem erro.
+  - A montagem e os roteiros de ponta a ponta não foram repetidos depois do conserto.
+- **O que não foi feito.** Quando isto foi escrito, a CI não tinha rodado nestes commits, e eles
+  ainda não tinham sido enviados ao GitHub. Nada deste código junto rodou no macOS, no Windows, com
+  conta real ou com um modelo real. Nenhum roteiro de ponta a ponta passa pelo envio recusado a uma
+  thread. A validação deixou dois pontos sem conferir por inteiro:
+  - A manutenção da memória em segundo plano espera enquanto uma etapa de workflow do agente roda.
+    Isso só foi exercitado no Codex.
+  - O começo de um turno segue o agente que muda de provedor por até três tentativas. O que acontece
+    quando elas se esgotam não foi conferido.
+
+### O que fica em aberto
+
+- As PRs #90 e #92, abertas e sem merge em 27/12/2026, ainda precisam ser juntadas a este ramo
+  quando entrarem na `main`.
+- O reparo do defeito que a medição expôs no aviso de retomada e o registro do resultado dela ficam
+  com este ramo.
+- O aviso de uma rotina que diz que a thread foi apagada quando a exclusão falhou fica com este
+  ramo: a frase é da #89, mas quem faz a exclusão falhar nesse caso é a memória.
+- As duas escolhas de produto dos limites acima, a recusa antiga na busca e a mudança para agente
+  que a memória não conta, ficam com este ramo e cabem ao owner.
 
 ## Cobertura da mudança
 
