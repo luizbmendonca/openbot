@@ -30,7 +30,7 @@ export interface WorkflowRunViewProps {
   run: WorkflowRun;
   /** Every run on the board, to place this run's step in its agent's queue. */
   runs: readonly WorkflowRun[];
-  /** The agent's name, or null when it was deleted. */
+  /** The name of an agent or thread, or null when it was deleted. */
   agentName: (botId: string) => string | null;
   busy?: boolean;
   /** The send of this run's result by e-mail, once it exists. */
@@ -116,10 +116,10 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
   const sourceReplyBlock = (input: WorkflowRunInput) => {
     if (!input.replyMessageId) {
       return input.state === "waiting" || input.state === "expected"
-        ? "The routine's agent has not replied yet."
-        : "This run has no reply from the routine's agent.";
+        ? "The routine's agent or thread has not replied yet."
+        : "This run has no reply from the routine's agent or thread.";
     }
-    if (props.agentName(input.botId) === null) return "The routine's agent was deleted.";
+    if (props.agentName(input.botId) === null) return "The routine's agent or thread was deleted.";
     return null;
   };
 
@@ -243,10 +243,12 @@ export function WorkflowRunView(props: WorkflowRunViewProps) {
                     </Fact>
                   )}
                 </Show>
-                <Fact label="Agent">{input.botId ? agent(input.botId) : "—"}</Fact>
+                <Fact label="Agent or thread">
+                  {input.botId ? (props.agentName(input.botId) ?? "Deleted agent or thread") : "—"}
+                </Fact>
                 <Fact label="Trigger">{input.trigger ?? "—"}</Fact>
                 <Fact label="Triggered">{formatRunTime(input.triggeredAt)}</Fact>
-                <Fact label="Queued for the agent">{formatRunTime(input.deliveredAt)}</Fact>
+                <Fact label="Queued">{formatRunTime(input.deliveredAt)}</Fact>
                 <Fact label="Run opened">{formatRunTime(input.openedAt)}</Fact>
                 <Fact label={input.state === "completed" ? "Reply received" : "Ended"}>
                   {formatRunTime(input.endedAt)}

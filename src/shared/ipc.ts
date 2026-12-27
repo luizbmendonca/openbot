@@ -32,6 +32,7 @@ export const IPC_CHANNELS = {
   agentCreateThread: "agent:create-thread",
   agentDeleteThread: "agent:delete-thread",
   agentSetThreadAgent: "agent:set-thread-agent",
+  agentConvertThread: "agent:convert-thread",
   agentSaveSetupStep: "agent:save-setup-step",
   agentConfirmSetup: "agent:confirm-setup",
   agentDraftSetup: "agent:draft-setup",
@@ -372,6 +373,11 @@ export interface BotSummary {
    * unknown (a session older than this field, or compacted): they are sent again with the next turn.
    */
   sessionInstructions?: string;
+  /**
+   * Internal: the Codex session started with openbot.send_message. A session keeps the tools it
+   * started with, so an agent made from a thread cannot message others from any other one.
+   */
+  codexMessagingSession?: string;
 }
 
 /** An agent as it was called when a thread started or stopped following it. */
@@ -387,6 +393,8 @@ export interface ThreadAgentChange {
   to: ThreadAgentRef | null;
   /** The thread stopped following the agent because it was deleted. */
   deleted?: true;
+  /** The thread became the agent `to`, whose id is its own; always the last change. */
+  became?: true;
 }
 
 /** How many agent changes a thread keeps notes for. */
@@ -403,6 +411,17 @@ export interface CreateThreadInput {
 export interface SetThreadAgentInput {
   botId: string;
   agentId: string | null;
+}
+
+/** Turns a thread into an agent of its own: same id, conversation, session, folder and queue. */
+export interface ConvertThreadInput {
+  botId: string;
+  name: string;
+  role: string;
+  /** The agent's initial prompt. */
+  description: string;
+  avatarShape: BotAvatarShape;
+  avatarColor: BotAvatarColor;
 }
 
 /** True for a standalone thread (Threads), false for an agent. */
@@ -1183,6 +1202,8 @@ export interface AgentDesktopApi {
   createThread: (input?: CreateThreadInput) => Promise<BotSummary>;
   /** Changes the agent a thread follows, from its next turn; null leaves it standalone. */
   setThreadAgent: (input: SetThreadAgentInput) => Promise<BotSummary>;
+  /** Turns a thread into an agent, in place. Refused while it works. */
+  convertThread: (input: ConvertThreadInput) => Promise<BotSummary>;
   /** Deletes a thread: stops its work, removes its conversation, research and workspace folder. */
   deleteThread: (botId: string) => Promise<void>;
   saveSetupStep: (input: SaveAgentSetupStepInput) => Promise<BotSummary>;

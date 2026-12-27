@@ -3,9 +3,25 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { templatePrompt } from "../shared/agent-setup";
 import { BotStore } from "./bot-store";
+
+/** How many of the next state writes fail. */
+const failing = vi.hoisted(() => ({ renames: 0 }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    rename: async (from: string, to: string) => {
+      if (failing.renames > 0) {
+        failing.renames -= 1;
+        throw new Error("disk full");
+      }
+      await fs.rename(from, to);
+    },
+  };
+});
 
 const temporaryRoots: string[] = [];
 
@@ -980,6 +996,111 @@ describe("BotStore", () => {
       await store.setSessionInstructions("lia", "digest");
       await store.clearThreadId("lia");
       expect(store.find("lia")).not.toHaveProperty("sessionInstructions");
+    });
+
+    it("turns a thread into an agent in one write, keeping its notes after a restart", async () => {
+      const { store, open } = await setup();
+      const thread = await store.createThread({ agentId: "lia" });
+      await store.setThreadId(thread.id, "session-1");
+      const at = "2026-12-20T10:00:00.000Z";
+      await store.setThreadAgent(thread.id, "rui", { at });
+      const input = {
+        botId: thread.id,
+        name: " Nina ",
+        role: "Researcher",
+        description: "Use tables.",
+        avatarShape: "galet",
+        avatarColor: "blue",
+      } as const;
+      await expect(store.convertThread({ ...input, name: " " })).rejects.toThrow("Agent name");
+      await expect(store.convertThread({ ...input, botId: "lia" })).rejects.toThrow("already");
+      const agent = await store.convertThread(input, { at });
+      expect(agent).toMatchObject({
+        id: thread.id,
+        name: "Nina",
+        role: "Researcher",
+        description: "Use tables.",
+        avatarShape: "galet",
+        avatarColor: "blue",
+        acceptsResearch: false,
+        threadId: "session-1",
+        codexMessagingSession: "session-1",
+        workspacePath: thread.workspacePath,
+        instructionsUpdatedAt: expect.any(String),
+      });
+      for (const field of ["kind", "titlePending", "agentId", "instructionUpdates"]) {
+        expect(agent).not.toHaveProperty(field);
+      }
+      expect(agent.agentChanges).toHaveLength(2);
+      expect(agent.agentChanges?.at(-1)).toEqual({
+        at: "2026-12-20T10:00:00.001Z",
+        from: { id: "rui", name: "Rui" },
+        to: { id: thread.id, name: "Nina" },
+        became: true,
+      });
+      const reloaded = await open();
+      expect(reloaded.find(thread.id)).toEqual(agent);
+      expect(reloaded.listAgents().map((bot) => bot.id)).toContain(thread.id);
+      // It is an agent like any other: a thread can follow it.
+      await expect(reloaded.createThread({ agentId: thread.id })).resolves.toMatchObject({
+        agentId: thread.id,
+      });
+    });
+
+    it("stays a thread when the conversion cannot be saved", async () => {
+      const { store, open, statePath } = await setup();
+      const thread = await store.createThread({ agentId: "lia" });
+      const saved = await readFile(statePath, "utf8");
+      await rm(statePath);
+      await mkdir(statePath);
+      await expect(
+        store.convertThread({
+          botId: thread.id,
+          name: "Nina",
+          role: "",
+          description: "",
+          avatarShape: "galet",
+          avatarColor: "auto",
+        }),
+      ).rejects.toThrow();
+      expect(store.find(thread.id)).toEqual(thread);
+      await rm(statePath, { recursive: true });
+      await writeFile(statePath, saved);
+      expect((await open()).find(thread.id)).toEqual(thread);
+    });
+
+    it("keeps what else changed while a conversion failed to save, in memory and on disk", async () => {
+      const { store, open } = await setup();
+      const thread = await store.createThread({ agentId: "lia" });
+      failing.renames = 1;
+      const conversion = store.convertThread(
+        {
+          botId: thread.id,
+          name: "Nina",
+          role: "Researcher",
+          description: "Use tables.",
+          avatarShape: "galet",
+          avatarColor: "blue",
+        },
+        { at: "2026-12-20T10:00:00.000Z" },
+      );
+      const [failed] = await Promise.allSettled([
+        conversion,
+        store.setThreadId(thread.id, "session-1"),
+        store.deleteBot("lia"),
+      ]);
+      expect(failed).toMatchObject({ status: "rejected", reason: new Error("disk full") });
+
+      const kept = store.find(thread.id);
+      const { agentId: _agentId, ...unfollowed } = thread;
+      expect(kept).toEqual({
+        ...unfollowed,
+        threadId: "session-1",
+        codexMessagingSession: "session-1",
+        providerThreads: { codex: "session-1" },
+        updatedAt: expect.any(String),
+      });
+      expect((await open()).find(thread.id)).toEqual(kept);
     });
 
     it("drops orphan and malformed values when it loads", async () => {

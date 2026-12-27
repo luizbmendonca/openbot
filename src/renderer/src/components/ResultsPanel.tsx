@@ -18,7 +18,7 @@ interface ResultsPanelProps {
   onBoardChange: (board: WorkflowBoard) => void;
   /** Email sends by key, to show each result's send and receipt. */
   emailSends?: Readonly<Record<string, EmailSend>>;
-  /** The agent's name, or null when it was deleted. */
+  /** The name of an agent or thread, or null when it was deleted. */
   agentName: (botId: string) => string | null;
   /** Opens the routine agent's conversation at the reply of one of a run's inputs. */
   onOpenSourceReply?: (run: WorkflowRun, input: WorkflowRunInput) => void;
@@ -190,9 +190,9 @@ export function ResultsPanel(props: ResultsPanelProps) {
                           }
                           title={
                             props.agentName(input.botId) === null
-                              ? "The routine's agent was deleted."
+                              ? "The routine's agent or thread was deleted."
                               : !input.replyMessageId
-                                ? "This run has no reply from the routine's agent."
+                                ? "This run has no reply from the routine's agent or thread."
                                 : undefined
                           }
                           onClick={() => props.onOpenSourceReply?.(run, input)}

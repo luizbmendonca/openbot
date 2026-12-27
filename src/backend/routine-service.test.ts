@@ -157,7 +157,7 @@ describe("RoutineService manual fire", () => {
 
   it("rejects an unknown agent and invalid input", async () => {
     await expect(service.save(null, 0, { ...DRAFT, botId: "ghost" })).rejects.toThrow(
-      "Unknown agent",
+      "Unknown agent or thread",
     );
     await expect(service.save(null, 0, { ...DRAFT, text: "  " })).rejects.toThrow("required");
     await expect(
@@ -449,7 +449,7 @@ describe("RoutineService daily schedule", () => {
     });
     expect(service.board().occurrences[0]).toMatchObject({
       state: "cancelled",
-      detail: "The routine's agent was deleted.",
+      detail: "The routine's agent or thread was deleted.",
     });
     await at("2026-12-10T09:00:05Z");
     await service.tick();
