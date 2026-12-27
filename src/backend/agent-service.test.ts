@@ -5862,7 +5862,10 @@ describe.sequential("AgentService fallback model", () => {
     await waitFor(() => gate.asked > 0);
     await service.updateBot({ botId: "chief", model: "claude-opus-5" });
     await service.sendMessage({ botId: "chief", text: "On Claude" });
-    await waitFor(() => deliveries()[0]?.status === "running");
+    // "running" is stored a little before the turn has its id, so wait for the turn itself.
+    await waitFor(
+      async () => (await service?.readConversation("chief"))?.activeTurnId === "claude-turn-1",
+    );
     gate.open();
     await retry;
 
