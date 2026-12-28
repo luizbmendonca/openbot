@@ -86,6 +86,7 @@ import {
   exportProfileBackup,
   restoreProfileBackup,
 } from "./maintenance-service";
+import { parseUpdateMemoryUpkeep } from "./memory-upkeep-input";
 import { applyPendingRestore, type RestoreOutcome } from "./profile-backup";
 import {
   BROWSER_STATE_FILE,
@@ -332,6 +333,12 @@ function registerIpcHandlers(
     const parsed = parseSetQueuePaused(input);
     return service.setQueuePaused(parsed.botId, parsed.paused);
   });
+  handleTrusted(IPC_CHANNELS.agentGetMemoryUpkeep, (botId: unknown) =>
+    service.getMemoryUpkeep(requireString(botId, "botId")),
+  );
+  handleTrusted(IPC_CHANNELS.agentUpdateMemoryUpkeep, (input: unknown) =>
+    service.updateMemoryUpkeep(parseUpdateMemoryUpkeep(input)),
+  );
   handleTrusted(IPC_CHANNELS.agentInterrupt, (input: unknown) => {
     const parsed = parseInterrupt(input);
     return service.interrupt(parsed.botId, parsed.turnId);

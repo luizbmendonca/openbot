@@ -196,4 +196,26 @@ describe("geminiMemoryRefusal", () => {
       ),
     ).toBeNull();
   });
+
+  it("lets Bastion's own memory and notebook tools pass", () => {
+    for (const title of [
+      "bastion_notebook.note",
+      "bastion_notebook.replace",
+      "mcp__bastion_notebook__replace",
+      "mcp_bastion_bastion_notebook__note",
+      "bastion_notebook__withdraw",
+      "bastion_memory.search",
+    ]) {
+      expect(geminiMemoryRefusal({ toolCallId: `${title}-1`, title, kind: "other" }, home)).toBe(
+        null,
+      );
+    }
+    // Its own memory tool is still refused, by id or by title.
+    for (const call of [
+      { toolCallId: "save_memory-1-1", title: "Save" },
+      { toolCallId: "call-1", title: "save_memory: topic" },
+    ]) {
+      expect(geminiMemoryRefusal(call, home)).toContain("refused");
+    }
+  });
 });

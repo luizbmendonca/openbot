@@ -9,6 +9,18 @@ import { providerInstallCommand, providerUpdateCommand } from "../shared/provide
 const execFileAsync = promisify(execFile);
 const MINIMUM_CODEX_VERSION = [0, 144, 1] as const;
 
+/**
+ * Memory upkeep asks Codex only from this version on: the first that says of each tool server of a
+ * thread whether it is off (`runtimeStatus` in mcpServerStatus/list). Before it, a server that is
+ * off, one that failed and one with no tools look the same.
+ */
+export const CODEX_UPKEEP_VERSION = "0.150.0";
+/**
+ * The first version that takes `agents.enabled`, which removes the sub-agent tools from a thread.
+ * 0.144.6 and older refuse a thread that has it.
+ */
+export const CODEX_AGENTS_SETTING_VERSION = "0.145.0";
+
 export interface CodexCliInfo {
   executable: string;
   version: string;
@@ -372,6 +384,15 @@ export function parseClaudeVersion(output: string): string {
   const match = output.match(/(\d+)\.(\d+)\.(\d+)(?:\s+\(Claude Code\))?/i);
   if (!match) throw new CodexCliError("Unable to read the Claude CLI version.", "invalid");
   return `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}`;
+}
+
+/** Whether a Codex is this version or newer. One whose version is not known, or no version, is not. */
+export function codexIsAtLeast(version: string | null, minimum: string): boolean {
+  return (
+    version !== null &&
+    /^\d+\.\d+\.\d+$/.test(version) &&
+    isAtLeast(version, minimum.split(".").map(Number))
+  );
 }
 
 function isMinimumVersion(version: string): boolean {

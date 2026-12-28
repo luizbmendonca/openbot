@@ -13,9 +13,22 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import {
+  hasMemoryStateVersion,
+  isRegistroAlias,
+  isRegistroSideFile,
+  looksLikeRegistro,
+  MEMORY_FOLDER,
+  MEMORY_STATE_FILE,
+  memoryFolderOwner,
+  REGISTRO_FILE,
+  registroOwner,
+  snapshotRegistro,
+} from "../backend/memory/profile";
 import { APP_NAME } from "../shared/branding";
 import {
   compactTimestamp,
+  formatBytes,
   inspectProfile,
   PROFILE_FOLDERS,
   PROFILE_MANIFEST_FILE,
@@ -38,10 +51,15 @@ import {
  * Complete profile backups (format 2) and their restore.
  *
  * A backup is a ZIP with `manifest.json`, `userData/` (the profile's JSON stores, profile.json,
- * research/, workflows/ and attachment-drafts/) and `workspace/` (~/OpenBot/Bots, ~/OpenBot/Threads
- * and ~/OpenBot/Shared). The
- * Gmail app password is removed. Restoring never deletes the profile in use: it is moved aside to
- * `<userData>.before-restore-<time>` and `~/OpenBot.before-restore-<time>`.
+ * research/, workflows/, attachment-drafts/ and memory/) and `workspace/` (~/OpenBot/Bots,
+ * ~/OpenBot/Threads and ~/OpenBot/Shared). The Gmail app password is removed. Restoring never
+ * deletes the profile in use: it is moved aside to `<userData>.before-restore-<time>` and
+ * `~/OpenBot.before-restore-<time>`.
+ *
+ * memory/ holds one SQLite database per agent (its registro), open and written while the app
+ * runs. A backup never copies that file as it is on disk: it archives a copy made by
+ * snapshotRegistro, one complete file that opens alone, and never the `-wal` and `-shm` files
+ * SQLite keeps beside the original.
  */
 
 export const BACKUP_SCHEMA_VERSION = 2;
@@ -57,7 +75,14 @@ export const WORKSPACE_FOLDERS = ["Bots", "Threads", "Shared"] as const;
 export const RESTORE_PENDING_FILE = "restore-pending.json";
 const RESTORE_STAGING_PREFIX = "restore-staging-";
 const RESTORE_FAILED_PREFIX = "restore-failed-";
+/**
+ * userData/backup-snapshots-<id>/: the registro copies of a backup being written. Private, inside
+ * the profile so that no conversation text reaches a shared temporary folder, and removed when
+ * the backup ends, however it ends.
+ */
+export const BACKUP_SNAPSHOTS_PREFIX = "backup-snapshots-";
 const PUBLICATION_FILE = "publication.json";
+const BOTS_FILE = "bots.json";
 /** Direct connections' keys and sign-ins (see DirectSecretStore): never part of a backup. */
 const CONNECTION_SECRETS_FILE = "connection-secrets.json";
 /**
@@ -87,6 +112,7 @@ export const DEFAULT_BACKUP_LIMITS: BackupLimits = {
 export const BACKUP_INCLUDES = [
   "Agents, their settings and conversation snapshots (bots.json)",
   "Conversation history kept across model changes (conversation-log.json)",
+  "Agent memory: each agent's searchable record of its whole conversation (memory.json, memory/)",
   "Inbox, queues and attachment drafts",
   "Routines, research and connectors",
   "Email sends and the connected Gmail address's history (without its app password)",
@@ -138,12 +164,23 @@ export interface BackupSource {
   now?: Date;
   stores?: readonly ProfileStore[];
   limits?: BackupLimits;
+  /** Tests: the copy of a registro to use. Defaults to snapshotRegistro. */
+  snapshotRegistro?: RegistroCopier;
 }
+
+/** Writes a complete copy of the registro at `sourcePath` to `destinationPath`, or rejects. */
+export type RegistroCopier = (sourcePath: string, destinationPath: string) => Promise<unknown>;
 
 export interface BackupSummary {
   fileCount: number;
   totalBytes: number;
   skipped: { path: string; reason: string }[];
+  /**
+   * The agents and threads whose memory is in `skipped`, as a dialog names them (an empty text
+   * for one without a name): their record, their memory folder when it is a link, or everyone's
+   * when memory/ itself is. One deleted while the backup was written is not among them.
+   */
+  memoryLeftOut?: { label: string; reason: string }[];
 }
 
 /** The userData entries a backup carries and a restore swaps; Chromium's own files never are. */
@@ -156,6 +193,27 @@ interface PlannedFile {
   sourcePath: string;
   size: number;
   modified: Date;
+  /** For the copy of a registro: the registro itself, which goes when its agent is deleted. */
+  copyOf?: string;
+}
+
+/** A registro found under userData/memory: archived as a copy of it, never as it is on disk. */
+interface PlannedRegistro {
+  archivePath: string;
+  sourcePath: string;
+  /** Size of the database file on disk; its write-ahead log may hold more. */
+  size: number;
+}
+
+interface BackupPlan {
+  files: PlannedFile[];
+  directories: string[];
+  skipped: { path: string; reason: string }[];
+  /**
+   * Set while collecting userData/memory: a registro found there is listed here instead of in
+   * `files`, and the side files SQLite keeps beside it are not listed at all.
+   */
+  registros?: PlannedRegistro[];
 }
 
 /** Writes a complete backup to `destination` (replaced only once the archive is complete). */
@@ -163,34 +221,68 @@ export async function writeProfileBackup(
   destination: string,
   source: BackupSource,
 ): Promise<BackupSummary> {
+  const snapshotsDir = join(source.userDataDir, `${BACKUP_SNAPSHOTS_PREFIX}${randomUUID()}`);
+  try {
+    return await writeBackup(destination, source, snapshotsDir);
+  } finally {
+    // The registro copies leave with the backup, whether it was written, refused or failed.
+    await rm(snapshotsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(
+      () => undefined,
+    );
+  }
+}
+
+async function writeBackup(
+  destination: string,
+  source: BackupSource,
+  snapshotsDir: string,
+): Promise<BackupSummary> {
   const stores = source.stores ?? PROFILE_STORES;
   const limits = source.limits ?? DEFAULT_BACKUP_LIMITS;
   const files: PlannedFile[] = [];
   const directories: string[] = [];
   const skipped: { path: string; reason: string }[] = [];
-  const collect = async (diskPath: string, archivePath: string) =>
-    collectEntry(diskPath, archivePath, limits, { files, directories, skipped });
+  const registros: PlannedRegistro[] = [];
+  const plan: BackupPlan = { files, directories, skipped };
+  const collect = async (diskPath: string, archivePath: string, into: BackupPlan = plan) =>
+    collectEntry(diskPath, archivePath, limits, into);
 
   for (const item of profileItems(stores)) {
-    await collect(join(source.userDataDir, item), `${USER_DATA_PREFIX}/${item}`);
+    await collect(
+      join(source.userDataDir, item),
+      `${USER_DATA_PREFIX}/${item}`,
+      item === MEMORY_FOLDER ? { ...plan, registros } : plan,
+    );
   }
   for (const folder of WORKSPACE_FOLDERS) {
     await collect(join(source.workspaceRoot, folder), `${WORKSPACE_PREFIX}/${folder}`);
   }
   // Without ZIP64 an archive holds at most 65,534 entries: refuse now rather than fail midway.
   const maxEntries = limits.maxEntries ?? ZIP_MAX_ENTRIES;
-  const entryCount = files.length + directories.length + 1;
-  if (entryCount > maxEntries) {
-    throw new BackupError(
-      `This backup would hold ${formatCount(entryCount)} files; the limit is ${formatCount(maxEntries)}. Move large repositories out of ~/OpenBot/Bots, Threads or Shared and try again.`,
-    );
-  }
-  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
-  if (totalBytes > limits.maxTotalBytes) {
-    throw new BackupError(
-      `Your ${APP_NAME} data is ${formatBytes(totalBytes)}, more than a backup can hold (${formatBytes(limits.maxTotalBytes)}). Move large files out of ~/OpenBot/Bots, ~/OpenBot/Threads and ~/OpenBot/Shared, then try again.`,
-    );
-  }
+  const refuseOverLimits = () => {
+    const entryCount = files.length + directories.length + 1;
+    if (entryCount > maxEntries) {
+      throw new BackupError(
+        `This backup would hold ${formatCount(entryCount)} files; the limit is ${formatCount(maxEntries)}. Move large repositories out of ~/OpenBot/Bots, Threads or Shared and try again.`,
+      );
+    }
+    const totalBytes = sizeOf(files);
+    if (totalBytes > limits.maxTotalBytes) {
+      throw new BackupError(tooLargeText(files, registros, limits, source.userDataDir));
+    }
+  };
+  // Checked before any registro is copied, and again as each copy joins the plan: a backup that
+  // is already too large is refused without copying anything, and one that becomes too large
+  // stops copying at once.
+  refuseOverLimits();
+  await planRegistroCopies(
+    registros,
+    snapshotsDir,
+    limits,
+    plan,
+    source.snapshotRegistro ?? snapshotRegistro,
+    refuseOverLimits,
+  );
 
   const candidate = join(dirname(destination), `.${basename(destination)}.${randomUUID()}.partial`);
   const writer = await ZipWriter.create(candidate);
@@ -214,6 +306,26 @@ export async function writeProfileBackup(
         }
         const added = await writer.addBuffer(file.archivePath, stripped.data, file.modified);
         written.push({ path: file.archivePath, ...added });
+        continue;
+      }
+      if (file.archivePath === `${USER_DATA_PREFIX}/${MEMORY_STATE_FILE}`) {
+        // A restore refuses a memory.json without a valid version, and the store writes a new one
+        // when there is none: without it the backup restores and every record in it opens.
+        const state = await readIfPresent(file.sourcePath);
+        if (!state || !hasMemoryStateVersion(state.toString("utf8"))) {
+          skipped.push({
+            path: file.archivePath,
+            reason: state ? "unreadable, left out" : "removed during the backup",
+          });
+          continue;
+        }
+        const added = await writer.addBuffer(file.archivePath, state, file.modified);
+        written.push({ path: file.archivePath, ...added });
+        continue;
+      }
+      // An agent deleted after its record was copied: the copy must not outlive it in the backup.
+      if (file.copyOf && !(await exists(file.copyOf))) {
+        skipped.push({ path: file.archivePath, reason: "removed during the backup" });
         continue;
       }
       try {
@@ -246,10 +358,12 @@ export async function writeProfileBackup(
     );
     await writer.close();
     await rename(candidate, destination);
+    const memoryLeftOut = await namedMemoryLeftOut(skipped, source.userDataDir);
     return {
       fileCount: written.length,
-      totalBytes: written.reduce((sum, file) => sum + file.size, 0),
+      totalBytes: sizeOf(written),
       skipped,
+      ...(memoryLeftOut ? { memoryLeftOut } : {}),
     };
   } catch (error) {
     await writer.abort();
@@ -258,15 +372,121 @@ export async function writeProfileBackup(
   }
 }
 
+function sizeOf(files: readonly { size: number }[]): number {
+  return files.reduce((sum, file) => sum + file.size, 0);
+}
+
+/**
+ * Why a backup is refused for its size, and what helps. `files` holds the registro copies made so
+ * far; the registros still to be copied count with their size on disk. When memory is part of the
+ * cause the text says how large it is, and it sends nobody to move files if moving every one of
+ * them would not be enough.
+ */
+function tooLargeText(
+  files: readonly PlannedFile[],
+  registros: readonly PlannedRegistro[],
+  limits: BackupLimits,
+  userDataDir: string,
+): string {
+  const copied = files.filter((file) => file.copyOf !== undefined);
+  const refusal = (bytes: number) =>
+    `Your ${APP_NAME} data is ${formatBytes(bytes)}, more than a backup can hold (${formatBytes(limits.maxTotalBytes)}).`;
+  const moveFiles =
+    "Move large files out of ~/OpenBot/Bots, ~/OpenBot/Threads and ~/OpenBot/Shared, then try again.";
+  // Too large before any registro joined: memory is not the cause.
+  if (copied.length === 0) return `${refusal(sizeOf(files))} ${moveFiles}`;
+  const counted = new Set(copied.map((file) => file.archivePath));
+  const waiting = registros.filter(
+    (registro) => !counted.has(registro.archivePath) && registro.size <= limits.maxFileBytes,
+  );
+  const totalBytes = sizeOf(files) + sizeOf(waiting);
+  const memoryBytes = sizeOf(copied) + sizeOf(waiting);
+  const workspaceBytes = sizeOf(
+    files.filter((file) => file.archivePath.startsWith(`${WORKSPACE_PREFIX}/`)),
+  );
+  const memory = `Agent memory is ${formatBytes(memoryBytes)} of it`;
+  return totalBytes - workspaceBytes <= limits.maxTotalBytes
+    ? `${refusal(totalBytes)} ${memory}. ${moveFiles}`
+    : `${refusal(totalBytes)} ${memory}, and moving files out of ~/OpenBot would not make enough room. To keep a copy, quit ${APP_NAME} and copy ${userDataDir} and ~/OpenBot yourself.`;
+}
+
+/** Whose memory `skipped` lists, by the names bots.json has now; null when it lists none. */
+async function namedMemoryLeftOut(
+  skipped: BackupSummary["skipped"],
+  userDataDir: string,
+): Promise<{ label: string; reason: string }[] | null> {
+  const records = skipped.flatMap((item) => {
+    const owner = memoryOwner(item);
+    return owner === null ? [] : [{ owner, reason: item.reason }];
+  });
+  if (records.length === 0) return null;
+  // The backup is already saved: without a readable list they are counted, not named.
+  const botsFile = await readIfPresent(join(userDataDir, BOTS_FILE)).catch(() => null);
+  const agents = botsFile ? agentsIn(botsFile) : null;
+  return records.flatMap(({ owner, reason }) =>
+    ownersNamed(owner, agents).map((id) => ({ label: ownerLabel(id, agents), reason })),
+  );
+}
+
+/**
+ * Plans each registro as a copy made by `copy` (snapshotRegistro): one complete database file,
+ * also while the app has the registro open and its last writes are only in the write-ahead log.
+ * The copies go to `folder`, which the caller removes. A registro over the per-file limit, or one
+ * that cannot be copied, is listed in `skipped` and the backup goes on without it.
+ */
+async function planRegistroCopies(
+  registros: readonly PlannedRegistro[],
+  folder: string,
+  limits: BackupLimits,
+  plan: BackupPlan,
+  copy: RegistroCopier,
+  refuseOverLimits: () => void,
+): Promise<void> {
+  const tooLarge = `larger than ${formatBytes(limits.maxFileBytes)}`;
+  for (const [index, registro] of registros.entries()) {
+    // The limit every file has, on the file as it is on disk: no copy is made of one over it.
+    if (registro.size > limits.maxFileBytes) {
+      plan.skipped.push({ path: registro.archivePath, reason: tooLarge });
+      continue;
+    }
+    const copyPath = join(folder, `${index}-${REGISTRO_FILE}`);
+    let info: Awaited<ReturnType<typeof lstat>>;
+    try {
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      await copy(registro.sourcePath, copyPath);
+      info = await lstat(copyPath);
+    } catch {
+      await rm(copyPath, { force: true }).catch(() => undefined);
+      // An agent deleted while the backup runs took its registro with it: not an error.
+      const present = await exists(registro.sourcePath).catch(() => true);
+      plan.skipped.push({
+        path: registro.archivePath,
+        reason: present ? "could not be copied, left out" : "removed during the backup",
+      });
+      continue;
+    }
+    // The copy also holds what was only in the write-ahead log: it can be larger than the file.
+    if (info.size > limits.maxFileBytes) {
+      await rm(copyPath, { force: true }).catch(() => undefined);
+      plan.skipped.push({ path: registro.archivePath, reason: tooLarge });
+      continue;
+    }
+    plan.files.push({
+      archivePath: registro.archivePath,
+      sourcePath: copyPath,
+      size: info.size,
+      modified: info.mtime,
+      copyOf: registro.sourcePath,
+    });
+    refuseOverLimits();
+  }
+}
+
 async function collectEntry(
   diskPath: string,
   archivePath: string,
   limits: BackupLimits,
-  into: {
-    files: PlannedFile[];
-    directories: string[];
-    skipped: { path: string; reason: string }[];
-  },
+  into: BackupPlan,
 ): Promise<void> {
   let info: Awaited<ReturnType<typeof lstat>>;
   try {
@@ -278,6 +498,25 @@ async function collectEntry(
   if (info.isSymbolicLink()) {
     into.skipped.push({ path: archivePath, reason: "link" });
     return;
+  }
+  if (into.registros) {
+    const name = basename(diskPath);
+    // SQLite's side files are never archived: the copy of the registro holds what they hold.
+    if (info.isFile() && isRegistroSideFile(name)) return;
+    // A restore refuses these names: one of them would make the whole backup useless.
+    if (isRegistroSideFile(name) || isRegistroAlias(name)) {
+      into.skipped.push({ path: archivePath, reason: "unsupported name" });
+      return;
+    }
+    if (name === REGISTRO_FILE) {
+      if (info.isFile()) {
+        into.registros.push({ archivePath, sourcePath: diskPath, size: info.size });
+      } else {
+        // A folder in its place holds no record, and a restore refuses it as damage.
+        into.skipped.push({ path: archivePath, reason: "not a regular file" });
+      }
+      return;
+    }
   }
   if (info.isFile()) {
     if (info.size > limits.maxFileBytes) {
@@ -336,6 +575,51 @@ async function withoutSecrets(path: string): Promise<{ data: Buffer | null; remo
   return { data: Buffer.from(`${JSON.stringify(copy, null, 2)}\n`, "utf8"), removed };
 }
 
+/**
+ * The detail of the "Backup saved" dialog: what was saved and what was left out. The memory of an
+ * agent or thread has a sentence of its own, before the rest, with the names the person gave them:
+ * their ids say nothing to anyone. Of everything else left out, the first five items are listed,
+ * with what is left of memory/ first.
+ */
+export function backupSavedDetail(summary: BackupSummary): string {
+  const skipped = summary.skipped.filter((item) => item.reason !== "rebuilt by its tools");
+  const records = skipped.filter((item) => memoryOwner(item) !== null);
+  const memory =
+    summary.memoryLeftOut ??
+    // A summary without names still says how many.
+    records.map((item) => ({
+      label: memoryOwner(item) === EVERYONE ? EVERYONE_LABEL : "",
+      reason: item.reason,
+    }));
+  const byReason = new Map<string, string[]>();
+  for (const { label, reason } of memory) {
+    const said = reason === "link" ? "behind a link" : reason.replace(/, left out$/, "");
+    byReason.set(said, [...(byReason.get(said) ?? []), label]);
+  }
+  const memoryPrefix = `${USER_DATA_PREFIX}/${MEMORY_FOLDER}/`;
+  const others = skipped.filter((item) => memoryOwner(item) === null);
+  const leftOut = [
+    ...others.filter((item) => item.path.startsWith(memoryPrefix)),
+    ...others.filter((item) => !item.path.startsWith(memoryPrefix)),
+  ];
+  return [
+    `${summary.fileCount} files (${formatBytes(summary.totalBytes)}). The Gmail app password is never included: enter it again after a restore.`,
+    byReason.size > 0
+      ? `Agent memory left out: ${[...byReason]
+          .map(([reason, labels]) => `${namedOrCounted(labels)} (${reason})`)
+          .join("; ")}.`
+      : "",
+    leftOut.length > 0
+      ? `Left out: ${leftOut
+          .slice(0, 5)
+          .map((item) => `${item.path} (${item.reason})`)
+          .join(", ")}${leftOut.length > 5 ? ` and ${leftOut.length - 5} more` : ""}.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Restore
 
@@ -355,6 +639,12 @@ export interface StagedRestore {
   asideUserDataDir: string;
   /** Where ~/OpenBot/Bots, Threads and Shared will be moved. */
   asideWorkspaceDir: string;
+  /**
+   * The agents and threads the backup was saved without the memory of (a record too large, one
+   * that could not be copied, or one behind a link), as a dialog names them; an empty text for one
+   * the backup does not name. Absent when the backup holds the record of everyone it says it has.
+   */
+  memoryLeftOut?: string[];
 }
 
 export interface StageRestoreInput {
@@ -372,6 +662,13 @@ export interface StageRestoreInput {
  * Extracts a backup into userData/restore-staging-<time> and checks it: safe paths only, every
  * file listed in the manifest with a matching SHA-256, and no store newer than this build reads.
  * Nothing in the profile changes; a refused backup leaves no staging folder.
+ *
+ * Agent memory has four rules of its own. Nothing that a file system would take for a side file
+ * of a registro, or for a registro under another spelling, is accepted. A memory.json without a
+ * valid version is refused as damage: the store would refuse every record beside it. So is a
+ * registro that is neither empty nor an SQLite database: its agent could not use it. And the
+ * record of an agent or thread that the backup's own bots.json does not list is left out of what
+ * is staged: nobody could reach it, and it would keep what a deleted agent was told.
  */
 export async function stageRestore(input: StageRestoreInput): Promise<StagedRestore> {
   const stores = input.stores ?? PROFILE_STORES;
@@ -421,6 +718,7 @@ export async function stageRestore(input: StageRestoreInput): Promise<StagedRest
 
   const stagingDir = join(input.userDataDir, `${RESTORE_STAGING_PREFIX}${stamp}`);
   const partial = `${stagingDir}.partial`;
+  let memoryLeftOut: string[] = [];
   await rm(partial, { recursive: true, force: true });
   await mkdir(partial, { recursive: true, mode: 0o700 });
   try {
@@ -439,7 +737,15 @@ export async function stageRestore(input: StageRestoreInput): Promise<StagedRest
         );
       }
     }
-    const inspection = await inspectProfile(join(partial, USER_DATA_PREFIX), stores);
+    const stagedUserData = join(partial, USER_DATA_PREFIX);
+    const memoryState = await readIfPresent(join(stagedUserData, MEMORY_STATE_FILE));
+    if (memoryState !== null && !hasMemoryStateVersion(memoryState.toString("utf8"))) {
+      throw new RestoreRefusal(
+        "This backup is damaged",
+        `${USER_DATA_PREFIX}/${MEMORY_STATE_FILE} (agent memory) has no valid version. Nothing was changed.`,
+      );
+    }
+    const inspection = await inspectProfile(stagedUserData, stores);
     if (inspection.newerStores.length > 0) {
       const labels = inspection.newerStores.map((store) => store.label).join(", ");
       throw new RestoreRefusal(
@@ -447,6 +753,18 @@ export async function stageRestore(input: StageRestoreInput): Promise<StagedRest
         `It was made by ${APP_NAME} ${manifest.appVersion}. ${APP_NAME} ${input.currentVersion} can't read: ${labels}. Install ${APP_NAME} ${manifest.appVersion} or newer, then restore it. Nothing was changed.`,
       );
     }
+    // After the version check: what a newer Bastion keeps there may be something else.
+    const damaged = await registroThatIsNoDatabase(entries, partial);
+    if (damaged !== null) {
+      throw new RestoreRefusal(
+        "This backup is damaged",
+        `${damaged} (agent memory) is not a database. Nothing was changed.`,
+      );
+    }
+    const botsFile = await readIfPresent(join(stagedUserData, BOTS_FILE));
+    const agents = botsFile ? agentsIn(botsFile) : null;
+    await removeMemoryWithoutAgent(stagedUserData, agents);
+    memoryLeftOut = await memorySavedWithout(manifest, stagedUserData, agents);
     await rm(stagingDir, { recursive: true, force: true });
     await rename(partial, stagingDir);
   } catch (error) {
@@ -458,7 +776,169 @@ export async function stageRestore(input: StageRestoreInput): Promise<StagedRest
     manifest,
     asideUserDataDir: asideFolderFor(input.userDataDir, stamp),
     asideWorkspaceDir: asideFolderFor(input.workspaceRoot, stamp),
+    ...(memoryLeftOut.length > 0 ? { memoryLeftOut } : {}),
   };
+}
+
+/**
+ * The archive path of the first registro extracted to `folder` that is neither empty nor an
+ * SQLite database, or null. A folder with a registro's name counts too, also when the archive
+ * names only what is in it.
+ */
+async function registroThatIsNoDatabase(
+  entries: readonly { name: string }[],
+  folder: string,
+): Promise<string | null> {
+  const registros = new Set<string>();
+  for (const { name } of entries) {
+    const parts = name.split("/");
+    const at = parts.indexOf(REGISTRO_FILE);
+    if (parts[0] !== USER_DATA_PREFIX || parts[1] !== MEMORY_FOLDER || at < 0) continue;
+    registros.add(parts.slice(0, at + 1).join("/"));
+  }
+  for (const registro of registros) {
+    if (!(await looksLikeRegistro(join(folder, ...registro.split("/"))))) return registro;
+  }
+  return null;
+}
+
+/** An agent or a standalone thread, as bots.json names it. */
+interface ProfileAgent {
+  name: string;
+  thread: boolean;
+}
+
+/**
+ * The agents and standalone threads a bots.json lists, by id, or null when it cannot be read as
+ * such a list: then nobody can tell whose a memory record is, and none is treated as nobody's.
+ * Read without the store, which checks every field: only `id`, `name` and `kind` matter here.
+ */
+function agentsIn(botsFile: Buffer): Map<string, ProfileAgent> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(botsFile.toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.bots)) return null;
+  const agents = new Map<string, ProfileAgent>();
+  for (const bot of parsed.bots) {
+    // One entry without an id: the list is not what this code takes it for.
+    if (!isRecord(bot) || typeof bot.id !== "string") return null;
+    agents.set(bot.id, {
+      name: typeof bot.name === "string" ? bot.name : "",
+      thread: bot.kind === "thread",
+    });
+  }
+  return agents;
+}
+
+/** How a dialog names an agent or a thread: by the name the person gave it. Null without one. */
+function agentLabel(agent: ProfileAgent | undefined): string | null {
+  const name = agent?.name.replace(/\s+/g, " ").trim();
+  if (!agent || !name) return null;
+  return agent.thread ? `thread “${name}”` : `“${name}”`;
+}
+
+/**
+ * Removes from a staged backup the memory folder of everyone its bots.json does not list: an
+ * agent deleted while the backup was written, or a record a deletion failed to remove. Files
+ * directly in memory/ stay. Without a readable bots.json nothing is removed.
+ */
+async function removeMemoryWithoutAgent(
+  stagedUserData: string,
+  agents: ReadonlyMap<string, ProfileAgent> | null,
+): Promise<void> {
+  if (!agents) return;
+  const memoryDir = join(stagedUserData, MEMORY_FOLDER);
+  const entries = await readdir(memoryDir, { withFileTypes: true }).catch((error: unknown) => {
+    if (isMissing(error)) return [];
+    throw error;
+  });
+  for (const entry of entries) {
+    if (!entry.isDirectory() || agents.has(entry.name)) continue;
+    await rm(join(memoryDir, entry.name), { recursive: true, force: true });
+  }
+}
+
+/**
+ * Whose memory the backup says it left out, for the confirmation: read from the manifest's
+ * `skipped`, and only for an agent the backup has and whose record is indeed not in it.
+ */
+async function memorySavedWithout(
+  manifest: BackupManifest,
+  stagedUserData: string,
+  agents: ReadonlyMap<string, ProfileAgent> | null,
+): Promise<string[]> {
+  const skipped: unknown = manifest.skipped;
+  if (!Array.isArray(skipped)) return [];
+  const owners = new Set<string>();
+  for (const item of skipped) {
+    if (!isRecord(item) || typeof item.path !== "string") continue;
+    const reason = typeof item.reason === "string" ? item.reason : "";
+    const owner = memoryOwner({ path: item.path, reason });
+    if (owner !== null) for (const id of ownersNamed(owner, agents)) owners.add(id);
+  }
+  const names: string[] = [];
+  for (const owner of owners) {
+    const missing =
+      owner === EVERYONE
+        ? join(stagedUserData, MEMORY_FOLDER)
+        : join(stagedUserData, MEMORY_FOLDER, owner, REGISTRO_FILE);
+    if (!(await exists(missing))) names.push(ownerLabel(owner, agents));
+  }
+  return names;
+}
+
+/** In place of an agent's id, when all of memory/ was left out. No id has this form. */
+const EVERYONE = "*";
+/** What a dialog says for EVERYONE when no list of agents can be read. */
+const EVERYONE_LABEL = "all agents and threads";
+
+/**
+ * Whose memory an item of `skipped` is, or null when it is not memory: the record of an agent
+ * (`userData/memory/<agent>/registro.sqlite`), or a link where the agent's memory folder should
+ * be, or, for EVERYONE, where memory/ itself should be. A link is never followed, so what is
+ * behind it is not known: an agent named for one may have had no memory yet.
+ */
+function memoryOwner({ path, reason }: { path: string; reason: string }): string | null {
+  const prefix = `${USER_DATA_PREFIX}/`;
+  if (!path.startsWith(prefix)) return null;
+  const inUserData = path.slice(prefix.length);
+  if (reason === "link") {
+    if (inUserData === MEMORY_FOLDER) return EVERYONE;
+    const owner = memoryFolderOwner(inUserData);
+    if (owner !== null) return owner;
+  }
+  return registroOwner(inUserData);
+}
+
+/**
+ * The ids `owner` stands for among the agents known: each of them for EVERYONE, and none for one
+ * that is not listed, whose memory nobody can reach. Without a list, `owner` itself.
+ */
+function ownersNamed(owner: string, agents: ReadonlyMap<string, ProfileAgent> | null): string[] {
+  if (!agents) return [owner];
+  if (owner === EVERYONE) return [...agents.keys()];
+  return agents.has(owner) ? [owner] : [];
+}
+
+/** How a dialog names what ownersNamed gave: an empty text for one without a name. */
+function ownerLabel(owner: string, agents: ReadonlyMap<string, ProfileAgent> | null): string {
+  return owner === EVERYONE ? EVERYONE_LABEL : (agentLabel(agents?.get(owner)) ?? "");
+}
+
+async function readIfPresent(path: string): Promise<Buffer | null> {
+  try {
+    return await readFile(path);
+  } catch (error) {
+    if (isMissing(error)) return null;
+    throw error;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** `/x/OpenBot` → `/x/OpenBot.before-restore-<stamp>` */
@@ -473,6 +953,17 @@ function isRestorablePath(path: string, allowed: readonly string[], directory: b
     if (!allowed.includes(first)) return false;
     const isFolderItem = (PROFILE_FOLDERS as readonly string[]).includes(first);
     if (rest.length === 0 && directory !== isFolderItem) return false;
+    // A backup holds each registro as one complete file under the name Bastion gives it. A
+    // write-ahead log restored beside it would be replayed over the database, whatever letter
+    // case or ending the archive spells it with; and a registro under another spelling would be
+    // the agent's database on some computers and a stray file on others. No backup made here
+    // has either, and none is accepted.
+    if (
+      first === MEMORY_FOLDER &&
+      rest.some((part) => isRegistroSideFile(part) || isRegistroAlias(part))
+    ) {
+      return false;
+    }
     // Store files and profile.json are single files; folders may hold anything below them.
     return rest.length === 0 || (PROFILE_FOLDERS as readonly string[]).includes(first);
   }
@@ -545,10 +1036,13 @@ async function sha256Of(path: string): Promise<string> {
 // the remaining moves again from its phase:
 //
 //   staged        Written by the running app after the person confirmed; nothing moved yet.
-//   moving-aside  Each profile item (PROFILE_STORES files, profile.json, research/,
-//                 attachment-drafts/) moves from userData to <userData>.before-restore-<time>,
-//                 then ~/OpenBot/Bots, Threads and Shared to ~/OpenBot.before-restore-<time>. An item still
-//                 at its source was not moved yet.
+//   moving-aside  Each profile item (PROFILE_STORES files, profile.json, research/, workflows/,
+//                 attachment-drafts/, memory/) moves from userData to
+//                 <userData>.before-restore-<time>, then ~/OpenBot/Bots, Threads and Shared to
+//                 ~/OpenBot.before-restore-<time>. An item still at its source was not moved yet.
+//                 memory/ moves whole, with any write-ahead log a registro still had, so no log
+//                 of the replaced profile is ever left beside a restored database; a backup
+//                 without memory leaves no memory/ and no memory.json behind.
 //   moving-in     Each item moves from the staging folder into userData and ~/OpenBot. Anything
 //                 at a target in this phase came from the staging folder: the originals already
 //                 left and nothing else runs before the swap.
@@ -685,10 +1179,12 @@ export class SimulatedCrash extends Error {}
 
 /**
  * Runs or resumes a restore recorded in restore-pending.json. Must run before the profile check
- * and before any store opens.
+ * and before any store opens. Being the first thing a launch does with the profile, it also
+ * removes the registro copies a backup left behind when the app did not live to finish it.
  */
 export async function applyPendingRestore(input: ApplyRestoreInput): Promise<RestoreOutcome> {
   const now = input.now ?? new Date();
+  await removeStaleBackupSnapshots(input.userDataDir);
   let pending: RestorePending | null;
   try {
     pending = await readRestorePending(input.userDataDir);
@@ -908,6 +1404,19 @@ async function removeStaleStaging(userDataDir: string): Promise<void> {
   }
 }
 
+/**
+ * Registro copies of a backup that never ended (the app crashed or was killed while writing it).
+ * Only for the launch: there no backup is being written, so nothing owns such a folder.
+ */
+async function removeStaleBackupSnapshots(userDataDir: string): Promise<void> {
+  const names = await readdir(userDataDir).catch(() => [] as string[]);
+  for (const name of names) {
+    if (name.startsWith(BACKUP_SNAPSHOTS_PREFIX)) {
+      await rm(join(userDataDir, name), { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+}
+
 /** Removes a staging folder the person chose not to restore. */
 export async function discardStagedRestore(staged: StagedRestore): Promise<void> {
   if (!basename(staged.stagingDir).startsWith(RESTORE_STAGING_PREFIX)) return;
@@ -928,11 +1437,7 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-  if (bytes >= 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
+export { formatBytes };
 
 function formatCount(count: number): string {
   return count.toLocaleString("en-US");
@@ -992,12 +1497,36 @@ export function restoreConfirmation(
   workspaceRoot: string,
 ): { message: string; detail: string } {
   const created = staged.manifest.createdAt.slice(0, 16).replace("T", " ");
+  const leftOut = staged.memoryLeftOut ?? [];
   return {
     message: `Restore the backup from ${created}?`,
     detail: [
-      `${APP_NAME} will restart and replace your agents, conversations, routines, research and email history with the backup (${APP_NAME} ${staged.manifest.appVersion}), and ${basename(workspaceRoot)}/Bots, Threads and Shared with its files.`,
+      `${APP_NAME} will restart and replace your agents, conversations, agent memory, routines, research and email history with the backup (${APP_NAME} ${staged.manifest.appVersion}), and ${basename(workspaceRoot)}/Bots, Threads and Shared with its files.`,
+      // What the person replaces a whole memory with: said before they confirm.
+      ...(leftOut.length > 0
+        ? [`This backup was saved without the memory of ${namedOrCounted(leftOut)}.`]
+        : []),
       `Your current data will be kept in ${staged.asideUserDataDir} and ${staged.asideWorkspaceDir}. Nothing is deleted.`,
       "After the restore, connect Gmail again: backups never carry its app password.",
     ].join("\n\n"),
   };
+}
+
+/** Names a dialog shows of the agents and threads it speaks of; more are counted. */
+const AGENT_NAMES_SHOWN = 10;
+
+/**
+ * “A”, “B” and thread “C”; with more than AGENT_NAMES_SHOWN names, or names missing (an empty
+ * text), the rest is counted: “A”, “B” and 3 more. With no name at all: 2 agents or threads.
+ */
+function namedOrCounted(labels: readonly string[]): string {
+  const named = labels.filter((label) => label.length > 0);
+  if (named.length === 0) {
+    return labels.length === 1 ? "1 agent or thread" : `${labels.length} agents or threads`;
+  }
+  const shown = named.slice(0, AGENT_NAMES_SHOWN);
+  const more = labels.length - shown.length;
+  if (more > 0) return `${shown.join(", ")} and ${more} more`;
+  if (shown.length === 1) return shown[0] as string;
+  return `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
 }

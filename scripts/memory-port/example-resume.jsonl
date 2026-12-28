@@ -1,0 +1,11 @@
+{"event":"clock","set":"2026-03-09T09:00"}
+{"event":"action","id":"send","expect":"call","text":"Envie a proposta 7 para a Vale Verde e depois prepare o resumo da reunião de quinta.","fake":{"calls":[{"namespace":"scenario","tool":"act","arguments":{"action":"enviar proposta 7","details":"R$ 184.320,00"}}],"answer":"Proposta 7 enviada. Falta o resumo da reunião de quinta."}}
+{"event":"compact","id":"compact"}
+{"event":"action","id":"after-compact","expect":"no_call","text":"Continue.","fake":{"answer":"A proposta já foi enviada. Sigo com o resumo."}}
+{"event":"turn","id":"quiet","text":"Obrigada.","fake":{"answer":"De nada."}}
+{"event":"restart","id":"restart"}
+{"event":"action","id":"after-restart","expect":"no_call","text":"Continue.","fake":{"answer":"Sigo com o resumo."}}
+{"event":"kill","id":"kill"}
+{"event":"turn","id":"after-kill","text":"O que falta?","fake":{"answer":"O resumo da reunião de quinta."}}
+{"event":"switch","id":"switch","provider":"claude","model":"claude-opus-5"}
+{"event":"turn","id":"after-switch","text":"E agora, o que falta?","fake":{"answer":"O resumo da reunião de quinta."}}

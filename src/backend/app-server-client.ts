@@ -2,6 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { AgentProvider } from "./agent-client";
 import { JsonLineDecoder } from "./jsonl";
+import { loopbackDirectEnv } from "./loopback-env";
 import {
   type AppServerNotification,
   type AppServerRequest,
@@ -62,7 +63,7 @@ export class CodexAppServerClient extends EventEmitter<ClientEvents> {
     this.#decoder = new JsonLineDecoder();
     const child = spawn(this.#executable, ["app-server", "--listen", "stdio://"], {
       stdio: ["pipe", "pipe", "pipe"],
-      env: process.env,
+      env: loopbackDirectEnv(),
       shell: process.platform === "win32",
       windowsHide: true,
     });

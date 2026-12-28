@@ -1,7 +1,12 @@
 import { templatePrompt } from "../shared/agent-setup";
 import { AGENT_INSTRUCTIONS_MAX_LENGTH, type AgentPromptQuestion } from "../shared/ipc";
 import type { AgentClient } from "./agent-client";
-import { SETUP_THREAD_ENVIRONMENTS, setupConfig } from "./connections/setup-session";
+import { CODEX_UPKEEP_VERSION, codexIsAtLeast } from "./cli";
+import {
+  type CodexConfig,
+  SETUP_THREAD_ENVIRONMENTS,
+  setupConfig,
+} from "./connections/setup-session";
 import {
   type AppServerNotification,
   getRecord,
@@ -10,12 +15,15 @@ import {
   type ThreadResponse,
   type TurnResponse,
 } from "./protocol";
+import type { PreparedRequest, SealRefusal, UpkeepFolders } from "./sealed-request";
 
 /** First line of a drafting thread's instructions; it marks the thread as Bastion's, not an agent's. */
 export const AGENT_SETUP_DRAFT_MARKER = "BASTION_AGENT_SETUP_DRAFT";
 /** A draft that takes longer than this falls back: no questions, or the template prompt. */
 export const AGENT_SETUP_DRAFT_TIMEOUT_MS = 60_000;
 export const MAX_SETUP_QUESTIONS = 3;
+/** How long making a request of memory upkeep ready can take, all its steps together. */
+export const CODEX_SEAL_TIMEOUT_MS = 15_000;
 
 const MAX_HEADER_LENGTH = 40;
 const MAX_QUESTION_LENGTH = 300;
@@ -33,6 +41,39 @@ export interface OneShotRequest {
   system: string;
   prompt: string;
   signal: AbortSignal;
+  /**
+   * Told what the generation used, at most once and before it settles, also when it fails after
+   * the provider said it. Not called when the provider says nothing (ACP agents never do).
+   */
+  onUsage?: (usage: OneShotUsage) => void;
+}
+
+/** Tokens of one generation; what was read from or written to a cache counts as input. */
+export interface OneShotUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/** A token count a provider gave, or undefined for anything that cannot be one. */
+export function tokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * Passes a generation's use on. All zeros is a provider that failed before it counted anything
+ * (Claude's crash results), not a free generation, so it is not told. Whoever listens cannot fail
+ * the generation.
+ */
+export function reportOneShotUsage(
+  onUsage: OneShotRequest["onUsage"],
+  usage: OneShotUsage | null,
+): void {
+  if (!onUsage || !usage || usage.inputTokens + usage.outputTokens <= 0) return;
+  try {
+    onUsage(usage);
+  } catch {
+    // The text matters more than its accounting.
+  }
 }
 
 export type OneShotGenerator = (request: OneShotRequest) => Promise<string>;
@@ -245,10 +286,34 @@ async function withTimeout<T>(
   }
 }
 
+/** What `prepareSealed` needs, and no draft does. */
+export interface SealOptions {
+  folders: UpkeepFolders;
+  /** Every page of the servers Codex lists for a thread; rejects without the whole answer. */
+  serversOnThread: (
+    threadId: string,
+    timeoutMs: number,
+  ) => Promise<{ name: string; runtimeStatus: string | null }[]>;
+  /** `CODEX_SEAL_TIMEOUT_MS` when absent (tests give a shorter one). */
+  timeoutMs?: number;
+}
+
+export interface CodexSetupDrafterOptions {
+  /** The servers in the Codex configuration that applies in a folder; null: Codex did not say. */
+  declaredServers: (cwd: string) => Promise<string[] | null>;
+  /** The folder of the drafts. A sealed request has one of its own. */
+  cwd: string;
+  /** The version of the Codex that runs. Unknown when absent: no setting that needs a newer one. */
+  version?: () => string | null;
+  seal?: SealOptions;
+}
+
 interface CodexRun {
   turnId: string | null;
   text: string;
   final: string | null;
+  /** The thread's total so far: Codex tells it again after each model call. */
+  usage: OneShotUsage | null;
   resolve: (text: string) => void;
   reject: (error: Error) => void;
 }
@@ -259,45 +324,167 @@ interface CodexRun {
  * never becomes an agent. Its notifications are diverted here by `handleNotification`.
  */
 export class CodexSetupDrafter {
-  readonly #declaredServers: () => Promise<string[] | null>;
-  readonly #cwd: string;
+  readonly #options: CodexSetupDrafterOptions;
   readonly #runs = new Map<string, CodexRun>();
   /** Every drafting thread seen recently, finished or not; insertion ordered, bounded. */
   readonly #draftThreads = new Set<string>();
 
-  constructor(options: { declaredServers: () => Promise<string[] | null>; cwd: string }) {
-    this.#declaredServers = options.declaredServers;
-    this.#cwd = options.cwd;
+  constructor(options: CodexSetupDrafterOptions) {
+    this.#options = options;
   }
 
+  /** A draft. It goes also when a server is on, or when Codex cannot say which servers it has. */
   async generate(client: AgentClient, request: OneShotRequest): Promise<string> {
-    const declared = await this.#declaredServers().catch(() => null);
-    const { config } = setupConfig(declared);
-    if (request.signal.aborted) throw new Error("The draft was stopped.");
+    const { cwd, declaredServers, version } = this.#options;
+    const declared = await declaredServers(cwd).catch(() => null);
+    const { config } = setupConfig(declared, version?.() ?? null);
+    if (request.signal.aborted) throw stopped();
+    const threadId = await this.#startThread(client, request, cwd, config);
+    // Stopped (timeout or abort) while the thread was starting: no turn is sent.
+    if (request.signal.aborted) throw stopped();
+    return this.#runTurn(client, threadId, request);
+  }
+
+  /**
+   * Makes a request of memory upkeep ready: a thread in a new empty folder, which has no sub-agent
+   * and for which Codex said that every tool server is off. Codex gets the instructions here and
+   * nothing goes to the model. The thread that was checked is the one `generate` uses. Returns why
+   * instead when any of it could not be had within the time limit; rejects when the signal aborts.
+   * Both leave no folder behind.
+   */
+  async prepareSealed(
+    client: AgentClient,
+    request: { model: string; system: string; signal: AbortSignal },
+  ): Promise<PreparedRequest | SealRefusal> {
+    const { declaredServers, version, seal } = this.#options;
+    if (!seal) throw new Error("This drafter has no folders for sealed requests.");
+    const { signal } = request;
+    if (signal.aborted) throw stopped();
+    const codexVersion = version?.() ?? null;
+    // An older Codex cannot say that a server is off, so nothing could be known of the request.
+    if (!codexIsAtLeast(codexVersion, CODEX_UPKEEP_VERSION)) return "codex_unanswered";
+
+    const began = performance.now();
+    const spent = () => performance.now() - began;
+    const timeoutMs = seal.timeoutMs ?? CODEX_SEAL_TIMEOUT_MS;
+    let giveUp!: (error: Error) => void;
+    const over = new Promise<never>((_, reject) => {
+      giveUp = reject;
+    });
+    over.catch(() => undefined);
+    /** No step is waited for once the time is over or the signal aborted. */
+    const step = <T>(work: Promise<T>): Promise<T> => Promise.race([work, over]);
+    const abort = () => giveUp(stopped());
+    signal.addEventListener("abort", abort, { once: true });
+    const timer = setTimeout(() => giveUp(new Error("Codex took too long.")), timeoutMs);
+
+    const making = seal.folders.create();
+    let folder: string | null = null;
+    let starting: Promise<string> | null = null;
+    let removal: Promise<void> | null = null;
+    const release = () => {
+      if (!removal) {
+        removal = folder === null ? Promise.resolve() : seal.folders.remove(folder);
+        // Also a thread that starts only after all was given up.
+        void starting
+          ?.then((threadId) => this.#leaveThread(client, threadId))
+          .catch(() => undefined);
+      }
+      return removal;
+    };
+    let refusal: SealRefusal = "codex_folder";
+    try {
+      const path = await step(making);
+      folder = path;
+      refusal = "codex_unanswered";
+      const declared = await step(declaredServers(path));
+      if (declared === null) throw new Error("Codex did not say which servers it has.");
+      const config: CodexConfig = {
+        ...setupConfig(declared, codexVersion).config,
+        // Three more tools that upkeep never needs.
+        "features.goals": false,
+      };
+      starting = this.#startThread(client, request, path, config);
+      const threadId = await step(starting);
+      const servers = await step(
+        seal.serversOnThread(threadId, Math.max(1, Math.ceil(timeoutMs - spent()))),
+      );
+      if (signal.aborted) throw stopped();
+      const on = servers.filter(({ runtimeStatus }) => runtimeStatus !== "disabled");
+      if (on.length) {
+        if (on.some(({ runtimeStatus }) => runtimeStatus !== null)) refusal = "codex_servers";
+        throw new Error("Codex did not say that every server is off.");
+      }
+      let sent = false;
+      return {
+        seal: { servers: servers.length, ms: Math.round(spent()) },
+        release,
+        generate: async (given) => {
+          if (sent || removal) throw new Error("This request was already used.");
+          sent = true;
+          try {
+            if (given.signal.aborted) throw stopped();
+            return await this.#runTurn(client, threadId, given);
+          } finally {
+            await release();
+          }
+        },
+      };
+    } catch {
+      // The reason is a code: Codex's own words can name a server.
+      await release();
+      // One that is made only after all was given up goes too, without being waited for.
+      if (folder === null) making.then((late) => seal.folders.remove(late)).catch(() => undefined);
+      if (signal.aborted) throw stopped();
+      return refusal;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+    }
+  }
+
+  async #startThread(
+    client: AgentClient,
+    { model, system }: Pick<OneShotRequest, "model" | "system">,
+    cwd: string,
+    config: CodexConfig,
+  ): Promise<string> {
     const started = await client.request<ThreadResponse>("thread/start", {
-      model: request.model,
-      cwd: this.#cwd,
+      model,
+      cwd,
       approvalPolicy: "never",
       sandbox: "read-only",
       ephemeral: true,
       serviceName: "openbot",
-      developerInstructions: request.system,
+      developerInstructions: system,
       config,
       environments: SETUP_THREAD_ENVIRONMENTS,
     });
-    const threadId = started.thread.id;
-    this.#rememberThread(threadId);
-    // Stopped (timeout or abort) while the thread was starting: no turn is sent.
-    if (request.signal.aborted) throw new Error("The draft was stopped.");
+    // Also when nobody waits for it any more: what Codex says of it is not an agent's.
+    this.#rememberThread(started.thread.id);
+    return started.thread.id;
+  }
+
+  /**
+   * Says that nobody follows this thread any more. Until then Codex keeps it, with every tool server
+   * it started for it; afterwards it closes both by itself: 0.177.4 and 0.180.0 within two minutes,
+   * 0.150.0 after half an hour. It is not waited for, and `thread/delete` is no way: Codex refuses
+   * it for a thread that is not kept on disk.
+   */
+  async #leaveThread(client: AgentClient, threadId: string): Promise<void> {
+    if (client.running) await client.request("thread/unsubscribe", { threadId });
+  }
+
+  async #runTurn(client: AgentClient, threadId: string, request: OneShotRequest): Promise<string> {
     let run!: CodexRun;
     const finished = new Promise<string>((resolve, reject) => {
-      run = { turnId: null, text: "", final: null, resolve, reject };
+      run = { turnId: null, text: "", final: null, usage: null, resolve, reject };
     });
     // Settled early by an abort or a notification; awaited below, never left unhandled.
     finished.catch(() => undefined);
     this.#runs.set(threadId, run);
     const abort = () => {
-      run.reject(new Error("The draft was stopped."));
+      run.reject(stopped());
       if (run.turnId && client.running) {
         void client
           .request("turn/interrupt", { threadId, turnId: run.turnId })
@@ -320,6 +507,7 @@ export class CodexSetupDrafter {
     } finally {
       request.signal.removeEventListener("abort", abort);
       this.#runs.delete(threadId);
+      reportOneShotUsage(request.onUsage, run.usage);
     }
   }
 
@@ -344,6 +532,16 @@ export class CodexSetupDrafter {
         const item = getRecord(params, "item");
         const text = getString(item, "text");
         if (item?.type === "agentMessage" && text !== null) run.final = text;
+        break;
+      }
+      case "thread/tokenUsage/updated": {
+        // Codex counts cached input inside inputTokens.
+        const total = getRecord(getRecord(params, "tokenUsage"), "total");
+        const inputTokens = tokenCount(total?.inputTokens);
+        const outputTokens = tokenCount(total?.outputTokens);
+        if (inputTokens !== undefined && outputTokens !== undefined) {
+          run.usage = { inputTokens, outputTokens };
+        }
         break;
       }
       case "turn/completed": {
@@ -376,6 +574,8 @@ export class CodexSetupDrafter {
     for (const run of this.#runs.values()) run.reject(new Error("Codex stopped."));
   }
 }
+
+const stopped = () => new Error("The draft was stopped.");
 
 function line(value: unknown, max: number): string {
   if (typeof value !== "string") return "";

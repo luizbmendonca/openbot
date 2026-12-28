@@ -217,8 +217,8 @@ export const GROK_ACP_PROFILE: AcpAgentProfile = {
   isMissingSession: isGrokMissingSession,
   mcpToolName: grokMcpToolName,
   refusePermission: (toolCall) => grokMemoryRefusal(toolCall),
-  sessionInstructions:
-    "Your memory is this conversation. Do not save memories elsewhere: do not edit AGENTS.md, memory, skills or settings files in Grok Build's own folder (~/.grok); such changes are refused.",
+  sessionInstructions: (memory) =>
+    `${memory} Do not save memories elsewhere: do not edit AGENTS.md, memory, skills or settings files in Grok Build's own folder (~/.grok); such changes are refused.`,
 };
 
 /** The profile with the MCP names read through this CLI (it runs `grok inspect`). */

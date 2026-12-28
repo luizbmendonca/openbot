@@ -494,8 +494,15 @@ export class BotStore {
     return { ...record };
   }
 
-  /** `unused` when the session was just started: see `isUnusedSession`. */
-  async setThreadId(id: string, threadId: string, unused = false): Promise<void> {
+  /**
+   * `unused`: the session was just started, see `isUnusedSession`. `memoryTools`, `notebookTools`:
+   * it was started with the memory or the notebook tools, which is kept with it.
+   */
+  async setThreadId(
+    id: string,
+    threadId: string,
+    { unused = false, memoryTools = false, notebookTools = false } = {},
+  ): Promise<void> {
     const bot = this.#requireBot(id);
     if (unused) this.#state.unusedSessions = [...(this.#state.unusedSessions ?? []), threadId];
     bot.threadId = threadId;
@@ -505,6 +512,13 @@ export class BotStore {
       ...(bot.providerThreads ?? {}),
       [providerOfModel(bot.model)]: threadId,
     };
+    for (const [field, tools] of [
+      ["memoryToolThreads", memoryTools],
+      ["notebookToolThreads", notebookTools],
+    ] as const) {
+      const started = (bot[field] ?? []).filter((known) => known !== threadId);
+      keepToolThreads(bot, field, tools ? [...started, threadId] : started);
+    }
     bot.updatedAt = new Date().toISOString();
     await this.#persist();
   }
@@ -541,17 +555,20 @@ export class BotStore {
       delete threads[provider];
       bot.providerThreads = threads;
     }
-    if (bot.providerSeenUntil) {
-      const seen = { ...bot.providerSeenUntil };
-      delete seen[provider];
-      bot.providerSeenUntil = seen;
-    }
-    // Its new session has seen nothing, not even what was said on it before: kept across restarts.
-    if (!bot.providerFreshSessions?.includes(provider)) {
-      bot.providerFreshSessions = [...(bot.providerFreshSessions ?? []), provider];
-    }
+    keepToolThreads(bot, "memoryToolThreads", bot.memoryToolThreads);
+    keepToolThreads(bot, "notebookToolThreads", bot.notebookToolThreads);
+    markFresh(bot, provider);
     await this.#persist();
     return { ...bot };
+  }
+
+  /**
+   * The provider replaced the agent's session under the id it already had: like a new one, it has
+   * seen nothing of the conversation.
+   */
+  async markFreshSession(id: string, provider: AgentProviderId): Promise<void> {
+    markFresh(this.#requireBot(id), provider);
+    await this.#persist();
   }
 
   /** The provider's new session got its first message: from now on it has its own history. */
@@ -816,6 +833,8 @@ function migrateStoredBot(bot: StoredBot): StoredBot {
   }
   if (Object.keys(threads).length) migrated.providerThreads = threads;
   else delete migrated.providerThreads;
+  keepToolThreads(migrated, "memoryToolThreads", bot.memoryToolThreads);
+  keepToolThreads(migrated, "notebookToolThreads", bot.notebookToolThreads);
   const seen = providerRecord(bot.providerSeenUntil, (value) => !Number.isNaN(Date.parse(value)));
   if (Object.keys(seen).length) migrated.providerSeenUntil = seen;
   else delete migrated.providerSeenUntil;
@@ -855,6 +874,30 @@ function migrateStoredBot(bot: StoredBot): StoredBot {
   if (typeof bot.sessionInstructions !== "string") delete migrated.sessionInstructions;
   if (typeof bot.codexMessagingSession !== "string") delete migrated.codexMessagingSession;
   return migrated;
+}
+
+/** The provider's session has seen nothing, not even what was said on it: kept across restarts. */
+function markFresh(bot: StoredBot, provider: AgentProviderId): void {
+  if (bot.providerSeenUntil) {
+    const seen = { ...bot.providerSeenUntil };
+    delete seen[provider];
+    bot.providerSeenUntil = seen;
+  }
+  if (!bot.providerFreshSessions?.includes(provider)) {
+    bot.providerFreshSessions = [...(bot.providerFreshSessions ?? []), provider];
+  }
+}
+
+/** Keeps which of the agent's sessions were started with these tools; one it left is dropped. */
+function keepToolThreads(
+  bot: StoredBot,
+  field: "memoryToolThreads" | "notebookToolThreads",
+  started: unknown,
+): void {
+  const sessions = new Set(Object.values(bot.providerThreads ?? {}));
+  const kept = Array.isArray(started) ? started.filter((id) => sessions.has(id)) : [];
+  if (kept.length) bot[field] = [...new Set<string>(kept)];
+  else delete bot[field];
 }
 
 function isThreadAgentChange(value: unknown): value is ThreadAgentChange {

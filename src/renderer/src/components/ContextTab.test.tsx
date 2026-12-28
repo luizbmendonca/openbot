@@ -10,6 +10,7 @@ describe("ContextTab", () => {
     render(() => (
       <ContextTab
         botId="thread-1"
+        upkeepBotId="thread-1"
         prompt={bot().prompt}
         updatedAt={null}
         thread={bot().thread}

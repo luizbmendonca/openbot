@@ -3,13 +3,14 @@
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexAppServerClient } from "./app-server-client";
 
 const temporaryRoots: string[] = [];
 const clients: CodexAppServerClient[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(clients.splice(0).map((client) => client.stop()));
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true })));
 });
@@ -27,6 +28,19 @@ describe("CodexAppServerClient", () => {
 
     expect(result).toEqual({ echoed: "hello" });
     expect(notifications).toContain("test/notification");
+  });
+
+  it("starts Codex with loopback addresses kept from the person's proxy", async () => {
+    vi.stubEnv("HTTP_PROXY", "http://proxy.example:3128");
+    vi.stubEnv("NO_PROXY", "corp.example");
+    vi.stubEnv("no_proxy", undefined);
+    const client = createClient(await createFakeCodex(), 5_000);
+    client.start();
+    const list = "corp.example,127.0.0.1,localhost";
+    await expect(
+      client.request("test/env", { names: ["HTTP_PROXY", "NO_PROXY", "no_proxy"] }),
+    ).resolves.toEqual({ values: ["http://proxy.example:3128", list, list] });
+    expect([process.env.NO_PROXY, process.env.no_proxy]).toEqual(["corp.example", undefined]);
   });
 
   it("rejects timed out requests", async () => {
@@ -108,6 +122,9 @@ process.stdin.on("data", (chunk) => {
         process.stdout.write(response.slice(0, middle));
         process.stdout.write(response.slice(middle));
         process.stdout.write(JSON.stringify({ method: "test/notification", params: {} }) + "\\n");
+      } else if (message.method === "test/env") {
+        const values = message.params.names.map((name) => process.env[name]);
+        process.stdout.write(JSON.stringify({ id: message.id, result: { values } }) + "\\n");
       } else if (message.method === "test/error") {
         process.stdout.write(JSON.stringify({ id: message.id, error: { code: 412, message: "Fake RPC failure" } }) + "\\n");
       } else if (message.method === "test/close-stdin") {

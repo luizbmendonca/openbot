@@ -19,6 +19,7 @@ import type {
   BotSummary,
   ConversationSnapshot,
   FallbackOffer,
+  MemoryUpkeepView,
   UpdateStatus,
 } from "../../shared/ipc";
 import { App } from "./App";
@@ -31,6 +32,20 @@ function railButton(name: string): HTMLElement {
 let emitAgentEvent: ((event: AgentEvent) => void) | undefined;
 let emitAttachmentImport: ((event: AttachmentImportEvent) => void) | undefined;
 let emitUpdateStatus: ((status: UpdateStatus) => void) | undefined;
+
+const MEMORY_UPKEEP: MemoryUpkeepView = {
+  usable: true,
+  enabled: true,
+  notes: false,
+  dailyLimitTokens: 100_000,
+  limits: [50_000, 100_000, 200_000, 500_000],
+  usedTokens: 23_400,
+  estimated: false,
+  agentTokens: 8_100,
+  agentEstimated: false,
+  limitReached: false,
+  working: null,
+};
 
 const BOTS: BotSummary[] = [
   {
@@ -420,6 +435,12 @@ describe("OpenBot connected desktop shell", () => {
             state: "available",
             version: "1.0.112",
             message: null,
+          })),
+          getMemoryUpkeep: vi.fn().mockResolvedValue(MEMORY_UPKEEP),
+          updateMemoryUpkeep: vi.fn().mockImplementation(async ({ enabled, dailyLimitTokens }) => ({
+            ...MEMORY_UPKEEP,
+            ...(enabled === undefined ? {} : { enabled }),
+            ...(dailyLimitTokens === undefined ? {} : { dailyLimitTokens }),
           })),
           onEvent: vi.fn((listener) => {
             emitAgentEvent = listener;
@@ -2148,6 +2169,8 @@ describe("OpenBot connected desktop shell", () => {
     expect(
       within(panel).getByText("Finish creating this agent to edit its prompt."),
     ).toBeInTheDocument();
+    expect(within(panel).queryByText("Memory upkeep")).not.toBeInTheDocument();
+    expect(window.openbot.agent.getMemoryUpkeep).not.toHaveBeenCalled();
   });
 
   it("resumes the guided creation at the questions stage with the stored questions", async () => {
@@ -4874,6 +4897,35 @@ describe("OpenBot connected desktop shell", () => {
     );
   });
 
+  it("reads memory upkeep again on its event, for the agent shown, and keeps the prompt draft", async () => {
+    render(() => <App />);
+    await screen.findByRole("heading", { name: "Chief" });
+    const panel = await openContextTab();
+    const total = "Used today: 23,400 of 100,000 tokens";
+    expect(await within(panel).findByText(total)).toBeInTheDocument();
+    expect(within(panel).getByText("This agent today: 8,100 tokens")).toBeInTheDocument();
+    await fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    const editor = within(panel).getByRole("textbox", { name: "Edit initial prompt" });
+    await fireEvent.input(editor, { target: { value: "Half a prompt" } });
+
+    vi.mocked(window.openbot.agent.getMemoryUpkeep).mockResolvedValue({
+      ...MEMORY_UPKEEP,
+      usedTokens: 31_000,
+      working: { botId: "sales-outbound", name: "Sales Outbound" },
+    });
+    emitAgentEvent?.({ type: "memory-upkeep-changed" });
+    expect(
+      await within(panel).findByText("Used today: 31,000 of 100,000 tokens"),
+    ).toBeInTheDocument();
+    expect(within(panel).getByText("Working on Sales Outbound now.")).toBeInTheDocument();
+    expect(within(panel).getByRole("textbox", { name: "Edit initial prompt" })).toBe(editor);
+    expect(editor).toHaveValue("Half a prompt");
+    expect(vi.mocked(window.openbot.agent.getMemoryUpkeep).mock.calls).toEqual([
+      ["chief"],
+      ["chief"],
+    ]);
+  });
+
   it("reopens the agent panel from the header on the Subagents tab", async () => {
     render(() => <App />);
     await screen.findByRole("heading", { name: "Chief" });
@@ -5510,7 +5562,10 @@ describe("OpenBot connected desktop shell", () => {
     await fireEvent.click(within(panel).getByRole("tab", { name: "Context" }));
     expect(within(panel).getByText("Thread prompt")).toBeInTheDocument();
     expect(within(panel).getByText("Answer in bullet points")).toBeInTheDocument();
-    expect(within(panel).queryByLabelText(/name|role/i)).not.toBeInTheDocument();
+    // No name nor role of its own: the one control that has the word is a switch of memory upkeep.
+    expect(within(panel).queryAllByLabelText(/name|role/i)).toEqual([
+      within(panel).getByRole("switch", { name: "Name past jobs in the background" }),
+    ]);
     await fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
     await fireEvent.input(within(panel).getByLabelText("Edit thread prompt"), {
       target: { value: "Always answer in bullet points" },
@@ -5758,6 +5813,20 @@ describe("OpenBot connected desktop shell", () => {
       expect(await within(context).findByText("Thread prompt")).toBeInTheDocument();
       expect(within(context).getByText("Answer in bullet points")).toBeInTheDocument();
       expect(within(context).queryByRole("note")).not.toBeInTheDocument();
+    });
+
+    it("shows the thread's own memory upkeep in Context while it follows an agent", async () => {
+      useThreadAgentBackend(following("chief"));
+      await openThreads();
+      vi.mocked(window.openbot.agent.getMemoryUpkeep).mockClear();
+      const context = await openContext();
+      expect(within(context).getByText("Chief's prompt")).toBeInTheDocument();
+      expect(
+        await within(context).findByText("This thread today: 8,100 tokens"),
+      ).toBeInTheDocument();
+      const asked = vi.mocked(window.openbot.agent.getMemoryUpkeep).mock.calls;
+      expect(asked.length).toBeGreaterThan(0);
+      expect(new Set(asked.map(([id]) => id))).toEqual(new Set(["thread-recent"]));
     });
 
     it("drops a Context draft when the agent changes, and a save in progress stays its own", async () => {

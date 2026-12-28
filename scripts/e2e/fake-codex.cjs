@@ -42,12 +42,15 @@
 //   and runtimeStatus "disabled", as Codex does, unless control "nativeLeak" names it: that one
 //   keeps its tools whatever the thread's config says.
 // OPENBOT_E2E_ORIGIN is the fixture origin, OPENBOT_E2E_CONTROL the control file path and
-// OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received. With
-// OPENBOT_E2E_CODEX_TURNS, a file path, the parent's turns outlive a relaunch, as Codex's do.
+// OPENBOT_E2E_CODEX_LOG an optional JSONL log of every message received.
+// With OPENBOT_E2E_CODEX_STATE (scripts/memory-e2e.ts and scripts/memory-resume-e2e.ts) sessions
+// and turns are played by scripts/e2e/fake-codex-memory.cjs instead, which also logs what each
+// memory tool returned.
+// With OPENBOT_E2E_CODEX_TURNS, a file path, the parent's turns outlive a relaunch, as Codex's do.
 const fs = require("node:fs");
 
 if (process.argv.includes("--version")) {
-  process.stdout.write("codex-cli 0.144.1\n");
+  process.stdout.write("codex-cli 0.180.0\n");
   process.exit(0);
 }
 
@@ -746,8 +749,18 @@ const MODELS = [
   },
 ];
 
+const memoryPart = process.env.OPENBOT_E2E_CODEX_STATE
+  ? require("./fake-codex-memory.cjs")({
+      statePath: process.env.OPENBOT_E2E_CODEX_STATE,
+      write,
+      nextId,
+      log,
+    })
+  : null;
+
 function handle(message) {
   log(message);
+  if (memoryPart?.(message)) return;
   const { method, id, params = {} } = message;
   if (!method) {
     // A response to one of our requests.

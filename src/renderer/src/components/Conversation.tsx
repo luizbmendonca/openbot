@@ -98,6 +98,8 @@ interface ConversationProps {
     updates: Omit<UpdateBotInput, "botId">,
     reportTo?: string,
   ) => Promise<void>;
+  /** Counts the changes of memory upkeep; the Context tab reads it again on each one. */
+  memoryUpkeepRevision?: number;
   /** Live research board; research result messages and the subagents panel render from it. */
   researchBoard?: ResearchBoard | null;
   /** Live child chats of the research runs (the app keeps them current from agent events). */
@@ -2088,6 +2090,8 @@ export function Conversation(props: ConversationProps) {
                       updatedAt={(threadAgent() ?? bot()).instructionsUpdatedAt}
                       settingUp={Boolean(bot().setup)}
                       thread={bot().kind === "thread"}
+                      upkeepBotId={bot().id}
+                      memoryUpkeepRevision={props.memoryUpkeepRevision}
                       followedAgent={followedAgent()}
                       onSave={(botId, description) =>
                         props.onUpdateBot(botId, { description }, bot().id)

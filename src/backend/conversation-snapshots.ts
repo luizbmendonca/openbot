@@ -7,6 +7,7 @@ import {
 import { isClaudeCompactionOutput, isClaudeCompactionSummary } from "./claude-session-markers";
 import { type ConversationLogEntry, isLoggedClaudeReply } from "./conversation-log-store";
 import type { DeliveryContext } from "./mailbox-store";
+import { stripTurnHead } from "./memory/turn-head";
 import type { ThreadItem, ThreadResponse } from "./protocol";
 
 /**
@@ -49,7 +50,10 @@ export function snapshotFromThread(
       const createdAt = new Date(baseTime + itemIndex).toISOString();
       if (item.type === "userMessage" && typeof item.id === "string") {
         const delivery = item.clientId ? findDelivery(item.clientId) : null;
-        const text = userItemText(item);
+        // The provider holds the text as Bastion sent it, headed by the clock line and the blocks
+        // that only the agent reads. A message shown from that copy, for want of its delivery,
+        // loses them: the person never wrote them. An item that is nothing else is not shown.
+        const text = stripTurnHead(userItemText(item));
         if (text) {
           messages.push({
             id: delivery?.delivery.id ?? item.id,

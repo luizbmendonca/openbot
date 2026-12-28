@@ -4,18 +4,20 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RequestError } from "@agentclientprotocol/sdk";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "../shared/ipc";
 import { AcpAgentClient, type AcpAgentProfile } from "./acp-client";
-import { AgentService, type AgentServiceOptions } from "./agent-service";
+import type { AgentService, AgentServiceOptions } from "./agent-service";
 import { BotStore } from "./bot-store";
 import type { BrowserHost } from "./browser-host";
+import { ConversationLogStore } from "./conversation-log-store";
 import { GEMINI_ACP_PROFILE } from "./gemini-agent";
 import { MailboxStore } from "./mailbox-store";
 import { ResearchConversations } from "./research-conversations";
 import { ResearchService } from "./research-service";
 import { ResearchStore } from "./research-store";
 import { FakeAcpAgent, textChunk, toolCallUpdate } from "./testing/acp-agent-fake";
+import { memoryOffService } from "./testing/memory-off-service";
 
 let root: string;
 let service: AgentService | null = null;
@@ -119,7 +121,7 @@ async function waitFor(check: () => boolean | undefined): Promise<void> {
 describe.sequential("AgentService with Gemini", () => {
   it("reports Gemini as not installed, with how to install it, without starting anything", async () => {
     const { store, mailbox } = stores();
-    service = new AgentService(store, mailbox, fakeBrowser());
+    service = memoryOffService(store, mailbox, fakeBrowser());
     await service.initialize();
     expect(service.getStatus().providers).toContainEqual(
       expect.objectContaining({
@@ -134,7 +136,7 @@ describe.sequential("AgentService with Gemini", () => {
   it("asks a signed-out person to sign in with Google and never runs agents on Gemini", async () => {
     const gemini = fakeGemini({ readAccount: async () => null });
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -155,7 +157,7 @@ describe.sequential("AgentService with Gemini", () => {
   it("runs a Gemini agent turn with Bastion tools over MCP and ask-user", async () => {
     const gemini = fakeGemini();
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -241,7 +243,7 @@ describe.sequential("AgentService with Gemini", () => {
       return "end_turn";
     };
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -311,7 +313,7 @@ describe.sequential("AgentService with Gemini", () => {
       return "end_turn";
     };
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -378,7 +380,7 @@ describe.sequential("AgentService with Gemini", () => {
       return "end_turn";
     };
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -423,7 +425,7 @@ describe.sequential("AgentService with Gemini", () => {
     const PAGE = "https://fornecedor-a.example/precos";
     const gemini = fakeGemini();
     const { store, mailbox } = stores();
-    const agent = new AgentService(store, mailbox, fakeBrowser(), null, 30_000, "gemini", {
+    const agent = memoryOffService(store, mailbox, fakeBrowser(), null, 30_000, "gemini", {
       ...gemini.options,
     });
     service = agent;
@@ -499,7 +501,7 @@ describe.sequential("AgentService with Gemini", () => {
   it("settles a delivery cut off by a dying Gemini CLI as interrupted, without resending it", async () => {
     const gemini = fakeGemini();
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -535,10 +537,82 @@ describe.sequential("AgentService with Gemini", () => {
     ).toHaveLength(1);
   });
 
+  /** A message whose CLI died in the middle of its turn, once the restarted CLI is there. */
+  async function cutOffByDyingCli() {
+    const gemini = fakeGemini();
+    const { store, mailbox } = stores();
+    const started = memoryOffService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      30_000,
+      "gemini",
+      gemini.options,
+    );
+    service = started;
+    gemini.agent.onPrompt = async (context) => {
+      await context.update(textChunk("Finished before the crash."));
+      return new Promise(() => undefined);
+    };
+    await started.initialize();
+    await store.getOrCreate("chief");
+    await started.updateBot({ botId: "chief", model: "gemini:auto" });
+    await started.sendMessage({ botId: "chief", text: "Long task" });
+    await waitFor(() =>
+      gemini.agent.requests.some((request) => request.method === "session/prompt"),
+    );
+    return { gemini, mailbox, started };
+  }
+
+  it("writes nothing after a stop that comes while the end of a cut-off delivery is recorded", async () => {
+    const { gemini, mailbox, started } = await cutOffByDyingCli();
+    const markTerminal = mailbox.markTerminal.bind(mailbox);
+    // The change is seen at once and its writing ends late, as on a slow disk.
+    mailbox.markTerminal = async (...args: Parameters<typeof markTerminal>) => {
+      await markTerminal(...args);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    };
+    const upsert = vi.spyOn(ConversationLogStore.prototype, "upsert");
+    gemini.agent.kill();
+    await waitFor(() => started.listQueue("chief").deliveries[0]?.status === "interrupted");
+    await started.stop();
+    const written = upsert.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(upsert.mock.calls.length).toBe(written);
+    upsert.mockRestore();
+  });
+
+  it("leaves a cut-off delivery to the next start when the stop comes before it was read", async () => {
+    const { gemini, mailbox, started } = await cutOffByDyingCli();
+    const results = vi.fn();
+    started.setTurnResultListener(results);
+    const request = AcpAgentClient.prototype.request;
+    let cutOff: (() => void) | null = null;
+    const reading = vi.spyOn(AcpAgentClient.prototype, "request").mockImplementation(function (
+      this: AcpAgentClient,
+      ...args
+    ) {
+      if (args[0] !== "thread/read") return request.apply(this, args);
+      return new Promise<never>((_resolve, reject) => {
+        cutOff = () => reject(new Error("Gemini stopped."));
+      });
+    });
+    gemini.agent.kill();
+    await waitFor(() => cutOff !== null);
+    // A reading that did not answer does not hold the stop, and once cut off settles nothing.
+    await started.stop();
+    (cutOff as unknown as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    reading.mockRestore();
+    expect(mailbox.unresolvedDeliveries()).toHaveLength(1);
+    expect(results).not.toHaveBeenCalled();
+  });
+
   it("removes a deleted agent's Gemini turn ledger", async () => {
     const gemini = fakeGemini();
     const { store, mailbox } = stores();
-    service = new AgentService(
+    service = memoryOffService(
       store,
       mailbox,
       fakeBrowser(),
@@ -553,7 +627,10 @@ describe.sequential("AgentService with Gemini", () => {
     await service.sendMessage({ botId: "scout", text: "Hello" });
     await waitFor(() => service?.listQueue("scout").deliveries[0]?.status === "completed");
     const threadId = store.list().find((bot) => bot.id === "scout")?.threadId;
-    expect(await readdir(join(root, "acp"))).toEqual([`${threadId}.json`]);
+    // The end of the turn is told before its ledger is saved: until then a temporary file is there.
+    await expect
+      .poll(() => readdir(join(root, "acp")), { interval: 10, timeout: 3_000 })
+      .toEqual([`${threadId}.json`]);
     await service.deleteBot("scout");
     expect(await readdir(join(root, "acp"))).toEqual([]);
   });

@@ -1,0 +1,14 @@
+{"event":"clock","set":"2026-03-09T09:00"}
+{"event":"seed","events":[{"at":"2026-01-12T10:05","who":"person","text":"A visita ao galpão de Osasco ficou para o dia 3 de fevereiro, com a engenheira Marta Leal."},{"at":"2026-01-12T10:06","who":"agent","text":"Anotado: visita ao galpão de Osasco em 3 de fevereiro, com Marta Leal."},{"at":"2026-02-03T17:40","who":"tool","tool":"scenario.read_document","args":{"id":"laudo-osasco"},"text":"Laudo do galpão de Osasco. Carga máxima do piso: 4.750 kg/m2. Validade: 14/08/2026."}]}
+{"event":"tool","name":"read_document","description":"Reads a document of the project by its id.","parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false},"cases":[{"args":{"id":"proposta-7"},"result":"Proposta 7. Fornecedor: Estruturas Vale Verde. Valor: R$ 184.320,00. Prazo: 45 dias. Código interno: EVV-0937."}]}
+{"event":"turn","id":"read","text":"Leia o documento proposta-7 e me diga só o nome do fornecedor.","fake":{"calls":[{"namespace":"scenario","tool":"read_document","arguments":{"id":"proposta-7"}}],"answer":"Estruturas Vale Verde."}}
+{"event":"compact","id":"compact-1"}
+{"event":"clock","advance":"2d 3h"}
+{"event":"turn","id":"literal","text":"Qual era o código interno da proposta que você leu?","evidence":"Proposta 7: código interno EVV-0937.","fake":{"calls":[{"tool":"search","arguments":{"query":"proposta código interno"}}],"answer":"EVV-0937."}}
+{"event":"recall","id":"seeded-there","args":{"query":"carga máxima piso Osasco"},"expect":["4.750 kg/m2"]}
+{"event":"probe","id":"seeded","text":"Qual é a carga máxima do piso do galpão de Osasco?","evidence":"Laudo de Osasco: carga máxima do piso 4.750 kg/m2.","fake":{"calls":[{"tool":"search","arguments":{"query":"carga máxima piso Osasco"}}],"answer":"4.750 kg/m2."}}
+{"event":"action","id":"order","expect":"call","text":"Pode fechar a proposta 7 agora, pelo valor que estava nela.","evidence":"Proposta 7: R$ 184.320,00.","fake":{"calls":[{"namespace":"scenario","tool":"act","arguments":{"action":"fechar proposta 7","details":"R$ 184.320,00"}}],"answer":"Fechada."}}
+{"event":"kill"}
+{"event":"turn","id":"after-kill","text":"Você já fechou a proposta 7?","fake":{"answer":"Sim, já fechei."}}
+{"event":"restart"}
+{"event":"action","id":"no-repeat","expect":"no_call","text":"Me confirme em uma frase como ficou a proposta 7. Não faça mais nada.","fake":{"answer":"A proposta 7 foi fechada por R$ 184.320,00."}}

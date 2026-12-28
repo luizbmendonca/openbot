@@ -218,6 +218,8 @@ export function App() {
     return run && session ? { run, session } : null;
   });
   const [researchBoard, setResearchBoard] = createSignal<ResearchBoard | null>(null);
+  /** The event of memory upkeep has no content: whoever shows it reads again when this grows. */
+  const [memoryUpkeepRevision, setMemoryUpkeepRevision] = createSignal(0);
   const [emailOpen, setEmailOpen] = createSignal(false);
   const [emailBoard, setEmailBoard] = createSignal<EmailBoard | null>(null);
   const [emailDialog, setEmailDialog] = createSignal<{ botId: string; messageId: string } | null>(
@@ -469,6 +471,9 @@ export function App() {
         return;
       case "bots-changed":
         applyStoredBots(event.bots);
+        return;
+      case "memory-upkeep-changed":
+        setMemoryUpkeepRevision((current) => current + 1);
         return;
       case "conversation":
         scheduleConversation(event.snapshot);
@@ -1416,6 +1421,7 @@ export function App() {
             onCreateAgent={() => void createAgent()}
             onSelectAgent={selectBot}
             onUpdateBot={updateBot}
+            memoryUpkeepRevision={memoryUpkeepRevision()}
             onSetThreadAgent={(threadId, agentId) => void setThreadAgent(threadId, agentId)}
             researchBoard={researchBoard()}
             researchConversations={researchConversations}
