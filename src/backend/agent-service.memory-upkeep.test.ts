@@ -604,7 +604,12 @@ describe("a Codex older than upkeep asks for", () => {
       later(5);
       await waitFor(async () => {
         await look();
-        return (await file()).waiting.length === 0;
+        // Its first save makes the file, and on a slow disk that ends after the first looks.
+        const saved = await fileText().then(
+          () => true,
+          () => false,
+        );
+        return saved && (await file()).waiting.length === 0;
       });
       expect(await starts()).toEqual([]);
       expect(await file()).toMatchObject({ runs: [], waiting: [] });

@@ -473,6 +473,8 @@ describe.sequential("a session that its provider refuses to resume", () => {
         await waitFor(
           () => bastion.shown(botId)?.messages.at(-1)?.delivery?.status === "interrupted",
         );
+        // The accounts' usage, read when Bastion starts, is told whenever its provider answers.
+        await waitFor(() => bastion.events.some((event) => event.type === "usage-changed"));
         const told = bastion.events.length;
         await pause(150);
         expect(rejected).toEqual([]);

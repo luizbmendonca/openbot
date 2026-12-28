@@ -636,7 +636,8 @@ describe.sequential("AgentService", () => {
 
   it("does not spin while a queued message waits for a turn without a running delivery", async () => {
     process.env.OPENBOT_FAKE_AUTO_COMPLETE = "DONE";
-    process.env.OPENBOT_FAKE_EXTERNAL_TURN_MS = "300";
+    // Long enough to be still running when the message below was queued and looked at.
+    process.env.OPENBOT_FAKE_EXTERNAL_TURN_MS = "2000";
     const { store, mailbox } = stores();
     const nextQueued = mailbox.nextQueued.bind(mailbox);
     let lookups = 0;
@@ -705,6 +706,11 @@ describe.sequential("AgentService", () => {
       .map((message) => message.method);
     expect(lifecycle.slice(0, 3)).toEqual(["turn/start", "thread/compact/start", "turn/start"]);
     expect(lifecycle.filter((method) => method === "thread/compact/start")).toHaveLength(1);
+    // The fake logs a request before it answers it: Bastion is told of the turn after that.
+    await waitFor(() => {
+      const turnId = service?.listQueue("chief").deliveries[1]?.turnId;
+      return events.some((event) => event.type === "turn-started" && event.turnId === turnId);
+    });
     expect(events.filter((event) => event.type === "turn-started")).toHaveLength(2);
   });
 
@@ -955,13 +961,14 @@ describe.sequential("AgentService", () => {
       await service.sendMessage({ botId: "chief", text: "New live turn" });
       await waitFor(() => service?.listQueue("chief").deliveries[1]?.status === "running");
       const turnId = service.listQueue("chief").deliveries[1]?.turnId;
-      await waitFor(() =>
-        events.some(
-          (event) =>
-            event.type === "conversation" &&
-            event.snapshot.activeTurnId === turnId &&
-            event.snapshot.messages.some(({ status }) => status === "streaming"),
-        ),
+      // What streams is told by its deltas: no conversation is told for it once the turn's start
+      // is recorded.
+      await waitFor(
+        () =>
+          events.some(
+            (event) => event.type === "conversation" && event.snapshot.activeTurnId === turnId,
+          ) &&
+          events.some((event) => event.type === "conversation-delta" && event.turnId === turnId),
       );
       deliver();
       snapshot = await refresh;
@@ -3093,7 +3100,14 @@ describe.sequential("AgentService connections", () => {
     process.env.OPENBOT_FAKE_MCP_CALL = mode;
     const connectionId = await seedConnection();
     const { store, mailbox } = stores();
-    service = memoryOffService(store, mailbox, fakeBrowser(), null, 300);
+    service = memoryOffService(
+      store,
+      mailbox,
+      fakeBrowser(),
+      null,
+      // Short only where the limit is what is tested.
+      mode === "hang" ? 300 : 30_000,
+    );
     await service.initialize();
 
     const tested = await service.testConnection(connectionId);
@@ -4204,7 +4218,11 @@ describe.sequential("AgentService workflow steps (Codex)", () => {
       replyMessageId: "reply-1",
       turnId: "turn-x",
     });
-    await waitFor(() => workflows.getRun(opened.id)?.step.state === "completed");
+    // A turn can complete before its start is answered: its thread is recorded after that.
+    await waitFor(() => {
+      const step = workflows.getRun(opened.id)?.step;
+      return step?.state === "completed" && step.threadId !== null;
+    });
 
     const run = workflows.getRun(opened.id);
     expect(run).toMatchObject({
@@ -7048,6 +7066,9 @@ describe.sequential("AgentService fallback model", () => {
 });
 
 describe.sequential("AgentService history across providers", () => {
+  /** The turns each Bastion told were over. */
+  const turnsOver = new WeakMap<AgentService, Set<string>>();
+
   /** "chief" and "scout" on Codex, which answers every turn "Codex answer", with Claude beside. */
   async function codexAndClaude(
     claude = fakeClaudeRuntime(),
@@ -7059,18 +7080,30 @@ describe.sequential("AgentService history across providers", () => {
       providers: { claude: claude.runtime },
     });
     service = agents;
+    const over = new Set<string>();
+    turnsOver.set(agents, over);
+    agents.on("event", (event: AgentEvent) => {
+      if (event.type === "turn-completed") over.add(event.turnId);
+    });
     await agents.initialize();
     await store.getOrCreate("chief", "Chief");
     await store.getOrCreate("scout", "Scout");
     return { agents, store, mailbox, claude };
   }
 
+  /**
+   * Waits until the turn of a delivery is over. The queue says it completed a moment before: then
+   * it is saved, and only then is the reply logged. A conversation read in between has only what
+   * the provider's session holds, and the fake Claude's holds no reply it gave live.
+   */
   async function settled(agents: AgentService, botId: string, deliveryId: string | undefined) {
-    await waitFor(
-      () =>
-        agents.listQueue(botId).deliveries.find((delivery) => delivery.id === deliveryId)
-          ?.status === "completed",
-    );
+    await waitFor(() => {
+      const ended = agents.listQueue(botId).deliveries.find(({ id }) => id === deliveryId);
+      return (
+        ended?.status === "completed" &&
+        Boolean(ended.turnId && turnsOver.get(agents)?.has(ended.turnId))
+      );
+    });
   }
 
   /** Answers the latest Claude turn: optionally a tool step, then the reply. */
@@ -7196,7 +7229,14 @@ describe.sequential("AgentService history across providers", () => {
     await answerOnClaude(agents, claude, supplier.deliveries[0]?.id, "Noted: Acme");
 
     // Back on Codex: its own session resumes, and it gets only what was said on Claude.
-    const codexTurnsBefore = (await codexTurnTexts()).length;
+    // Chief's alone: Scout is told of Chief's answer in a turn of its own, whenever that comes.
+    const chiefStarts = async () =>
+      (await protocolMessages()).filter(
+        (message) =>
+          message.method === "turn/start" &&
+          (message.params as { threadId?: string }).threadId === codexThread,
+      );
+    const chiefStartsBefore = (await chiefStarts()).length;
     await agents.updateBot({ botId: "chief", model: "gpt-5.6-luna" });
     expect(chiefOf(agents)).toMatchObject({
       threadId: codexThread,
@@ -7215,9 +7255,12 @@ describe.sequential("AgentService history across providers", () => {
           (message.params as { threadId?: string }).threadId === codexThread,
       ),
     ).toBe(true);
-    const backStart = messages.filter((message) => message.method === "turn/start").at(-1);
-    expect((backStart?.params as { threadId?: string } | undefined)?.threadId).toBe(codexThread);
-    const codexText = (await codexTurnTexts())[codexTurnsBefore] ?? "";
+    const backStarts = (await chiefStarts()).slice(chiefStartsBefore);
+    expect(backStarts).toHaveLength(1);
+    // And no other session was asked it.
+    const question = "What are the ceiling and the supplier?";
+    expect((await codexTurnTexts()).filter((text) => text.endsWith(question))).toHaveLength(1);
+    const codexText = turnText(backStarts[0]?.params);
     expect(codexText).toContain("Person: What is the ceiling?");
     expect(codexText).toContain("Chief (Claude): The ceiling is R$ 35 thousand");
     expect(codexText).toContain("Person: The chosen supplier is Acme");
